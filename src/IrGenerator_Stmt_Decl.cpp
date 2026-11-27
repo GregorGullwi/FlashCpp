@@ -1817,11 +1817,47 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					if (!handled_as_reloc && unary.op() == "&") {
 						sema_.ensureMemberFunctionAddressMaterialized(unary);
 						if (const FunctionDeclarationNode* addressed_function = unary.resolved_addressed_function()) {
-							requestInlineFunctionEmission(*addressed_function);
-							const std::string_view mangled = addressed_function->has_mangled_name()
-								? addressed_function->mangled_name()
-								: generateMangledNameForCall(*addressed_function, StringHandle{}, {});
-							initializeGlobalReloc(mangled, " (member function)");
+							const std::optional<MemberFunctionPointerAddressPlan> member_pointer_plan =
+								addressed_function->is_member_function()
+									? sema_.getMemberFunctionPointerAddressPlan(unary)
+									: std::nullopt;
+							if (member_pointer_plan.has_value() && !member_pointer_plan->adjustment_resolved) {
+								throw InternalError(std::string(StringBuilder()
+									.append("Static member-function-pointer initializer for '")
+									.append(decl.identifier_token().value())
+									.append("' has no published base offset for its target owner")
+									.commit()));
+							}
+							const bool needs_descriptor = member_pointer_plan.has_value() &&
+								(member_pointer_plan->this_adjustment != 0 || member_pointer_plan->is_virtual);
+							if (needs_descriptor) {
+								const StringHandle descriptor = ensureMemberFunctionPointerDescriptor(
+									*addressed_function,
+									member_pointer_plan->this_adjustment,
+									member_pointer_plan->is_virtual,
+									member_pointer_plan->vtable_index);
+								FLASH_LOG(Codegen, Debug, "Global member-function pointer '", decl.identifier_token().value(),
+										  "' initialized with descriptor ", StringTable::getStringView(descriptor));
+								op.is_initialized = true;
+								op.init_data.assign(element_size, 0);
+								// COFF reads the addend from the relocation site; ELF uses the
+								// relocation record. Write both so the tag survives either format.
+								if (op.init_data.size() >= sizeof(void*)) {
+									const unsigned long long tag = kMemberFunctionPointerDescriptorTag;
+									for (size_t byte = 0; byte < sizeof(void*); ++byte) {
+										op.init_data[byte] = static_cast<char>((tag >> (byte * 8)) & 0xFF);
+									}
+								}
+								op.reloc_target = descriptor;
+								op.reloc_addend = static_cast<int64_t>(kMemberFunctionPointerDescriptorTag);
+								handled_as_reloc = true;
+							} else {
+								requestInlineFunctionEmission(*addressed_function);
+								const std::string_view mangled = addressed_function->has_mangled_name()
+									? addressed_function->mangled_name()
+									: generateMangledNameForCall(*addressed_function, StringHandle{}, {});
+								initializeGlobalReloc(mangled, " (member function)");
+							}
 						}
 					}
 				}

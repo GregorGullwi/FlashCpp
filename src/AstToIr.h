@@ -9,6 +9,13 @@
 // Forward-declare to avoid pulling SemanticAnalysis.h into every TU that includes AstToIr.h
 class SemanticAnalysis;
 
+// Runtime member-function-pointer values keep the plain callee code address
+// whenever no `this` adjustment and no virtual dispatch are needed. A value that
+// needs a read-only descriptor sets this tag bit; the descriptor address is the
+// value with the tag cleared. x86-64 user-space text and data addresses are
+// canonical below 2^63, so the sign bit cannot collide with a real address.
+constexpr unsigned long long kMemberFunctionPointerDescriptorTag = 1ULL << 63;
+
 inline std::string formatTokenLocationSuffix(const Token& token) {
 	if (token.line() == 0) {
 		return {};
@@ -1468,6 +1475,15 @@ private:
 	/// Emit an AddressOf IR instruction and return the result TempVar holding the address.
 	TempVar emitAddressOf(TypeCategory type, int size_in_bits, IrValue source, Token token = Token());
 
+	// Emit, once per (target, adjustment), the read-only descriptor that a
+	// runtime member-function pointer value names. Layout: {target, this
+	// adjustment, dispatch flags}; `target` is the function's code address for a
+	// direct call or the declaring class's vtable byte offset for a virtual one.
+	// The deterministic symbol keeps equal member pointers comparable and lets
+	// cross-TU definitions merge through vague linkage.
+	StringHandle ensureMemberFunctionPointerDescriptor(
+		const FunctionDeclarationNode& function, int64_t this_adjustment, bool is_virtual, int32_t vtable_index);
+
 	// ============================================================================
 	// Array-to-pointer decay helper
 	// ============================================================================
@@ -1716,6 +1732,9 @@ private:
 	// Key: mangled function name - prevents generating the same function body multiple times
 	// Phase 4: Using StringHandle
 	std::unordered_set<StringHandle> generated_function_names_;
+
+	// Member-function-pointer descriptors already emitted in this translation unit.
+	std::unordered_set<StringHandle> emitted_member_function_pointer_descriptors_;
 
 	// Structure to hold info for local struct member functions
 	struct LocalStructMemberInfo {

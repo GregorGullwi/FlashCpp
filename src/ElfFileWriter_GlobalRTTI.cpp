@@ -129,7 +129,9 @@ ELFIO::relocation_section_accessor* ElfFileWriter::getOrCreateDataRelRoRelocatio
 void ElfFileWriter::add_global_variable_data(std::string_view var_name, size_t size_in_bytes,
 											 bool is_initialized, std::span<const char> init_data, bool is_rodata,
 											 bool is_selectany, bool has_absolute_relocation) {
-	(void)is_selectany; // MSVC COMDAT; on ELF emit a normal global (weak would be closer but unused on Windows path)
+	// C++ vague linkage maps to weak storage on ELF: duplicate definitions of a
+	// compiler-generated descriptor (or of a selectany object) merge at link time.
+	const unsigned char symbol_binding = is_selectany ? ELFIO::STB_WEAK : ELFIO::STB_GLOBAL;
 	if (g_enable_debug_output) {
 		std::cerr << "Adding global variable: " << var_name
 				  << " size=" << size_in_bytes
@@ -155,7 +157,7 @@ void ElfFileWriter::add_global_variable_data(std::string_view var_name, size_t s
 			section->append_data(zero_data.data(), zero_data.size());
 		}
 
-		getOrCreateSymbol(var_name, ELFIO::STT_OBJECT, ELFIO::STB_GLOBAL,
+		getOrCreateSymbol(var_name, ELFIO::STT_OBJECT, symbol_binding,
 						  section->get_index(), offset, init_data.empty() ? size_in_bytes : init_data.size());
 	} else if (is_initialized || has_absolute_relocation) {
 		section = getSectionByName(".data");
@@ -175,8 +177,7 @@ void ElfFileWriter::add_global_variable_data(std::string_view var_name, size_t s
 		}
 
 		// Add symbol
-		getOrCreateSymbol(var_name, ELFIO::STT_OBJECT, ELFIO::STB_GLOBAL,
-						  section->get_index(), offset, size_in_bytes);
+		getOrCreateSymbol(var_name, ELFIO::STT_OBJECT, symbol_binding, section->get_index(), offset, size_in_bytes);
 	} else {
 		// Uninitialized - goes in .bss
 		section = getSectionByName(".bss");
@@ -190,8 +191,7 @@ void ElfFileWriter::add_global_variable_data(std::string_view var_name, size_t s
 		section->set_size(section->get_size() + size_in_bytes);
 
 		// Add symbol
-		getOrCreateSymbol(var_name, ELFIO::STT_OBJECT, ELFIO::STB_GLOBAL,
-						  section->get_index(), offset, size_in_bytes);
+		getOrCreateSymbol(var_name, ELFIO::STT_OBJECT, symbol_binding, section->get_index(), offset, size_in_bytes);
 	}
 }
 

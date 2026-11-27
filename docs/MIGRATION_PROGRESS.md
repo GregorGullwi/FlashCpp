@@ -300,6 +300,15 @@ These seed adjacent slices; the authoritative inventory is
   address NTTP cases still return `Unresolved`, and the identity stamp should
   move into the remaining signature writers so the centralized step can be
   dropped.
+- **Runtime member-function-pointer lowering:** an address-of now materializes
+  the callee's code address for a non-virtual member that needs no `this`
+  adjustment, and a tagged reference to a read-only
+  `{target, adjustment, flags}` descriptor when `[conv.mem]` converts the owner
+  from a non-primary base or the member is virtual. Calls branch on the tag,
+  apply the descriptor's published canonical base offset, and dispatch through
+  the declaring class's primary vtable slot for virtual members. The remaining
+  value-conversion and secondary-vtable gaps are recorded in
+  [known issues](KNOWN_ISSUES.md).
 - **Partial-specialization identity handoff:** canonical pattern identity and
   pattern-schema keying are 3A work; `TemplateDeclId`-keyed registries,
   specialization and instantiation caches, and facade lookups are boundary 6;

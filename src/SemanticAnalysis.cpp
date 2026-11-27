@@ -10110,6 +10110,40 @@ void SemanticAnalysis::checkMemberFunctionAddressAccessForTarget(
 			? TypeIndex{}
 			: resolved->member_class_type_index);
 
+	// Publish the runtime representation of this address. A member-pointer owner
+	// may name a class derived from the one that declares the function; the
+	// value then stores the published non-virtual base offset so the call can
+	// adjust `this` before entering the callee ([conv.mem]). A virtual member is
+	// represented by its declaring class's vtable slot instead of its code
+	// address. The plan stays separate from the pending materialization request
+	// so codegen can query it whether or not an overload still needs
+	// instantiation.
+	MemberFunctionPointerAddressPlan plan;
+	plan.is_virtual = best_member_function->is_virtual;
+	plan.vtable_index = best_member_function->vtable_index;
+	if (target_member_pointer_owner) {
+		const TypeInfo* declaring_class_info = member_owner->own_type_index_.has_value()
+			? tryGetTypeInfo(*member_owner->own_type_index_)
+			: nullptr;
+		if (declaring_class_info == nullptr) {
+			plan.adjustment_resolved = false;
+		} else {
+			const CanonicalTypeImport declaring_class_import = importCanonicalClassTypeInfo(canonical_types, *declaring_class_info);
+			if (declaring_class_import.status != CanonicalTypeImportStatus::Supported) {
+				plan.adjustment_resolved = false;
+			} else if (declaring_class_import.type != target_member_pointer_owner) {
+				const std::optional<int64_t> this_adjustment =
+					tryFindPublishedDerivedBaseOffset(canonical_types, target_member_pointer_owner, declaring_class_import.type);
+				if (this_adjustment.has_value()) {
+					plan.this_adjustment = *this_adjustment;
+				} else {
+					plan.adjustment_resolved = false;
+				}
+			}
+		}
+	}
+	member_function_pointer_address_plans_.insert_or_assign(address_operator, plan);
+
 	// Record a pending lowering for the selected specialization. Sema already
 	// picks the overload here, but IR generation cannot repeat that resolution,
 	// so it must lower this exact entity instead of a generic AddressOf. The
@@ -10117,19 +10151,6 @@ void SemanticAnalysis::checkMemberFunctionAddressAccessForTarget(
 	// ensureMemberFunctionAddressMaterialized: this function can run while the
 	// parser is still normalizing a pattern body, where registering an
 	// instantiated root is not allowed.
-	if (best_member_function->is_virtual) {
-		// A member-function pointer to a virtual function needs the vtable-index
-		// encoding and dynamic dispatch; the current 64-bit member-pointer
-		// representation cannot carry that, so reject rather than emit a wrong
-		// static address.
-		throw makeStructuredCompileError(
-			context_.diagnostics(),
-			DiagnosticId::VirtualMemberFunctionAddressUnsupported,
-			DiagnosticSeverity::Error,
-			SourceLocation::fromToken(qualified->identifier_token()),
-			"taking the address of a virtual member function is not yet supported",
-			{});
-	}
 	PendingMemberFunctionAddress request;
 	request.owner = member_owner;
 	request.qualified = qualified;
@@ -10147,9 +10168,15 @@ void SemanticAnalysis::checkMemberFunctionAddressAccessForTarget(
 		request.target_return_type_id = target_function_type
 			? canonical_types.node(target_function_type).child
 			: TypeId{};
-	} else if (!selected_function->is_materialized() &&
-		!selected_function->has_any_body_source()) {
-		return;
+	} else if (!selected_function->is_materialized() && !selected_function->has_any_body_source()) {
+		// A virtual member pointer names a vtable slot, not a callee body, so a
+		// pure or out-of-line virtual declaration is still a valid target. Other
+		// declarations need their emitted body before the address can name a
+		// symbol.
+		const auto virtual_plan = member_function_pointer_address_plans_.find(address_operator);
+		if (virtual_plan == member_function_pointer_address_plans_.end() || !virtual_plan->second.is_virtual) {
+			return;
+		}
 	}
 	pending_member_function_addresses_.insert_or_assign(
 		address_operator, std::move(request));
@@ -10220,10 +10247,29 @@ void SemanticAnalysis::ensureMemberFunctionAddressMaterialized(
 		}
 	}
 	if (address_function == nullptr) {
+		// A runtime member-function pointer names a descriptor, not the callee's
+		// body: a virtual member is dispatched through its vtable slot and needs
+		// no emitted body. Other unresolved targets keep the legacy behavior of
+		// leaving the address to the generic address-of lowering.
+		const auto plan = member_function_pointer_address_plans_.find(&unary_node);
+		if (!request.is_template && plan != member_function_pointer_address_plans_.end() && plan->second.is_virtual) {
+			address_function = request.selected_function;
+		}
+	}
+	if (address_function == nullptr) {
 		return;
 	}
 	const_cast<UnaryOperatorNode&>(unary_node)
 		.set_resolved_addressed_function(address_function);
+}
+
+std::optional<MemberFunctionPointerAddressPlan> SemanticAnalysis::getMemberFunctionPointerAddressPlan(
+	const UnaryOperatorNode& unary_node) const {
+	const auto plan = member_function_pointer_address_plans_.find(&unary_node);
+	if (plan == member_function_pointer_address_plans_.end()) {
+		return std::nullopt;
+	}
+	return plan->second;
 }
 
 std::optional<SemanticAnalysis::ResolvedIdentifierMemberInfo> SemanticAnalysis::tryResolveIdentifierMember(const IdentifierNode& identifier) const {

@@ -49,6 +49,19 @@ struct CallInfo;
 class SemanticAnalysis;
 class PostParseSemanticNormalizer;
 
+// Runtime lowering facts for one `&Owner::member` address that materializes a
+// member-function pointer. The declaring class and the member-pointer owner are
+// semantic identities; their difference is the `this` adjustment that the value
+// must carry ([conv.mem] only permits a non-virtual base-to-derived owner
+// change). `adjustment_resolved` is false when the published canonical class
+// graph cannot prove the offset, so codegen fails closed instead of guessing.
+struct MemberFunctionPointerAddressPlan {
+	int64_t this_adjustment = 0;
+	int32_t vtable_index = -1;
+	bool is_virtual = false;
+	bool adjustment_resolved = true;
+};
+
 namespace ConstExpr {
 struct EvaluationContext;
 }
@@ -407,6 +420,10 @@ public:
 	// semantic analysis. Instantiation is deferred to this call because the
 	// address may be seen while the parser is still normalizing a pattern body.
 	void ensureMemberFunctionAddressMaterialized(const UnaryOperatorNode& unary_node);
+	// Lowering facts published for an address-of that targets a member-function
+	// pointer. Absent means the address keeps the plain function-address form
+	// (no owner conversion and no virtual dispatch).
+	std::optional<MemberFunctionPointerAddressPlan> getMemberFunctionPointerAddressPlan(const UnaryOperatorNode& unary_node) const;
 	ResolvedFunctionQueryResult getResolvedDirectCallQuery(const void* key) const;
 	ResolvedFunctionQueryResult getResolvedDirectCallQuery(const CallExprNode* key) const;
 	const FunctionDeclarationNode* getResolvedDirectCall(const void* key) const;
@@ -989,6 +1006,8 @@ private:
 	};
 	std::unordered_map<const UnaryOperatorNode*, PendingMemberFunctionAddress>
 		pending_member_function_addresses_;
+	std::unordered_map<const UnaryOperatorNode*, MemberFunctionPointerAddressPlan>
+		member_function_pointer_address_plans_;
 	std::unordered_set<const UnaryOperatorNode*> analyzed_op_unary_address_queries_;
 	std::unordered_map<const void*, const FunctionDeclarationNode*> resolved_direct_call_table_;
 	std::unordered_set<const void*> analyzed_op_call_queries_;

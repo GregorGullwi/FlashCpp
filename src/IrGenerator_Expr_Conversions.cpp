@@ -1084,6 +1084,65 @@ std::optional<ExprResult> AstToIr::tryDecayLambdaClosureToFunctionPointer(
 	return decayLambdaStructToFunctionPointer(*source_struct_info, token);
 }
 
+StringHandle AstToIr::ensureMemberFunctionPointerDescriptor(
+	const FunctionDeclarationNode& function, int64_t this_adjustment, bool is_virtual, int32_t vtable_index) {
+	const std::string_view mangled = function.has_mangled_name()
+		? function.mangled_name()
+		: generateMangledNameForCall(function, StringHandle{}, {});
+	StringBuilder symbol_builder;
+	symbol_builder.append("__flash_mfp_").append(mangled).append("_a");
+	if (this_adjustment < 0) {
+		symbol_builder.append("m").append(static_cast<uint64_t>(-this_adjustment));
+	} else {
+		symbol_builder.append(static_cast<uint64_t>(this_adjustment));
+	}
+	const StringHandle symbol = StringTable::getOrInternStringHandle(symbol_builder.commit());
+	if (!emitted_member_function_pointer_descriptors_.insert(symbol).second) {
+		return symbol;
+	}
+	if (is_virtual && vtable_index < 0) {
+		throw InternalError(std::string(StringBuilder()
+			.append("Virtual member function '")
+			.append(function.decl_node().identifier_token().value())
+			.append("' has no primary vtable slot for a member-function pointer")
+			.commit()));
+	}
+	constexpr size_t kDescriptorBytes = 24;
+	constexpr size_t kTargetOffset = 0;
+	constexpr size_t kAdjustmentOffset = 8;
+	constexpr size_t kFlagsOffset = 16;
+	const auto writeWord = [](std::vector<char>& data, size_t offset, uint64_t value) {
+		for (size_t index = 0; index < sizeof(uint64_t); ++index) {
+			data[offset + index] = static_cast<char>((value >> (index * 8)) & 0xFF);
+		}
+	};
+	GlobalVariableDeclOp descriptor;
+	descriptor.type_index = nativeTypeIndex(TypeCategory::MemberFunctionPointer);
+	descriptor.size_in_bits = SizeInBits{static_cast<int>(kDescriptorBytes * 8)};
+	descriptor.element_count = 1;
+	descriptor.var_name = symbol;
+	descriptor.is_initialized = true;
+	descriptor.is_rodata = true;
+	descriptor.is_selectany = true;
+	descriptor.init_data.assign(kDescriptorBytes, 0);
+	writeWord(descriptor.init_data, kAdjustmentOffset, static_cast<uint64_t>(this_adjustment));
+	writeWord(descriptor.init_data, kFlagsOffset, is_virtual ? 1ULL : 0ULL);
+	if (is_virtual) {
+		writeWord(descriptor.init_data, kTargetOffset, static_cast<uint64_t>(vtable_index) * 8ULL);
+	} else {
+		requestInlineFunctionEmission(function);
+		descriptor.data_relocations.push_back(DataRelocation{
+			static_cast<uint32_t>(kTargetOffset),
+			StringTable::getOrInternStringHandle(mangled),
+			0});
+	}
+	ir_.addInstruction(IrInstruction(
+		IrOpcode::GlobalVariableDecl,
+		std::move(descriptor),
+		function.decl_node().identifier_token()));
+	return symbol;
+}
+
 ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperatorNode,
 											ExpressionContext context) {
 	if (unaryOperatorNode.op() == "&") {
@@ -1096,19 +1155,50 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 		unaryOperatorNode.resolved_addressed_function() != nullptr) {
 		const FunctionDeclarationNode& function =
 			*unaryOperatorNode.resolved_addressed_function();
-		// A pointer-to-member-function shares the 64-bit function-address
-		// representation for non-virtual members, so the lowering differs only
-		// in the semantic category/IR type and the mangled symbol's owner.
+		// A pointer-to-member-function lowers to its read-only descriptor when
+		// sema published the runtime facts for this address: the descriptor
+		// carries the `this` adjustment for a base-offset conversion and, for a
+		// virtual member, the declaring class's vtable slot. Plain function
+		// addresses keep the direct symbol.
+		const std::optional<MemberFunctionPointerAddressPlan> member_pointer_plan =
+			function.is_member_function()
+				? sema_.getMemberFunctionPointerAddressPlan(unaryOperatorNode)
+				: std::nullopt;
+		if (member_pointer_plan.has_value() && !member_pointer_plan->adjustment_resolved) {
+			throw InternalError(std::string(StringBuilder()
+				.append("Member-function-pointer address for '")
+				.append(function.decl_node().identifier_token().value())
+				.append("' has no published base offset for its target owner")
+				.commit()));
+		}
+		// A pointer-to-member-function keeps the 64-bit member-pointer object
+		// representation, so the lowering differs only in the semantic
+		// category/IR type and the symbol that the value names. A pointer that
+		// needs a `this` adjustment or virtual dispatch names a read-only
+		// descriptor with the tag bit; everything else stays the plain callee
+		// address.
 		const TypeCategory pointer_category = function.is_member_function()
 			? TypeCategory::MemberFunctionPointer
 			: TypeCategory::FunctionPointer;
 		const IrType pointer_ir_type = function.is_member_function()
 			? IrType::MemberFunctionPointer
 			: IrType::FunctionPointer;
-		requestInlineFunctionEmission(function);
-		const std::string_view mangled = function.has_mangled_name()
-			? function.mangled_name()
-			: generateMangledNameForCall(function, StringHandle{}, {});
+		const bool needs_descriptor = member_pointer_plan.has_value() &&
+			(member_pointer_plan->this_adjustment != 0 || member_pointer_plan->is_virtual);
+		StringHandle target_symbol;
+		if (needs_descriptor) {
+			target_symbol = ensureMemberFunctionPointerDescriptor(
+				function,
+				member_pointer_plan->this_adjustment,
+				member_pointer_plan->is_virtual,
+				member_pointer_plan->vtable_index);
+		} else {
+			requestInlineFunctionEmission(function);
+			const std::string_view mangled = function.has_mangled_name()
+				? function.mangled_name()
+				: generateMangledNameForCall(function, StringHandle{}, {});
+			target_symbol = StringTable::getOrInternStringHandle(mangled);
+		}
 		TempVar function_address = var_counter.next();
 		FunctionAddressOp address_op;
 		address_op.result.setType(pointer_category);
@@ -1117,13 +1207,27 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 		address_op.result.value = function_address;
 		address_op.function_name = StringTable::getOrInternStringHandle(
 			function.decl_node().identifier_token().value());
-		address_op.mangled_name = StringTable::getOrInternStringHandle(mangled);
+		address_op.mangled_name = target_symbol;
 		ir_.addInstruction(IrInstruction(
 			IrOpcode::FunctionAddress,
 			std::move(address_op),
 			unaryOperatorNode.get_token()));
+		TempVar pointer_value = function_address;
+		if (needs_descriptor) {
+			BinaryOp tag_descriptor;
+			tag_descriptor.lhs = makeTypedValue(
+				TypeCategory::UnsignedLongLong, SizeInBits{64}, IrValue{function_address});
+			tag_descriptor.rhs = makeTypedValue(
+				TypeCategory::UnsignedLongLong, SizeInBits{64}, kMemberFunctionPointerDescriptorTag);
+			tag_descriptor.result = var_counter.next();
+			pointer_value = std::get<TempVar>(tag_descriptor.result);
+			ir_.addInstruction(IrInstruction(
+				IrOpcode::BitwiseOr,
+				std::move(tag_descriptor),
+				unaryOperatorNode.get_token()));
+		}
 		setTempVarMetadata(
-			function_address,
+			pointer_value,
 			TempVarMetadata::makeAddressOnly(
 				nativeTypeIndex(pointer_category),
 				SizeInBits{64},
@@ -1131,7 +1235,7 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 		return makeExprResult(
 			nativeTypeIndex(pointer_category),
 			SizeInBits{64},
-			IrOperand{function_address},
+			IrOperand{pointer_value},
 			PointerDepth{},
 			ValueStorage::ContainsAddress);
 	}

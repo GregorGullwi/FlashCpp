@@ -100,46 +100,193 @@ std::optional<ExprResult> AstToIr::tryGenerateMemberPointerCallIr(const CallExpr
 	}
 
 	ExprResult member_pointer_result = visitExpressionNode(*member_pointer_expr);
-	std::variant<StringHandle, TempVar, LocalVarId> function_pointer;
+	// Runtime member-function-pointer values keep the callee's code address unless
+	// a `this` adjustment or virtual dispatch is required. Such a value sets the
+	// descriptor tag and names a read-only {target, adjustment, flags} record.
+	// A named parameter or local reaches this point as the storage that holds the
+	// value, so every read goes through that slot.
+	std::variant<StringHandle, TempVar, LocalVarId> member_pointer_operand;
 	if (const TempVar* temp = std::get_if<TempVar>(&member_pointer_result.value)) {
-		function_pointer = *temp;
+		member_pointer_operand = *temp;
 	} else if (const LocalVarId* local = std::get_if<LocalVarId>(&member_pointer_result.value)) {
-		function_pointer = *local;
+		member_pointer_operand = *local;
 	} else if (const StringHandle* name = std::get_if<StringHandle>(&member_pointer_result.value)) {
-		function_pointer = *name;
+		const bool is_codegen_local = symbol_table.lookup(*name).has_value();
+		if (!is_codegen_local && global_symbol_table_ != nullptr && global_symbol_table_->lookup(*name).has_value()) {
+			TempVar loaded = var_counter.next();
+			GlobalLoadOp load_op;
+			load_op.result = makeTypedValue(TypeCategory::MemberFunctionPointer, SizeInBits{64}, IrValue{loaded});
+			load_op.global_name = *name;
+			load_op.is_array = false;
+			ir_.addInstruction(IrInstruction(IrOpcode::GlobalLoad, std::move(load_op), callExprNode.called_from()));
+			member_pointer_operand = loaded;
+		} else {
+			member_pointer_operand = *name;
+		}
 	} else {
-		throw InternalError("Member-function-pointer call target did not produce an indirect call operand");
+		throw InternalError("Member-function-pointer call target did not produce a descriptor operand");
 	}
+	const IrValue member_pointer_value = std::visit(
+		[](const auto& value) -> IrValue { return IrValue(value); },
+		member_pointer_operand);
+	const auto loadDescriptorWord = [&](const std::variant<StringHandle, TempVar, LocalVarId>& base, size_t offset,
+		TypeCategory word_type) -> TempVar {
+		TempVar word = var_counter.next();
+		MemberLoadOp load;
+		load.result = makeTypedValue(word_type, SizeInBits{64}, IrValue{word});
+		load.object = base;
+		load.member_name = StringTable::getOrInternStringHandle("__mfp_descriptor_word");
+		load.offset = static_cast<int>(offset);
+		load.struct_type_info = nullptr;
+		load.is_pointer_to_member = true;
+		ir_.addInstruction(IrInstruction(IrOpcode::MemberAccess, std::move(load), callExprNode.called_from()));
+		return word;
+	};
 
 	const FunctionSignature& signature = member_pointer_type.function_signature();
-	std::vector<TypedValue> arguments;
-	arguments.push_back(makeMemberThisCallArgument(member_owner_type_index, this_value));
-	appendIndirectCallArguments(arguments, callExprNode, &signature);
+	std::vector<TypedValue> explicit_arguments;
+	appendIndirectCallArguments(explicit_arguments, callExprNode, &signature);
 	TempVar ret_var = var_counter.next();
-	IndirectCallOp op{
-		.result = ret_var,
-		.function_pointer = std::move(function_pointer),
-		.arguments = std::move(arguments), .result_destination = std::nullopt};
-	populateIndirectCallReturnInfo(op, signature);
 	const TypeSpecifierNode return_type = buildFunctionSignatureReturnType(signature);
-	bool uses_local_destination = false;
-	bool uses_hidden_return_slot = false;
-	if (op.use_return_slot && destination.has_value() && resultDestinationMatchesType(*destination, return_type)) {
-		if (destination->isLocalObject()) {
-			op.result_destination = destination->local_id;
-			uses_local_destination = true;
-		} else {
-			op.result_to_hidden_return_slot = true;
-			uses_hidden_return_slot = true;
+	std::optional<LocalVarId> direct_destination;
+	bool hidden_return_destination = false;
+	auto buildCallArguments = [&](IrValue this_argument) {
+		std::vector<TypedValue> call_arguments;
+		call_arguments.reserve(1 + explicit_arguments.size());
+		call_arguments.push_back(makeMemberThisCallArgument(member_owner_type_index, std::move(this_argument)));
+		call_arguments.insert(call_arguments.end(), explicit_arguments.begin(), explicit_arguments.end());
+		return call_arguments;
+	};
+	const auto configureCall = [&](IndirectCallOp& op, std::vector<TypedValue> call_arguments) {
+		op.result = ret_var;
+		op.arguments = std::move(call_arguments);
+		populateIndirectCallReturnInfo(op, signature);
+		if (op.use_return_slot && destination.has_value() && resultDestinationMatchesType(*destination, return_type)) {
+			if (destination->isLocalObject()) {
+				op.result_destination = destination->local_id;
+				direct_destination = destination->local_id;
+			} else {
+				op.result_to_hidden_return_slot = true;
+				hidden_return_destination = true;
+			}
 		}
-	}
-	ir_.addInstruction(IrInstruction(IrOpcode::IndirectCall, std::move(op), callExprNode.called_from()));
-	if (uses_hidden_return_slot) {
+	};
+
+	// The backend falls through to `label_true` and jumps to `label_false`, so
+	// each true block is emitted immediately after its conditional branch.
+	const uint32_t label_id = var_counter.next().var_number;
+	const auto makeLabel = [&](std::string_view prefix) {
+		return StringTable::createStringHandle(
+			StringBuilder().append(prefix).append(static_cast<uint64_t>(label_id)).commit());
+	};
+	const StringHandle descriptor_label = makeLabel("member_pointer_descriptor_"sv);
+	const StringHandle direct_label = makeLabel("member_pointer_direct_"sv);
+	const StringHandle virtual_label = makeLabel("member_pointer_virtual_"sv);
+	const StringHandle adjusted_label = makeLabel("member_pointer_adjusted_"sv);
+	const StringHandle descriptor_end_label = makeLabel("member_pointer_descriptor_end_"sv);
+	const StringHandle end_label = makeLabel("member_pointer_call_end_"sv);
+
+	TempVar tagged_bits = var_counter.next();
+	BinaryOp tag_test;
+	tag_test.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, member_pointer_value);
+	tag_test.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, kMemberFunctionPointerDescriptorTag);
+	tag_test.result = tagged_bits;
+	ir_.addInstruction(IrInstruction(IrOpcode::BitwiseAnd, std::move(tag_test), callExprNode.called_from()));
+	TempVar is_descriptor = var_counter.next();
+	BinaryOp tag_present;
+	tag_present.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, IrValue{tagged_bits});
+	tag_present.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 0ULL);
+	tag_present.result = is_descriptor;
+	ir_.addInstruction(IrInstruction(IrOpcode::NotEqual, std::move(tag_present), callExprNode.called_from()));
+	CondBranchOp descriptor_branch;
+	descriptor_branch.label_true = descriptor_label;
+	descriptor_branch.label_false = direct_label;
+	descriptor_branch.condition = makeTypedValue(TypeCategory::Bool, SizeInBits{8}, IrValue{is_descriptor});
+	ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(descriptor_branch), callExprNode.called_from()));
+
+	// Descriptor block: clear the tag, load the record, and adjust `this` from the
+	// member-pointer owner to the function's declaring class ([conv.mem]).
+	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = descriptor_label}, callExprNode.called_from()));
+	BinaryOp untag;
+	untag.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, member_pointer_value);
+	untag.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, ~kMemberFunctionPointerDescriptorTag);
+	untag.result = var_counter.next();
+	const TempVar descriptor_address = std::get<TempVar>(untag.result);
+	ir_.addInstruction(IrInstruction(IrOpcode::BitwiseAnd, std::move(untag), callExprNode.called_from()));
+	const TempVar target_word = loadDescriptorWord(descriptor_address, 0, TypeCategory::MemberFunctionPointer);
+	const TempVar adjustment_word = loadDescriptorWord(descriptor_address, 8, TypeCategory::LongLong);
+	const TempVar flags_word = loadDescriptorWord(descriptor_address, 16, TypeCategory::UnsignedLongLong);
+	BinaryOp adjust_this;
+	adjust_this.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, this_value);
+	adjust_this.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, IrValue{adjustment_word});
+	adjust_this.result = var_counter.next();
+	const TempVar adjusted_this = std::get<TempVar>(adjust_this.result);
+	ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(adjust_this), callExprNode.called_from()));
+
+	TempVar is_virtual = var_counter.next();
+	BinaryOp virtual_test;
+	virtual_test.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, IrValue{flags_word});
+	virtual_test.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 0ULL);
+	virtual_test.result = is_virtual;
+	ir_.addInstruction(IrInstruction(IrOpcode::NotEqual, std::move(virtual_test), callExprNode.called_from()));
+	CondBranchOp virtual_branch;
+	virtual_branch.label_true = virtual_label;
+	virtual_branch.label_false = adjusted_label;
+	virtual_branch.condition = makeTypedValue(TypeCategory::Bool, SizeInBits{8}, IrValue{is_virtual});
+	ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(virtual_branch), callExprNode.called_from()));
+
+	// Virtual target: load the declaring-class subobject's vptr, then the slot's
+	// function address. `target_word` is that slot's byte offset in the
+	// declaring class's published vtable.
+	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = virtual_label}, callExprNode.called_from()));
+	TempVar vtable_pointer = var_counter.next();
+	DereferenceOp load_vtable;
+	load_vtable.result = vtable_pointer;
+	load_vtable.pointer = makeTypedValue(
+		nativeTypeIndex(TypeCategory::UnsignedLongLong), SizeInBits{64}, IrValue{adjusted_this}, PointerDepth{1});
+	ir_.addInstruction(IrInstruction(IrOpcode::Dereference, std::move(load_vtable), callExprNode.called_from()));
+	BinaryOp slot_address;
+	slot_address.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, IrValue{vtable_pointer});
+	slot_address.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, IrValue{target_word});
+	slot_address.result = var_counter.next();
+	const TempVar vtable_slot = std::get<TempVar>(slot_address.result);
+	ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(slot_address), callExprNode.called_from()));
+	TempVar virtual_target = var_counter.next();
+	DereferenceOp load_virtual_target;
+	load_virtual_target.result = virtual_target;
+	load_virtual_target.pointer = makeTypedValue(
+		nativeTypeIndex(TypeCategory::UnsignedLongLong), SizeInBits{64}, IrValue{vtable_slot}, PointerDepth{1});
+	ir_.addInstruction(IrInstruction(IrOpcode::Dereference, std::move(load_virtual_target), callExprNode.called_from()));
+	IndirectCallOp virtual_call;
+	configureCall(virtual_call, buildCallArguments(IrValue{adjusted_this}));
+	virtual_call.function_pointer = virtual_target;
+	ir_.addInstruction(IrInstruction(IrOpcode::IndirectCall, std::move(virtual_call), callExprNode.called_from()));
+	ir_.addInstruction(IrInstruction(IrOpcode::Branch, BranchOp{.target_label = descriptor_end_label}, callExprNode.called_from()));
+
+	// Non-virtual descriptor: call the target word with the adjusted `this`.
+	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = adjusted_label}, callExprNode.called_from()));
+	IndirectCallOp adjusted_call;
+	configureCall(adjusted_call, buildCallArguments(IrValue{adjusted_this}));
+	adjusted_call.function_pointer = target_word;
+	ir_.addInstruction(IrInstruction(IrOpcode::IndirectCall, std::move(adjusted_call), callExprNode.called_from()));
+	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = descriptor_end_label}, callExprNode.called_from()));
+	ir_.addInstruction(IrInstruction(IrOpcode::Branch, BranchOp{.target_label = end_label}, callExprNode.called_from()));
+
+	// Plain member pointer: the value is the callee's code address and the
+	// object already needed no base-offset adjustment at address-of time.
+	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = direct_label}, callExprNode.called_from()));
+	IndirectCallOp direct_call;
+	configureCall(direct_call, buildCallArguments(this_value));
+	direct_call.function_pointer = member_pointer_operand;
+	ir_.addInstruction(IrInstruction(IrOpcode::IndirectCall, std::move(direct_call), callExprNode.called_from()));
+	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = end_label}, callExprNode.called_from()));
+
+	if (hidden_return_destination) {
 		setTempVarMetadata(ret_var, TempVarMetadata::makeReturnSlotPRValue());
 	}
-	if (uses_local_destination) {
+	if (direct_destination.has_value()) {
 		return makeExprResult(return_type.type_index(), SizeInBits{return_type.size_in_bits()},
-			IrOperand{destination->local_id}, PointerDepth{}, ValueStorage::ContainsData);
+			IrOperand{*direct_destination}, PointerDepth{}, ValueStorage::ContainsData);
 	}
 	return buildIndirectCallReturnResult(signature, ret_var);
 }

@@ -879,39 +879,58 @@ own topology: its next local scope ID conflicts with the context arena. Keep one
 scope-producing table per context until scopes and cursors have independent
 ownership.
 
-## Member-function-pointer address-of only lowers non-virtual, non-adjusted cases
+## Member-function-pointer lowering: remaining conversion and dispatch gaps
 
-`int (S::*p)() = &S::f;` now materializes a runtime member-function pointer for
-the common case: sema records the selected overload on the address expression
-and IR lowers it to the member's code symbol. The representation is the
-compiler's existing 64-bit member pointer, so this covers non-virtual members
-whose address needs no `this` adjustment (single-inheritance, no virtual
-dispatch). Structural NTTP identity for virtual member functions is now
-canonical, but runtime lowering and calls through virtual member pointers remain
-unsupported here. Calling through such a pointer with `obj.*p` or `ptr->*p` lowers as
-an indirect call that passes the object as `this` followed by the explicit
-arguments. The call reads the member pointer's canonical owner `TypeId`; when
-that owner is a base of the object, it applies the published non-virtual or
-virtual-base adjustment before the call.
-`tests/test_member_function_pointer_call_ret0.cpp` covers mutable and const
-members, both access forms, and reassigning the pointer, while
-`tests/test_member_function_pointer_call_base_adjustment_ret0.cpp` covers a
-non-primary base and a virtual base. Global member-function-pointer
-initializers consume the same sema-resolved address, including an instantiated
-member function template, covered by
-`tests/test_member_function_pointer_global_address_ret0.cpp`.
+`int (S::*p)() = &S::f;` materializes a runtime member-function pointer. The
+64-bit member-pointer object is the callee's code address when the address needs
+no `this` adjustment and no virtual dispatch. An address that needs either sets
+the sign bit as a descriptor tag; the remaining bits name a read-only
+`{target, this_adjustment, flags}` record emitted once per (function,
+adjustment). `target` is the callee's code address for a direct call or the
+declaring class's vtable byte offset for a virtual member, `this_adjustment` is
+the published non-virtual base offset from the member-pointer owner to the
+declaring class, and `flags` selects vtable dispatch. Descriptor symbols have
+vague linkage, so equal member pointers compare equal and cross-TU definitions
+merge. Structural NTTP identity for virtual member functions is canonical and
+unchanged.
+
+`obj.*p` and `ptr->*p` lower as follows. A value without the tag bit is called
+directly after the existing object-to-member-pointer-owner adjustment. A tagged
+value clears the tag, loads the record, adjusts `this` from the member-pointer
+owner to the declaring class, and then either calls `target` directly or loads
+the function from the declaring class's vtable slot. Address-of computes the
+adjustment from sema's canonical target member-pointer owner and
+`tryFindPublishedDerivedBaseOffset`; no spelling is consulted.
+`tests/test_member_function_pointer_base_adjustment_ret0.cpp` exercises a
+non-primary base with distinct primary/secondary values,
+`tests/test_member_function_pointer_virtual_ret0.cpp` exercises virtual
+address-of and override dispatch, and
+`tests/test_member_function_pointer_storage_and_null_ret0.cpp` covers the
+single-inheritance, local/aggregate storage, and null controls.
 
 The following remain unsupported and are rejected or left unresolved:
 
-- Taking the address of a **virtual** member function throws
-  `CompileError`; the 64-bit representation cannot carry the vtable-index
-  encoding the ABI requires.
-- Address-of does not encode a `this` adjustment for a member pointer whose
-  target owner is a non-primary base. Calls adjust only when the pointer's
-  canonical owner is already a base of the object.
-- Direct conversion of a member-function pointer from a base owner to a derived
-  owner is accepted but does not encode the `this` adjustment; calls through the
-  converted pointer use the unadjusted receiver.
+- Converting an existing member-function-pointer **value** from a base owner to
+  a derived owner cannot add the new `this` adjustment: the conversion copies the
+  existing raw address or descriptor. Only a direct address-of in the converted
+  target context publishes the adjustment. A runtime conversion needs a
+  dispatching table lookup or a copied `{target, adjustment}` pair instead of a
+  single deduplicated descriptor symbol.
+- Virtual dispatch through a member pointer whose declaring-class subobject is a
+  secondary polymorphic base inherits the missing secondary-vtable support;
+  ordinary virtual calls through such a base are equally affected because the
+  compiler does not initialize a secondary base's vptr.
+- A virtual member whose published primary-vtable index is `-1` (it appears only
+  in a secondary vtable) fails closed when the descriptor is emitted.
+- Namespace-scope aggregate initializers with a member-function-pointer member
+  still zero-fill that member: constant evaluation publishes the canonical
+  member identity, not a relocation origin, so no descriptor relocation is
+  recorded. Direct namespace-scope member pointers and local aggregates use the
+  descriptor representation.
+- The descriptor tag is the value's sign bit, not the Itanium member-pointer low
+  bit. A tagged member pointer is therefore not interchangeable with one
+  produced by another Itanium-ABI compiler: such a value would be read as a raw
+  code address or as a foreign encoding.
 - Some member-template address overload shapes can still route instantiation
   through a parser-owned root. `ensureMemberFunctionAddressMaterialized` logs a
   warning and leaves the address unresolved in that case rather than failing
