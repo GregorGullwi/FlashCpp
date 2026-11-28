@@ -21,6 +21,12 @@
 #include "CanonicalTypeAdapter.h"
 #include "FrontendContext.h"
 
+[[noreturn]] void throwAmbiguousClassTemplatePartialSpecialization(Parser& parser, std::string_view template_name) {
+	const DiagnosticArgument arguments[] = {DiagnosticArgument::text(template_name)};
+	throw makeStructuredCompileError(parser.diagnostics(), DiagnosticId::AmbiguousClassTemplatePartialSpecialization, DiagnosticSeverity::Error,
+		parser.lexer_.getSourceLocation(parser.current_token_), "ambiguous partial specializations of class template '{}'", arguments);
+}
+
 // Copy declaration group identity after member substitution; layout uses the substituted sizes.
 static void preserveInstantiatedUnionGroups(StructTypeInfo& instance, const StructDeclarationNode& pattern) {
 	const auto groups = pattern.anonymous_unions();

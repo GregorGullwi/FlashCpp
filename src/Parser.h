@@ -563,6 +563,7 @@ class ScratchTransactionParserFixture;
 }
 
 class Parser {
+	friend void throwAmbiguousClassTemplatePartialSpecialization(Parser& parser, std::string_view template_name);
 	// Friend classes that need access to private members
 	friend class FrontendContext;
 	friend class FlashCpp::Tests::ScratchTransactionParserFixture;
@@ -1953,6 +1954,8 @@ private:
 	ParseResult parse_namespace();
 	ParseResult parse_using_directive_or_declaration();	// Parse using directive/declaration/alias
 	ParseResult parse_type_specifier();
+	bool canLeaveClassTemplateTypeIncomplete();
+	void diagnoseAmbiguousCallablePartialIfCompleteTypeRequired(const ResolvedAliasTypeInfo& alias);
 	ParseResult parse_decltype_specifier();	// NEW: Parse decltype(expr) type specifier
 
 	// Helper function to parse members of anonymous struct/union (handles recursive nesting)

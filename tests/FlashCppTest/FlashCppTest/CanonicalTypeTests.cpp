@@ -2487,6 +2487,14 @@ TEST_CASE("Callable partial matching keeps nested signatures off the native stac
 	REQUIRE(signature_packs.front().args.size() == 1);
 	CHECK(signature_packs.front().args.front().pointer_depth == 1);
 
+	FunctionType reference_pack = bare_pack;
+	reference_pack.reference_qualifier = ReferenceQualifier::LValueReference;
+	concrete.back().setParameterTypes({reference_pack});
+	signature_packs.clear();
+	CHECK_FALSE(TemplatePattern::matchFunctionSignature(pattern_arg, concrete_arg, names, bindings, signature_packs, ordering));
+	signature_packs.clear();
+	CHECK_FALSE(TemplatePattern::matchFunctionSignature(concrete_arg, pattern_arg, names, bindings, signature_packs, ordering));
+
 	// A fixed parameter cannot bind the representative of an argument pack.
 	FunctionType symbolic_int_pointer = int_pointer;
 	symbolic_int_pointer.is_pack_expansion = true;
@@ -2527,19 +2535,21 @@ TEST_CASE("Callable pack partial ordering is symmetric and independent of declar
 	REQUIRE(bare->size() == 3);
 	REQUIRE(wrapped->size() == 3);
 	REQUIRE(qualified->size() == 2);
-	// The wrapped pack wins in both declaration orders because only it accepts the bare signature.
-	CHECK((*bare)[1].compareCallablePackOrdering((*bare)[0]) > 0);
-	CHECK((*bare)[0].compareCallablePackOrdering((*bare)[1]) < 0);
-	CHECK((*wrapped)[0].compareCallablePackOrdering((*wrapped)[1]) > 0);
-	CHECK((*wrapped)[1].compareCallablePackOrdering((*wrapped)[0]) < 0);
+	// The bare pack accepts the wrapped signature in both declaration orders.
+	using Ordering = TemplatePattern::CallablePackOrdering;
+	CHECK((*bare)[1].compareCallablePackOrdering((*bare)[0]) == Ordering::MoreSpecialized);
+	CHECK((*bare)[0].compareCallablePackOrdering((*bare)[1]) == Ordering::LessSpecialized);
+	CHECK((*wrapped)[0].compareCallablePackOrdering((*wrapped)[1]) == Ordering::MoreSpecialized);
+	CHECK((*wrapped)[1].compareCallablePackOrdering((*wrapped)[0]) == Ordering::LessSpecialized);
 	// A fixed parameter and a qualified pack each match a strict subset of the generic pack.
-	CHECK((*bare)[2].compareCallablePackOrdering((*bare)[0]) > 0);
-	CHECK((*bare)[2].compareCallablePackOrdering((*bare)[1]) > 0);
-	CHECK((*qualified)[1].compareCallablePackOrdering((*qualified)[0]) > 0);
-	CHECK((*qualified)[0].compareCallablePackOrdering((*qualified)[1]) < 0);
-	// Incomparable callables keep the existing specificity tie-break.
-	CHECK((*bare)[2].compareCallablePackOrdering((*qualified)[1]) == 0);
-	CHECK((*qualified)[1].compareCallablePackOrdering((*bare)[2]) == 0);
+	CHECK((*bare)[2].compareCallablePackOrdering((*bare)[0]) == Ordering::MoreSpecialized);
+	CHECK((*bare)[2].compareCallablePackOrdering((*bare)[1]) == Ordering::MoreSpecialized);
+	CHECK((*qualified)[1].compareCallablePackOrdering((*qualified)[0]) == Ordering::MoreSpecialized);
+	CHECK((*qualified)[0].compareCallablePackOrdering((*qualified)[1]) == Ordering::LessSpecialized);
+	CHECK((*bare)[2].compareCallablePackOrdering((*qualified)[1]) == Ordering::Incomparable);
+	CHECK((*qualified)[1].compareCallablePackOrdering((*bare)[2]) == Ordering::Incomparable);
+	CHECK((*bare)[0].compareCallablePackOrdering((*wrapped)[1]) == Ordering::Equivalent);
+	CHECK((*bare)[2].compareCallablePackOrdering((*wrapped)[2]) == Ordering::Unsupported);
 }
 
 TEST_CASE("Reference-return callable partial patterns select through published environments") {

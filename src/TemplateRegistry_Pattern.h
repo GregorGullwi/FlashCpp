@@ -1146,32 +1146,43 @@ struct TemplatePattern {
 		return true;
 	}
 
+	const FunctionSignature* callableSignatureForPackOrdering() const {
+		if (pattern_args.size() != 1 || pattern_args.front().is_pack || sfinae_condition.has_value() ||
+			requires_clause.has_value() || std::ranges::any_of(template_params, [](const TemplateParameterNode& parameter) {
+				return parameter.has_concept_constraint();
+			})) {
+			return nullptr;
+		}
+		const FunctionSignature* signature = pattern_args.front().functionSignatureOrNull();
+		return signature != nullptr && signature->hasStructuredTypes() ? signature : nullptr;
+	}
+
+	enum class CallablePackOrdering : uint8_t {
+		Unsupported,
+		LessSpecialized,
+		MoreSpecialized,
+		Equivalent,
+		Incomparable,
+	};
+
 	// [temp.class.order] orders callable class partials by deduction in both
 	// directions. A pattern that matches only a subset of the other pattern's
 	// signatures wins even when both accept the concrete (possibly empty) pack.
-	int compareCallablePackOrdering(const TemplatePattern& other) const {
-		const auto get_signature = [](const TemplatePattern& pattern) -> const FunctionSignature* {
-			if (pattern.pattern_args.size() != 1 || pattern.pattern_args.front().is_pack || pattern.sfinae_condition.has_value() ||
-				pattern.requires_clause.has_value() || std::ranges::any_of(pattern.template_params,
-					[](const TemplateParameterNode& parameter) {
-						return parameter.has_concept_constraint();
-					})) {
-				return nullptr;
-			}
-			const FunctionSignature* signature = pattern.pattern_args.front().functionSignatureOrNull();
-			return signature != nullptr && signature->hasStructuredTypes() ? signature : nullptr;
-		};
-		const FunctionSignature* first = get_signature(*this);
-		const FunctionSignature* second = get_signature(other);
+	CallablePackOrdering compareCallablePackOrdering(const TemplatePattern& other) const {
+		const FunctionSignature* first = callableSignatureForPackOrdering();
+		const FunctionSignature* second = other.callableSignatureForPackOrdering();
 		if (first == nullptr || second == nullptr || (trailingSignaturePack(*first) == nullptr && trailingSignaturePack(*second) == nullptr)) {
-			return 0;
+			return CallablePackOrdering::Unsupported;
 		}
 
 		std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>> substitutions;
 		std::vector<TemplateBinding> bindings;
 		const bool other_accepts_first = other.matches(pattern_args, substitutions, bindings, SignatureMatchMode::PartialOrdering);
 		const bool first_accepts_other = matches(other.pattern_args, substitutions, bindings, SignatureMatchMode::PartialOrdering);
-		return static_cast<int>(other_accepts_first) - static_cast<int>(first_accepts_other);
+		if (other_accepts_first == first_accepts_other) {
+			return other_accepts_first ? CallablePackOrdering::Equivalent : CallablePackOrdering::Incomparable;
+		}
+		return other_accepts_first ? CallablePackOrdering::MoreSpecialized : CallablePackOrdering::LessSpecialized;
 	}
 
 	// Calculate specificity score (higher = more specialized)

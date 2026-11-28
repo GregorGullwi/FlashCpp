@@ -4,6 +4,7 @@
 
 class Parser;
 bool specializationPatternConstraintsSatisfied(const TemplatePattern& pattern, std::span<const TemplateBinding> bindings, Parser& parser);
+[[noreturn]] void throwAmbiguousClassTemplatePartialSpecialization(Parser& parser, std::string_view template_name);
 
 class TemplateRegistry {
 public:
@@ -1013,6 +1014,30 @@ public:
 
 	std::optional<SpecializationPatternMatch> matchSpecializationPatternWithBindings(
 		std::string_view template_name, std::span<const TemplateTypeArg> concrete_args, Parser& parser) const {
+		bool ambiguous = false;
+		auto match = selectSpecializationPattern(template_name, concrete_args, parser, ambiguous);
+		if (ambiguous) {
+			throwAmbiguousClassTemplatePartialSpecialization(parser, template_name);
+		}
+		return match;
+	}
+
+	bool hasAmbiguousCallablePartialSpecialization(std::string_view template_name, std::span<const TemplateTypeArg> arguments, Parser& parser) const {
+		if (arguments.size() != 1 || !arguments.front().hasFunctionSignature() || templateArgIsStructurallyDependent(arguments.front())) {
+			return false;
+		}
+		const auto patterns = specialization_patterns_.find(template_name);
+		if (patterns == specialization_patterns_.end() || patterns->second.size() < 2 || lookupExactSpecialization(template_name, arguments).has_value()) {
+			return false;
+		}
+		bool ambiguous = false;
+		(void)selectSpecializationPattern(template_name, arguments, parser, ambiguous);
+		return ambiguous;
+	}
+
+private:
+	std::optional<SpecializationPatternMatch> selectSpecializationPattern(
+		std::string_view template_name, std::span<const TemplateTypeArg> concrete_args, Parser& parser, bool& ambiguous) const {
 		// Heterogeneous lookup - string_view accepted directly
 		auto patterns_it = specialization_patterns_.find(template_name);
 		if (patterns_it == specialization_patterns_.end()) {
@@ -1027,6 +1052,8 @@ public:
 		std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>> best_substitutions;
 		int best_specificity = -1;
 		std::vector<TemplateBinding> best_bindings;
+		std::vector<const TemplatePattern*> callable_matches;
+		const bool is_single_callable_argument = concrete_args.size() == 1 && concrete_args.front().hasFunctionSignature();
 
 		// Find the most specific matching pattern
 		for (size_t i = 0; i < patterns.size(); ++i) {
@@ -1041,9 +1068,14 @@ public:
 					continue;
 				}
 				FLASH_LOG(Templates, Trace, "      Pattern #", i, " MATCHES!");
+				if (is_single_callable_argument && pattern.callableSignatureForPackOrdering() != nullptr) {
+					callable_matches.push_back(&pattern);
+				}
 				const int spec = pattern.specificity();
-				const int ordering = best_match != nullptr ? pattern.compareCallablePackOrdering(*best_match) : 0;
-				if (ordering > 0 || (ordering == 0 && spec > best_specificity)) {
+				using Ordering = TemplatePattern::CallablePackOrdering;
+				const Ordering ordering = best_match != nullptr ? pattern.compareCallablePackOrdering(*best_match) : Ordering::Unsupported;
+				if (ordering == Ordering::MoreSpecialized ||
+					((ordering == Ordering::Unsupported || ordering == Ordering::Equivalent) && spec > best_specificity)) {
 					best_match = &pattern;
 					best_substitutions = std::move(substitutions);
 					best_bindings = std::move(bindings);
@@ -1056,6 +1088,14 @@ public:
 		}
 
 		if (best_match) {
+			// [temp.spec.partial.match] requires a winner over every other
+			// match. An incomparable pair can both lose to a later partial.
+			for (const TemplatePattern* candidate : callable_matches) {
+				if (candidate != best_match && best_match->compareCallablePackOrdering(*candidate) == TemplatePattern::CallablePackOrdering::Incomparable) {
+					ambiguous = true;
+					return std::nullopt;
+				}
+			}
 			FLASH_LOG(Templates, Debug, "    Selected best pattern (specificity=", best_specificity, ")");
 			return SpecializationPatternMatch{
 				best_match,
@@ -1068,6 +1108,7 @@ public:
 		return std::nullopt;
 	}
 
+public:
 	// Clear all templates and instantiations
 	void clear() {
 		templates_.clear();

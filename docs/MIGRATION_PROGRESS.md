@@ -868,8 +868,18 @@ remaining pattern schemas by identity, and remove the name fallback.
    packs, and fixed-signature precedence while pinning zero name fallback. A
    native test exercises the same comparison through 4,096 nested signatures, and a focused
    comparator test pins symmetry, declaration-order independence, fixed-prefix and qualified-pack
-   precedence. See the remaining
-   [incomparable pack case](KNOWN_ISSUES.md#incomparable-callable-signature-pack-partials-can-select-the-first-match).
+   precedence. After candidate selection, the registry checks the selected
+   partial against the other viable callable patterns. An incomparable match
+   gives `AmbiguousClassTemplatePartialSpecialization` (#1821). The
+   [pointer-first](../tests/test_incomparable_callable_pointer_reference_packs_e1821.cpp)
+   and [reference-first](../tests/test_incomparable_callable_reference_pointer_packs_e1821.cpp)
+   regressions pin the diagnostic. The
+   [fixed-signature control](../tests/test_unique_callable_partial_among_incomparable_packs_ret0.cpp)
+   verifies that a third partial can outrank both packs in either order. A
+   [type-only use](../tests/test_incomparable_callable_packs_incomplete_use_ret0.cpp)
+   can name the incomplete specialization through an alias or pointer, while
+   [sizing an alias](../tests/test_incomparable_callable_packs_alias_sizeof_e1821.cpp)
+   requires completion and diagnoses the same ambiguity.
    A reference on a callable's return type
    (`S<R& (T)>` or `S<R& (*)(T)>`) is now consumed by the template-argument
    parser and kept on the function signature rather than the callable wrapper,

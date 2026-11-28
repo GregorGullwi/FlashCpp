@@ -267,6 +267,7 @@ enum class DiagnosticId : uint32_t {
 	FunctionTemplateArrayBoundUnresolved = 1818,
 	ReferenceNonTypeTemplateArgumentTypeMismatch = 1819,
 	TemplatePackLengthMismatch = 1820,
+	AmbiguousClassTemplatePartialSpecialization = 1821,
 
 	// Parser syntax family (1901..1999).
 	UnexpectedToken = 1901,
@@ -640,6 +641,8 @@ inline std::string_view diagnosticIdName(DiagnosticId id) {
 		return "ReferenceNonTypeTemplateArgumentTypeMismatch";
 	case DiagnosticId::TemplatePackLengthMismatch:
 		return "TemplatePackLengthMismatch";
+	case DiagnosticId::AmbiguousClassTemplatePartialSpecialization:
+		return "AmbiguousClassTemplatePartialSpecialization";
 	case DiagnosticId::UnexpectedToken:
 		return "UnexpectedToken";
 	case DiagnosticId::MissingSemicolon:
