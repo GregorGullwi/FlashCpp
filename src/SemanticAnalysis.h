@@ -555,6 +555,14 @@ public:
 	// logical identity (same concrete index or same registered type name).
 	bool isLogicallySameStructType(TypeIndex lhs_type_index, TypeIndex rhs_type_index) const;
 
+	// Public bridge for header-only overload resolution: select the best
+	// user-defined conversion, including conversion function templates, without
+	// exposing the rest of sema's conversion machinery. The canonical selector
+	// alone cannot rank dependent conversion-template return types.
+	std::optional<UserDefinedConversionOperatorSelection> selectBestUserDefinedConversionForOverloadResolution(
+		const TypeSpecifierNode& source_type, const TypeSpecifierNode& target_type, ConversionFunctionContext conversion_context,
+		bool allow_explicit, ValueCategory source_value_category, FunctionTemplateInstantiation instantiation);
+
 private:
 	friend class ParserSemanticServices;
 	friend struct ConstExpr::EvaluationContext;

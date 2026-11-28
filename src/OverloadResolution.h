@@ -2,6 +2,7 @@
 
 #include "AstNodeTypes.h"
 #include "SemanticTypes.h"
+#include "SemanticAnalysis.h"
 #include "CanonicalShapeQueries.h"
 #include "CanonicalTypeAdapter.h"
 #include "SymbolTable.h"
@@ -4728,6 +4729,27 @@ inline ConversionPlan buildConversionPlan(const TypeSpecifierNode& from, const T
 			ConversionRank::Conversion,
 			StandardConversionKind::PointerConversion,
 			true};
+	}
+	// [over.match.ref]/1 and [temp.deduct.conv]: conversion function templates
+	// (for example `template<class U> operator U&()`) need target-directed
+	// deduction that the canonical non-template selector cannot perform. Ask
+	// sema for the best conversion before using the syntax compatibility
+	// planner, while preserving the selected identity and trailing rank.
+	if ((to.is_reference() || to.is_rvalue_reference() || orderedDeclaratorIsReference(to)) &&
+		from.type_index() != to.type_index()) {
+		if (SemanticAnalysis* conversion_sema = requireFrontendContext().semanticAnalysis()) {
+			const ValueCategory conversion_source_category = from.is_lvalue_reference() ? ValueCategory::LValue : ValueCategory::PRValue;
+			const auto sema_selection = conversion_sema->selectBestUserDefinedConversionForOverloadResolution(
+				from, to, ConversionFunctionContext::Implicit, /*allow_explicit=*/false, conversion_source_category,
+				FunctionTemplateInstantiation::SignatureOnly);
+			const bool result_is_lvalue_reference = sema_selection.has_value() && sema_selection->function != nullptr &&
+				sema_selection->function->decl_node().type_specifier_node().is_lvalue_reference();
+			if (sema_selection.has_value() && !sema_selection->ambiguous && sema_selection->function != nullptr &&
+				!(to.is_rvalue_reference() && result_is_lvalue_reference) &&
+				!conversionResultFailsDirectReferenceBinding(requireFrontendContext().canonicalTypes(), *sema_selection, to)) {
+				return makeUserDefinedConversionFunctionPlan(*sema_selection);
+			}
+		}
 	}
 	recordCanonicalConversionCompatibilityFallback();
 	from.require_legacy_declarator_projection("overload/conversion resolution");

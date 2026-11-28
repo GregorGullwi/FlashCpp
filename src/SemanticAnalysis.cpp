@@ -12813,6 +12813,12 @@ std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectBe
 	return non_template;
 }
 
+std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectBestUserDefinedConversionForOverloadResolution(
+	const TypeSpecifierNode& source_type, const TypeSpecifierNode& target_type, ConversionFunctionContext conversion_context,
+	bool allow_explicit, ValueCategory source_value_category, FunctionTemplateInstantiation instantiation) {
+	return selectBestUserDefinedConversion(source_type, target_type, conversion_context, allow_explicit, source_value_category, instantiation);
+}
+
 std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectConversionFunctionTemplate(
 	std::span<const ConversionFunctionTemplateCandidate> templates, const TypeSpecifierNode& target_type,
 	ConversionFunctionContext conversion_context, ValueCategory source_value_category, FunctionTemplateInstantiation instantiation) {
