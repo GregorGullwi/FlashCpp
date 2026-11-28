@@ -2240,6 +2240,8 @@ ParseResult Parser::parse_typedef_declaration() {
 		type_node = emplace_node<TypeSpecifierNode>(type_spec);
 	} else {
 		// Parse the underlying type normally
+		FlashCpp::ScopedState alias_type_id_guard(parsing_alias_type_id_);
+		parsing_alias_type_id_ = true;
 		auto type_result = parse_type_specifier();
 		if (type_result.is_error()) {
 			return type_result;

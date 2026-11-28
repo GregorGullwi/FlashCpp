@@ -826,6 +826,32 @@ ReferenceQualifier Parser::parse_reference_qualifier() {
 	return ReferenceQualifier::None;
 }
 
+bool Parser::canLeaveClassTemplateTypeIncomplete() {
+	size_t lookahead = 0;
+	TokenKind next = peek(lookahead);
+	while (next == "const"_tok || next == "volatile"_tok) {
+		next = peek(++lookahead);
+	}
+	return next != "::"_tok && (parsing_alias_type_id_ || next == "*"_tok || next == "&"_tok || next == "&&"_tok);
+}
+
+void Parser::diagnoseAmbiguousCallablePartialIfCompleteTypeRequired(const ResolvedAliasTypeInfo& alias) {
+	const TypeInfo* type = alias.terminal_type_info;
+	if (type == nullptr || !type->isTemplateInstantiation() || !type->needsClassTemplateLayoutCompletion() || alias.runtimePointerDepth() != 0 ||
+		alias.reference_qualifier != ReferenceQualifier::None || canLeaveClassTemplateTypeIncomplete()) {
+		return;
+	}
+	const auto& arguments = type->templateArgs();
+	if (arguments.size() != 1 || !arguments.front().function_signature().has_value()) {
+		return;
+	}
+	const std::string_view name = buildQualifiedNameFromHandle(type->sourceNamespace(), StringTable::getStringView(type->baseTemplateName()));
+	const TemplateTypeArg argument = toTemplateTypeArg(arguments.front());
+	if (gTemplateRegistry.hasAmbiguousCallablePartialSpecialization(name, std::span(&argument, 1), *this)) {
+		throwAmbiguousClassTemplatePartialSpecialization(*this, name);
+	}
+}
+
 ParseResult Parser::parse_type_specifier() {
 #if WITH_PARSER_RUNTIME_STATS
 	FLASHCPP_PARSER_RUNTIME_PHASE(TypeSpecifier);
@@ -3371,6 +3397,20 @@ ParseResult Parser::parse_type_specifier() {
 					}
 				}
 
+				// [temp.inst]: naming the specialization as an alias or
+				// pointer/referent does not require choosing a class body.
+				if (canLeaveClassTemplateTypeIncomplete() && gTemplateRegistry.hasAmbiguousCallablePartialSpecialization(type_name, *template_args, *this)) {
+					const auto incomplete = ensureIncompleteClassTemplateSpecializationPlaceholder(type_name, *template_args);
+					if (incomplete.resolved_type_info == nullptr) {
+						throw InternalError("Ambiguous class template is missing its incomplete specialization");
+					}
+					const TypeIndex index = incomplete.resolved_type_info->registeredTypeIndex().withCategory(TypeCategory::UserDefined);
+					auto type = emplace_node<TypeSpecifierNode>(index, 0, type_name_token, cv_qualifier, ReferenceQualifier::None);
+					tryStampTypeOnlyClassTemplateSpecialization(type.as<TypeSpecifierNode>(), StringTable::getOrInternStringHandle(type_name),
+						*template_args, template_arg_syntax_nodes);
+					return ParseResult::success(type);
+				}
+
 				std::optional<ASTNode> instantiated_class;
 #if WITH_PARSER_RUNTIME_STATS
 				if (runtime_stats_enabled_) {
@@ -5180,6 +5220,7 @@ ParseResult Parser::parse_type_specifier() {
 
 			ResolvedAliasTypeInfo resolved_alias = resolveAliasTypeInfo(
 				original_type_info->registeredTypeIndex().withCategory(original_type_info->typeEnum()));
+			diagnoseAmbiguousCallablePartialIfCompleteTypeRequired(resolved_alias);
 			// Create the TypeSpecifierNode for the struct
 			TypeIndex resolved_type_index = resolved_alias.type_index.is_valid()
 												 ? resolved_alias.type_index
@@ -5249,6 +5290,7 @@ ParseResult Parser::parse_type_specifier() {
 			user_type_index = type_info_ctx->registeredTypeIndex();
 			ResolvedAliasTypeInfo resolved_alias = resolveAliasTypeInfo(
 				user_type_index.withCategory(type_info_ctx->typeEnum()));
+			diagnoseAmbiguousCallablePartialIfCompleteTypeRequired(resolved_alias);
 			// If this is a typedef (has a stored type and size, but is not a struct/enum), use the underlying type
 			bool is_typedef = type_info_ctx->isTypeAlias() ||
 							  (type_info_ctx->hasStoredSize() && !type_info_ctx->isStruct() && !type_info_ctx->isEnum());

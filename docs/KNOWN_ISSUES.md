@@ -152,13 +152,14 @@ supported member-partial materialization records it explicitly; the inference is
 kept only for declarations with no such producer and must be replaced when one
 appears rather than extended with a spelling heuristic.
 
-## Incomparable callable signature-pack partials can select the first match
+## Declaration-only uses can force callable partial selection
 
-With both `S<R (*)(T*...)>` and `S<R (*)(T&...)>`, the empty signature
-`S<int (*)()>` satisfies both partials. Deduction determines that neither
-pattern is more specialized, and the class registry's specificity tie
-still selects the earlier declaration. C++20 requires an ambiguity diagnostic
-when the matching partials have no unique most-specialized candidate.
+A function declaration with a by-value parameter or return type, or an
+`extern` object declaration, can name a class-template specialization without
+completing it. The type-specifier parser still requests layout before those
+declarators are classified. If the callable-pack partials are incomparable,
+these declarations can report ambiguity too early. Defer completion until the
+declaration's full context is known.
 
 ## Template-argument callable types omit C variadic identity
 
