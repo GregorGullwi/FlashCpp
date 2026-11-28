@@ -1052,7 +1052,8 @@ private:
 		std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>> best_substitutions;
 		int best_specificity = -1;
 		std::vector<TemplateBinding> best_bindings;
-		std::vector<const TemplatePattern*> callable_matches;
+		// The migration and callable-ordering fixtures usually leave one or two viable patterns.
+		TemplateVector<const TemplatePattern*, 2> callable_matches;
 		const bool is_single_callable_argument = concrete_args.size() == 1 && concrete_args.front().hasFunctionSignature();
 
 		// Find the most specific matching pattern
