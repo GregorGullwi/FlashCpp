@@ -403,6 +403,11 @@ struct TemplatePattern {
 
 	using SignaturePair = std::pair<const FunctionSignature*, const FunctionSignature*>;
 
+	enum class SignatureMatchMode : uint8_t {
+		Argument,
+		PartialOrdering,
+	};
+
 	static std::vector<DeclaratorComponent> signatureTypeShape(TypeSpecifierNode& type, bool function_parameter) {
 		std::vector<DeclaratorComponent> shape;
 		appendDeclaratorShapeForSubstitution(type, shape);
@@ -556,10 +561,16 @@ struct TemplatePattern {
 	static bool matchSignatureComponents(const FunctionSignature& pattern_sig, const FunctionSignature& concrete_sig,
 		const std::unordered_set<StringHandle, StringHandleHash>& template_param_names,
 		std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>>& param_substitutions,
-		std::vector<SignaturePair>& pending, std::vector<TemplateBinding>& signature_packs) {
+		std::vector<SignaturePair>& pending, std::vector<TemplateBinding>& signature_packs, SignatureMatchMode mode) {
 		const FunctionType* pack = trailingSignaturePack(pattern_sig);
 		const size_t pattern_parameter_count = pattern_sig.parameter_type_indices.size();
 		const size_t concrete_parameter_count = concrete_sig.parameter_type_indices.size();
+		// [temp.deduct.type]/10: an argument pack can match only a parameter
+		// pack. Its symbolic element does not satisfy any fixed parameter.
+		if (mode == SignatureMatchMode::PartialOrdering && trailingSignaturePack(concrete_sig) != nullptr &&
+			(pack == nullptr || pattern_parameter_count > concrete_parameter_count)) {
+			return false;
+		}
 		const bool pack_matches = pack != nullptr && concrete_parameter_count + 1 >= pattern_parameter_count;
 		if ((pack == nullptr ? pattern_parameter_count != concrete_parameter_count : !pack_matches) ||
 			pattern_sig.linkage != concrete_sig.linkage ||
@@ -625,7 +636,8 @@ struct TemplatePattern {
 
 	static bool matchFunctionSignature(const TemplateTypeArg& pattern_arg, const TemplateTypeArg& concrete_arg,
 		const std::unordered_set<StringHandle, StringHandleHash>& template_param_names,
-		std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>>& param_substitutions, std::vector<TemplateBinding>& signature_packs) {
+		std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>>& param_substitutions,
+		std::vector<TemplateBinding>& signature_packs, SignatureMatchMode mode) {
 		const FunctionSignature* pattern = pattern_arg.functionSignatureOrNull();
 		const FunctionSignature* concrete = concrete_arg.functionSignatureOrNull();
 		if (pattern == nullptr || concrete == nullptr) {
@@ -645,7 +657,7 @@ struct TemplatePattern {
 		// Nested callable components are matched on a worklist, with one shared set of deductions.
 		std::vector<SignaturePair> pending;
 		do {
-			if (!matchSignatureComponents(*pattern, *concrete, template_param_names, param_substitutions, pending, signature_packs)) {
+			if (!matchSignatureComponents(*pattern, *concrete, template_param_names, param_substitutions, pending, signature_packs, mode)) {
 				return false;
 			}
 			if (pending.empty()) {
@@ -660,7 +672,7 @@ struct TemplatePattern {
 	static bool matchArgument(const TemplateTypeArg& pattern_arg, const TemplateTypeArg& concrete_arg,
 		const std::unordered_set<StringHandle, StringHandleHash>& template_param_names,
 		std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>>& param_substitutions,
-		std::span<const TemplateParameterNode> template_params, std::vector<TemplateBinding>& signature_packs) {
+		std::span<const TemplateParameterNode> template_params, std::vector<TemplateBinding>& signature_packs, SignatureMatchMode mode) {
 		// Find the template parameter name for this pattern position
 		// The pattern_arg contains the type from the pattern (e.g., T for pattern T&)
 		// We need to check if the base types match and the modifiers match
@@ -763,7 +775,7 @@ struct TemplatePattern {
 		const bool structured_callable_argument = pattern_arg.hasFunctionSignature() && pattern_arg.functionSignature().hasStructuredTypes() &&
 			pattern_arg.category() == concrete_arg.category();
 		if ((bare_function_argument || pattern_arg.category() == TypeCategory::FunctionPointer || pattern_arg.category() == TypeCategory::MemberFunctionPointer) &&
-			!matchFunctionSignature(pattern_arg, concrete_arg, template_param_names, param_substitutions, signature_packs)) {
+			!matchFunctionSignature(pattern_arg, concrete_arg, template_param_names, param_substitutions, signature_packs, mode)) {
 			FLASH_LOG(Templates, Trace, "  FAILED: function signature mismatch");
 			return false;
 		}
@@ -983,6 +995,12 @@ struct TemplatePattern {
 
 	bool matches(std::span<const TemplateTypeArg> concrete_args,
 		std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>>& substitutions, std::vector<TemplateBinding>& bindings) const {
+		return matches(concrete_args, substitutions, bindings, SignatureMatchMode::Argument);
+	}
+
+	bool matches(std::span<const TemplateTypeArg> concrete_args,
+		std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>>& substitutions,
+		std::vector<TemplateBinding>& bindings, SignatureMatchMode mode) const {
 		substitutions.clear();
 		bindings.clear();
 		const auto& names = getTemplateParamNames();
@@ -1051,7 +1069,7 @@ struct TemplatePattern {
 		std::vector<TemplateBinding> signature_packs;
 		const auto match_and_bind_argument = [&](const TemplateTypeArg& pattern, const TemplateTypeArg& concrete, auto& scalar_deductions) {
 			signature_packs.clear();
-			if (!matchArgument(pattern, concrete, names, scalar_deductions, template_params, signature_packs) || !bind_inner_packs(pattern, concrete)) {
+			if (!matchArgument(pattern, concrete, names, scalar_deductions, template_params, signature_packs, mode) || !bind_inner_packs(pattern, concrete)) {
 				return false;
 			}
 			for (const TemplateBinding& pack : signature_packs) {
@@ -1126,6 +1144,34 @@ struct TemplatePattern {
 		}
 		bindings = std::move(deduced_bindings);
 		return true;
+	}
+
+	// [temp.class.order] orders callable class partials by deduction in both
+	// directions. A pattern that matches only a subset of the other pattern's
+	// signatures wins even when both accept the concrete (possibly empty) pack.
+	int compareCallablePackOrdering(const TemplatePattern& other) const {
+		const auto get_signature = [](const TemplatePattern& pattern) -> const FunctionSignature* {
+			if (pattern.pattern_args.size() != 1 || pattern.pattern_args.front().is_pack || pattern.sfinae_condition.has_value() ||
+				pattern.requires_clause.has_value() || std::ranges::any_of(pattern.template_params,
+					[](const TemplateParameterNode& parameter) {
+						return parameter.has_concept_constraint();
+					})) {
+				return nullptr;
+			}
+			const FunctionSignature* signature = pattern.pattern_args.front().functionSignatureOrNull();
+			return signature != nullptr && signature->hasStructuredTypes() ? signature : nullptr;
+		};
+		const FunctionSignature* first = get_signature(*this);
+		const FunctionSignature* second = get_signature(other);
+		if (first == nullptr || second == nullptr || (trailingSignaturePack(*first) == nullptr && trailingSignaturePack(*second) == nullptr)) {
+			return 0;
+		}
+
+		std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>> substitutions;
+		std::vector<TemplateBinding> bindings;
+		const bool other_accepts_first = other.matches(pattern_args, substitutions, bindings, SignatureMatchMode::PartialOrdering);
+		const bool first_accepts_other = matches(other.pattern_args, substitutions, bindings, SignatureMatchMode::PartialOrdering);
+		return static_cast<int>(other_accepts_first) - static_cast<int>(first_accepts_other);
 	}
 
 	// Calculate specificity score (higher = more specialized)

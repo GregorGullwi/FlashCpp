@@ -2442,10 +2442,11 @@ TEST_CASE("Callable partial matching keeps nested signatures off the native stac
 	std::unordered_set<StringHandle, StringHandleHash> names;
 	std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>> bindings;
 	std::vector<TemplateBinding> signature_packs;
-	CHECK(TemplatePattern::matchFunctionSignature(pattern_arg, concrete_arg, names, bindings, signature_packs));
+	constexpr auto argument_mode = TemplatePattern::SignatureMatchMode::Argument;
+	CHECK(TemplatePattern::matchFunctionSignature(pattern_arg, concrete_arg, names, bindings, signature_packs, argument_mode));
 	result.type_index = nativeTypeIndex(TypeCategory::Long);
 	concrete.back().setReturnType(result);
-	CHECK_FALSE(TemplatePattern::matchFunctionSignature(pattern_arg, concrete_arg, names, bindings, signature_packs));
+	CHECK_FALSE(TemplatePattern::matchFunctionSignature(pattern_arg, concrete_arg, names, bindings, signature_packs, argument_mode));
 
 	const StringHandle pack_name = StringTable::getOrInternStringHandle("DeepPack");
 	names.insert(pack_name);
@@ -2461,7 +2462,7 @@ TEST_CASE("Callable partial matching keeps nested signatures off the native stac
 	FunctionType long_pointer = int_pointer;
 	long_pointer.type_index = nativeTypeIndex(TypeCategory::Long);
 	concrete.back().setParameterTypes({int_pointer, long_pointer});
-	REQUIRE(TemplatePattern::matchFunctionSignature(pattern_arg, concrete_arg, names, bindings, signature_packs));
+	REQUIRE(TemplatePattern::matchFunctionSignature(pattern_arg, concrete_arg, names, bindings, signature_packs, argument_mode));
 	REQUIRE(signature_packs.size() == 1);
 	REQUIRE(signature_packs.front().args.size() == 2);
 	CHECK(signature_packs.front().args[0].type_index == int_type);
@@ -2470,7 +2471,75 @@ TEST_CASE("Callable partial matching keeps nested signatures off the native stac
 	CHECK(signature_packs.front().args[1].pointer_depth == 0);
 	signature_packs.clear();
 	concrete.back().setParameterTypes({int_pointer, result});
-	CHECK_FALSE(TemplatePattern::matchFunctionSignature(pattern_arg, concrete_arg, names, bindings, signature_packs));
+	CHECK_FALSE(TemplatePattern::matchFunctionSignature(pattern_arg, concrete_arg, names, bindings, signature_packs, argument_mode));
+
+	// Partial ordering also walks nested signatures iteratively. Treat the
+	// peer's trailing expansion as a pack throughout the comparison.
+	constexpr auto ordering = TemplatePattern::SignatureMatchMode::PartialOrdering;
+	FunctionType bare_pack = pack;
+	bare_pack.pointer_qualifiers.clear();
+	concrete.back().setParameterTypes({bare_pack});
+	signature_packs.clear();
+	CHECK_FALSE(TemplatePattern::matchFunctionSignature(pattern_arg, concrete_arg, names, bindings, signature_packs, ordering));
+	signature_packs.clear();
+	CHECK(TemplatePattern::matchFunctionSignature(concrete_arg, pattern_arg, names, bindings, signature_packs, ordering));
+	REQUIRE(signature_packs.size() == 1);
+	REQUIRE(signature_packs.front().args.size() == 1);
+	CHECK(signature_packs.front().args.front().pointer_depth == 1);
+
+	// A fixed parameter cannot bind the representative of an argument pack.
+	FunctionType symbolic_int_pointer = int_pointer;
+	symbolic_int_pointer.is_pack_expansion = true;
+	symbolic_int_pointer.template_parameter_name = pack_name;
+	pattern.back().setParameterTypes({int_pointer, pack});
+	concrete.back().setParameterTypes({symbolic_int_pointer});
+	signature_packs.clear();
+	CHECK_FALSE(TemplatePattern::matchFunctionSignature(pattern_arg, concrete_arg, names, bindings, signature_packs, ordering));
+}
+
+TEST_CASE("Callable pack partial ordering is symmetric and independent of declaration order") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear(); gConceptRegistry.clear(); gSymbolTable.clear();
+	FrontendContext context;
+	std::ifstream fixture("tests/test_canonical_partial_callable_pack_ordering_ret0.cpp");
+	REQUIRE(fixture.is_open());
+	const std::string code((std::istreambuf_iterator<char>(fixture)), std::istreambuf_iterator<char>());
+	CompileContext compile_context;
+	compile_context.setInputFile("callable_pack_ordering_partial.cpp");
+	Lexer lexer(code);
+	SemanticAnalysis sema(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, sema);
+	TemplateEngine template_engine;
+	parser.attachTemplateEngine(template_engine);
+	const uint64_t fallback_before = gPartialPatternNameFallbackCount;
+	REQUIRE(!parser.parse().is_error());
+	CHECK(gPartialPatternNameFallbackCount == fallback_before);
+	const auto patterns_for = [](std::string_view name) -> const std::vector<TemplatePattern>* {
+		const auto it = gTemplateRegistry.specialization_patterns_.find(name);
+		return it != gTemplateRegistry.specialization_patterns_.end() ? &it->second : nullptr;
+	};
+	const auto* bare = patterns_for("BareFirst");
+	const auto* wrapped = patterns_for("WrappedFirst");
+	const auto* qualified = patterns_for("QualifiedPack");
+	REQUIRE(bare != nullptr);
+	REQUIRE(wrapped != nullptr);
+	REQUIRE(qualified != nullptr);
+	REQUIRE(bare->size() == 3);
+	REQUIRE(wrapped->size() == 3);
+	REQUIRE(qualified->size() == 2);
+	// The wrapped pack wins in both declaration orders because only it accepts the bare signature.
+	CHECK((*bare)[1].compareCallablePackOrdering((*bare)[0]) > 0);
+	CHECK((*bare)[0].compareCallablePackOrdering((*bare)[1]) < 0);
+	CHECK((*wrapped)[0].compareCallablePackOrdering((*wrapped)[1]) > 0);
+	CHECK((*wrapped)[1].compareCallablePackOrdering((*wrapped)[0]) < 0);
+	// A fixed parameter and a qualified pack each match a strict subset of the generic pack.
+	CHECK((*bare)[2].compareCallablePackOrdering((*bare)[0]) > 0);
+	CHECK((*bare)[2].compareCallablePackOrdering((*bare)[1]) > 0);
+	CHECK((*qualified)[1].compareCallablePackOrdering((*qualified)[0]) > 0);
+	CHECK((*qualified)[0].compareCallablePackOrdering((*qualified)[1]) < 0);
+	// Incomparable callables keep the existing specificity tie-break.
+	CHECK((*bare)[2].compareCallablePackOrdering((*qualified)[1]) == 0);
+	CHECK((*qualified)[1].compareCallablePackOrdering((*bare)[2]) == 0);
 }
 
 TEST_CASE("Reference-return callable partial patterns select through published environments") {
@@ -2563,13 +2632,14 @@ TEST_CASE("Callable matcher rejects a different dependent noexcept identity") {
 	std::unordered_set<StringHandle, StringHandleHash> names;
 	std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>> bindings;
 	std::vector<TemplateBinding> signature_packs;
-	CHECK(TemplatePattern::matchFunctionSignature(pattern, matching, names, bindings, signature_packs));
+	constexpr auto argument_mode = TemplatePattern::SignatureMatchMode::Argument;
+	CHECK(TemplatePattern::matchFunctionSignature(pattern, matching, names, bindings, signature_packs, argument_mode));
 	// A different retained dependent expression must not select the partial even
 	// though both signatures report `is_noexcept == false`.
-	CHECK_FALSE(TemplatePattern::matchFunctionSignature(pattern, different, names, bindings, signature_packs));
+	CHECK_FALSE(TemplatePattern::matchFunctionSignature(pattern, different, names, bindings, signature_packs, argument_mode));
 	// A concrete signature without a dependent specification stays a non-deduced
 	// exception-specification context and keeps matching the pattern.
-	CHECK(TemplatePattern::matchFunctionSignature(pattern, plain, names, bindings, signature_packs));
+	CHECK(TemplatePattern::matchFunctionSignature(pattern, plain, names, bindings, signature_packs, argument_mode));
 }
 
 TEST_CASE("Partial pattern normalization keeps deep declarators off the native stack") {

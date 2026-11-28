@@ -152,14 +152,13 @@ supported member-partial materialization records it explicitly; the inference is
 kept only for declarations with no such producer and must be replaced when one
 appears rather than extended with a spelling heuristic.
 
-## Callable partial ordering does not rank wrapped signature packs
+## Incomparable callable signature-pack partials can select the first match
 
-With both `template<class R, class... T> struct S<R (*)(T...)>` and
-`template<class R, class... T> struct S<R (*)(T*...)>`, the wrapped partial is
-more specialized for signatures such as `int (*)(int*, long*)` and
-`int (*)()`. FlashCpp matches both partials but gives both the same
-specificity score, so declaration order decides which one wins. Compare the
-callable pack patterns in both deduction directions for partial ordering.
+With both `S<R (*)(T*...)>` and `S<R (*)(T&...)>`, the empty signature
+`S<int (*)()>` satisfies both partials. Deduction determines that neither
+pattern is more specialized, and the class registry's specificity tie
+still selects the earlier declaration. C++20 requires an ambiguity diagnostic
+when the matching partials have no unique most-specialized candidate.
 
 ## Template-argument callable types omit C variadic identity
 

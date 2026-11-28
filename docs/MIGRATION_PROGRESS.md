@@ -859,7 +859,18 @@ remaining pattern schemas by identity, and remove the name fallback.
    bound as a group. `test_canonical_partial_wrapped_signature_pack_ret0.cpp`
    checks mixed and empty groups, exact element types, fixed prefixes, and
    repeated pack deductions. The native guard checks canonical publication and
-   zero name fallback. A reference on a callable's return type
+   zero name fallback. Unconstrained class partials with one structured
+   callable argument use bidirectional signature deduction for strict trailing
+   pack ordering. The symbolic
+   argument pack can match a parameter pack without satisfying any fixed
+   parameter. [The ordering regression](../tests/test_canonical_partial_callable_pack_ordering_ret0.cpp)
+   checks both declaration orders, empty and mixed tails, qualified pointer
+   packs, and fixed-signature precedence while pinning zero name fallback. A
+   native test exercises the same comparison through 4,096 nested signatures, and a focused
+   comparator test pins symmetry, declaration-order independence, fixed-prefix and qualified-pack
+   precedence. See the remaining
+   [incomparable pack case](KNOWN_ISSUES.md#incomparable-callable-signature-pack-partials-can-select-the-first-match).
+   A reference on a callable's return type
    (`S<R& (T)>` or `S<R& (*)(T)>`) is now consumed by the template-argument
    parser and kept on the function signature rather than the callable wrapper,
    so a value-returning callable stays distinct and the pattern publishes its
