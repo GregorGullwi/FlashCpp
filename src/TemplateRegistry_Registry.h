@@ -1041,8 +1041,9 @@ public:
 					continue;
 				}
 				FLASH_LOG(Templates, Trace, "      Pattern #", i, " MATCHES!");
-				int spec = pattern.specificity();
-				if (spec > best_specificity) {
+				const int spec = pattern.specificity();
+				const int ordering = best_match != nullptr ? pattern.compareCallablePackOrdering(*best_match) : 0;
+				if (ordering > 0 || (ordering == 0 && spec > best_specificity)) {
 					best_match = &pattern;
 					best_substitutions = std::move(substitutions);
 					best_bindings = std::move(bindings);
