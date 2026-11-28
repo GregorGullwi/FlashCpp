@@ -3973,6 +3973,33 @@ inline bool conversionResultFailsDirectReferenceBinding(CanonicalTypeTable& tabl
 	return direct.has_value() && !direct->is_valid;
 }
 
+// Plan conversion functions and converting constructors for unrelated class
+// lvalues. The caller can still deduce conversion function templates against
+// the reference target during semantic overload resolution.
+inline std::optional<ConversionPlan> tryBuildCanonicalUnrelatedClassReferencePlan(CanonicalTypeTable& table, TypeId source_referent, TypeId target_record,
+	const TypeSpecifierNode& from, const TypeSpecifierNode& to, bool target_referent_is_const) {
+	UserDefinedConversionIdentity constructor;
+	bool has_constructor = false;
+	if (target_referent_is_const) {
+		// An aggregate can lack a constructor schema when only implicit special
+		// members exist. Those constructors cannot convert an unrelated lvalue.
+		const bool aggregate = table.hasRecordProperties(target_record) &&
+			hasCanonicalRecordFact(table.recordProperties(target_record).facts, CanonicalRecordFacts::Aggregate);
+		if (!aggregate || table.hasRecordConstructors(target_record)) {
+			const auto result = tryHasCanonicalImplicitConvertingConstructorForArgument(to, from, nullptr, &constructor);
+			if (!result.has_value()) {
+				return std::nullopt;
+			}
+			has_constructor = *result;
+		}
+	}
+	const auto selected = trySelectCanonicalUserDefinedConversionOperator(source_referent, to, false, ValueCategory::LValue);
+	if (selected.has_value()) {
+		return selected->ambiguous || has_constructor ? ConversionPlan::no_match() : makeUserDefinedConversionFunctionPlan(*selected);
+	}
+	return has_constructor ? makeUserDefinedConstructorConversionPlan(constructor) : ConversionPlan::no_match();
+}
+
 // Use canonical TypeIds for reference binding. Value category remains expression
 // metadata; same-shape binding preserves qualification ranking, while supported
 // standard conversions may materialize a temporary for an eligible reference.
@@ -4045,11 +4072,16 @@ inline std::optional<ConversionPlan> tryBuildCanonicalReferenceBindingPlan(const
 	if (table.node(source_type).kind == CanonicalTypeKind::Function && table.node(target_type).kind == CanonicalTypeKind::Function) {
 		return tryBuildCanonicalDirectReferenceBindingPlan(table, source_import.type, target_import.type);
 	}
-	const bool same_record_kind = table.node(source_type).kind == CanonicalTypeKind::Record && table.node(target_type).kind == CanonicalTypeKind::Record;
-	if (context == CanonicalReferenceBindingContext::Argument && same_record_kind && source_type == target_type) {
-		// Keep same-record reference ranking on the established path; the
-		// canonical planner is needed here only for a distinct conversion tail.
-		return std::nullopt;
+	const bool lvalue_reference_argument = context == CanonicalReferenceBindingContext::Argument && from.is_lvalue_reference() && to.is_lvalue_reference();
+	if (context == CanonicalReferenceBindingContext::Argument && source_referent_kind == CanonicalTypeKind::Record && source_type == target_type) {
+		if (!lvalue_reference_argument) {
+			return std::nullopt;
+		}
+		if ((static_cast<uint8_t>(source_referent_cv) & ~static_cast<uint8_t>(target_referent_cv)) != 0) {
+			return ConversionPlan::no_match();
+		}
+		// Match the implicit object parameter rank used for member operators.
+		return source_referent_cv == target_referent_cv ? ConversionPlan::exact_match() : ConversionPlan::qualification_adjustment();
 	}
 	auto arrayBoundsMatchForReferenceBinding = [](
 		const CanonicalTypeNode& source_array,
@@ -4213,15 +4245,21 @@ inline std::optional<ConversionPlan> tryBuildCanonicalReferenceBindingPlan(const
 				return std::nullopt;
 			}
 			const auto base_conversion = classifyCanonicalDerivedBaseConversion(table, source_type, target_type);
-			// Unrelated classes are not a reference-binding result. Returning
-			// no-match here would hide a conversion operator that materializes
-			// a temporary for a const lvalue reference or an rvalue reference.
 			if (!base_conversion.has_value()) {
 				return std::nullopt;
 			}
 			if (*base_conversion == DerivedBaseConversionKind::NotRelated) {
-				return context == CanonicalReferenceBindingContext::ConversionFunctionTail ?
-					std::optional<ConversionPlan>(ConversionPlan::no_match()) : std::nullopt;
+				if (context == CanonicalReferenceBindingContext::ConversionFunctionTail) {
+					return ConversionPlan::no_match();
+				}
+				if (!lvalue_reference_argument) {
+					return std::nullopt;
+				}
+				const auto plan = tryBuildCanonicalUnrelatedClassReferencePlan(table, source_referent, target_type, from, to, target_referent_is_const);
+				if (plan.has_value() && plan->is_valid) {
+					transaction.commit();
+				}
+				return plan;
 			}
 			if (target_is_rvalue_reference && source_is_lvalue && !source_is_rvalue) {
 				return ConversionPlan::no_match();
