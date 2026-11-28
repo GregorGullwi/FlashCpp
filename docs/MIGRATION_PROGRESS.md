@@ -311,6 +311,16 @@ remaining pattern schemas by identity, and remove the name fallback.
    user-defined constructor paths; complete derived-to-base and callable tails.
    Keep compatibility only for shapes the canonical importer or declaration
    bridge cannot represent, and audit those boundaries before deleting them.
+   Conversion function templates (for example `template<class U> operator U&()`)
+   now use the active sema conversion selector from header-only overload
+   resolution so target-directed deduction is available without duplicating
+   template deduction in the canonical planner ([over.match.ref]/1,
+   [temp.deduct.conv]). The bridge applies only to reference destinations with
+   distinct source/target type indices and rejects lvalue results binding to
+   rvalue references. This lowers
+   `canonical_conversion_compatibility_fallback` on the nested-conversion
+   regression from 10 to 4 and `ast_to_ir_semantic` on the implicit copy/move
+   ODR regression from 42 to 40, with no diagnostic-contract changes.
    Class-to-non-class reference binding now ranks through the canonical
    user-defined conversion selector ([dcl.init.ref]/5, [over.match.ref]/1)
    instead of the syntax compatibility planner. On MSVC this lowers the
