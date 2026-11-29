@@ -160,15 +160,6 @@ supported member-partial materialization records it explicitly; the inference is
 kept only for declarations with no such producer and must be replaced when one
 appears rather than extended with a spelling heuristic.
 
-## Declaration-only uses can force callable partial selection
-
-A function declaration with a by-value parameter or return type, or an
-`extern` object declaration, can name a class-template specialization without
-completing it. The type-specifier parser still requests layout before those
-declarators are classified. If the callable-pack partials are incomparable,
-these declarations can report ambiguity too early. Defer completion until the
-declaration's full context is known.
-
 ## Out-of-line member function template identity has unresolved shapes
 
 The following shapes remain unmerged and fail closed: the definition keeps no

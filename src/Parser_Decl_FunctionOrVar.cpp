@@ -185,6 +185,11 @@ ParseResult Parser::parse_declaration_or_function_definition() {
 
 	// Phase 1 Consolidation: Use shared specifier parsing helper
 	FlashCpp::DeclarationSpecifiers specs = parse_declaration_specifiers();
+	const bool saved_parsing_extern_declaration = parsing_extern_declaration_;
+	parsing_extern_declaration_ = specs.storage_class == StorageClass::Extern;
+	ScopeGuard restore_parsing_extern_declaration([&]() {
+		parsing_extern_declaration_ = saved_parsing_extern_declaration;
+	});
 
 	// Extract values for backward compatibility (will be removed in later phases)
 	bool is_constexpr = specs.is_constexpr();
