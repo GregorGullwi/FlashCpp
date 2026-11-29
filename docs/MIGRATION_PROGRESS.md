@@ -380,6 +380,15 @@ remaining pattern schemas by identity, and remove the name fallback.
    `test_alias_template_outer_pointer_suffix_ret0.cpp` checks canonical type
    identity, a 96-level declarator, and overload selection for one and two
    pointer levels to the same record.
+   Forwarding alias templates compose their written outer declarator with the
+   substituted alias target, so `DoublePtr<T> = Ptr<T>*` keeps both pointer
+   levels and their cv-qualification.
+   `test_alias_template_dependent_forwarding_pointer_ret0.cpp` checks canonical
+   identity, cv-qualified pointers, and overload selection at one versus two
+   levels; `test_alias_template_dependent_forwarding_pointer_deep_ret0.cpp`
+   exercises a 96-level nested alias chain; and
+   `test_alias_template_dependent_forwarding_pointer_to_reference_e1001.cpp`
+   keeps the pointer-to-reference diagnostic.
    Class-pointer tails rank through the published canonical base graph, check
    access after selection, and preserve null for fixed-offset and virtual-base
    adjustments in lowering. Calling an inherited conversion operator adjusts the

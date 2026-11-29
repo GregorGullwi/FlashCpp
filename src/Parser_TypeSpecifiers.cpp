@@ -69,6 +69,33 @@ void addAliasPointerLevels(const ResolvedAliasTypeInfo& resolved_alias, TypeSpec
 	}
 }
 
+// Substitution may already have expanded a nested alias target, so the alias
+// target's outer declarator components are a prefix of the substituted spine.
+// Refresh that prefix with the bounds-resolved target components instead of
+// replacing the whole spine, which would drop the nested alias's pointer/cv
+// levels.
+void refreshSubstitutedAliasTargetDeclarator(TypeSpecifierNode& substituted_target, const TypeSpecifierNode& resolved_alias_target) {
+	const std::span<const DeclaratorComponent> target_components = resolved_alias_target.declarator_components();
+	std::vector<DeclaratorComponent> substituted_components(substituted_target.declarator_components().begin(), substituted_target.declarator_components().end());
+	bool target_prefix_matches = substituted_components.size() >= target_components.size();
+	for (size_t component_index = 0; target_prefix_matches && component_index < target_components.size(); ++component_index) {
+		target_prefix_matches = substituted_components[component_index].kind == target_components[component_index].kind;
+	}
+	if (target_prefix_matches) {
+		for (size_t component_index = 0; component_index < target_components.size(); ++component_index) {
+			substituted_components[component_index] = target_components[component_index];
+		}
+	} else {
+		substituted_components.assign(target_components.begin(), target_components.end());
+	}
+	substituted_target.set_ordered_declarator(std::move(substituted_components));
+}
+
+[[noreturn]] void throwPointerToReferenceType(DiagnosticEngine& diagnostics, Lexer& lexer, const Token& token) {
+	throw makeStructuredCompileError(diagnostics, DiagnosticId::PointerToReferenceType, DiagnosticSeverity::Error,
+		lexer.getSourceLocation(token), "Cannot form a pointer to reference type", {});
+}
+
 // Whether a canonical type is a builtin/record/enum value wrapped only by cv,
 // pointer, or reference nodes. Arrays, specializations, callable types, and
 // dependent defaults keep their own substitution path.
@@ -2885,15 +2912,15 @@ ParseResult Parser::parse_type_specifier() {
 										alias_node.template_parameters(), *template_args, requireFrontendContext().canonicalTypes(), alias_node.template_decl_id()));
 								}
 								if (alias_target_type_spec.has_ordered_declarator()) {
-									substituted_target.set_ordered_declarator(
-										std::vector<DeclaratorComponent>(
-											resolved_alias_target_type_spec.declarator_components().begin(),
-											resolved_alias_target_type_spec.declarator_components().end()));
+									refreshSubstitutedAliasTargetDeclarator(substituted_target, resolved_alias_target_type_spec);
 								} else if (alias_target_type_spec.is_array()) {
 									substituted_target.set_array_dimensions(resolved_alias_dimensions);
 								}
 								if (!typeSpecStillUsesDependentPlaceholder(substituted_target) &&
 									substituted_target.type() != TypeCategory::Template) {
+									if (orderedDeclaratorFormsPointerToReference(substituted_target)) {
+										throwPointerToReferenceType(context_.diagnostics(), lexer_, type_name_token);
+									}
 									return ParseResult::success(
 										emplace_node<TypeSpecifierNode>(substituted_target));
 								}
@@ -2908,6 +2935,9 @@ ParseResult Parser::parse_type_specifier() {
 							resolved_alias_type.add_cv_qualifier(cv_qualifier);
 							if (!typeSpecStillUsesDependentPlaceholder(resolved_alias_type) &&
 								resolved_alias_type.type() != TypeCategory::Template) {
+								if (orderedDeclaratorFormsPointerToReference(resolved_alias_type)) {
+									throwPointerToReferenceType(context_.diagnostics(), lexer_, type_name_token);
+								}
 								if (!resolved_alias_type.is_array_object()) {
 									if (const int resolved_size_bits = getTypeSpecSizeBits(resolved_alias_type); resolved_size_bits > 0) {
 										resolved_alias_type.set_size_in_bits(resolved_size_bits);
@@ -2970,8 +3000,7 @@ ParseResult Parser::parse_type_specifier() {
 								instantiated_type,
 								resolved_alias_target_type_spec);
 							if (orderedDeclaratorFormsPointerToReference(instantiated_type)) {
-								throw makeStructuredCompileError(context_.diagnostics(), DiagnosticId::PointerToReferenceType, DiagnosticSeverity::Error,
-									lexer_.getSourceLocation(type_name_token), "Cannot form a pointer to reference type", {});
+								throwPointerToReferenceType(context_.diagnostics(), lexer_, type_name_token);
 							}
 							// The ordered shape carries the alias target's callable signature, whose
 							// structured return and parameter components are still written in terms of
