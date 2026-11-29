@@ -3054,6 +3054,16 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		is_builtin_type(to.category()) && from_scalar && to_scalar;
 	const bool may_be_nominal_object_conversion = from.category() == TypeCategory::Struct && to.category() == TypeCategory::Struct &&
 		from_scalar && to_scalar && !from.has_ordered_declarator() && !to.has_ordered_declarator();
+	// [over.match.copy]/1: a non-class argument can initialize a class parameter
+	// through that class's converting constructor. Ask the published constructor
+	// schema before deferring to the syntax compatibility tail.
+	if (from_scalar && to_scalar && to.category() == TypeCategory::Struct &&
+		from.category() != TypeCategory::Struct && !to.has_ordered_declarator()) {
+		if (const std::optional<ConversionPlan> constructor_plan = tryBuildConvertingConstructorConversionPlan(to, from);
+			constructor_plan.has_value()) {
+			return *constructor_plan;
+		}
+	}
 	if (from.is_reference() || from.is_rvalue_reference() ||
 		to.is_reference() || to.is_rvalue_reference() ||
 		orderedDeclaratorIsReference(from) ||

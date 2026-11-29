@@ -1,7 +1,7 @@
-// Focused migration-counter test: these argument conversions still leave the
-// canonical planner and are planned by the syntax compatibility tail
-// (converting-constructor argument and derived-to-base pointer argument), so
-// canonical_conversion_compatibility_fallback must stay non-zero here.
+// Focused migration-counter test: the derived-to-base pointer argument still
+// leaves the canonical planner and is planned by the syntax compatibility tail,
+// so canonical_conversion_compatibility_fallback must stay non-zero here. The
+// converting-constructor argument is now planned canonically.
 
 struct Target {
 	int value;
