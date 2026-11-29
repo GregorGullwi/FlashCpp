@@ -2882,8 +2882,9 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		const bool from_pointer = from.runtime_pointer_depth() > 0;
 		const bool to_pointer = to.runtime_pointer_depth() > 0;
 		if (!from_pointer && !to_pointer) {
+			const bool scalar_source = is_builtin_type(from.category()) || from.category() == TypeCategory::Enum;
 			return !from.has_ordered_declarator() && !to.has_ordered_declarator() &&
-				is_builtin_type(from.category()) && is_builtin_type(to.category()) &&
+				scalar_source && is_builtin_type(to.category()) &&
 				from.category() != TypeCategory::Nullptr && to.category() != TypeCategory::Void;
 		}
 		if (from_pointer && to_pointer) {
