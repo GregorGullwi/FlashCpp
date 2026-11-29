@@ -10,8 +10,9 @@ only in [KNOWN_ISSUES](KNOWN_ISSUES.md); link there instead of restating them.
 ## Next 3A action
 
 **Make `TypeId` the conversion currency** (Remaining 3A work item 1). The
-remaining conversion-template slices are tracked in
-[known issues](KNOWN_ISSUES.md#remaining-conversion-function-template-cases).
+conversion-template discovery is complete; the remaining conversion identity
+gaps are tracked in
+[known issues](KNOWN_ISSUES.md#user-defined-conversion-identity-gaps).
 The remaining callable-pattern gaps in that inventory and the flat-consumer
 migration in item 2 stay independent. The
 provisional-publication slice is complete: nested callable signatures are
