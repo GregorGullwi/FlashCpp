@@ -627,13 +627,6 @@ constructor schema or declaration is unpublished, still keeps no identity and
 stays unordered. Those selections need a published declaration or entity identity
 before they can be ranked.
 
-## Remaining conversion function template cases
-
-- Resolve any remaining deferred base shapes that have not produced a concrete
-  record during class instantiation before they contribute conversion candidates.
-  Non-deferred aliases that name a concrete record now resolve; deferred bases
-  without a concrete record must stay excluded.
-
 ## Out-of-line static data member definition edge cases
 
 Two boundaries remain: a repeated out-of-line definition is accepted as another

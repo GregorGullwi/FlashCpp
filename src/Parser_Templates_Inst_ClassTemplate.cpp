@@ -27,6 +27,35 @@
 		parser.lexer_.getSourceLocation(parser.current_token_), "ambiguous partial specializations of class template '{}'", arguments);
 }
 
+std::optional<TemplateTypeArg> resolveDependentMemberBaseArg(Parser& parser, std::string_view deferred_base_name,
+	const TemplateArgSubstitutionMap& name_substitution_map) {
+	const std::vector<std::string_view> components = splitQualifiedNamespace(deferred_base_name);
+	size_t owner_prefix_end = 0;
+	for (size_t component_index = 0; component_index + 1 < components.size(); ++component_index) {
+		owner_prefix_end += components[component_index].size();
+		const std::string_view owner_name = deferred_base_name.substr(0, owner_prefix_end);
+		auto owner_it = name_substitution_map.find(owner_name);
+		if (owner_it != name_substitution_map.end() && !owner_it->second.is_value) {
+			const TypeInfo* owner_info = tryGetTypeInfo(owner_it->second.type_index);
+			if (owner_info != nullptr) {
+				std::vector<QualifiedTypeMemberAccess> chain = parser.buildQualifiedTypeMemberChainForLookup(deferred_base_name.substr(owner_prefix_end + 2));
+				const TypeInfo* member_info = parser.resolveBaseClassMemberTypeChainForLookup(StringTable::getStringView(owner_info->name()), chain);
+				if (member_info != nullptr) {
+					ResolvedAliasTypeInfo resolved_member = resolveAliasTypeInfo(member_info->registeredTypeIndex().withCategory(member_info->typeEnum()));
+					if (resolved_member.terminal_type_info != nullptr) {
+						member_info = resolved_member.terminal_type_info;
+					}
+					TemplateTypeArg member_arg;
+					member_arg.type_index = member_info->registeredTypeIndex().withCategory(member_info->typeEnum());
+					return member_arg;
+				}
+			}
+		}
+		owner_prefix_end += 2;
+	}
+	return std::nullopt;
+}
+
 // Copy declaration group identity after member substitution; layout uses the substituted sizes.
 static void preserveInstantiatedUnionGroups(StructTypeInfo& instance, const StructDeclarationNode& pattern) {
 	const auto groups = pattern.anonymous_unions();
@@ -7511,6 +7540,12 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 					}
 				}
 			}
+			if (!found) {
+				if (std::optional<TemplateTypeArg> member_arg = resolveDependentMemberBaseArg(*this, base_class_name, name_substitution_map);
+					member_arg.has_value()) {
+					found = try_add_concrete_base(*member_arg);
+				}
+			}
 			if (!found && base.type_index.is_valid()) {
 				TemplateTypeArg deferred_base_arg;
 				deferred_base_arg.type_index = base.type_index;
@@ -9826,6 +9861,12 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 							for (const TemplateTypeArg& pack_arg : pack_it->second) {
 								found = try_add_concrete_nested_base(pack_arg) || found;
 							}
+						}
+					}
+					if (!found) {
+						if (std::optional<TemplateTypeArg> member_arg = resolveDependentMemberBaseArg(*this, base_class_name, name_substitution_map);
+							member_arg.has_value()) {
+							found = try_add_concrete_nested_base(*member_arg);
 						}
 					}
 					if (!found && base.type_index.is_valid()) {
