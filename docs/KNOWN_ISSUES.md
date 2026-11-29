@@ -22,13 +22,18 @@ Hiding sets for forms that a requires-expression evaluates before class rebindin
 remain unsupported; forcing that evaluation ordering overlaps Boundary 8A
 class-template instantiation.
 
-## A by-value call can lose member values from a direct class xvalue on ELF
+## A same-class by-value argument can skip a user-defined move constructor
 
-For a record `Derived` with a class-template base, passing
-`static_cast<Derived&&>(source)` directly to `read(Derived)` can produce the
-wrong field values on ELF. Move-initializing a named local from the same cast
-and passing that local preserves the fields. Trace the selected initialization
-through argument lowering and the ELF aggregate calling convention.
+On ELF, `read(static_cast<Payload&&>(source))` for `read(Payload)` can skip
+`Payload(Payload&&)`, losing the constructor's changes to both objects. Select
+and record the parameter's copy-initialization constructor under `[dcl.init]`
+and carry the constructed parameter through the platform's C++ call ABI.
+
+## A three-byte record can lose members when passed by value on Windows x64
+
+A by-value parameter of type `struct Tiny { unsigned char x, y, z; }` can read
+incorrect member values even when the caller passes a named local. Trace the
+indirect passing of non-register-sized records under the Windows x64 ABI.
 
 ## Remaining dependent member-template field forms need concrete TypeInfo
 

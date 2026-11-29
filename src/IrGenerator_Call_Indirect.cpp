@@ -585,18 +585,13 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 			}
 			size_t arg_index = 0;
 			callExprNode.arguments().visit([&](ASTNode argument) {
-				const CVReferenceQualifier param_ref_qualifier =
-					functionSignatureParamRefQualifier(indirect_signature, arg_index);
 				ExprResult argument_result = visitExpressionNode(
 					argument.as<ExpressionNode>(),
 					indirectCallArgumentContext(indirect_signature, arg_index));
 				if (needs_placeholder_return_deduction) {
 					argument_results.push_back(argument_result);
 				}
-				arguments.push_back(buildIndirectCallArgumentFromResult(
-					argument_result,
-					param_ref_qualifier,
-					callExprNode.called_from()));
+				arguments.push_back(buildIndirectCallArgumentFromResult(argument_result, indirect_signature, arg_index, callExprNode.called_from()));
 				++arg_index;
 			});
 

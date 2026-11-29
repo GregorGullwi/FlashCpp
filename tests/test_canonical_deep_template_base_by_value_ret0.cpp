@@ -26,5 +26,8 @@ int main() {
 	if (byValue(moved) != 42) {
 		return 2;
 	}
+	if (byValue(static_cast<Derived&&>(source)) != 42) {
+		return 3;
+	}
 	return 0;
 }
