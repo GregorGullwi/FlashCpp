@@ -620,14 +620,6 @@ before they can be ranked.
 - Seed built-in subscript candidates from conversion templates whose return
   pointer or array-reference shape still depends on the template parameters.
 
-## Pointer suffixes on dependent alias targets
-
-A forwarding alias template can drop its outer pointer during instantiation.
-With `template<class T> using Ptr = T*;`, the forwarding alias
-`template<class T> using DoublePtr = Ptr<T>*;` currently resolves
-`DoublePtr<short>` to `short*`. Deferred alias materialization needs to
-compose the outer pointer with the substituted target's pointer shape.
-
 ## Out-of-line static data member definition edge cases
 
 Two boundaries remain: a repeated out-of-line definition is accepted as another
