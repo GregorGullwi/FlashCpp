@@ -331,10 +331,10 @@ remaining pattern schemas by identity, and remove the name fallback.
 
    A non-class argument initializing a class parameter now consults the
    published converting-constructor schema before the syntax compatibility
-   tail ([over.match.copy]/1). This lowers
-   `canonical_conversion_compatibility_fallback` on the focused compatibility
-   tail test from 3 to 2; the remaining two are the derived-to-base pointer
-   argument.
+   tail ([over.match.copy]/1). A `Derived*` to `Base*` argument now resolves the
+   declared class identities and published base graph directly ([conv.ptr]/3),
+   lowering `canonical_conversion_compatibility_fallback` on the focused
+   compatibility tail test from 3 to 1.
 
    An enum lvalue used as a by-value builtin argument now strips the source
    lvalue marker before canonical planning ([conv.lval]/1, [conv.prom]/4), so
