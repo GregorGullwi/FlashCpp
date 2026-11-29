@@ -329,6 +329,12 @@ remaining pattern schemas by identity, and remove the name fallback.
    regression from 42 to 40; the clang target still reports 42, so the shared
    baseline stays at 42. Diagnostic contracts are unchanged.
 
+   Same-record reference argument planning also covers rvalue references and
+   xvalue-to-const-lvalue binding ([dcl.init.ref]/5): an lvalue never binds to
+   `T&&`, while an xvalue binds with exact or qualification-adjusted rank. This
+   lowers `canonical_conversion_compatibility_fallback` on the three
+   direct-call implicit-assignment regressions from 6 to 2 each.
+
    The canonical planner handles class lvalue-reference arguments where the
    required facts are published. Same-record bindings preserve the qualification
    rank used by member and free operators. For unrelated classes, the planner

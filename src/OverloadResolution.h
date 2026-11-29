@@ -4052,9 +4052,25 @@ inline std::optional<ConversionPlan> tryBuildCanonicalReferenceBindingPlan(const
 		return tryBuildCanonicalDirectReferenceBindingPlan(table, source_import.type, target_import.type);
 	}
 	const bool lvalue_reference_argument = context == CanonicalReferenceBindingContext::Argument && from.is_lvalue_reference() && to.is_lvalue_reference();
+	const bool rvalue_reference_argument = context == CanonicalReferenceBindingContext::Argument &&
+		(from.is_rvalue_reference() || orderedDeclaratorIsRvalueReference(from)) &&
+		(to.is_rvalue_reference() || orderedDeclaratorIsRvalueReference(to));
+	const bool rvalue_to_const_lvalue_argument = context == CanonicalReferenceBindingContext::Argument &&
+		(from.is_rvalue_reference() || orderedDeclaratorIsRvalueReference(from)) && to.is_lvalue_reference();
 	if (context == CanonicalReferenceBindingContext::Argument && source_referent_kind == CanonicalTypeKind::Record && source_type == target_type) {
-		if (!lvalue_reference_argument) {
+		if (!lvalue_reference_argument && !rvalue_reference_argument && !rvalue_to_const_lvalue_argument) {
 			return std::nullopt;
+		}
+		// [dcl.init.ref]/5: an lvalue does not bind to an rvalue reference; an
+		// xvalue binds to either reference kind when cv permits it.
+		if (from.is_lvalue_reference() && (to.is_rvalue_reference() || orderedDeclaratorIsRvalueReference(to))) {
+			return ConversionPlan::no_match();
+		}
+		// [dcl.init.ref]/5.2: a non-const lvalue reference does not bind to an
+		// xvalue or prvalue, even when the referent types are identical.
+		if ((from.is_rvalue_reference() || orderedDeclaratorIsRvalueReference(from)) &&
+			to.is_lvalue_reference() && !to.is_const()) {
+			return ConversionPlan::no_match();
 		}
 		if ((static_cast<uint8_t>(source_referent_cv) & ~static_cast<uint8_t>(target_referent_cv)) != 0) {
 			return ConversionPlan::no_match();
