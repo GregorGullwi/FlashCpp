@@ -1390,6 +1390,7 @@ private:
 	size_t parsing_depth_ = 0;
 	bool parsing_alias_type_id_ = false;
 	bool parsing_parameter_declaration_type_id_ = false;
+	bool parsing_extern_declaration_ = false;
 	// Suppress expression diagnostics while recovering from a failed function
 	// parse as a possible variable declaration.
 	bool parsing_failed_function_fallback_ = false;
@@ -1955,6 +1956,7 @@ private:
 	ParseResult parse_using_directive_or_declaration();	// Parse using directive/declaration/alias
 	ParseResult parse_type_specifier();
 	bool canLeaveClassTemplateTypeIncomplete();
+	bool isDeclarationOnlyClassTemplateUse();
 	void diagnoseAmbiguousCallablePartialIfCompleteTypeRequired(const ResolvedAliasTypeInfo& alias);
 	ParseResult parse_decltype_specifier();	// NEW: Parse decltype(expr) type specifier
 

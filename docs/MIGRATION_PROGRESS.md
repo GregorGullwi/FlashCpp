@@ -970,7 +970,14 @@ remaining pattern schemas by identity, and remove the name fallback.
    [type-only use](../tests/test_incomparable_callable_packs_incomplete_use_ret0.cpp)
    can name the incomplete specialization through an alias or pointer, while
    [sizing an alias](../tests/test_incomparable_callable_packs_alias_sizeof_e1821.cpp)
-   requires completion and diagnoses the same ambiguity.
+   requires completion and diagnoses the same ambiguity. Declaration-only
+   uses now leave an ambiguous callable-pack specialization incomplete:
+   by-value function parameters, function declarations whose declarator is
+   followed by `;` or `=`, and `extern` object declarations no longer request
+   layout before the declarator is classified.
+   `test_incomparable_callable_packs_declaration_only_ret0.cpp` pins the
+   return-type, parameter, and extern-object forms while keeping the
+   completion-required diagnostics.
    A reference on a callable's return type
    (`S<R& (T)>` or `S<R& (*)(T)>`) is now consumed by the template-argument
    parser and kept on the function signature rather than the callable wrapper,

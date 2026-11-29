@@ -862,6 +862,41 @@ bool Parser::canLeaveClassTemplateTypeIncomplete() {
 	return next != "::"_tok && (parsing_alias_type_id_ || next == "*"_tok || next == "&"_tok || next == "&&"_tok);
 }
 
+bool Parser::isDeclarationOnlyClassTemplateUse() {
+	if (parsing_extern_declaration_ || parsing_parameter_declaration_type_id_) {
+		return true;
+	}
+	size_t lookahead = 0;
+	TokenKind next = peek(lookahead);
+	while (next == "const"_tok || next == "volatile"_tok) {
+		next = peek(++lookahead);
+	}
+	if (!next.is_identifier() || peek(lookahead + 1) != "("_tok) {
+		return false;
+	}
+	// A function declaration names its return type without completing it.
+	// Only a definition or another use that follows the declarator requires
+	// the class body, so look past an identifier declarator for ';' or '='.
+	size_t cursor = lookahead + 1;
+	size_t paren_depth = 0;
+	for (size_t steps = 0; steps < MAX_PARSING_DEPTH; ++steps) {
+		const TokenKind token = peek(cursor);
+		if (token.is_eof()) {
+			return false;
+		}
+		if (token == "("_tok) {
+			++paren_depth;
+		} else if (token == ")"_tok) {
+			if (--paren_depth == 0) {
+				const TokenKind after_declarator = peek(cursor + 1);
+				return after_declarator == ";"_tok || after_declarator == "="_tok;
+			}
+		}
+		++cursor;
+	}
+	return false;
+}
+
 void Parser::diagnoseAmbiguousCallablePartialIfCompleteTypeRequired(const ResolvedAliasTypeInfo& alias) {
 	const TypeInfo* type = alias.terminal_type_info;
 	if (type == nullptr || !type->isTemplateInstantiation() || !type->needsClassTemplateLayoutCompletion() || alias.runtimePointerDepth() != 0 ||
@@ -3427,7 +3462,8 @@ ParseResult Parser::parse_type_specifier() {
 
 				// [temp.inst]: naming the specialization as an alias or
 				// pointer/referent does not require choosing a class body.
-				if (canLeaveClassTemplateTypeIncomplete() && gTemplateRegistry.hasAmbiguousCallablePartialSpecialization(type_name, *template_args, *this)) {
+				if (gTemplateRegistry.hasAmbiguousCallablePartialSpecialization(type_name, *template_args, *this) &&
+					(canLeaveClassTemplateTypeIncomplete() || isDeclarationOnlyClassTemplateUse())) {
 					const auto incomplete = ensureIncompleteClassTemplateSpecializationPlaceholder(type_name, *template_args);
 					if (incomplete.resolved_type_info == nullptr) {
 						throw InternalError("Ambiguous class template is missing its incomplete specialization");
