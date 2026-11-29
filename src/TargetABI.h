@@ -304,10 +304,9 @@ inline int getStructReturnThreshold(bool is_llp64) {
 	return is_llp64 ? WIN64_STRUCT_RETURN_THRESHOLD : SYSV_STRUCT_RETURN_THRESHOLD;
 }
 
-// Microsoft x64 widens the scalar return to RAX only for exactly 1, 2, 4, or 8
-// byte records. A 3-byte or 16-byte record uses the caller-provided slot even
-// when its object representation is otherwise trivial.
-inline bool isWin64DirectAggregateReturnSize(int size_in_bits) {
+// Microsoft x64 permits direct aggregate arguments and returns only at these
+// four object sizes. Returns have additional record-trait requirements.
+inline bool isWin64DirectAggregateSize(int size_in_bits) {
 	return size_in_bits == 8 || size_in_bits == 16 || size_in_bits == 32 || size_in_bits == 64;
 }
 
@@ -345,7 +344,7 @@ inline ReturnAbiDisposition planAggregateReturnDisposition(
 
 	if (is_llp64) {
 		// Size alone settles every record outside the four direct-return widths.
-		if (!isWin64DirectAggregateReturnSize(size_in_bits)) {
+		if (!isWin64DirectAggregateSize(size_in_bits)) {
 			return ReturnAbiDisposition::Indirect;
 		}
 	} else if (size_in_bits > SYSV_STRUCT_RETURN_THRESHOLD) {

@@ -2142,9 +2142,7 @@ typename IrToObjConverter<TWriterClass>::StackSpaceSize IrToObjConverter<TWriter
 				size_t outgoing_bytes = 0;
 
 				if (is_coff_format) {
-					const size_t occupied_positions =
-						call_op->args.size() + (call_op->usesReturnSlot() ? 1 : 0);
-					outgoing_bytes = getWin64OutgoingArgumentAreaSize(occupied_positions);
+					outgoing_bytes = getWin64CallArgumentAreaSize(call_op->args, call_op->usesReturnSlot() ? 1 : 0);
 				} else {
 						// Linux SysV AMD64: hidden return param consumes int reg 0 when present.
 					size_t int_slots_start = call_op->usesReturnSlot() ? 1 : 0;
@@ -2162,9 +2160,7 @@ typename IrToObjConverter<TWriterClass>::StackSpaceSize IrToObjConverter<TWriter
 				constexpr bool is_coff_format = !std::is_same_v<TWriterClass, ElfFileWriter>;
 				size_t outgoing_bytes = 0;
 				if (is_coff_format) {
-					const size_t occupied_positions =
-						call_op->arguments.size() + (call_op->usesReturnSlot() ? 1 : 0);
-					outgoing_bytes = getWin64OutgoingArgumentAreaSize(occupied_positions);
+					outgoing_bytes = getWin64CallArgumentAreaSize(call_op->arguments, call_op->usesReturnSlot() ? 1 : 0);
 				} else {
 						// SysV uses a dynamically-sized overflow area. A hidden aggregate return
 						// slot shifts the integer-register starting position by one.
@@ -2205,8 +2201,7 @@ typename IrToObjConverter<TWriterClass>::StackSpaceSize IrToObjConverter<TWriter
 				size_t outgoing_bytes = 0;
 
 				if (is_coff_format) {
-					const size_t occupied_positions = ctor_op->arguments.size() + 1;
-					outgoing_bytes = getWin64OutgoingArgumentAreaSize(occupied_positions);
+					outgoing_bytes = getWin64CallArgumentAreaSize(ctor_op->arguments, 1);
 				} else {
 						// Linux SysV: 'this' consumes 1 int register slot
 					outgoing_bytes = computeSysVOutgoingBytes(ctor_op->arguments, /*int_slots_start=*/1);
@@ -2223,9 +2218,7 @@ typename IrToObjConverter<TWriterClass>::StackSpaceSize IrToObjConverter<TWriter
 				constexpr bool is_coff_format = !std::is_same_v<TWriterClass, ElfFileWriter>;
 				size_t outgoing_bytes = 0;
 				if (is_coff_format) {
-					const size_t occupied_positions =
-						call_op->arguments.size() + 1 + (call_op->usesReturnSlot() ? 1 : 0);
-					outgoing_bytes = getWin64OutgoingArgumentAreaSize(occupied_positions);
+					outgoing_bytes = getWin64CallArgumentAreaSize(call_op->arguments, call_op->usesReturnSlot() ? 2 : 1);
 				} else {
 						// SysV: 'this' consumes int slot 0; a hidden return slot shifts it
 						// to slot 1 and every explicit argument up by one more.
@@ -4479,14 +4472,109 @@ std::optional<SysVAbiValueLayout> IrToObjConverter<TWriterClass>::classifySysVAg
 
 template <class TWriterClass>
 bool IrToObjConverter<TWriterClass>::shouldPassStructByAddress(const TypedValue& arg) const {
-	if (!isIrStructType(arg.effectiveIrType()) || arg.is_reference())
-		return false;
 	if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
 		// SysV passes MEMORY-class aggregates in the overflow area by value. A pointer
 		// is used only for an indirect result, not as a replacement parameter ABI.
 		return false;
 	}
-	return arg.size_in_bits.value > 64;
+	const bool is_record = isIrStructType(arg.effectiveIrType()) && arg.pointer_depth.value == 0 && !arg.is_reference();
+	return recordParameterIsPassedIndirectly(false, is_record, arg.size_in_bits.value, true);
+}
+
+template <class TWriterClass>
+int IrToObjConverter<TWriterClass>::getWin64SmallIndirectArgumentCopySize(const TypedValue& arg) const {
+	if (!isIrStructType(arg.effectiveIrType()) || arg.pointer_depth.value != 0 || arg.is_reference()) {
+		return 0;
+	}
+	const TypeInfo* type_info = tryGetTypeInfo(arg.type_index);
+	const int size_in_bits = arg.storage == ValueStorage::ContainsAddress && type_info != nullptr ? type_info->sizeInBits().value : arg.size_in_bits.value;
+	if (size_in_bits <= 0 || size_in_bits > 64 || isWin64DirectAggregateSize(size_in_bits)) {
+		return 0;
+	}
+	// [dcl.init]: an object representation copy is sufficient for a trivial parameter.
+	return isStructTrivialForCalls(type_info ? type_info->getStructInfo() : nullptr) ? toBytesExact(SizeInBits{size_in_bits}).value : 0;
+}
+
+// A caller-owned record copy starts at a 16-byte aligned address beyond the overflow arguments.
+static constexpr size_t win64_argument_copy_alignment = 16;
+
+static size_t getWin64ArgumentCopyStart(size_t argument_area) {
+	return (argument_area + win64_argument_copy_alignment - 1) & ~(win64_argument_copy_alignment - 1);
+}
+
+template <class TWriterClass>
+size_t IrToObjConverter<TWriterClass>::getWin64CallArgumentAreaSize(std::span<const TypedValue> args, size_t implicit_positions) const {
+	const size_t argument_area = getWin64OutgoingArgumentAreaSize(args.size() + implicit_positions);
+	const auto copy_count = std::ranges::count_if(args, [this](const TypedValue& arg) {
+		return getWin64SmallIndirectArgumentCopySize(arg) > 0;
+	});
+	if (copy_count == 0) {
+		return argument_area;
+	}
+	return getWin64ArgumentCopyStart(argument_area) + static_cast<size_t>(copy_count) * win64_argument_copy_alignment;
+}
+
+template <class TWriterClass>
+std::vector<int32_t> IrToObjConverter<TWriterClass>::emitWin64SmallIndirectArgumentCopies(std::span<const TypedValue> args, size_t implicit_positions) {
+	std::vector<int32_t> offsets;
+	if constexpr (!std::is_same_v<TWriterClass, ElfFileWriter>) {
+		size_t copy_offset = getWin64ArgumentCopyStart(getWin64OutgoingArgumentAreaSize(args.size() + implicit_positions));
+		for (size_t i = 0; i < args.size(); ++i) {
+			const TypedValue& arg = args[i];
+			const int copy_size = getWin64SmallIndirectArgumentCopySize(arg);
+			if (copy_size == 0) {
+				continue;
+			}
+			if (offsets.empty()) {
+				offsets.resize(args.size());
+			}
+			const int32_t offset = static_cast<int32_t>(copy_offset);
+			offsets[i] = offset;
+			copy_offset += win64_argument_copy_alignment;
+			const X64Register copy_register = allocateRegisterWithSpilling();
+			if (isImmediateAggregateValue(arg)) {
+				materializeImmediateAggregateEightbyteInGpr(arg, copy_register);
+				emitStoreToRSP(textSectionData, copy_register, offset);
+			} else {
+				const X64Register source_address = allocateRegisterWithSpilling(copy_register);
+				if (!emitLoadAddressLikeArgument(source_address, arg, 0)) {
+					throw InternalError("Win64 indirect aggregate argument has no source storage");
+				}
+				for (int byte = 0; byte < copy_size;) {
+					const int remaining = copy_size - byte;
+					const int chunk = remaining >= 4 ? 4 : remaining >= 2 ? 2 : 1;
+					emitMovFromMemory(copy_register, source_address, byte, chunk);
+					emitStoreToMemory(textSectionData, copy_register, X64Register::RSP, offset + byte, chunk);
+					byte += chunk;
+				}
+				regAlloc.release(source_address);
+			}
+			regAlloc.release(copy_register);
+		}
+	}
+	return offsets;
+}
+
+template <class TWriterClass>
+bool IrToObjConverter<TWriterClass>::emitWin64ArgumentCopyAddress(X64Register target_reg, std::span<const int32_t> offsets, size_t index) {
+	if (offsets.empty() || offsets[index] == 0) {
+		return false;
+	}
+	const auto lea = generateLeaFromBase(target_reg, X64Register::RSP, offsets[index]);
+	textSectionData.insert(textSectionData.end(), lea.op_codes.begin(), lea.op_codes.begin() + lea.size_in_bytes);
+	return true;
+}
+
+template <class TWriterClass>
+bool IrToObjConverter<TWriterClass>::emitWin64ArgumentCopyToStack(std::span<const int32_t> offsets, size_t index, int stack_offset) {
+	if (offsets.empty() || offsets[index] == 0) {
+		return false;
+	}
+	const X64Register temp_reg = allocateRegisterWithSpilling();
+	emitWin64ArgumentCopyAddress(temp_reg, offsets, index);
+	emitStoreToRSP(textSectionData, temp_reg, stack_offset);
+	regAlloc.release(temp_reg);
+	return true;
 }
 
 template <class TWriterClass>
@@ -4839,6 +4927,7 @@ void IrToObjConverter<TWriterClass>::handleFunctionCall(const IrInstruction& ins
 							 "Function call uses return slot - will pass address of temp_{} in first parameter register",
 							 call_op.result.var_number);
 		}
+		const auto win64_copies = emitWin64SmallIndirectArgumentCopies(call_op.args, param_shift);
 
 			// IMPORTANT: Process stack arguments (beyond register count) FIRST, before loading register arguments.
 			// To prevent loadTypedValueIntoRegister from clobbering parameter registers,
@@ -4916,6 +5005,10 @@ void IrToObjConverter<TWriterClass>::handleFunctionCall(const IrInstruction& ins
 					// Determine if this stack argument needs to pass an address instead of its value.
 					// For SysV variadic two-register structs, pass bytes directly (not a pointer) —
 					// the callee's va_arg reads from the overflow area by value.
+				if (emitWin64ArgumentCopyToStack(win64_copies, i, stack_offset)) {
+					++stack_arg_count;
+					continue;
+				}
 				bool stack_pass_address = arg.is_reference() || shouldPassStructByAddress(arg);
 
 				if (stack_pass_address) {
@@ -5062,7 +5155,10 @@ void IrToObjConverter<TWriterClass>::handleFunctionCall(const IrInstruction& ins
 								 : getIntParamReg<TWriterClass>(int_reg_index++);
 			}
 
-				// Special handling for passing addresses (this pointer or large struct references)
+			if (emitWin64ArgumentCopyAddress(target_reg, win64_copies, i)) {
+				continue;
+			}
+				// Special handling for passing addresses (this pointer or indirect records)
 				// For member functions: first arg is always "this" pointer (pass address)
 				// System V AMD64 ABI (Linux):
 				//   - Structs ≤8 bytes: pass by value in one register
@@ -5590,6 +5686,7 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 
 		// Process constructor parameters (if any) - similar to function call
 	const size_t num_params = ctor_op.arguments.size();
+	const auto win64_copies = emitWin64SmallIndirectArgumentCopies(ctor_op.arguments, 1);
 
 		// Phase 4 helper: builds a TypeSpecifierNode from TypedValue metadata.
 		// Centralises the .type dependency so it can later be replaced with IrType-based logic.
@@ -5691,6 +5788,10 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 											 ? static_cast<int>(shadow_space + stack_arg_count * 8)
 											 : static_cast<int>(getWin64CallerOverflowOffset(i + 1));
 
+				if (emitWin64ArgumentCopyToStack(win64_copies, i, stack_offset)) {
+					++stack_arg_count;
+					continue;
+				}
 				if (is_float_arg) {
 					X64Register temp_xmm = allocateXMMRegisterWithSpilling();
 					if (std::holds_alternative<double>(arg.value)) {
@@ -5804,6 +5905,9 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 				continue;
 			}
 
+			if (emitWin64ArgumentCopyAddress(target_reg, win64_copies, i)) {
+				continue;
+			}
 			const bool should_pass_address = is_reference_param || shouldPassStructByAddress(arg);
 			if (should_pass_address &&
 				(std::holds_alternative<StringHandle>(paramValue) ||
@@ -6105,6 +6209,7 @@ void IrToObjConverter<TWriterClass>::handleVirtualCall(const IrInstruction& inst
 	}
 
 	const X64Register this_reg = getIntParamReg<TWriterClass>(param_shift);
+	const auto win64_copies = emitWin64SmallIndirectArgumentCopies(op.arguments, 1 + param_shift);
 
 	auto loadVirtualTarget = [&]() {
 		if (op.is_pointer_access) {
@@ -6160,6 +6265,10 @@ void IrToObjConverter<TWriterClass>::handleVirtualCall(const IrInstruction& inst
 				const int stack_offset = std::is_same_v<TWriterClass, ElfFileWriter>
 											 ? static_cast<int>(shadow_space + stack_arg_count * 8)
 											 : static_cast<int>(getWin64CallerOverflowOffset(i + 1 + param_shift));
+				if (emitWin64ArgumentCopyToStack(win64_copies, i, stack_offset)) {
+					++stack_arg_count;
+					continue;
+				}
 				if constexpr (!std::is_same_v<TWriterClass, ElfFileWriter>) {
 					if (is_float_arg) {
 						X64Register temp_xmm = allocateXMMRegisterWithSpilling();
@@ -6261,6 +6370,9 @@ void IrToObjConverter<TWriterClass>::handleVirtualCall(const IrInstruction& inst
 			}
 
 			if (use_register) {
+				if (emitWin64ArgumentCopyAddress(target_reg, win64_copies, i)) {
+					continue;
+				}
 				if (is_float_arg) {
 					if (std::holds_alternative<double>(arg.value)) {
 						double float_value = std::get<double>(arg.value);
@@ -9076,14 +9188,13 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 			variable_scopes.back().variables[param_name_handle].size_in_bits = SizeInBits{static_cast<int>(param_size)};
 
 				// Track reference parameters by their stack offset (they need pointer dereferencing like 'this')
-				// Also track large struct parameters (> 64 bits) which are passed by pointer — EXCEPT for
-				// SysV two-register structs, which are materialized directly and need no dereferencing.
+				// Win64 indirect aggregate parameters also have pointer-sized homes.
 				// NOTE: Pointer parameters (T*) are NOT tracked here. They hold pointer VALUES directly
 				// on the stack, not references. Accessing a pointer param should yield the pointer value;
 				// explicit dereference (*ptr) is handled by handleDereference which loads from stack directly.
 				// Registering pointers here caused auto-dereferencing in comparisons (e.g., ptr == 0 crashes).
-			const bool is_passed_by_reference = recordParameterIsPassedIndirectly(is_reference, param_type == TypeCategory::Struct, param_size,
-				is_coff_format);
+			const bool is_record = param_type == TypeCategory::Struct && param_pointer_depth == 0;
+			const bool is_passed_by_reference = recordParameterIsPassedIndirectly(is_reference, is_record, param_size, is_coff_format);
 			if (is_passed_by_reference) {
 				setReferenceInfo(offset, TypeIndex{0, param_type}, param_size,
 								 instruction.getOperandAs<bool>(paramIndex + FunctionDeclLayout::PARAM_IS_RVALUE_REFERENCE), TempVar{0});
@@ -9239,12 +9350,11 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 			variable_scopes.back().variables[param.getName()].size_in_bits = param.size_in_bits;
 
 				// Track reference parameters by their stack offset (they need pointer dereferencing)
-				// Also track large struct parameters (> 64 bits) which are passed by pointer — EXCEPT for
-				// SysV two-register structs, which are materialized directly and need no dereferencing.
+				// Win64 indirect aggregate parameters also have pointer-sized homes.
 				// NOTE: Pointer parameters (T*) are NOT tracked - they hold pointer VALUES directly.
 				// Explicit dereference (*ptr) is handled by handleDereference which loads from stack directly.
-			const bool is_passed_by_reference = recordParameterIsPassedIndirectly(param.is_reference(), isIrStructType(toIrType(param.paramType())),
-				param.size_in_bits.value, !std::is_same_v<TWriterClass, ElfFileWriter>);
+			const bool is_record = isIrStructType(toIrType(param.paramType())) && param.pointer_depth.value == 0;
+			const bool is_passed_by_reference = recordParameterIsPassedIndirectly(param.is_reference(), is_record, param.size_in_bits.value, is_coff_format);
 			if (is_passed_by_reference) {
 				setReferenceInfo(offset, TypeIndex{0, param.paramType()}, param.size_in_bits.value, param.is_rvalue_reference(), TempVar{0});
 			}
@@ -9362,12 +9472,9 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 			} else {
 					// For integer parameters, use size-appropriate MOV
 					// References are always passed as 64-bit pointers regardless of the type they refer to
-					// Large struct parameters (> 64 bits) that are NOT two-register structs are passed by pointer
-				bool is_passed_by_pointer = param.is_reference || param.pointer_depth > 0;
-				if constexpr (!std::is_same_v<TWriterClass, ElfFileWriter>) {
-					is_passed_by_pointer = is_passed_by_pointer ||
-						(param.param_type == TypeCategory::Struct && param.param_size > 64);
-				}
+				const bool is_record = param.param_type == TypeCategory::Struct && param.pointer_depth == 0;
+				const bool is_passed_by_pointer = param.pointer_depth > 0 ||
+					recordParameterIsPassedIndirectly(param.is_reference, is_record, param.param_size, is_coff_format_spill);
 				int store_size = is_passed_by_pointer ? 64 : param.param_size;
 				emitMovToFrameSized(
 					SizedRegister{param.src_reg, 64, false},	 // source: 64-bit register
@@ -15207,9 +15314,9 @@ void IrToObjConverter<TWriterClass>::handleComputeAddress(const IrInstruction& i
 			}
 		} else {
 			base_offset = info->offset;
-			if (nrvo_local_offsets_.contains(base_offset)) {
-				base_is_indirect = true;
-			}
+			// An indirect parameter's home slot contains the address of its object.
+			const auto indirect = getIndirectStackInfo(info->offset);
+			base_is_indirect = base_is_indirect || nrvo_local_offsets_.contains(base_offset) || (indirect && shouldImplicitlyDeref(*indirect));
 		}
 	} else {
 		// TempVar - get its stack offset
@@ -15830,6 +15937,7 @@ void IrToObjConverter<TWriterClass>::handleIndirectCall(const IrInstruction& ins
 	const size_t max_int_regs = is_coff_format ? 4 : 6;
 	const size_t max_float_regs = is_coff_format ? 4 : 8;
 	const size_t shadow_space = is_coff_format ? 32 : 0;
+	const auto win64_copies = emitWin64SmallIndirectArgumentCopies(op.arguments, op.usesReturnSlot() ? 1 : 0);
 
 		// First pass: spill overflow arguments into the caller's outgoing area.
 	size_t int_reg_index = op.usesReturnSlot() ? 1 : 0;
@@ -15883,6 +15991,10 @@ void IrToObjConverter<TWriterClass>::handleIndirectCall(const IrInstruction& ins
 		}
 
 		if (!goes_on_stack) {
+			continue;
+		}
+		if (emitWin64ArgumentCopyToStack(win64_copies, i, stack_offset)) {
+			advanceStackArgCount(1);
 			continue;
 		}
 
@@ -16008,6 +16120,9 @@ void IrToObjConverter<TWriterClass>::handleIndirectCall(const IrInstruction& ins
 			continue;
 		}
 
+		if (emitWin64ArgumentCopyAddress(target_reg, win64_copies, i)) {
+			continue;
+		}
 		if ((is_reference_arg || shouldPassStructByAddress(arg)) &&
 			(std::holds_alternative<StringHandle>(arg.value) ||
 			 std::holds_alternative<LocalVarId>(arg.value) ||

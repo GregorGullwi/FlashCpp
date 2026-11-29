@@ -29,12 +29,6 @@ On ELF, `read(static_cast<Payload&&>(source))` for `read(Payload)` can skip
 and record the parameter's copy-initialization constructor under `[dcl.init]`
 and carry the constructed parameter through the platform's C++ call ABI.
 
-## A three-byte record can lose members when passed by value on Windows x64
-
-A by-value parameter of type `struct Tiny { unsigned char x, y, z; }` can read
-incorrect member values even when the caller passes a named local. Trace the
-indirect passing of non-register-sized records under the Windows x64 ABI.
-
 ## Remaining dependent member-template field forms need concrete TypeInfo
 
 Alias/non-type partial patterns still need grouped substitution and complete

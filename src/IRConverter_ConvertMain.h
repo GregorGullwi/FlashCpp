@@ -457,6 +457,11 @@ private:
 
 	/// Determine if a struct argument should be passed by address (pointer) based on ABI.
 	bool shouldPassStructByAddress(const TypedValue& arg) const;
+	int getWin64SmallIndirectArgumentCopySize(const TypedValue& arg) const;
+	size_t getWin64CallArgumentAreaSize(std::span<const TypedValue> args, size_t implicit_positions) const;
+	std::vector<int32_t> emitWin64SmallIndirectArgumentCopies(std::span<const TypedValue> args, size_t implicit_positions);
+	bool emitWin64ArgumentCopyAddress(X64Register target_reg, std::span<const int32_t> offsets, size_t index);
+	bool emitWin64ArgumentCopyToStack(std::span<const int32_t> offsets, size_t index, int stack_offset);
 
 	// ── Aggregate ABI transfer helpers ───────────────────────────────────
 

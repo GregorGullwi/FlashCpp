@@ -230,10 +230,10 @@ struct MemberValueLoad {
 MemberValueLoad classifyMemberValueLoad(const StructMember& member);
 void applyMemberValueLoad(MemberLoadOp& load, const StructMember& member, const MemberValueLoad& shape);
 
-/// Windows x64 passes by-value records larger than one eightbyte through a pointer-sized home slot.
+/// Windows x64 passes other record sizes through a pointer-sized home slot.
 /// SysV passes memory-class arguments inline, so only reference parameters have an indirect home slot.
 inline bool recordParameterIsPassedIndirectly(bool is_reference, bool is_record, int size_in_bits, bool is_llp64) {
-	return is_reference || (is_llp64 && is_record && size_in_bits > WIN64_STRUCT_RETURN_THRESHOLD);
+	return is_reference || (is_llp64 && is_record && size_in_bits > 0 && !isWin64DirectAggregateSize(size_in_bits));
 }
 
 // Resolve a runtime namespace component stack back into a declaration NamespaceHandle.
