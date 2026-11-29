@@ -213,7 +213,7 @@ private:
 	ExprResult buildIndirectCallReturnResult(const FunctionSignature& signature, TempVar ret_var);
 	CVReferenceQualifier functionSignatureParamRefQualifier(const FunctionSignature* signature, size_t arg_index) const;
 	ExpressionContext indirectCallArgumentContext(const FunctionSignature* signature, size_t arg_index) const;
-	TypedValue buildIndirectCallArgumentFromResult(const ExprResult& argument_result, CVReferenceQualifier param_ref_qualifier, const Token& token);
+	TypedValue buildIndirectCallArgumentFromResult(const ExprResult& argument_result, const FunctionSignature* signature, size_t index, const Token& token);
 	TypedValue buildIndirectCallArgument(const ASTNode& argument, const FunctionSignature* signature, size_t arg_index, const Token& token);
 	void appendIndirectCallArguments(std::vector<TypedValue>& arguments, const CallExprNode& callExprNode, const FunctionSignature* signature);
 
@@ -1678,6 +1678,7 @@ private:
 	CVReferenceQualifier callParameterRefQualifier(const TypeSpecifierNode* param_type) const;
 	void applyTypeNodeMetadata(TypedValue& value, const TypeSpecifierNode& type_node);
 	void applyCallParameterBindingMetadata(TypedValue& value, const TypeSpecifierNode& param_type);
+	TypedValue buildCallValueArgument(const ExprResult& result, const TypeSpecifierNode* param_type, const Token& token);
 	// ABI: member 'this' is always a pointer to the class object, never a by-value aggregate.
 	TypedValue makeMemberThisCallArgument(TypeIndex object_type_index, IrValue this_ptr_value);
 	std::optional<TypedValue> tryBuildSemaBoundCallArgument(ExprResult argument_result, const ASTNode& argument, const TypeSpecifierNode& param_type, const CallArgReferenceBindingInfo* sema_ref_binding, const Token& token);

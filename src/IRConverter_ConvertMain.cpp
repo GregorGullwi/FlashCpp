@@ -15438,8 +15438,8 @@ void IrToObjConverter<TWriterClass>::handleDereference(const IrInstruction& inst
 			return;
 		}
 
-			// Handle struct types (values > 64 bits) by doing a multi-step memory copy
-		if (value_size > 64 && op.pointer.pointer_depth.value <= 1) {
+		// Copy whole records by byte count, including sizes such as three bytes.
+		if (op.pointer.pointer_depth.value <= 1 && (value_size > 64 || isIrStructType(op.pointer.effectiveIrType()))) {
 			int32_t result_offset = getStackOffsetFromTempVar(op.result);
 			int struct_size_bytes = (value_size + 7) / 8;
 

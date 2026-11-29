@@ -785,7 +785,25 @@ TypedValue AstToIr::buildOrdinaryCallArgument(
 									 ? *evaluated_arg
 									 : visitExpressionNode(argument.as<ExpressionNode>());
 	argument_result = applyCallArgumentConversions(argument_result, argument, param_type, token);
-	return toTypedValue(argument_result);
+	return buildCallValueArgument(argument_result, param_type, token);
+}
+
+TypedValue AstToIr::buildCallValueArgument(const ExprResult& result, const TypeSpecifierNode* param_type, const Token& token) {
+	if (result.storage != ValueStorage::ContainsAddress || result.category() != TypeCategory::Struct || result.pointer_depth.value > 0 ||
+		param_type == nullptr || param_type->category() != TypeCategory::Struct || param_type->is_reference() || param_type->is_array() ||
+		param_type->runtime_pointer_depth() != 0 || !isSameStructTypeForInitialization(result.type_index, param_type->type_index())) {
+		return toTypedValue(result);
+	}
+	const TypeInfo* type_info = tryGetTypeInfo(param_type->type_index());
+	const StructTypeInfo* struct_info = type_info ? type_info->getStructInfo() : nullptr;
+	if (!isStructTrivialForCalls(struct_info)) {
+		return toTypedValue(result);
+	}
+	// [dcl.init]: a by-value parameter is initialized from the object the
+	// glvalue denotes. Read the trivial record at its full object width.
+	const int size_bits = requireConcreteAliasResolvedCodegenSizeBits(*param_type, "by-value record argument");
+	const TempVar value = emitDereference(TypeCategory::Struct, size_bits, 1, toIrValue(result.value), token);
+	return makeTypedValue(result.type_index, SizeInBits{size_bits}, IrValue(value));
 }
 
 TypedValue AstToIr::buildReferenceCallArgumentFromDeclaration(
@@ -974,10 +992,9 @@ ExpressionContext AstToIr::indirectCallArgumentContext(const FunctionSignature* 
 		: ExpressionContext::Load;
 }
 
-TypedValue AstToIr::buildIndirectCallArgumentFromResult(
-	const ExprResult& argument_result,
-	CVReferenceQualifier param_ref_qualifier,
+TypedValue AstToIr::buildIndirectCallArgumentFromResult(const ExprResult& argument_result, const FunctionSignature* signature, size_t index,
 	const Token& token) {
+	const CVReferenceQualifier param_ref_qualifier = functionSignatureParamRefQualifier(signature, index);
 	if (param_ref_qualifier != CVReferenceQualifier::None) {
 		TypedValue argument = buildReferenceCallArgumentFromResult(argument_result, token, true);
 		argument.ref_qualifier = param_ref_qualifier == CVReferenceQualifier::RValueReference
@@ -987,6 +1004,11 @@ TypedValue AstToIr::buildIndirectCallArgumentFromResult(
 		argument.storage = ValueStorage::ContainsAddress;
 		return argument;
 	}
+	if (argument_result.storage == ValueStorage::ContainsAddress && argument_result.category() == TypeCategory::Struct &&
+		signature != nullptr && index < signature->parameter_types().size()) {
+		const TypeSpecifierNode parameter_type = typeSpecifierFromFunctionType(signature->parameter_types()[index]);
+		return buildCallValueArgument(argument_result, &parameter_type, token);
+	}
 	return makeIndirectCallArgument(argument_result);
 }
 
@@ -995,7 +1017,6 @@ TypedValue AstToIr::buildIndirectCallArgument(
 	const FunctionSignature* signature,
 	size_t arg_index,
 	const Token& token) {
-	const CVReferenceQualifier param_ref_qualifier = functionSignatureParamRefQualifier(signature, arg_index);
 	const bool array_reference_from_pointer = callArgumentBindsArrayReferenceFromPointer(argument, signature, arg_index);
 	ExprResult argument_result = visitExpressionNode(argument.as<ExpressionNode>(), array_reference_from_pointer ? ExpressionContext::Load
 		: indirectCallArgumentContext(signature, arg_index));
@@ -1004,7 +1025,7 @@ TypedValue AstToIr::buildIndirectCallArgument(
 		const TypeSpecifierNode parameter_type = typeSpecifierFromFunctionType(parameters[arg_index]);
 		return buildArrayReferencePointerCallArgument(argument_result, parameter_type, token);
 	}
-	return buildIndirectCallArgumentFromResult(argument_result, param_ref_qualifier, token);
+	return buildIndirectCallArgumentFromResult(argument_result, signature, arg_index, token);
 }
 
 void AstToIr::appendIndirectCallArguments(

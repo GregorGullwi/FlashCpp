@@ -401,10 +401,6 @@ ExprResult AstToIr::generateFunctionCallIr(const CallExprNode& callExprNode, Exp
 	const std::optional<ResultDestination>& destination) {
 	std::vector<TypedValue> call_arguments;
 	call_arguments.reserve(callExprNode.arguments().size());
-	auto appendArgumentIrResult = [&](const ExprResult& result) {
-		call_arguments.push_back(toTypedValue(result));
-	};
-
 	const auto& decl_node = callExprNode.callee().declaration();
 	StringHandle func_name = decl_node.identifier_token().handle();
 	std::string_view func_name_view = func_name.view();
@@ -1721,8 +1717,7 @@ ExprResult AstToIr::generateFunctionCallIr(const CallExprNode& callExprNode, Exp
 					callExprNode.called_from(),
 					true));
 			} else {
-				// Parameter doesn't expect a reference - pass through as-is
-				appendArgumentIrResult(argumentIrOperands);
+				call_arguments.push_back(buildCallValueArgument(argumentIrOperands, param_type, callExprNode.called_from()));
 			}
 		}
 	});
