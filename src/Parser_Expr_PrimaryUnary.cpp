@@ -250,7 +250,8 @@ ParseResult Parser::parse_cpp_cast_expression(CppCastKind kind, std::string_view
 						if (peek() == "("_tok) {
 							advance(); // consume '('
 							std::vector<FunctionType> mfp_params;
-							bool param_ok = parse_function_type_parameter_list(mfp_params);
+							bool mfp_is_variadic = false;
+							bool param_ok = parse_function_type_parameter_list(mfp_params, mfp_is_variadic);
 							if (param_ok && peek() == ")"_tok) {
 								advance(); // consume ')'
 								FlashCpp::MemberQualifiers qualifiers;
@@ -266,6 +267,7 @@ ParseResult Parser::parse_cpp_cast_expression(CppCastKind kind, std::string_view
 								mfp_sig.return_pointer_depth = static_cast<int>(type_spec.runtime_pointer_depth());
 								mfp_sig.return_reference_qualifier = type_spec.reference_qualifier();
 								mfp_sig.setParameterTypes(std::move(mfp_params));
+								mfp_sig.is_variadic = mfp_is_variadic;
 								apply_parsed_function_type_qualifiers(
 									mfp_sig, qualifiers, specifiers);
 								type_spec.set_type_index(nativeTypeIndex(TypeCategory::MemberFunctionPointer));

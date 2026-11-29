@@ -946,7 +946,11 @@ remaining pattern schemas by identity, and remove the name fallback.
    bound as a group. `test_canonical_partial_wrapped_signature_pack_ret0.cpp`
    checks mixed and empty groups, exact element types, fixed prefixes, and
    repeated pack deductions. The native guard checks canonical publication and
-   zero name fallback. Unconstrained class partials with one structured
+   zero name fallback. A C variadic ellipsis after a scalar parameter is now
+   recorded on the function signature independently of a template parameter
+   pack expansion, so `R (*)(T*...)` stays distinct from `R (*)(T*)`;
+   `test_template_argument_callable_c_variadic_identity_ret0.cpp` pins both
+   the matching and the rejected fixed-arity control. Unconstrained class partials with one structured
    callable argument use bidirectional signature deduction for strict trailing
    pack ordering. The symbolic
    argument pack can match a parameter pack without satisfying any fixed
