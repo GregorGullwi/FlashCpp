@@ -528,6 +528,14 @@ remaining pattern schemas by identity, and remove the name fallback.
    A non-deferred alias base that names a concrete record is resolved during
    class instantiation, so inherited conversion templates and operators
    contribute candidates inside dependent conversion contexts.
+   A deferred member base such as `T::Base` now resolves its substituted owner
+   through the centralized qualified-name split and member-chain resolver before
+   it contributes conversion candidates; unresolved bases stay excluded.
+   `test_conversion_function_template_deferred_member_base_ret0.cpp` covers the
+   dependent read, implicit conversion, and explicit cast paths, and
+   `test_conversion_function_template_deferred_member_base_deep_ret0.cpp`
+   resolves an 18-level deferred member-base alias chain under the normal
+   parser recursion limit.
    Converting-constructor arguments now rank their published `TypeId` standard
    conversion plan instead of counting viable constructors. A strictly better
    nested constructor is selected, rank ties defer to the compatibility
