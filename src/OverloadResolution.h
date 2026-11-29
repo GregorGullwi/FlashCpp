@@ -3054,6 +3054,9 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		is_builtin_type(to.category()) && from_scalar && to_scalar;
 	const bool may_be_nominal_object_conversion = from.category() == TypeCategory::Struct && to.category() == TypeCategory::Struct &&
 		from_scalar && to_scalar && !from.has_ordered_declarator() && !to.has_ordered_declarator();
+	const bool may_be_same_record_pointer_conversion = may_be_pointer_pair && from.category() == TypeCategory::Struct &&
+		to.category() == TypeCategory::Struct && from.runtime_pointer_depth() == 1 && to.runtime_pointer_depth() == 1 &&
+		from.type_index() == to.type_index() && !from.is_array() && !to.is_array();
 	// [over.match.copy]/1: a non-class argument can initialize a class parameter
 	// through that class's converting constructor. Ask the published constructor
 	// schema before deferring to the syntax compatibility tail.
@@ -3064,10 +3067,8 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 			return *constructor_plan;
 		}
 	}
-	if (from.is_reference() || from.is_rvalue_reference() ||
-		to.is_reference() || to.is_rvalue_reference() ||
-		orderedDeclaratorIsReference(from) ||
-		orderedDeclaratorIsReference(to) ||
+	if (((from.is_reference() || orderedDeclaratorIsReference(from)) && !may_be_nominal_object_conversion && !may_be_same_record_pointer_conversion) ||
+		to.is_reference() || orderedDeclaratorIsReference(to) ||
 		(!may_be_pointer_pair && !may_be_array_decay &&
 			!may_be_boolean_conversion && !may_be_builtin_to_pointer &&
 			!may_be_builtin_conversion && !may_be_nominal_object_conversion) ||
@@ -3082,7 +3083,8 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 	CanonicalTypeTable& table = context->canonicalTypes();
 	CanonicalTypeTransaction transaction(table);
 	if (may_be_nominal_object_conversion) {
-		const CanonicalTypeImport source_import = importCanonicalOverloadNominalType(table, from);
+		const CanonicalTypeImport source_import = from.is_reference() ? importCanonicalNominalComponent(table, from, CanonicalTypeImportContext::Exact)
+			: importCanonicalOverloadNominalType(table, from);
 		const CanonicalTypeImport target_import = importCanonicalOverloadNominalType(table, to);
 		if (source_import.status == CanonicalTypeImportStatus::Invalid || target_import.status == CanonicalTypeImportStatus::Invalid) {
 			return ConversionPlan::no_match();
@@ -3090,12 +3092,14 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		if (source_import.status != CanonicalTypeImportStatus::Supported || target_import.status != CanonicalTypeImportStatus::Supported) {
 			return std::nullopt;
 		}
-		const TypeId source = stripCanonicalTopCv(table, source_import.type).first;
+		const TypeId source = stripCanonicalTopCv(table, canonicalTypeWithoutReference(table, source_import.type)).first;
 		const TypeId target = stripCanonicalTopCv(table, target_import.type).first;
+		// [over.best.ics]/6: a same-class argument is an identity conversion to a
+		// by-value parameter. Initialization still selects the copy or move constructor.
 		if (source == target) {
 			return ConversionPlan::exact_match();
 		}
-		if (!table.hasClassBaseSchema(source) || !table.hasClassBaseSchema(target)) {
+		if (from.is_reference() || !table.hasClassBaseSchema(source) || !table.hasClassBaseSchema(target)) {
 			return std::nullopt;
 		}
 		const auto base_conversion = classifyCanonicalDerivedBaseConversion(table, source, target);
@@ -3110,24 +3114,40 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 	if (from.category() == TypeCategory::Enum) {
 		tryBindPublishedTypeEntity(canonical_from);
 	}
-	const CanonicalTypeImport from_import = importCanonicalType(table, canonical_from);
+	const CanonicalTypeImport from_import = may_be_same_record_pointer_conversion
+		? importCanonicalNominalComponent(table, canonical_from, CanonicalTypeImportContext::Exact) : importCanonicalType(table, canonical_from);
 	if (from_import.status == CanonicalTypeImportStatus::Invalid) {
 		return ConversionPlan::no_match();
 	}
 	if (from_import.status != CanonicalTypeImportStatus::Supported) {
 		return std::nullopt;
 	}
-	const CanonicalTypeImport to_import = importCanonicalType(table, to);
+	const CanonicalTypeImport to_import = may_be_same_record_pointer_conversion
+		? importCanonicalNominalComponent(table, to, CanonicalTypeImportContext::Exact) : importCanonicalType(table, to);
 	if (to_import.status == CanonicalTypeImportStatus::Invalid) {
 		return ConversionPlan::no_match();
 	}
 	if (to_import.status != CanonicalTypeImportStatus::Supported) {
 		return std::nullopt;
 	}
-	const CanonicalTypeNode from_node = table.node(
-		stripCanonicalTopCv(table, from_import.type).first);
+	const CanonicalTypeNode from_node = table.node(stripCanonicalTopCv(table, canonicalTypeWithoutReference(table, from_import.type)).first);
 	const CanonicalTypeNode to_node = table.node(
 		stripCanonicalTopCv(table, to_import.type).first);
+	if (may_be_same_record_pointer_conversion) {
+		if (from_node.kind != CanonicalTypeKind::Pointer || to_node.kind != CanonicalTypeKind::Pointer) {
+			return std::nullopt;
+		}
+		const TypeId pointee = stripCanonicalTopCv(table, from_node.child).first;
+		if (!isCanonicalClassTypeKind(table.node(pointee).kind) || pointee != stripCanonicalTopCv(table, to_node.child).first) {
+			return std::nullopt;
+		}
+		// [conv.lval] drops the pointer object's cv. A pointer alias can carry
+		// that cv in the legacy base projection, so recover the pointee cv
+		// before comparing these canonical pointer types under [conv.qual].
+		const TypeId source = table.pointer(table.qualify(pointee, from.pointee_cv_for_pointer_conversion()));
+		const TypeId target = table.pointer(table.qualify(pointee, to.pointee_cv_for_pointer_conversion()));
+		return buildCanonicalStructuralConversionPlan(table, source, target);
+	}
 	const bool is_enum_arithmetic_conversion =
 		from_node.kind == CanonicalTypeKind::Enum &&
 		to_node.kind == CanonicalTypeKind::Builtin &&
