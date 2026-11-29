@@ -329,6 +329,12 @@ remaining pattern schemas by identity, and remove the name fallback.
    regression from 42 to 40; the clang target still reports 42, so the shared
    baseline stays at 42. Diagnostic contracts are unchanged.
 
+   An enum lvalue used as a by-value builtin argument now strips the source
+   lvalue marker before canonical planning ([conv.lval]/1, [conv.prom]/4), so
+   the enum-to-underlying-type promotion is ranked canonically. This takes
+   `canonical_conversion_compatibility_fallback` to zero on the fixed-enum
+   reference-temporary overload regression.
+
    Lvalue-to-rvalue-reference binding for identical class types is now decided
    before the syntax compatibility planner ([dcl.init.ref]/5.2), so the rejected
    shape is not counted as a fallback. This takes
