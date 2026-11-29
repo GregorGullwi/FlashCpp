@@ -4767,6 +4767,14 @@ inline ConversionPlan buildConversionPlan(const TypeSpecifierNode& from, const T
 			}
 		}
 	}
+	// [dcl.init.ref]/5.2: an lvalue never binds to an rvalue reference, even
+	// when both sides name the same class. Decide this before entering the
+	// syntax compatibility planner so the rejected shape is not counted as a
+	// canonical conversion fallback.
+	if (from.is_lvalue_reference() && to.is_rvalue_reference() && from.type_index().is_valid() &&
+		from.type_index() == to.type_index()) {
+		return ConversionPlan::no_match();
+	}
 	recordCanonicalConversionCompatibilityFallback();
 	from.require_legacy_declarator_projection("overload/conversion resolution");
 	to.require_legacy_declarator_projection("overload/conversion resolution");

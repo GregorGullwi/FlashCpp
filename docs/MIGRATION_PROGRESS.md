@@ -329,6 +329,13 @@ remaining pattern schemas by identity, and remove the name fallback.
    regression from 42 to 40; the clang target still reports 42, so the shared
    baseline stays at 42. Diagnostic contracts are unchanged.
 
+   Lvalue-to-rvalue-reference binding for identical class types is now decided
+   before the syntax compatibility planner ([dcl.init.ref]/5.2), so the rejected
+   shape is not counted as a fallback. This takes
+   `canonical_conversion_compatibility_fallback` to zero on the
+   canonical-constructible-args and three direct-call implicit-assignment
+   regressions, and from 3 to 2 on the implicit copy/move ODR regression.
+
    Same-record reference argument planning also covers rvalue references and
    xvalue-to-const-lvalue binding ([dcl.init.ref]/5): an lvalue never binds to
    `T&&`, while an xvalue binds with exact or qualification-adjusted rank. This
