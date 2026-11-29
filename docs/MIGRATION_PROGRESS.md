@@ -1120,6 +1120,14 @@ Never run the full suite concurrently with the build. On Linux, the equivalent
 native build is `make test -j4 CXXFLAGS='-std=c++20 -Wall -Wextra -Wshadow
 -Werror -Wno-missing-braces'`.
 
+A narrow-to-wide scalar assignment to a struct member now materializes the
+converted value at the member's width before emitting the member store. Without
+this, `Destination::wide = Source::small` stored only the low 16 bits of the
+converted value and the backend later read uninitialized upper stack bits,
+making `test_assignment_other_rvalue_keeps_implicit_move_ret0.cpp` fail
+intermittently under Linux no-PIE. The deterministic regression is
+`tests/test_member_wide_assignment_narrow_source_ret0.cpp`.
+
 Retain the native end-to-end pointer-to-reference diagnostic guard: parenthesized,
 chained, and nested reference aliases must report #1001 at the pointer token;
 valid function-returning-reference declarators must still parse.
