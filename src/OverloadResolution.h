@@ -2882,7 +2882,13 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		const bool from_pointer = from.runtime_pointer_depth() > 0;
 		const bool to_pointer = to.runtime_pointer_depth() > 0;
 		if (!from_pointer && !to_pointer) {
-			const bool scalar_source = is_builtin_type(from.category()) || from.category() == TypeCategory::Enum;
+			// Resolve typedef/using aliases before classifying the source: an alias
+			// to an enumeration must follow the same by-value promotion path as a
+			// directly spelled enumeration. The canonical planner still makes the
+			// final conversion decision from imported TypeIds.
+			const TypeCategory resolved_from_category = canonicalize_type_alias(from.type_index()).typeEnum();
+			const bool scalar_source = is_builtin_type(from.category()) || from.category() == TypeCategory::Enum ||
+				is_builtin_type(resolved_from_category) || resolved_from_category == TypeCategory::Enum;
 			return !from.has_ordered_declarator() && !to.has_ordered_declarator() &&
 				scalar_source && is_builtin_type(to.category()) &&
 				from.category() != TypeCategory::Nullptr && to.category() != TypeCategory::Void;

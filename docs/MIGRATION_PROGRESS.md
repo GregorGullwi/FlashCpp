@@ -331,9 +331,11 @@ remaining pattern schemas by identity, and remove the name fallback.
 
    An enum lvalue used as a by-value builtin argument now strips the source
    lvalue marker before canonical planning ([conv.lval]/1, [conv.prom]/4), so
-   the enum-to-underlying-type promotion is ranked canonically. This takes
-   `canonical_conversion_compatibility_fallback` to zero on the fixed-enum
-   reference-temporary overload regression.
+   the enum-to-underlying-type promotion is ranked canonically. Alias spellings
+   of the enum are resolved before that classification, so typedef/using aliases
+   follow the same path; `test_canonical_alias_enum_by_value_conversion_ret0.cpp`
+   pins that case. This takes `canonical_conversion_compatibility_fallback` to
+   zero on the fixed-enum reference-temporary overload regression.
 
    Lvalue-to-rvalue-reference binding for identical class types is now decided
    before the syntax compatibility planner ([dcl.init.ref]/5.2), so the rejected
