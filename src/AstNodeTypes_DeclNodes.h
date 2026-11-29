@@ -2012,7 +2012,10 @@ public:
 	// [dcl.ptr], [dcl.typedef]: `using Row = int[2]; Row*` points at that array.
 	// A ptr-operator on an array object makes the array the pointee.
 	void add_pointer_to_denoted_type(CVQualifier cv) {
-		journalTypeSpecifierRewrite(*this);
+		if (has_ordered_declarator()) {
+			prepend_ordered_declarator_component(DeclaratorComponent::pointer(cv));
+			return;
+		}
 		if (is_array_object()) {
 			set_pointee_array_declarator(true);
 		}

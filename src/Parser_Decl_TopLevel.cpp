@@ -930,24 +930,24 @@ ParseResult Parser::parse_using_directive_or_declaration() {
 				// For example: using RvalueRef = typename T::type&&;
 				if (type_result.node().has_value()) {
 					TypeSpecifierNode type_spec = type_result.node()->as<TypeSpecifierNode>();
-					std::optional<std::pair<std::string_view, std::vector<TemplateTypeArg>>> raw_alias_template_use;
-					{
+					// A materialized type specifier already carries the alias argument's qualifiers and shape.
+					// Resolve remaining placeholders before applying the declarator that wraps them.
+					if (!type_spec.type_index().is_valid() && is_builtin_type(type_spec.category())) {
+						type_spec.set_type_index(nativeTypeIndex(type_spec.category()));
+					}
+					if (!type_spec.type_index().is_valid() || typeSpecStillUsesDependentPlaceholder(type_spec)) {
 						SaveHandle after_type_pos = save_token_position();
 						restore_token_position(alias_target_start);
 						std::vector<ASTNode> raw_template_arg_nodes;
 						std::vector<TemplateTypeArg> raw_template_args;
 						bool has_template_args = false;
-						StringHandle raw_type_name = parseRawAliasTargetTemplateId(
-							raw_template_arg_nodes,
-							raw_template_args,
-							has_template_args);
-						if (has_template_args && raw_type_name.isValid()) {
-							std::string_view raw_type_name_view = StringTable::getStringView(raw_type_name);
-							if (gTemplateRegistry.lookup_alias_template(raw_type_name_view).has_value()) {
-								raw_alias_template_use.emplace(raw_type_name_view, std::move(raw_template_args));
-							}
-						}
+						const StringHandle raw_type_name = parseRawAliasTargetTemplateId(raw_template_arg_nodes, raw_template_args, has_template_args);
 						restore_token_position(after_type_pos);
+						if (has_template_args && raw_type_name.isValid() && gTemplateRegistry.lookup_alias_template(raw_type_name.view()).has_value()) {
+							resolveAliasTemplateInstantiation(type_spec, raw_type_name.view(), raw_template_args);
+						} else {
+							resolveAliasTemplateInstantiation(type_spec);
+						}
 					}
 
 					// [dcl.mptr]: Type Class::* or Type Class<Args>::*.
@@ -987,19 +987,9 @@ ParseResult Parser::parse_using_directive_or_declaration() {
 
 					// Register the type alias in getTypesByNameMap()
 					// Create a TypeInfo for the alias that points to the underlying type
-					TypeSpecifierNode resolved_type_spec = type_spec;
-					if (raw_alias_template_use.has_value()) {
-						resolveAliasTemplateInstantiation(
-							resolved_type_spec,
-							raw_alias_template_use->first,
-							raw_alias_template_use->second);
-					} else {
-						resolveAliasTemplateInstantiation(resolved_type_spec);
-					}
-
-					TypeCreationResult alias_type = register_type_alias(alias_token.handle(), resolved_type_spec);
+					TypeCreationResult alias_type = register_type_alias(alias_token.handle(), type_spec);
 					TypeInfo& alias_type_info = alias_type.info;
-					bindLocalTypeAlias(alias_token, alias_type, resolved_type_spec);
+					bindLocalTypeAlias(alias_token, alias_type, type_spec);
 
 					// Also register with namespace-qualified name for type aliases defined in namespaces
 					NamespaceHandle namespace_handle = gSymbolTable.get_current_namespace_handle();
