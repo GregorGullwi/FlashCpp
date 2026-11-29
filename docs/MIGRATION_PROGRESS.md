@@ -329,6 +329,13 @@ remaining pattern schemas by identity, and remove the name fallback.
    regression from 42 to 40; the clang target still reports 42, so the shared
    baseline stays at 42. Diagnostic contracts are unchanged.
 
+   A non-class argument initializing a class parameter now consults the
+   published converting-constructor schema before the syntax compatibility
+   tail ([over.match.copy]/1). This lowers
+   `canonical_conversion_compatibility_fallback` on the focused compatibility
+   tail test from 3 to 2; the remaining two are the derived-to-base pointer
+   argument.
+
    An enum lvalue used as a by-value builtin argument now strips the source
    lvalue marker before canonical planning ([conv.lval]/1, [conv.prom]/4), so
    the enum-to-underlying-type promotion is ranked canonically. Alias spellings
