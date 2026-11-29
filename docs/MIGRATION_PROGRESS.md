@@ -375,6 +375,11 @@ remaining pattern schemas by identity, and remove the name fallback.
    by-value pointer regressions have zero compatibility fallbacks, and the
    scalar-to-pointer regression checks scalar overload rejection and a
    pointer-depth mismatch across 96 indirections.
+   Alias declarations now preserve the instantiated target's qualifiers and
+   apply each written pointer wrapper to its ordered declarator.
+   `test_alias_template_outer_pointer_suffix_ret0.cpp` checks canonical type
+   identity, a 96-level declarator, and overload selection for one and two
+   pointer levels to the same record.
    Class-pointer tails rank through the published canonical base graph, check
    access after selection, and preserve null for fixed-offset and virtual-base
    adjustments in lowering. Calling an inherited conversion operator adjusts the

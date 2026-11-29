@@ -2969,6 +2969,10 @@ ParseResult Parser::parse_type_specifier() {
 							applyOuterDeclaratorShapeForSubstitution(
 								instantiated_type,
 								resolved_alias_target_type_spec);
+							if (orderedDeclaratorFormsPointerToReference(instantiated_type)) {
+								throw makeStructuredCompileError(context_.diagnostics(), DiagnosticId::PointerToReferenceType, DiagnosticSeverity::Error,
+									lexer_.getSourceLocation(type_name_token), "Cannot form a pointer to reference type", {});
+							}
 							// The ordered shape carries the alias target's callable signature, whose
 							// structured return and parameter components are still written in terms of
 							// the template parameters (for example `T(*[2])(T)`); substitute them so
