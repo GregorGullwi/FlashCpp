@@ -317,10 +317,11 @@ remaining pattern schemas by identity, and remove the name fallback.
    template deduction in the canonical planner ([over.match.ref]/1,
    [temp.deduct.conv]). The bridge applies only to reference destinations with
    distinct source/target type indices and rejects lvalue results binding to
-   rvalue references. This lowers
-   `canonical_conversion_compatibility_fallback` on the nested-conversion
-   regression from 10 to 4 and `ast_to_ir_semantic` on the implicit copy/move
-   ODR regression from 42 to 40, with no diagnostic-contract changes.
+   rvalue references. With canonical class lvalue-reference arguments already
+   covering the nested-conversion regression, this bridge lowers
+   `canonical_conversion_compatibility_fallback` on the three implicit-assignment
+   regressions from 8 to 6 and on the implicit copy/move ODR regression from 7
+   to 3, with no diagnostic-contract changes.
    Class-to-non-class reference binding now ranks through the canonical
    user-defined conversion selector ([dcl.init.ref]/5, [over.match.ref]/1)
    instead of the syntax compatibility planner. On MSVC this lowers the
