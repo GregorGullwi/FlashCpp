@@ -5756,10 +5756,28 @@ TypeSpecifierNode ExpressionSubstitutor::substituteInTypeCore(const TypeSpecifie
 									alias_node,
 								materialized_args.args);
 							if (rebound_arg.has_value() && !rebound_arg->is_value) {
-								TypeSpecifierNode substituted_type =
-									makeTypeSpecifierFromTemplateTypeArg(
-										*rebound_arg,
-										type.token());
+								TypeSpecifierNode substituted_type = makeTypeSpecifierFromTemplateTypeArg(*rebound_arg, type.token());
+								// The flat rebind carries cv, pointer, and reference
+								// wrappers but not an array wrapper written on the
+								// alias target, so `T(&)[N]` would otherwise collapse
+								// to `T&` and never supply a built-in subscript target.
+								const TypeSpecifierNode& target_spec = alias_node.target_type_node();
+								if (target_spec.has_ordered_declarator()) {
+									bool target_has_array_component = false;
+									for (const DeclaratorComponent& component : target_spec.declarator_components()) {
+										target_has_array_component |= component.kind == DeclaratorComponentKind::Array || component.kind == DeclaratorComponentKind::UnknownBoundArray;
+									}
+									if (target_has_array_component) {
+										std::vector<DeclaratorComponent> components;
+										appendDeclaratorShapeForSubstitution(substituted_type, components);
+										for (const DeclaratorComponent& component : target_spec.declarator_components()) {
+											if (component.kind == DeclaratorComponentKind::Array || component.kind == DeclaratorComponentKind::UnknownBoundArray) {
+												components.push_back(component);
+											}
+										}
+										substituted_type.set_ordered_declarator(std::move(components));
+									}
+								}
 								applyOuterTypeModifiers(substituted_type, type, true);
 								return substituted_type;
 							}

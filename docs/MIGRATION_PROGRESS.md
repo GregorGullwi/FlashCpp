@@ -429,6 +429,14 @@ remaining pattern schemas by identity, and remove the name fallback.
    whose return type names a class-template-dependent pointer alias now preserve
    array-to-pointer decay for member-array return operands when the body is
    instantiated, so built-in subscript lowering sees the pointer result.
+   Conversion templates whose return type names a class-template-dependent
+   array-reference alias now keep the array bound through alias substitution,
+   so built-in subscript candidate seeding sees a pointer target.
+   `test_subscript_conversion_template_dependent_array_alias_ret0.cpp` checks
+   one- and two-dimensional bounds, writes, and the reversed subscript form
+   alongside a pointer-alias control, and
+   `test_subscript_conversion_template_dependent_array_alias_deep_ret0.cpp`
+   drives the same alias substitution through a 96-level forwarding chain.
    Instantiated class templates now emit their vtable or hidden virtual-base
    table initialization from the synthetic default constructor, so virtual
    dispatch and conversions reached through a template base use the
