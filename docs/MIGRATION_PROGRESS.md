@@ -317,6 +317,17 @@ remaining pattern schemas by identity, and remove the name fallback.
    `ast_to_ir_semantic` migration counter on the implicit copy/move ODR
    regression from 42 to 40; the clang target still reports 42, so the shared
    baseline stays at 42. Diagnostic contracts are unchanged.
+
+   The canonical planner handles class lvalue-reference arguments where the
+   required facts are published. Same-record bindings preserve the qualification
+   rank used by member and free operators. For unrelated classes, the planner
+   uses the published base graph before checking conversion functions and
+   converting constructors. Semantic overload resolution deduces conversion
+   templates against the target. The fallback baseline for
+   `test_full_specialization_nested_conversion_ret0.cpp` is zero, and
+   `test_canonical_unrelated_class_reference_deep_base_ret0.cpp` verifies
+   that an inherited conversion binds the original member through 96 base levels.
+
    Conversion-operator value tails now reuse the imported return and target
    `TypeId`s for exact matches, builtin conversions, and supported callable and
    class-value conversions. Reference tails use the canonical reference-argument
