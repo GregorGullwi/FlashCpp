@@ -22,14 +22,6 @@ Hiding sets for forms that a requires-expression evaluates before class rebindin
 remain unsupported; forcing that evaluation ordering overlaps Boundary 8A
 class-template instantiation.
 
-## A const pointer alias can select the const-pointee overload
-
-With `using Pointer = Record*`, passing a named parameter declared `Pointer const`
-to overloads taking `Record*` and `const Record*` can select the latter. The
-pointer's top-level const is discarded for a by-value call under `[conv.lval]`.
-Track the pointee qualification through argument typing and call resolution so
-the identity sequence wins under `[over.ics.rank]`.
-
 ## A by-value call can lose member values from a direct class xvalue on ELF
 
 For a record `Derived` with a class-template base, passing

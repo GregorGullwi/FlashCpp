@@ -628,7 +628,7 @@ ParseResult Parser::parse_type_and_name(CVQualifier leading_cv_qualifier) {
 
 	// Get the type specifier node to modify it with pointer levels
 	TypeSpecifierNode& type_spec = type_specifier_result.node()->as<TypeSpecifierNode>();
-	type_spec.add_cv_qualifier(leading_cv_qualifier);
+	type_spec.addCvToDenotedType(leading_cv_qualifier);
 
 	// Check for structured binding: auto [a, b, c] = expr;
 	// Also support: auto& [a, b] = pair; and auto&& [x, y] = temp;
@@ -765,7 +765,7 @@ ParseResult Parser::parse_type_and_name(CVQualifier leading_cv_qualifier) {
 	// Parse postfix cv-qualifiers before pointers/references: Type const* or Type const&
 	// This handles C++ postfix const/volatile syntax like: typename _Str::value_type const*
 	CVQualifier postfix_cv = parse_cv_qualifiers();
-	type_spec.add_cv_qualifier(postfix_cv);
+	type_spec.addCvToDenotedType(postfix_cv);
 	skip_noop_gnu_qualifiers();
 
 	// After postfix cv-qualifiers, parse pointer and reference declarators.

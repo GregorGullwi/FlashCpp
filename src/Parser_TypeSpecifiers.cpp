@@ -1913,13 +1913,10 @@ ParseResult Parser::parse_type_specifier() {
 							base_part,
 							buildQualifiedTypeMemberChain(member_chain));
 						member_info != nullptr && !member_info->is_incomplete_instantiation_) {
-						TypeSpecifierNode outer_spec(
-							member_info->registeredTypeIndex().withCategory(member_info->typeEnum()),
-							member_info->sizeInBits(),
-							last_qualified_token,
-							cv_qualifier,
-							ReferenceQualifier::None);
+						TypeSpecifierNode outer_spec(member_info->registeredTypeIndex().withCategory(member_info->typeEnum()), member_info->sizeInBits(),
+							last_qualified_token, CVQualifier::None, ReferenceQualifier::None);
 						TypeSpecifierNode resolved_type = resolveTypeInfoToTypeSpec(*member_info, outer_spec);
+						resolved_type.addCvToDenotedType(cv_qualifier);
 						if (const int resolved_size_bits = getTypeSpecSizeBits(resolved_type); resolved_size_bits > 0) {
 							resolved_type.set_size_in_bits(resolved_size_bits);
 						}
@@ -2568,12 +2565,8 @@ ParseResult Parser::parse_type_specifier() {
 								resolved_size_bits = element_size_bits;
 							}
 						}
-						auto type_node = emplace_node<TypeSpecifierNode>(
-							resolved_type_index.withCategory(resolved_category),
-							resolved_size_bits,
-							token,
-							cv_qualifier | resolved_cv,
-							ReferenceQualifier::None);
+						auto type_node = emplace_node<TypeSpecifierNode>(resolved_type_index.withCategory(resolved_category), resolved_size_bits, token,
+							resolved_cv, ReferenceQualifier::None);
 						if (resolved_pointer_depth > 0) {
 							type_node.as<TypeSpecifierNode>().add_pointer_levels(resolved_pointer_depth);
 						}
@@ -2604,6 +2597,7 @@ ParseResult Parser::parse_type_specifier() {
 									type_node.as<TypeSpecifierNode>(), *resolved_alias);
 							}
 						}
+						type_node.as<TypeSpecifierNode>().addCvToDenotedType(cv_qualifier);
 						return ParseResult::success(type_node);
 					};
 
@@ -2921,8 +2915,8 @@ ParseResult Parser::parse_type_specifier() {
 									if (orderedDeclaratorFormsPointerToReference(substituted_target)) {
 										throwPointerToReferenceType(context_.diagnostics(), lexer_, type_name_token);
 									}
-									return ParseResult::success(
-										emplace_node<TypeSpecifierNode>(substituted_target));
+									substituted_target.addCvToDenotedType(cv_qualifier);
+									return ParseResult::success(emplace_node<TypeSpecifierNode>(substituted_target));
 								}
 							}
 						}
@@ -2932,7 +2926,7 @@ ParseResult Parser::parse_type_specifier() {
 							peek() != "::"_tok) {
 							TypeSpecifierNode resolved_alias_type =
 								*materialized_alias.resolved_type_specifier;
-							resolved_alias_type.add_cv_qualifier(cv_qualifier);
+							resolved_alias_type.addCvToDenotedType(cv_qualifier);
 							if (!typeSpecStillUsesDependentPlaceholder(resolved_alias_type) &&
 								resolved_alias_type.type() != TypeCategory::Template) {
 								if (orderedDeclaratorFormsPointerToReference(resolved_alias_type)) {
@@ -3195,6 +3189,7 @@ ParseResult Parser::parse_type_specifier() {
 						}
 					}
 
+					instantiated_type.addCvToDenotedType(cv_qualifier);
 					return ParseResult::success(emplace_node<TypeSpecifierNode>(instantiated_type));
 				}
 
@@ -3686,14 +3681,8 @@ ParseResult Parser::parse_type_specifier() {
 						ResolvedAliasTypeInfo resolved_alias = resolveAliasTypeInfo(
 							resolved_type_info.registeredTypeIndex().withCategory(resolved_type_info.typeEnum()));
 						int resolved_type_size = static_cast<int>(resolved_type_info.sizeInBits().value);
-						auto type_spec_node = emplace_node<TypeSpecifierNode>(
-							resolved_alias.type_index,
-							resolved_type_size,
-							type_name_token,
-							static_cast<CVQualifier>(
-								static_cast<uint8_t>(cv_qualifier) |
-								static_cast<uint8_t>(resolved_alias.cv_qualifier)),
-							ReferenceQualifier::None);
+						auto type_spec_node = emplace_node<TypeSpecifierNode>(resolved_alias.type_index, resolved_type_size, type_name_token,
+							resolved_alias.cv_qualifier, ReferenceQualifier::None);
 						if (resolved_alias.has_ordered_declarator) {
 							type_spec_node.as<TypeSpecifierNode>().set_ordered_declarator(
 								resolved_alias.ordered_declarator);
@@ -3720,6 +3709,7 @@ ParseResult Parser::parse_type_specifier() {
 								type_spec_node.as<TypeSpecifierNode>(),
 								resolved_alias);
 						}
+						type_spec_node.as<TypeSpecifierNode>().addCvToDenotedType(cv_qualifier);
 						return type_spec_node;
 					};
 					auto tryResolveQualifiedType = [&](std::string_view candidate_qualified_type_name) -> std::optional<ASTNode> {
@@ -5258,14 +5248,8 @@ ParseResult Parser::parse_type_specifier() {
 			TypeIndex resolved_type_index = resolved_alias.type_index.is_valid()
 												 ? resolved_alias.type_index
 												 : struct_type_info->type_index_.withCategory(TypeCategory::Struct);
-			auto type_spec_node = emplace_node<TypeSpecifierNode>(
-				resolved_type_index,
-				type_size,
-				type_name_token,
-				static_cast<CVQualifier>(
-					static_cast<uint8_t>(cv_qualifier) |
-					static_cast<uint8_t>(resolved_alias.cv_qualifier)),
-				ReferenceQualifier::None);
+			auto type_spec_node = emplace_node<TypeSpecifierNode>(resolved_type_index, type_size, type_name_token,
+				resolved_alias.cv_qualifier, ReferenceQualifier::None);
 			bindInjectedClassIdentity(
 				type_spec_node.as<TypeSpecifierNode>(),
 				*original_type_info);
@@ -5292,6 +5276,7 @@ ParseResult Parser::parse_type_specifier() {
 			if (resolved_alias.function_signature.has_value()) {
 				type_spec_node.as<TypeSpecifierNode>().set_function_signature(*resolved_alias.function_signature);
 			}
+			type_spec_node.as<TypeSpecifierNode>().addCvToDenotedType(cv_qualifier);
 			return ParseResult::success(type_spec_node);
 		}
 
@@ -5342,14 +5327,10 @@ ParseResult Parser::parse_type_specifier() {
 				if (const int element_size_bits = resolvedAliasElementSizeBits(*type_info_ctx, resolved_alias); element_size_bits > 0) {
 					type_size = element_size_bits;
 				}
-				// Merge cv-qualifier from the alias chain (e.g. template binding First=const int)
-				// with any explicit cv-qualifier from the token stream.
-				CVQualifier effective_cv = static_cast<CVQualifier>(
-					static_cast<uint8_t>(cv_qualifier) | static_cast<uint8_t>(resolved_alias.cv_qualifier));
 				// Create TypeSpecifierNode and add pointer levels and reference qualifiers from typedef
 				auto type_spec_node = emplace_node<TypeSpecifierNode>(
 					resolved_alias.type_index.is_valid() ? resolved_alias.type_index : user_type_index.withCategory(resolved_type),
-					type_size, type_name_token, effective_cv, ReferenceQualifier::None);
+					type_size, type_name_token, resolved_alias.cv_qualifier, ReferenceQualifier::None);
 				if (resolved_alias.has_ordered_declarator) {
 					type_spec_node.as<TypeSpecifierNode>().set_ordered_declarator(
 						resolved_alias.ordered_declarator);
@@ -5380,6 +5361,7 @@ ParseResult Parser::parse_type_specifier() {
 						type_spec_node.as<TypeSpecifierNode>(), resolved_alias);
 				}
 				applyResolvedAliasTemplateParameter(type_spec_node.as<TypeSpecifierNode>(), resolved_alias);
+				type_spec_node.as<TypeSpecifierNode>().addCvToDenotedType(cv_qualifier);
 				return ParseResult::success(type_spec_node);
 			} else {
 				// Not a typedef - might be a struct type without size set in TypeInfo

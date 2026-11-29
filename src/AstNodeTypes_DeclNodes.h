@@ -1980,6 +1980,26 @@ public:
 		journalTypeSpecifierRewrite(*this);
 		cv_qualifier_ = static_cast<CVQualifier>(static_cast<uint8_t>(cv_qualifier_) | static_cast<uint8_t>(cv));
 	}
+	// [dcl.typedef]: cv on a type name that denotes an object pointer qualifies the
+	// pointer itself. Keep the ordered declarator and its flat projection in sync.
+	void addCvToDenotedType(CVQualifier cv) {
+		if (cv == CVQualifier::None) {
+			return;
+		}
+		const bool is_pointer_object = has_ordered_declarator() ? declarator_components_.front().kind == DeclaratorComponentKind::Pointer
+			: !pointer_levels_.empty() && !is_array_object();
+		if (!is_pointer_object || is_reference() || has_function_signature() || has_member_class()) {
+			add_cv_qualifier(cv);
+			return;
+		}
+		journalTypeSpecifierRewrite(*this);
+		if (has_ordered_declarator()) {
+			declarator_components_.front().cv_qualifier |= cv;
+		}
+		if (!pointer_levels_.empty()) {
+			pointer_levels_.back().cv_qualifier |= cv;
+		}
+	}
 	auto type_index() const { return type_index_; }
 	bool is_const() const { return (static_cast<uint8_t>(cv_qualifier_) & static_cast<uint8_t>(CVQualifier::Const)) != 0; }
 	bool is_volatile() const { return (static_cast<uint8_t>(cv_qualifier_) & static_cast<uint8_t>(CVQualifier::Volatile)) != 0; }
