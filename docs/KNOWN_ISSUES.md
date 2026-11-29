@@ -617,8 +617,6 @@ before they can be ranked.
   record during class instantiation before they contribute conversion candidates.
   Non-deferred aliases that name a concrete record now resolve; deferred bases
   without a concrete record must stay excluded.
-- Seed built-in subscript candidates from conversion templates whose return
-  pointer or array-reference shape still depends on the template parameters.
 
 ## Out-of-line static data member definition edge cases
 
