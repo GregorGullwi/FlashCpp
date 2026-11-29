@@ -4792,6 +4792,47 @@ inline ConversionPlan buildConversionPlan(const TypeSpecifierNode& from, const T
 		from.type_index() == to.type_index()) {
 		return ConversionPlan::no_match();
 	}
+	// [conv.ptr]/3: a pointer to a derived class converts to a pointer to its
+	// public base. The canonical import of a pointer-shaped syntax node can
+	// collapse to its builtin base projection, so decide this relation from the
+	// declared class identities and published base graph instead of the syntax
+	// compatibility tail.
+	if (from.runtime_pointer_depth() == 1 && to.runtime_pointer_depth() == 1 &&
+		is_struct_type(from.type_index().category()) && is_struct_type(to.type_index().category()) &&
+		from.type_index() != to.type_index()) {
+		CanonicalTypeTable& pointer_table = requireFrontendContext().canonicalTypes();
+		CanonicalTypeTransaction pointer_transaction(pointer_table);
+		TypeSpecifierNode from_class = from;
+		TypeSpecifierNode to_class = to;
+		from_class.remove_pointer_level();
+		to_class.remove_pointer_level();
+		tryBindPublishedTypeEntity(from_class);
+		tryBindPublishedTypeEntity(to_class);
+		const CanonicalTypeImport from_class_import = importCanonicalNominalComponent(pointer_table, from_class,
+			CanonicalTypeImportContext::Exact);
+		const CanonicalTypeImport to_class_import = importCanonicalNominalComponent(pointer_table, to_class,
+			CanonicalTypeImportContext::Exact);
+		if (from_class_import.status == CanonicalTypeImportStatus::Supported &&
+			to_class_import.status == CanonicalTypeImportStatus::Supported) {
+			if (const TypeInfo* from_info = tryFindCanonicalOverloadClassTypeInfo(pointer_table, from_class_import.type)) {
+				(void)tryPublishCanonicalClassBaseSchema(pointer_table, from_class_import.type, *from_info);
+			}
+			if (const TypeInfo* to_info = tryFindCanonicalOverloadClassTypeInfo(pointer_table, to_class_import.type)) {
+				(void)tryPublishCanonicalClassBaseSchema(pointer_table, to_class_import.type, *to_info);
+			}
+			const auto base_conversion = classifyCanonicalDerivedBaseConversion(pointer_table, from_class_import.type,
+				to_class_import.type);
+			if (base_conversion == DerivedBaseConversionKind::UniquePublicNonVirtual ||
+				base_conversion == DerivedBaseConversionKind::PublicVirtual) {
+				pointer_transaction.commit();
+				return ConversionPlan{ConversionRank::Conversion, StandardConversionKind::DerivedToBase, true};
+			}
+			if (base_conversion.has_value()) {
+				pointer_transaction.commit();
+				return ConversionPlan::no_match();
+			}
+		}
+	}
 	recordCanonicalConversionCompatibilityFallback();
 	from.require_legacy_declarator_projection("overload/conversion resolution");
 	to.require_legacy_declarator_projection("overload/conversion resolution");
