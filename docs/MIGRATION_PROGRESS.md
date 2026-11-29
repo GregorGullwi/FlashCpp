@@ -643,7 +643,10 @@ remaining pattern schemas by identity, and remove the name fallback.
      targets now promote their flat
      pointer/reference shape to the ordered declarator spine before substitution,
      so pointer-to-reference alias instantiations are diagnosed while valid
-     reference-to-pointer aliases still resolve.
+     reference-to-pointer aliases still resolve. Complex member-type bases now
+     have 1,024-level stack coverage for both member-template segments and
+     member aliases whose target is another alias, alongside the existing
+     concrete pack-expanded and nested-class chains.
     - Conditional array decay, builtin unary `*`/`&`, builtin `->`, and builtin
       `new`/`new[]` now export canonical identities but still have documented flat
       projection refresh, nested-class, or unmigrated-shape gaps. Finish those

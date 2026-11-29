@@ -288,16 +288,6 @@ evaluation occurs during IR generation through
 `AstToIr::tryEvaluateAsConstExpr<TernaryOperatorNode>`. This front-end failure
 means the test still does not reach its Itanium symbol-mangling check on WSL.
 
-## Complex member-type class-template bases still need stack coverage
-
-Member-template segments and member aliases whose targets are not directly
-materialized class-template specializations still fall back to ordinary
-instantiation. Stack usage for deep chains through those forms remains
-unverified. Extend dependency scheduling to cover them while sharing base
-substitution semantics with ordinary instantiation. Existing 1,024-level
-coverage for concrete pack-expanded bases and nested-class chains does not
-establish stack safety for these remaining forms.
-
 ## Legacy flat consumers cannot yet handle interleaved pointer/array declarators
 
 Canonical `TypeId` identity is authoritative where imported, but unmigrated
