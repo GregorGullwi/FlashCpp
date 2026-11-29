@@ -6424,12 +6424,20 @@ bool AstToIr::handleLValueAssignment(const ExprResult& lhs_operands,
 		}
 
 		// Build TypedValue with LHS type/size but RHS value
-		// This is important: the size must match the member being stored to, not the RHS
+		// This is important: the size must match the member being stored to, not the RHS.
+		// A narrower arithmetic RHS must first be materialized at the member's width;
+		// otherwise the backend loads a 16/32-bit spill slot as a 64-bit value and
+		// the upper bits come from uninitialized stack memory.
+		ExprResult stored_rhs = rhs_operands;
+		if (rhs_operands.size_in_bits.value != lhs_size && isArithmeticType(rhs_operands.category()) &&
+			isArithmeticType(lhs_operands.category())) {
+			stored_rhs = generateTypeConversion(rhs_operands, rhs_operands.category(), lhs_operands.category(), token);
+		}
 		TypedValue value_tv;
 		value_tv.setType(lhs_operands.category());
 		value_tv.ir_type = lhs_operands.effectiveIrType();
 		value_tv.size_in_bits = SizeInBits{static_cast<int>(lhs_size)};
-		value_tv.value = toIrValue(rhs_operands.value);
+		value_tv.value = toIrValue(stored_rhs.value);
 		applyArrayDecayForPointerStore(value_tv);
 
 		// Emit the store using helper
