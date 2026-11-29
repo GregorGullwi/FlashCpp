@@ -2860,14 +2860,10 @@ inline CanonicalTypeImport importCanonicalOverloadNominalType(CanonicalTypeTable
 // imported function and member-function pointer pairs. Unsupported callable
 // families remain on their compatibility paths.
 inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(const TypeSpecifierNode& from, const TypeSpecifierNode& to) {
-	// An lvalue-marked source is a value category marker, not a reference type,
-	// when the target is a by-value builtin, a by-value builtin object pointer,
-	// a by-value builtin pointer reached by one-dimensional array decay, or a
-	// pointer to a row reached by multidimensional array decay. Both planners
-	// share the same standard conversion table for these pairs, so strip the
-	// marker and plan canonically. Reference targets, unsized arrays,
-	// pointer-element arrays, single-extent pointer-to-array targets, callable
-	// pointers, member pointers, and class pointers keep their existing paths.
+	// Strip the source lvalue marker for supported by-value builtin and
+	// object-pointer conversions, including decay from sized builtin arrays.
+	// The canonical plan distinguishes scalar values from pointer shapes and
+	// checks qualifiers at each pointee level.
 	const auto isCallablePointer = [](const TypeSpecifierNode& type) {
 		return type.is_function_pointer() || type.is_member_function_pointer() || type.is_member_object_pointer();
 	};
@@ -2893,11 +2889,6 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 			if (isCallablePointer(from) || isCallablePointer(to)) {
 				return false;
 			}
-			if (from.category() == TypeCategory::Void || to.category() == TypeCategory::Void) {
-				return from.category() == TypeCategory::Void && to.category() == TypeCategory::Void &&
-					from.runtime_pointer_depth() == 1 && to.runtime_pointer_depth() == 1 &&
-					(static_cast<uint8_t>(from.cv_qualifier()) & ~static_cast<uint8_t>(to.cv_qualifier())) == 0;
-			}
 			return is_builtin_type(from.category()) && is_builtin_type(to.category());
 		}
 		if (from_pointer && !to_pointer) {
@@ -2909,7 +2900,7 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		if (from.elementPointerDepth() != 0) {
 			return false;
 		}
-		if (to.runtime_pointer_depth() == 0 || isCallablePointer(to)) {
+		if (!to_pointer || isCallablePointer(to)) {
 			return false;
 		}
 		if (!is_builtin_type(from.category()) || !is_builtin_type(to.category()) ||
@@ -2923,7 +2914,7 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		if (from.is_array()) {
 			return !from.has_unsized_outer_array_dimension();
 		}
-		return false;
+		return !from.has_ordered_declarator();
 	};
 	if (shouldStripLvalueMarker()) {
 		TypeSpecifierNode value_source = from;
@@ -3043,31 +3034,24 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		return is_builtin_type(category) || category == TypeCategory::Struct ||
 			category == TypeCategory::Enum;
 	};
-	const bool may_be_pointer_pair = from.is_pointer() && to.is_pointer();
-	const bool may_be_array_decay = from.is_array() && to.is_pointer();
-	const bool may_be_boolean_conversion =
-		(from.is_pointer() || from.is_array()) &&
-		to.category() == TypeCategory::Bool &&
-		!to.is_pointer() && !to.is_array();
-	const bool may_be_nullptr_pointer_conversion =
-		from.category() == TypeCategory::Nullptr && to.is_pointer();
-	const bool may_be_builtin_conversion =
-		(is_builtin_type(from.category()) || from.category() == TypeCategory::Enum) &&
-		is_builtin_type(to.category()) &&
-		!from.is_pointer() && !from.is_array() &&
-		!to.is_pointer() && !to.is_array();
-	const bool may_be_nominal_object_conversion =
-		from.category() == TypeCategory::Struct &&
-		to.category() == TypeCategory::Struct &&
-		!from.is_pointer() && !from.is_array() &&
-		!to.is_pointer() && !to.is_array() &&
-		!from.has_ordered_declarator() && !to.has_ordered_declarator();
+	const bool from_pointer = from.is_pointer();
+	const bool to_pointer = to.is_pointer();
+	const bool from_scalar = !from_pointer && !from.is_array();
+	const bool to_scalar = !to_pointer && !to.is_array();
+	const bool may_be_pointer_pair = from_pointer && to_pointer;
+	const bool may_be_array_decay = from.is_array() && to_pointer;
+	const bool may_be_boolean_conversion = !from_scalar && to.category() == TypeCategory::Bool && to_scalar;
+	const bool may_be_builtin_to_pointer = is_builtin_type(from.category()) && from_scalar && to_pointer;
+	const bool may_be_builtin_conversion = (is_builtin_type(from.category()) || from.category() == TypeCategory::Enum) &&
+		is_builtin_type(to.category()) && from_scalar && to_scalar;
+	const bool may_be_nominal_object_conversion = from.category() == TypeCategory::Struct && to.category() == TypeCategory::Struct &&
+		from_scalar && to_scalar && !from.has_ordered_declarator() && !to.has_ordered_declarator();
 	if (from.is_reference() || from.is_rvalue_reference() ||
 		to.is_reference() || to.is_rvalue_reference() ||
 		orderedDeclaratorIsReference(from) ||
 		orderedDeclaratorIsReference(to) ||
 		(!may_be_pointer_pair && !may_be_array_decay &&
-			!may_be_boolean_conversion && !may_be_nullptr_pointer_conversion &&
+			!may_be_boolean_conversion && !may_be_builtin_to_pointer &&
 			!may_be_builtin_conversion && !may_be_nominal_object_conversion) ||
 		(!may_be_nominal_object_conversion &&
 			(!hasNonRecursiveBaseType(from) || !hasNonRecursiveBaseType(to)))) {
@@ -3192,12 +3176,8 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 	const bool is_builtin_conversion =
 		from_node.kind == CanonicalTypeKind::Builtin &&
 		to_node.kind == CanonicalTypeKind::Builtin;
-	const bool is_nullptr_pointer_conversion =
-		from_node.kind == CanonicalTypeKind::Builtin &&
-		from_node.builtin == CanonicalBuiltinKind::Nullptr &&
-		to_node.kind == CanonicalTypeKind::Pointer;
-	if (!is_pointer_pair && !is_array_decay && !is_boolean_conversion &&
-		!is_builtin_conversion && !is_nullptr_pointer_conversion) {
+	const bool is_builtin_to_pointer = from_node.kind == CanonicalTypeKind::Builtin && to_node.kind == CanonicalTypeKind::Pointer;
+	if (!is_pointer_pair && !is_array_decay && !is_boolean_conversion && !is_builtin_conversion && !is_builtin_to_pointer) {
 		return std::nullopt;
 	}
 	if (is_pointer_pair) {
@@ -3224,12 +3204,10 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 	const ConversionPlan plan = buildCanonicalStructuralConversionPlan(
 		table, from_import.type, to_import.type);
 	if (!plan.is_valid) {
-		// Object-pointer and sized array-to-pointer pairs have a complete
-		// canonical answer, so an invalid plan is authoritative instead of
-		// re-planning the same shape through the syntax compatibility path.
-		// Unsized and dependent arrays keep the compatibility bridge until their
-		// extent and decay rules are represented canonically.
-		if (is_pointer_pair || (is_array_decay && !from.has_unsized_outer_array_dimension() &&
+		// The canonical shape distinguishes a builtin value from a pointer
+		// to that builtin. A rejected pointer conversion is authoritative.
+		// Unsized and dependent arrays still need their extent and decay facts.
+		if (is_pointer_pair || is_builtin_to_pointer || (is_array_decay && !from.has_unsized_outer_array_dimension() &&
 			!table.hasDependentTypeComponents(from_import.type) && !table.hasDependentTypeComponents(to_import.type))) {
 			return plan;
 		}
