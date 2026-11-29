@@ -1894,11 +1894,13 @@ void Parser::consume_conversion_operator_target_modifiers(TypeSpecifierNode& tar
 // Parses types separated by commas, handling pack expansion (...), C-style varargs,
 // and pointer/reference modifiers. Stops before ')' — caller must consume it.
 // Returns true if at least one type was parsed or the list is empty (valid).
-bool Parser::parse_function_type_parameter_list(std::vector<FunctionType>& out_param_types) {
+bool Parser::parse_function_type_parameter_list(std::vector<FunctionType>& out_param_types, bool& out_is_variadic) {
+	out_is_variadic = false;
 	while (peek() != ")"_tok && !peek().is_eof()) {
 		// Handle C-style varargs: just '...' (without type before it)
 		if (peek() == "..."_tok) {
 			advance(); // consume '...'
+			out_is_variadic = true;
 			break;
 		}
 
@@ -1918,6 +1920,8 @@ bool Parser::parse_function_type_parameter_list(std::vector<FunctionType>& out_p
 				const TypeInfo* parameter_info = tryGetTypeInfo(param_type.type_index());
 				if (parameter_info != nullptr && parameter_info->isTemplateParameterPack()) {
 					param_type.set_pack_expansion(true);
+				} else {
+					out_is_variadic = true;
 				}
 			}
 			out_param_types.push_back(makeFunctionType(param_type));
@@ -1936,6 +1940,7 @@ bool Parser::parse_function_type_parameter_list(std::vector<FunctionType>& out_p
 	// After breaking out of the loop, we might have '...' before ')'
 	if (peek() == "..."_tok) {
 		advance(); // consume C-style varargs '...'
+		out_is_variadic = true;
 	}
 
 	return true;

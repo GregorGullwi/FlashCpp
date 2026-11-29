@@ -617,7 +617,8 @@ ParseResult Parser::parse_template_parameter() {
 					advance(); // consume '('
 
 					std::vector<FunctionType> fp_param_types;
-					bool param_parse_ok = parse_function_type_parameter_list(fp_param_types);
+					bool fp_is_variadic = false;
+					bool param_parse_ok = parse_function_type_parameter_list(fp_param_types, fp_is_variadic);
 
 					if (param_parse_ok && peek() == ")"_tok) {
 						advance(); // consume ')'
@@ -638,6 +639,7 @@ ParseResult Parser::parse_template_parameter() {
 						func_sig.return_pointer_depth = static_cast<int>(nttp_type.runtime_pointer_depth());
 						func_sig.return_reference_qualifier = nttp_type.reference_qualifier();
 						func_sig.setParameterTypes(std::move(fp_param_types));
+						func_sig.is_variadic = fp_is_variadic;
 						func_sig.calling_convention = fp_calling_convention;
 						apply_parsed_function_type_qualifiers(
 							func_sig, qualifiers, specifiers);
@@ -703,7 +705,8 @@ ParseResult Parser::parse_template_parameter() {
 							advance(); // consume '('
 
 							std::vector<FunctionType> mfp_param_types;
-							bool mfp_param_ok = parse_function_type_parameter_list(mfp_param_types);
+							bool mfp_is_variadic = false;
+							bool mfp_param_ok = parse_function_type_parameter_list(mfp_param_types, mfp_is_variadic);
 
 							if (mfp_param_ok && peek() == ")"_tok) {
 								advance(); // consume ')'
@@ -723,6 +726,7 @@ ParseResult Parser::parse_template_parameter() {
 								mfp_sig.return_pointer_depth = static_cast<int>(nttp_type.runtime_pointer_depth());
 								mfp_sig.return_reference_qualifier = nttp_type.reference_qualifier();
 								mfp_sig.setParameterTypes(std::move(mfp_param_types));
+								mfp_sig.is_variadic = mfp_is_variadic;
 								mfp_sig.calling_convention = fp_calling_convention;
 								apply_parsed_function_type_qualifiers(
 									mfp_sig, qualifiers, specifiers);
@@ -2983,7 +2987,8 @@ try_type_template_argument_parse:
 
 					// Parse parameter list using shared helper
 					std::vector<FunctionType> param_types;
-					bool param_parse_ok = parse_function_type_parameter_list(param_types);
+					bool param_is_variadic = false;
+					bool param_parse_ok = parse_function_type_parameter_list(param_types, param_is_variadic);
 
 					if (!param_parse_ok) {
 						// Parsing failed - restore position
@@ -3020,6 +3025,7 @@ try_type_template_argument_parse:
 						func_sig.return_reference_qualifier = type_node.reference_qualifier();
 						type_node.set_reference_qualifier(ReferenceQualifier::None);
 						func_sig.setParameterTypes(std::move(param_types));
+						func_sig.is_variadic = param_is_variadic;
 						func_sig.calling_convention = paren_calling_convention;
 						apply_parsed_function_type_qualifiers(
 							func_sig, qualifiers, specifiers);
@@ -3070,9 +3076,10 @@ try_type_template_argument_parse:
 				SaveHandle func_type_saved_pos = save_token_position();
 				bool is_bare_func_type = false;
 				std::vector<FunctionType> func_param_types;
+				bool func_is_variadic = false;
 
 				// Try to parse as function parameter list using shared helper
-				bool param_parse_ok = parse_function_type_parameter_list(func_param_types);
+				bool param_parse_ok = parse_function_type_parameter_list(func_param_types, func_is_variadic);
 
 				if (param_parse_ok && peek() == ")"_tok) {
 					advance(); // consume ')'
@@ -3086,6 +3093,7 @@ try_type_template_argument_parse:
 					func_sig.return_reference_qualifier = type_node.reference_qualifier();
 					type_node.set_reference_qualifier(ReferenceQualifier::None);
 					func_sig.setParameterTypes(std::move(func_param_types));
+					func_sig.is_variadic = func_is_variadic;
 					func_sig.calling_convention = direct_function_calling_convention;
 					FlashCpp::MemberQualifiers qualifiers;
 					FlashCpp::FunctionSpecifiers specifiers;

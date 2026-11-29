@@ -169,14 +169,6 @@ declarators are classified. If the callable-pack partials are incomparable,
 these declarations can report ambiguity too early. Defer completion until the
 declaration's full context is known.
 
-## Template-argument callable types omit C variadic identity
-
-The compact callable parser accepts a C variadic ellipsis in template argument
-type syntax but omits it from the signature identity. For example, a partial
-with a scalar type parameter in `S<R (*)(T*...)>` matches
-`S<int (*)(int*)>` as well as `S<int (*)(int*...)>`. The C ellipsis needs to
-reach the callable signature independently of the pack expansion marker.
-
 ## Out-of-line member function template identity has unresolved shapes
 
 The following shapes remain unmerged and fail closed: the definition keeps no
