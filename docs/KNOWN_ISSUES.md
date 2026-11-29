@@ -620,6 +620,14 @@ before they can be ranked.
 - Seed built-in subscript candidates from conversion templates whose return
   pointer or array-reference shape still depends on the template parameters.
 
+## Pointer suffixes on instantiated alias templates
+
+A pointer suffix can disappear when it wraps an alias-template specialization.
+With `template<class T> using Ptr = T*;`, the declaration
+`using Param = Ptr<int>*;` currently gives `Param` the type `int*`. A
+parameter spelled `Ptr<int>*` can therefore accept an `int*` argument.
+Alias materialization needs to preserve the outer pointer declarator.
+
 ## Out-of-line static data member definition edge cases
 
 Two boundaries remain: a repeated out-of-line definition is accepted as another

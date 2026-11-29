@@ -351,7 +351,13 @@ remaining pattern schemas by identity, and remove the name fallback.
    `test_canonical_lvalue_object_pointer_bool_conversion_ret0.cpp` pins exact,
    multi-level, cv-qualified, and cv void pointer-to-boolean conversions. The
    existing pointer, cv void pointer, and array-decay regressions lower their
-   fallback baselines.
+   fallback baselines. Builtin object-pointer arguments use the canonical
+   pointee qualification and shape checks, including rejected conversions
+   from const void pointers. The planner distinguishes builtin scalars from
+   pointer targets and preserves null pointer constant conversion. The
+   by-value pointer regressions have zero compatibility fallbacks, and the
+   scalar-to-pointer regression checks scalar overload rejection and a
+   pointer-depth mismatch across 96 indirections.
    Class-pointer tails rank through the published canonical base graph, check
    access after selection, and preserve null for fixed-offset and virtual-base
    adjustments in lowering. Calling an inherited conversion operator adjusts the

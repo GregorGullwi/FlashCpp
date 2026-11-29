@@ -16,5 +16,10 @@ int call_explicit(U value) {
 }
 
 int main() {
-	return call_explicit<int>(1);
+	int value = 1;
+	// Both calls supply the same explicit template argument to ns::select.
+	if (call_explicit<int>(value) != 42) {
+		return 1;
+	}
+	return call_explicit<int*>(&value);
 }
