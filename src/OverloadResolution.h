@@ -37,9 +37,10 @@ enum class ConversionRank {
 	QualificationAdjustment = 1, // T*→const T*, ExactMatch category per standard but weaker than identity
 	Promotion = 2, // Integral or floating-point promotion
 	Conversion = 3, // Standard conversion (int to double, etc.)
-	UserDefined = 4, // User-defined conversion via conversion operator
-	Ellipsis = 5, // Ellipsis conversion sequence (worst viable conversion)
-	NoMatch = 6 // No valid conversion
+	PointerToBoolean = 4, // Conversion rank; loses to other conversions under [over.ics.rank]/4.1
+	UserDefined = 5, // User-defined conversion via conversion operator
+	Ellipsis = 6, // Ellipsis conversion sequence (worst viable conversion)
+	NoMatch = 7 // No valid conversion
 };
 
 // Result of checking if one type can convert to another
@@ -839,7 +840,7 @@ inline ConversionPlan buildCanonicalStructuralConversionPlan(
 			source.kind == CanonicalTypeKind::MemberFunctionPointer ||
 			source.kind == CanonicalTypeKind::Array ||
 			source.kind == CanonicalTypeKind::Function) {
-			return {ConversionRank::Conversion,
+			return {ConversionRank::PointerToBoolean,
 				StandardConversionKind::BooleanConversion, true};
 		}
 	}
@@ -2972,9 +2973,9 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		}
 		return tryBuildCanonicalMemberPointerConversionPlan(table, source_type, to_import.type);
 	}
-	const bool may_be_callable_to_bool = to.category() == TypeCategory::Bool && to.runtime_pointer_depth() == 0 &&
-		(from.has_function_signature() || from.is_member_object_pointer_type() || isCallablePointer(from));
-	if ((from.has_function_signature() && to.has_function_signature()) || may_be_callable_to_bool) {
+	const bool may_be_pointer_to_bool = to.category() == TypeCategory::Bool && to.runtime_pointer_depth() == 0 &&
+		(from.runtime_pointer_depth() > 0 || from.has_function_signature() || from.is_member_object_pointer_type() || isCallablePointer(from));
+	if ((from.has_function_signature() && to.has_function_signature()) || may_be_pointer_to_bool) {
 		if (to.is_reference() || to.is_rvalue_reference() ||
 			orderedDeclaratorIsReference(to)) {
 			return std::nullopt;
@@ -2985,7 +2986,8 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		}
 		CanonicalTypeTable& table = context->canonicalTypes();
 		CanonicalTypeTransaction transaction(table);
-		const CanonicalTypeImport from_import = importCanonicalType(table, from);
+		const CanonicalTypeImport from_import = may_be_pointer_to_bool ? importCanonicalNominalComponent(table, from, CanonicalTypeImportContext::Exact)
+			: importCanonicalType(table, from);
 		if (from_import.status == CanonicalTypeImportStatus::Invalid) {
 			return ConversionPlan::no_match();
 		}
@@ -3010,11 +3012,11 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		}
 		source_type = stripCanonicalTopCv(table, source_type).first;
 		const TypeId target_type = stripCanonicalTopCv(table, to_import.type).first;
-		if (may_be_callable_to_bool) {
+		if (may_be_pointer_to_bool) {
 			const CanonicalTypeNode target = table.node(target_type);
 			const CanonicalTypeKind source_kind = table.node(source_type).kind;
-			// [conv.bool]: function and member pointers convert to bool after
-			// the source lvalue transformation, independent of their signature.
+			// [conv.bool]: pointer Boolean conversions follow the source lvalue
+			// transformation or function decay, independent of the pointee type.
 			if (target.kind == CanonicalTypeKind::Builtin && target.builtin == CanonicalBuiltinKind::Bool &&
 				(source_kind == CanonicalTypeKind::Pointer || source_kind == CanonicalTypeKind::Function ||
 					source_kind == CanonicalTypeKind::MemberFunctionPointer || source_kind == CanonicalTypeKind::MemberObjectPointer)) {
@@ -4709,7 +4711,7 @@ inline ConversionPlan buildOrderedDeclaratorCompatibilityPlan(
 		}
 		if (orderedDeclaratorIsPointerObject(converted_from) ||
 			orderedDeclaratorIsMemberPointerObject(converted_from)) {
-			return {ConversionRank::Conversion,
+			return {ConversionRank::PointerToBoolean,
 				StandardConversionKind::BooleanConversion, true};
 		}
 		return ConversionPlan::no_match();
@@ -4928,7 +4930,7 @@ inline ConversionPlan buildConversionPlan(const TypeSpecifierNode& from, const T
 	if (to.category() == TypeCategory::Bool && !to.is_reference() &&
 		!to.is_array() && to.runtime_pointer_depth() == 0 &&
 		(from.is_array() || from.is_pointer() || from.is_function_pointer())) {
-		return {ConversionRank::Conversion, StandardConversionKind::BooleanConversion, true};
+		return {ConversionRank::PointerToBoolean, StandardConversionKind::BooleanConversion, true};
 	}
 
 	const bool source_is_struct = isCompatibilityClassObject(from);

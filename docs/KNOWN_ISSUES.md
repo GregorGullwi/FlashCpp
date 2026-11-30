@@ -591,6 +591,12 @@ constructor schema or declaration is unpublished, still keeps no identity and
 stays unordered. Those selections need a published declaration or entity identity
 before they can be ranked.
 
+## A type alias can reject trailing cv on an alias name
+
+Given `using Pointer = int*;`, `using Qualified = Pointer const;` is
+rejected with an expected-semicolon diagnostic. The qualifier belongs to the
+aliased pointer object. The parser accepts the equivalent `const Pointer` spelling.
+
 ## An alias to a function type can lose its designator during reference lowering
 
 Given `using F = int(short) noexcept;`, using an `F&` parameter as a value
