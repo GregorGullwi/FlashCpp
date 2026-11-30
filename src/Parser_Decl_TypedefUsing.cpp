@@ -477,10 +477,10 @@ ParseResult Parser::parse_member_type_alias(std::string_view keyword, StructDecl
 		// For example: using type = _Tp&; or using RvalueRef = T&&;
 		TypeSpecifierNode& type_spec = type_result.node()->as<TypeSpecifierNode>();
 
-		// Parse postfix cv-qualifiers: _Tp const, _Tp volatile, _Tp const volatile
-		// This is the C++ postfix const/volatile syntax used in standard library headers
-		CVQualifier cv_qualifier = parse_cv_qualifiers();
-		type_spec.add_cv_qualifier(cv_qualifier);
+		// [dcl.typedef]: a cv-qualifier after an alias name qualifies the denoted
+		// object, so `Pointer const` denotes `int* const` rather than `const int*`.
+		type_spec.addCvToDenotedType(parse_cv_qualifiers());
+		promoteAliasTargetDeclaratorShape(type_spec);
 
 		// Check for pointer-to-member type syntax: Type Class::* or Type Class<Args>::*
 		// This is used in <type_traits> for result_of patterns

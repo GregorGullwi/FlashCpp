@@ -430,8 +430,14 @@ remaining pattern schemas by identity, and remove the name fallback.
    with an expected-semicolon diagnostic.
    `test_alias_trailing_cv_ret0.cpp` verifies trailing and leading spellings,
    volatile and combined cv, a short alias chain, and controls distinguishing
-   `int* const` from `const int*`. The member-alias qualified-name case stays
-   in [known issues](KNOWN_ISSUES.md#a-member-alias-can-qualify-the-pointee-instead-of-the-aliased-pointer).
+   `int* const` from `const int*`.
+   Member alias declarations sink a trailing cv onto the denoted pointer object
+   and promote the alias target to an ordered declarator, so `using Q = P const;`
+   in a class denotes `int* const` both as the unqualified `Q` inside the class
+   and as `Class::Q` outside. `test_member_alias_trailing_cv_ret0.cpp` verifies
+   both lookup forms, leading and trailing spellings, volatile and combined cv,
+   a short alias chain, pointer-cv versus pointee-cv controls, and runtime
+   overload dispatch that distinguishes `int* const` from `const int*`.
    Class-pointer tails rank through the published canonical base graph, check
    access after selection, and preserve null for fixed-offset and virtual-base
    adjustments in lowering. Calling an inherited conversion operator adjusts the
