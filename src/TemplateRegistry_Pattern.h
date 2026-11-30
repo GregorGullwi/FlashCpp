@@ -222,6 +222,36 @@ struct TemplatePattern {
 		return true;
 	}
 
+	static bool recordNestedTypeDeduction(StringHandle name, const TypeInfo::TemplateArgInfo& pattern, const TypeInfo::TemplateArgInfo& concrete,
+		std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>>& substitutions) {
+		const auto isObjectPointerShape = [](const TypeInfo::TemplateArgInfo& argument) {
+			return !argument.is_value && !argument.is_array && !argument.pointee_array_declarator && argument.ref_qualifier == ReferenceQualifier::None &&
+				argument.member_pointer_kind == MemberPointerKind::None && argument.ordered_declarator.empty() && !argument.function_signature().has_value();
+		};
+		TemplateTypeArg deduced = createDeducedArgFromConcrete(concrete);
+		// [temp.deduct.type]: match the pointer layers written around a nested
+		// parameter before binding the type below them, as in Wrapper<T**>.
+		if (pattern.pointer_depth > 0 && pattern.cv_qualifier == CVQualifier::None && isObjectPointerShape(pattern) && isObjectPointerShape(concrete)) {
+			if (concrete.pointer_depth < pattern.pointer_depth) {
+				return false;
+			}
+			const size_t retained_depth = concrete.pointer_depth - pattern.pointer_depth;
+			// The flat list starts at the pointee, so match the outer suffix.
+			for (size_t index = 0; index < pattern.pointer_depth; ++index) {
+				const CVQualifier pattern_cv = index < pattern.pointer_cv_qualifiers.size() ? pattern.pointer_cv_qualifiers[index] : CVQualifier::None;
+				const size_t concrete_index = retained_depth + index;
+				const auto& pointer_cv = concrete.pointer_cv_qualifiers;
+				const CVQualifier concrete_cv = concrete_index < pointer_cv.size() ? pointer_cv[concrete_index] : CVQualifier::None;
+				if (pattern_cv != concrete_cv) {
+					return false;
+				}
+			}
+			deduced.pointer_depth = checkedPointerDepthToUint8(retained_depth);
+			deduced.pointer_cv_qualifiers.resize(std::min(retained_depth, deduced.pointer_cv_qualifiers.size()));
+		}
+		return recordDeduction(name, deduced, substitutions);
+	}
+
 	template <typename PatternArg>
 	static std::optional<StringHandle> getPatternParameterName(
 		const PatternArg& pattern_arg,
@@ -335,10 +365,10 @@ struct TemplatePattern {
 				// Simple template parameter name (e.g., T, U)
 				StringHandle inner_name = p_ti->name();
 				if (inner_name.isValid() && template_param_names.count(inner_name)) {
-					return recordDeduction(inner_name, createDeducedArgFromConcrete(c), param_substitutions);
+					return recordNestedTypeDeduction(inner_name, p, c, param_substitutions);
 				}
 			} else if (p.dependent_name.isValid() && template_param_names.count(p.dependent_name)) {
-				return recordDeduction(p.dependent_name, createDeducedArgFromConcrete(c), param_substitutions);
+				return recordNestedTypeDeduction(p.dependent_name, p, c, param_substitutions);
 			}
 		}
 		// Value parameter deduction

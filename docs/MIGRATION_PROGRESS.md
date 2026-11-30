@@ -1065,8 +1065,22 @@ remaining pattern schemas by identity, and remove the name fallback.
    traversal budget that fails closed on exhaustion. Clang `-fstack-usage`
    shows the nested-alias helper at 280 bytes and the callable-signature helper
    at 264 bytes, with no growth in `parse_type_specifier`, the alias-expansion
-   helpers, or the canonical-import helpers. Normalize
-   requires-clause constraints and extend
+   helpers, or the canonical-import helpers.
+
+   A concrete use substitutes its nested alias argument as a
+   complete type ([temp.alias]/2), so `Wrapped<int>` and `W<int**>` instantiate
+   the same class. Nested partial deduction consumes the pointer layers written
+   around the parameter ([temp.deduct.type]), so both spellings bind `T` to
+   `int` and read the same `sizeof(T)` member. The template argument parser
+   attaches each written cv qualifier to its pointer layer ([dcl.ptr]/1).
+   [The concrete identity test](../tests/test_concrete_nested_alias_identity_ret0.cpp)
+   checks equivalent and distinct types and passes an alias object to a function
+   taking the expanded type.
+   [The direct partial test](../tests/test_nested_partial_pointer_deduction_ret0.cpp)
+   checks the bound type, pointer qualifications, primary selection, and the
+   runtime member read.
+
+   Normalize requires-clause constraints and extend
    canonical pattern import coverage for the remaining constraint and argument
    shapes, especially the callable wrappers and alias targets in
    [known issues](KNOWN_ISSUES.md#partial-patterns-without-a-canonical-environment-still-resolve-their-record-by-spelling),

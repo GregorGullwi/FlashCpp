@@ -1163,6 +1163,13 @@ std::optional<TemplateTypeArg> Parser::materializeDeferredAliasTemplateArg(
 
 	if (arg_node.is<TypeSpecifierNode>()) {
 		const TypeSpecifierNode& arg_type = arg_node.as<TypeSpecifierNode>();
+		if (arg_type.is_alias_template_specialization()) {
+			// [temp.alias]/2: substitute the alias use as a type so the nested
+			// argument keeps its complete declarator through materialization.
+			if (auto materialized = tryMaterializeDependentAliasTypeSpecifier(arg_type, template_parameters, template_args)) {
+				return TemplateTypeArg(*materialized);
+			}
+		}
 		Token arg_token = arg_type.token();
 		if (arg_token.type() == Token::Type::Identifier) {
 			if (auto alias_param_idx = find_param_index(arg_token.handle());

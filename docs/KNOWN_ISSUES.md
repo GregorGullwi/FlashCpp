@@ -152,24 +152,14 @@ supported member-partial materialization records it explicitly; the inference is
 kept only for declarations with no such producer and must be replaced when one
 appears rather than extended with a spelling heuristic.
 
-## Concrete alias identity and a partial `sizeof` member can drop for expanded templates
+## A partial specialization's member alias can lose a deduced pointer's const
 
-`template<class T> using P = T*;`, `template<class T> struct W {};` and
-`template<class T> using Wrapped = W<P<T*>>;` make `__is_same(Wrapped<int>,
-W<int**>)` fail in a standalone translation unit with no partial specialization.
-The concrete alias materialization keeps a dependent alias identity instead of
-the expanded `W<int**>` spelling, so canonical type identity does not match the
-class-template specialization. Separately, a direct partial such as
-`template<class T> struct Box<W<T**>> { static constexpr int width = sizeof(T); }`
-selects correctly (`Box<W<int**>>::value == 1`), but a runtime read of `width`
-on `Box<W<int**>>` returns 8 where `sizeof(int)` is 4. The same read through an
-alias-shaped partial `Box<Wrapped<T>>` returns the expected 4. The
-partial-pattern environment path is fixed:
-`test_canonical_partial_nested_alias_arg_environment_ret0.cpp` asserts those
-compile-time values and the environment-keyed deleted-constructor schema. These
-gaps remain: concrete identity must come from the published alias target and its
-substituted arguments, and a selected direct partial's dependent `sizeof` member
-must be substituted with the bound template argument.
+Given `template<class Tag, class T> struct Select;` and
+`template<class T> struct Select<int, T> { using Bound = T; };`, the type trait
+`__is_same(Select<int, short* const>::Bound, short* const)` returns false.
+A type comparison against `T` inside that specialization sees the correct
+`short* const`. The qualified member alias lookup must preserve the deduced
+pointer declarator when exposing `Bound`.
 
 ## Out-of-line member function template identity has unresolved shapes
 

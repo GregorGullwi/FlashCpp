@@ -48,6 +48,7 @@ struct Payload {
 };
 
 static_assert(Box<W<int**>>::value == 1);
+static_assert(Box<W<int**>>::width == static_cast<int>(sizeof(int)));
 static_assert(Box<Wrapped<int>>::value == 1);
 static_assert(Box<EquivalentWrapped<int>>::value == 1);
 static_assert(Box<Wrapped<Payload>>::value == 1);
@@ -59,6 +60,7 @@ static_assert(__is_constructible(Traits<W<int**>, long>, int));
 
 static_assert(Box<int>::value == 0);
 static_assert(Box<long**>::width == 0);
+static_assert(Box<W<int*>>::width == 0);
 
 int main() {
 	const Box<W<int**>> expanded;
@@ -77,6 +79,10 @@ int main() {
 	}
 	if (primary.value != 0) {
 		return 4;
+	}
+	const int& expanded_width = expanded.width;
+	if (expanded_width != sizeof(int) || expanded_width != Box<Wrapped<int>>::width) {
+		return 5;
 	}
 	(void)untouched;
 	return 0;
