@@ -192,21 +192,25 @@ declaration's first-use path.
 - Three-head definitions with a `requires`-clause on the member class head,
   combined function-head and trailing `requires`-clauses, or operator
   declarators still decline identity.
-- In the two-head form, member templates with the same signature but different
-  trailing constraints, each defined out of line with its own constraint, still fail at
-  class instantiation with `OutOfLineMemberNotAttached` (#1031). Reduced case:
-  `concept Small = sizeof(T) <= 4;` and `Large = sizeof(T) > 4;`, with
-  `requires Small<T> int pick(T)` and `requires Large<T> int pick(T)` in a class
-  template plus matching out-of-line definitions. Redeclaration identity now
-  distinguishes the two declarations, but the replay matcher still picks
-  candidates by name, arity and signature only, so each definition sees both
-  candidates and attachment is ambiguous. Replay matching must compare
-  constraints before this shape can merge.
+- Two-head overload sets with both a template-head and a trailing
+  `requires`-clause on one of the declarations or definitions still use
+  structural attachment. Both clauses must be represented before their
+  associated constraints can identify a replay target.
 
 Constrained redeclarations whose constraint formulas
 `compareMemberTemplateConstraints` cannot build also fail closed and remain
 distinct. Extending the formula builder is required before those shapes can
 merge.
+
+## Calls to constrained member template overloads can pick the wrong body
+
+Ordinary calls can instantiate a member function template whose constraint is
+unsatisfied. With inline overloads `int pick(T) requires Small<T>` and
+`int pick(T) requires Large<T>` in a class template, where `Small` checks
+`sizeof(T) <= 4` and `Large` checks `sizeof(T) > 4`, a `long long` argument
+can call the `Small` overload. With two unrelated constraints both satisfied,
+an ordinary call can also select the first overload instead of diagnosing
+ambiguity.
 
 ## Nested member templates can reject calls with an empty deduced pack
 

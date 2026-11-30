@@ -4037,6 +4037,64 @@ TEST_SUITE("FrontendContext") {
 		CHECK(definitions[5].template_decl_id == selects_inner.template_decl_id());
 	}
 
+	TEST_CASE("Constrained out-of-line overload bodies attach to their declarations") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+
+		const std::string code =
+			"template<class T> concept Small = sizeof(T) <= 4;\n"
+			"template<class T> concept Large = sizeof(T) > 4;\n"
+			"template<class Tag> struct ConstrainedReplayOwner {\n"
+			"  template<class T> int pick(T value) requires Small<T>;\n"
+			"  template<class T> int pick(T value) requires Large<T>;\n"
+			"};\n"
+			"template<class Tag> template<class V>\n"
+			"int ConstrainedReplayOwner<Tag>::pick(V value) requires Large<V> { return static_cast<int>(value) + 40; }\n"
+			"template<class Tag> template<class V>\n"
+			"int ConstrainedReplayOwner<Tag>::pick(V value) requires Small<V> { return static_cast<int>(value) + 10; }\n"
+			"int main() { ConstrainedReplayOwner<char> owner; return owner.pick(static_cast<short>(2)); }\n";
+		FrontendContext context;
+		CompileContext test_context;
+		test_context.setInputFile("out_of_line_constrained_attachment_test.cpp");
+		Lexer lexer(code);
+		SemanticAnalysis sema(test_context, gSymbolTable);
+		Parser parser(lexer, test_context, sema);
+		REQUIRE(!parser.parse().is_error());
+
+		const auto definitions = gTemplateRegistry.getOutOfLineMemberFunctions("ConstrainedReplayOwner");
+		REQUIRE(definitions.size() == 2u);
+		REQUIRE(static_cast<bool>(definitions[0].template_decl_id));
+		REQUIRE(static_cast<bool>(definitions[1].template_decl_id));
+		CHECK(definitions[0].template_decl_id != definitions[1].template_decl_id);
+
+		const StructTypeInfo* instantiated = nullptr;
+		for (const auto& [name, type_info] : getTypesByNameMap()) {
+			(void)name;
+			if (type_info != nullptr && type_info->isTemplateInstantiation() && type_info->baseTemplateName().view() == "ConstrainedReplayOwner"sv) {
+				instantiated = type_info->getStructInfo();
+				if (instantiated != nullptr) {
+					break;
+				}
+			}
+		}
+		REQUIRE(instantiated != nullptr);
+		size_t matched = 0;
+		for (const auto& member : instantiated->member_functions) {
+			const auto* function_template = member.function_decl.get_if<TemplateFunctionDeclarationNode>();
+			if (function_template == nullptr || function_template->function_decl_node().decl_node().identifier_token().value() != "pick"sv) {
+				continue;
+			}
+			const auto definition = std::ranges::find(definitions, function_template->template_decl_id(), &OutOfLineMemberFunction::template_decl_id);
+			REQUIRE(definition != definitions.end());
+			REQUIRE(function_template->function_decl_node().has_template_body_position());
+			CHECK(function_template->function_decl_node().template_body_position() == definition->body_start);
+			++matched;
+		}
+		CHECK(matched == 2u);
+	}
+
 	TEST_CASE("Out-of-line member function templates compare trailing requires clauses") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();
