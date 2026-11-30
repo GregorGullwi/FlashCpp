@@ -765,7 +765,8 @@ ParseResult Parser::parse_lambda_expression() {
 
 	std::optional<ASTNode> lambda_requires_clause;
 	if (peek() == "requires"_tok) {
-		lambda_requires_clause = parse_trailing_requires_clause();
+		// The lambda parser reports its own error below; do not duplicate the diagnostic.
+		lambda_requires_clause = parse_trailing_requires_clause(RequiresClauseDiagnosticMode::Silent);
 		if (!lambda_requires_clause.has_value()) {
 			return ParseResult::error("Expected a constraint-expression after 'requires'", current_token_);
 		}

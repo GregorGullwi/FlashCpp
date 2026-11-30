@@ -1592,23 +1592,43 @@ void Parser::skip_function_trailing_specifiers(FlashCpp::MemberQualifiers& out_q
 	}
 }
 
+[[noreturn]] void Parser::diagnoseMalformedRequiresClause(const Token& requires_token, std::string_view detail) const {
+	StringBuilder message;
+	message.append("Expected a constraint-expression after 'requires'");
+	if (!detail.empty()) {
+		message.append(": ").append(detail);
+	}
+	throw makeStructuredCompileError(
+		context_.diagnostics(),
+		DiagnosticId::MalformedRequiresClause,
+		DiagnosticSeverity::Error,
+		lexer_.getSourceLocation(requires_token),
+		message.commit(),
+		{});
+}
+
 // Parse and discard a trailing requires clause if present.
 // Used by call sites that don't need to enforce the constraint (e.g., out-of-line definitions
 // where the constraint was already recorded during the in-class declaration).
 // For call sites that need parameter scope (e.g., parse_static_member_function),
 // handle the requires clause directly instead of using this helper.
-std::optional<ASTNode> Parser::parse_trailing_requires_clause() {
+// Emit mode reports MalformedRequiresClause for a present 'requires' without a
+// parseable constraint-expression; speculative callers use Silent.
+std::optional<ASTNode> Parser::parse_trailing_requires_clause(RequiresClauseDiagnosticMode diagnostic_mode) {
 	if (peek() == "requires"_tok) {
 		Token requires_token = peek_info();
 		advance(); // consume 'requires'
-// Use precedence 4 to exclude assignment operators (=, +=, etc.)
-// so that 'requires constraint = default;' doesn't consume '= default'.
-// Assignment has precedence 3. The binary operator parsing loop in `parse_expression`
-// continues for operators with precedence `>=` the given value. To stop before
-// assignment, we need a precedence of 4, so that `3 < 4` is true, causing the loop to terminate.
+		// Use precedence 4 to exclude assignment operators (=, +=, etc.)
+		// so that 'requires constraint = default;' doesn't consume '= default'.
+		// Assignment has precedence 3. The binary operator parsing loop in `parse_expression`
+		// continues for operators with precedence `>=` the given value. To stop before
+		// assignment, we need a precedence of 4, so that `3 < 4` is true, causing the loop to terminate.
 		auto constraint_result = parse_expression(4, ExpressionContext::Normal);
-		if (constraint_result.is_error()) {
-			FLASH_LOG(Parser, Warning, "Failed to parse trailing requires clause: ", constraint_result.error_message());
+		if (!constraint_result.has_value()) {
+			// A rule that already reported a structured diagnostic owns the error; do not duplicate it.
+			if (diagnostic_mode == RequiresClauseDiagnosticMode::Emit && constraint_result.diagnostic_id() == DiagnosticId::None) {
+				diagnoseMalformedRequiresClause(requires_token, constraint_result.error_message());
+			}
 			return std::nullopt;
 		}
 		if (auto node = constraint_result.node()) {
@@ -1619,7 +1639,7 @@ std::optional<ASTNode> Parser::parse_trailing_requires_clause() {
 }
 
 void Parser::skip_trailing_requires_clause() {
-	(void)parse_trailing_requires_clause();
+	(void)parse_trailing_requires_clause(RequiresClauseDiagnosticMode::Emit);
 }
 
 // Skip a requires clause whose expression failed to parse. The nested
@@ -1657,7 +1677,9 @@ std::pair<bool, std::optional<ASTNode>> Parser::parse_trailing_requires_clause_f
 		return {false, std::nullopt};
 	}
 	const SaveHandle requires_check = save_token_position();
-	std::optional<ASTNode> requires_clause = parse_trailing_requires_clause();
+	// Identity resolution stays fail-closed on a failed parse; the declaration
+	// sites diagnose the malformed clause without changing that probe.
+	std::optional<ASTNode> requires_clause = parse_trailing_requires_clause(RequiresClauseDiagnosticMode::Silent);
 	if (requires_clause.has_value()) {
 		discard_saved_token(requires_check);
 		return {true, std::move(requires_clause)};

@@ -213,17 +213,8 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 						// Skip trailing specifiers (const, noexcept, etc.)
 					FlashCpp::MemberQualifiers ctor_quals;
 					skip_function_trailing_specifiers(ctor_quals);
-						// Skip requires clause if present
-					if (peek() == "requires"_tok) {
-						advance();
-						if (peek() == "("_tok) {
-							skip_balanced_parens();
-						} else {
-							while (!peek().is_eof() && peek() != "{"_tok && peek() != ";"_tok && peek() != ":"_tok) {
-								advance();
-							}
-						}
-					}
+						// Skip requires clause if present, diagnosing a missing constraint-expression
+					skip_trailing_requires_clause();
 					SaveHandle ctor_initializer_list_start{};
 					bool ctor_has_initializer_list = false;
 					// Skip member initializer list (for constructors)
@@ -776,7 +767,12 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 
 	// Parse the trailing requires clause so the definition can prove constraint
 	// equivalence with the in-class declaration before adopting its identity.
+	const Token trailing_requires_token = peek_info();
+	const bool has_trailing_requires = peek() == "requires"_tok;
 	const auto [definition_has_requires_clause, requires_clause] = parse_trailing_requires_clause_for_identity();
+	if (has_trailing_requires && !requires_clause.has_value()) {
+		diagnoseMalformedRequiresClause(trailing_requires_token, {});
+	}
 
 	// Skip member initializer list (for constructors): ": member(args), ..."
 	SaveHandle initializer_list_start{};

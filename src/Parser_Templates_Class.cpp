@@ -921,7 +921,12 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			advance(); // consume '>'
 
 			// The second head can belong to the member class or to the function ([temp.mem]).
+			const Token nested_head_requires_token = peek_info();
+			const bool has_nested_head_requires = peek() == "requires"_tok;
 			const auto [nested_head_has_requires_clause, nested_head_requires_clause] = parse_trailing_requires_clause_for_identity();
+			if (has_nested_head_requires && !nested_head_requires_clause.has_value()) {
+				diagnoseMalformedRequiresClause(nested_head_requires_token, {});
+			}
 			const bool function_has_own_template_head = (peek() == "template"_tok);
 			FlashCpp::TemplateParameterScope inner_template_scope;
 			TemplateParameterMetadata inner_template_param_metadata = registerTemplateParametersInScope(inner_template_params, inner_template_scope);
@@ -1260,7 +1265,12 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 
 				// Parse the trailing requires clause so the definition can prove
 				// constraint equivalence with the in-class declaration.
+				const Token nested_trailing_requires_token = peek_info();
+				const bool has_nested_trailing_requires = peek() == "requires"_tok;
 				const auto [nested_trailing_has_requires_clause, nested_trailing_requires_clause] = parse_trailing_requires_clause_for_identity();
+				if (has_nested_trailing_requires && !nested_trailing_requires_clause.has_value()) {
+					diagnoseMalformedRequiresClause(nested_trailing_requires_token, {});
+				}
 				const bool nested_has_requires_clause = function_head_has_requires_clause || nested_trailing_has_requires_clause;
 				std::optional<ASTNode> nested_requires_clause =
 					function_head_requires_clause.has_value() ? function_head_requires_clause : nested_trailing_requires_clause;
@@ -2825,7 +2835,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 						if (exception_specifier_result.is_error()) {
 							return exception_specifier_result;
 						}
-						if (auto req = parse_trailing_requires_clause()) {
+						if (auto req = parse_trailing_requires_clause(RequiresClauseDiagnosticMode::Emit)) {
 							ctor_ref.set_requires_clause(*req);
 						}
 
@@ -4354,7 +4364,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 						if (exception_specifier_result.is_error()) {
 							return exception_specifier_result;
 						}
-						if (auto req = parse_trailing_requires_clause()) {
+						if (auto req = parse_trailing_requires_clause(RequiresClauseDiagnosticMode::Emit)) {
 							ctor_ref.set_requires_clause(*req);
 						}
 

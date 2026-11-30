@@ -541,7 +541,7 @@ ParseResult Parser::parse_member_function_template(StructDeclarationNode& struct
 				if (exception_specifier_result.is_error()) {
 					return exception_specifier_result;
 				}
-				if (auto req = parse_trailing_requires_clause()) {
+				if (auto req = parse_trailing_requires_clause(RequiresClauseDiagnosticMode::Emit)) {
 					ctor_ref.set_requires_clause(*req);
 				}
 
@@ -829,7 +829,7 @@ ParseResult Parser::parse_member_function_template(StructDeclarationNode& struct
 						func_ref.set_is_volatile_member_function(member_quals.is_volatile());
 						func_ref.set_function_reference_qualifier(member_quals.ref_qualifier);
 						auto conversion_requires_clause = requires_clause;
-						if (const auto trailing = parse_trailing_requires_clause()) {
+						if (const auto trailing = parse_trailing_requires_clause(RequiresClauseDiagnosticMode::Emit)) {
 							if (conversion_requires_clause.has_value()) {
 								const auto& head = conversion_requires_clause->as<RequiresClauseNode>();
 								const auto& tail = trailing->as<RequiresClauseNode>();
