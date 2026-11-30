@@ -1622,6 +1622,52 @@ void Parser::skip_trailing_requires_clause() {
 	(void)parse_trailing_requires_clause();
 }
 
+// Skip a requires clause whose expression failed to parse. The nested
+// requires-expression form owns its own body braces, so consume those before
+// stopping at the function body, ';' or a constructor initializer list.
+void Parser::skip_trailing_requires_clause_for_identity() {
+	if (peek() != "requires"_tok) {
+		return;
+	}
+	advance(); // consume 'requires'
+	if (peek() == "requires"_tok) {
+		advance(); // consume the nested requires of a requires-expression
+		if (peek() == "("_tok) {
+			skip_balanced_parens();
+		}
+		if (peek() == "{"_tok) {
+			skip_balanced_braces();
+		}
+		return;
+	}
+	if (peek() == "("_tok) {
+		skip_balanced_parens();
+		return;
+	}
+	while (!peek().is_eof() && peek() != "{"_tok && peek() != ";"_tok && peek() != ":"_tok) {
+		advance();
+	}
+}
+
+// Parse a trailing requires clause for out-of-line identity resolution. Presence
+// is reported separately so an unparseable clause cannot be mistaken for an
+// unconstrained definition that matches a different declaration.
+std::pair<bool, std::optional<ASTNode>> Parser::parse_trailing_requires_clause_for_identity() {
+	if (peek() != "requires"_tok) {
+		return {false, std::nullopt};
+	}
+	const SaveHandle requires_check = save_token_position();
+	std::optional<ASTNode> requires_clause = parse_trailing_requires_clause();
+	if (requires_clause.has_value()) {
+		discard_saved_token(requires_check);
+		return {true, std::move(requires_clause)};
+	}
+	restore_token_position(requires_check);
+	discard_saved_token(requires_check);
+	skip_trailing_requires_clause_for_identity();
+	return {true, std::nullopt};
+}
+
 // Consume pointer (*) and reference (& / &&) modifiers, applying them to the type specifier.
 // Handles: T*, T**, T&, T&&, T*&, T* const*, etc.
 // Per C++20 grammar [dcl.decl], ptr-operator (* cv-qualifier-seq? | & | &&) is part of
