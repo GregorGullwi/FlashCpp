@@ -643,7 +643,7 @@ static bool hasLaterUsableTemplateDefinitionWithMatchingShape(
 				candidate_template.template_parameters())) {
 			continue;
 		}
-		if (functionDeclarationsHaveMatchingShape(current_decl, candidate_decl)) {
+		if (functionDeclarationsHaveMatchingShape(current_decl, candidate_decl, false)) {
 			return true;
 		}
 	}

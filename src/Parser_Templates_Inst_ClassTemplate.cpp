@@ -13271,7 +13271,9 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		if (!inner_params_belong_to_member_class &&
 			!out_of_line_member.inner_template_params.empty()) {
 			const bool three_head_definition = hasOutOfLineMemberFunctionFlag(out_of_line_member.flags, OutOfLineMemberFunctionFlags::FunctionHasOwnTemplateHead);
-			const bool has_redeclaration_id = three_head_definition && out_of_line_member.template_decl_id;
+			const bool has_canonical_renamed_class_signature =
+				hasOutOfLineMemberFunctionFlag(out_of_line_member.flags, OutOfLineMemberFunctionFlags::HasCanonicalRenamedClassSignature);
+			const bool has_redeclaration_id = out_of_line_member.template_decl_id && (three_head_definition || has_canonical_renamed_class_signature);
 			const std::span<const TemplateParameterNode> outer_params_span(out_of_line_member.template_params.data(), out_of_line_member.template_params.size());
 			const std::span<const TemplateTypeArg> outer_args_span = three_head_definition
 				? std::span<const TemplateTypeArg>(effective_template_args.data(), effective_template_args.size())

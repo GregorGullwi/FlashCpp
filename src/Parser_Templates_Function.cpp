@@ -60,7 +60,7 @@ std::optional<TemplateDeclId> tryPublishMemberFunctionTemplate(StructDeclaration
 		// candidate's declaration already publishes. A later no-match path stamps
 		// the member with its fresh id, and the merge path keeps this stamp.
 		stampFunctionTemplateOwnParameters(member, sibling.template_decl_id());
-		if (primaryFunctionTemplatesHaveMatchingSignature(member, sibling) && functionTemplateConstraintsAreEquivalent(member, sibling)) {
+		if (primaryFunctionTemplatesHaveMatchingSignature(member, sibling, false) && functionTemplateConstraintsAreEquivalent(member, sibling)) {
 			member.set_template_decl_id(sibling.template_decl_id());
 			return member.template_decl_id();
 		}
