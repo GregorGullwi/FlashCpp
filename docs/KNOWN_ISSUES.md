@@ -584,11 +584,13 @@ constructor schema or declaration is unpublished, still keeps no identity and
 stays unordered. Those selections need a published declaration or entity identity
 before they can be ranked.
 
-## A type alias can reject trailing cv on an alias name
+## A member alias can qualify the pointee instead of the aliased pointer
 
-Given `using Pointer = int*;`, `using Qualified = Pointer const;` is
-rejected with an expected-semicolon diagnostic. The qualifier belongs to the
-aliased pointer object. The parser accepts the equivalent `const Pointer` spelling.
+A namespace-scope `using Qualified = Pointer const;` now denotes `int* const`,
+but the same declaration inside a class denotes `const int*`, both through the
+unqualified name inside the class and through `Class::Qualified`. The
+member-alias declarator path stores the trailing cv as base cv, so alias
+materialization sinks it onto the pointee rather than the pointer object.
 
 ## An alias to a function type can lose its designator during reference lowering
 

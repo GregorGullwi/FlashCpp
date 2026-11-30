@@ -424,6 +424,14 @@ remaining pattern schemas by identity, and remove the name fallback.
    exercises a 96-level nested alias chain; and
    `test_alias_template_dependent_forwarding_pointer_to_reference_e1001.cpp`
    keeps the pointer-to-reference diagnostic.
+   Namespace-scope alias declarations consume a trailing cv-qualifier on the
+   alias name and sink it onto the denoted pointer object, so
+   `using Qualified = Pointer const;` denotes `int* const` instead of failing
+   with an expected-semicolon diagnostic.
+   `test_alias_trailing_cv_ret0.cpp` verifies trailing and leading spellings,
+   volatile and combined cv, a short alias chain, and controls distinguishing
+   `int* const` from `const int*`. The member-alias qualified-name case stays
+   in [known issues](KNOWN_ISSUES.md#a-member-alias-can-qualify-the-pointee-instead-of-the-aliased-pointer).
    Class-pointer tails rank through the published canonical base graph, check
    access after selection, and preserve null for fixed-offset and virtual-base
    adjustments in lowering. Calling an inherited conversion operator adjusts the
