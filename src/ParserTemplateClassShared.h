@@ -578,18 +578,16 @@ inline std::optional<TypeId> tryImportCanonicalPartialTypePattern(CanonicalTypeT
 // alias specialization and keeps the name-keyed fallback.
 inline constexpr size_t kMaxPartialPatternAliasExpansionDepth = 32;
 
-// An alias declaration whose target is or contains another alias-template-id
-// cannot be expanded here without materializing the nested alias argument's
-// declaration identity, which a TemplateTypeArg projection does not retain. The
-// same holds for an aliased callable signature, whose return and parameter
-// aliases would project through that lossy representation. Leave such a pattern
-// on the name-keyed fallback instead of publishing a different shape.
-inline bool partialPatternAliasTargetIsOpaque(const TypeSpecifierNode& syntax) {
+// An aliased callable signature is still opaque: its return and parameter
+// aliases would project through a lossy TemplateTypeArg representation. A
+// nested alias-template-id is not opaque because the target syntax retains the
+// nested specialization's declaration identity for the same substitution path.
+inline bool partialPatternAliasTargetHasCallableSignature(const TypeSpecifierNode& syntax) {
 	std::vector<const TypeSpecifierNode*> pending{&syntax};
 	while (!pending.empty()) {
 		const TypeSpecifierNode& current = *pending.back();
 		pending.pop_back();
-		if (current.is_alias_template_specialization() || current.has_function_signature()) {
+		if (current.has_function_signature()) {
 			return true;
 		}
 		if (!current.has_template_specialization()) {
@@ -603,6 +601,10 @@ inline bool partialPatternAliasTargetIsOpaque(const TypeSpecifierNode& syntax) {
 	}
 	return false;
 }
+
+// Expand alias-template-ids that occur inside the ordered type arguments of an
+// alias target. Defined below after the component expander it delegates to.
+inline void expandPartialPatternAliasTargetArgs(Parser& parser, TypeSpecifierNode& syntax, size_t depth);
 
 inline bool expandPartialPatternAliasComponent(Parser& parser, TypeSpecifierNode& syntax, size_t depth) {
 	if (!syntax.is_alias_template_specialization() || depth >= kMaxPartialPatternAliasExpansionDepth) {
@@ -618,7 +620,7 @@ inline bool expandPartialPatternAliasComponent(Parser& parser, TypeSpecifierNode
 		throw InternalError("partial-pattern alias specialization has no published alias declaration");
 	}
 	const TemplateAliasNode& alias_node = alias_pattern->as<TemplateAliasNode>();
-	if (partialPatternAliasTargetIsOpaque(alias_node.target_type_node())) {
+	if (partialPatternAliasTargetHasCallableSignature(alias_node.target_type_node())) {
 		return false;
 	}
 	const size_t argument_count = syntax.specialization_arg_count();
@@ -636,7 +638,8 @@ inline bool expandPartialPatternAliasComponent(Parser& parser, TypeSpecifierNode
 		}
 		alias_arguments.emplace_back(argument_syntax);
 	}
-	const TypeSpecifierNode alias_target = alias_node.target_type_node();
+	TypeSpecifierNode alias_target = alias_node.target_type_node();
+	expandPartialPatternAliasTargetArgs(parser, alias_target, depth + 1);
 	ASTNode substituted = parser.substituteTemplateParameters(ASTNode::emplace_node<TypeSpecifierNode>(alias_target),
 		alias_node.template_parameters(), alias_arguments);
 	if (!substituted.is<TypeSpecifierNode>()) {
@@ -648,8 +651,30 @@ inline bool expandPartialPatternAliasComponent(Parser& parser, TypeSpecifierNode
 	}
 	while (expandPartialPatternAliasComponent(parser, expanded, depth + 1)) {
 	}
+	expandPartialPatternAliasTargetArgs(parser, expanded, depth + 1);
 	syntax = std::move(expanded);
 	return true;
+}
+
+// Expand alias-template-ids nested in the ordered type arguments of an alias
+// target. The target syntax keeps each nested specialization's published
+// TemplateDeclId, so a nested alias reaches the same substitution path as a
+// top-level alias use rather than a spelling projection.
+inline void expandPartialPatternAliasTargetArgs(Parser& parser, TypeSpecifierNode& syntax, size_t depth) {
+	if (depth >= kMaxPartialPatternAliasExpansionDepth || !syntax.has_template_specialization()) {
+		return;
+	}
+	for (size_t index = 0; index < syntax.specialization_arg_count(); ++index) {
+		if (!syntax.specialization_arg_is_type(index)) {
+			continue;
+		}
+		TypeSpecifierNode argument = syntax.specialization_arg_type(index);
+		if (expandPartialPatternAliasComponent(parser, argument, depth + 1)) {
+			syntax.specialization_arg_type(index) = std::move(argument);
+		} else {
+			expandPartialPatternAliasTargetArgs(parser, syntax.specialization_arg_type(index), depth + 1);
+		}
+	}
 }
 
 // Replace each expanded pattern argument with the structural shape the matcher
