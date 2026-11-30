@@ -128,6 +128,7 @@ struct ConversionPlan {
 	bool is_valid = false;
 	ConversionRank trailing_standard_rank = ConversionRank::NoMatch;
 	UserDefinedConversionIdentity user_defined_identity{};
+	TypeId derived_base_pointer_target{}; // Unqualified pointee of a viable derived-to-base pointer conversion.
 
 	// Convert to TypeConversionResult for backward compatibility with callers
 	// that only need rank + validity.
@@ -143,6 +144,9 @@ struct ConversionPlan {
 	static ConversionPlan no_match() {
 		return {ConversionRank::NoMatch, StandardConversionKind::None, false};
 	}
+	static ConversionPlan derivedBasePointer(TypeId target) {
+		return {.rank = ConversionRank::Conversion, .kind = StandardConversionKind::DerivedToBase, .is_valid = true, .derived_base_pointer_target = target};
+	}
 };
 
 struct ArgumentConversionInfo {
@@ -151,6 +155,7 @@ struct ArgumentConversionInfo {
 	bool is_valid = false;
 	ConversionRank trailing_standard_rank = ConversionRank::NoMatch;
 	UserDefinedConversionIdentity user_defined_identity{};
+	TypeId derived_base_pointer_target{};
 
 	TypeConversionResult toResult() const { return {rank, is_valid}; }
 
@@ -503,6 +508,8 @@ inline int compareUserDefinedSecondStandardSequences(const ArgumentConversionInf
 	return compareReferenceBindingCvDestinations(*lhs.parameter_type, *rhs.parameter_type);
 }
 
+inline int compareDerivedBasePointerTargets(TypeId lhs, TypeId rhs);
+
 inline int compareArgumentConversionInfo(const TypeSpecifierNode& argument_type, const ArgumentConversionInfo& lhs, const ArgumentConversionInfo& rhs) {
 	if (lhs.rank < rhs.rank) {
 		return -1;
@@ -542,6 +549,10 @@ inline int compareArgumentConversionInfo(const TypeSpecifierNode& argument_type,
 			*enum_promotion_comparison != 0) {
 			return *enum_promotion_comparison;
 		}
+	}
+
+	if (lhs.derived_base_pointer_target && rhs.derived_base_pointer_target && lhs.derived_base_pointer_target != rhs.derived_base_pointer_target) {
+		return compareDerivedBasePointerTargets(lhs.derived_base_pointer_target, rhs.derived_base_pointer_target);
 	}
 
 	if (lhs.parameter_type != nullptr && rhs.parameter_type != nullptr) {
@@ -1564,6 +1575,19 @@ inline std::optional<DerivedBaseConversionKind> classifyCanonicalDerivedBaseConv
 inline std::optional<DerivedBaseConversionKind> classifyCanonicalDerivedBaseConversion(const CanonicalTypeTable& table,
 	TypeId derived_type, TypeId base_type) {
 	return classifyCanonicalDerivedBaseConversion(table, derived_type, base_type, BaseSubobjectAccess::PublicOnly);
+}
+
+// [over.ics.rank]/4.4.1: for two pointer conversions from the same derived
+// type, prefer the destination derived from the other destination. Both source
+// conversions are already viable, so only the destination inheritance matters.
+inline int compareDerivedBasePointerTargets(TypeId lhs, TypeId rhs) {
+	const CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	const auto lhs_to_rhs = classifyCanonicalDerivedBaseConversion(table, lhs, rhs, BaseSubobjectAccess::IgnoreAccess);
+	if (lhs_to_rhs.has_value() && *lhs_to_rhs != DerivedBaseConversionKind::NotRelated) {
+		return -1;
+	}
+	const auto rhs_to_lhs = classifyCanonicalDerivedBaseConversion(table, rhs, lhs, BaseSubobjectAccess::IgnoreAccess);
+	return rhs_to_lhs.has_value() && *rhs_to_lhs != DerivedBaseConversionKind::NotRelated ? 1 : 0;
 }
 
 // Resolve the ABI byte offset for a unique non-virtual TypeId base path.
@@ -3248,7 +3272,9 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 			}
 			const auto base_conversion = classifyCanonicalDerivedBaseConversion(table, source_pointee, target_pointee);
 			if (base_conversion == DerivedBaseConversionKind::UniquePublicNonVirtual || base_conversion == DerivedBaseConversionKind::PublicVirtual) {
-				return ConversionPlan{ConversionRank::Conversion, StandardConversionKind::DerivedToBase, true};
+				// The class schema is prepublished, so its TypeId survives the
+				// transaction that rolls back the imported pointer wrappers.
+				return ConversionPlan::derivedBasePointer(target_pointee);
 			}
 			// Distinct record pointees require published class-base facts.
 			// Missing schemas, inaccessible and ambiguous paths fail closed.
@@ -4802,7 +4828,7 @@ inline std::optional<ConversionPlan> tryBuildCanonicalDerivedBasePointerArgument
 	}
 	transaction.commit();
 	if (base_conversion == DerivedBaseConversionKind::UniquePublicNonVirtual || base_conversion == DerivedBaseConversionKind::PublicVirtual) {
-		return ConversionPlan{ConversionRank::Conversion, StandardConversionKind::DerivedToBase, true};
+		return ConversionPlan::derivedBasePointer(base);
 	}
 	return ConversionPlan::no_match();
 }
@@ -4927,9 +4953,12 @@ inline ConversionPlan buildConversionPlan(const TypeSpecifierNode& from, const T
 		TypeSpecifierNode decayed_from = from;
 		applyArrayToPointerConversion(decayed_from);
 		ConversionPlan plan = buildConversionPlan(decayed_from, to, argument_node);
-		if (!plan.is_valid)
+		if (!plan.is_valid) {
 			return ConversionPlan::no_match();
-		return {plan.rank, StandardConversionKind::ArrayToPointer, true};
+		}
+		// Preserve pointer-conversion ranking after the [conv.array] transformation.
+		plan.kind = StandardConversionKind::ArrayToPointer;
+		return plan;
 	}
 
 	if (from.category() == TypeCategory::Nullptr &&
@@ -5621,6 +5650,7 @@ inline ArgumentConversionInfo buildArgumentConversionInfo(
 		conversion.rank, &parameter_type, conversion.is_valid};
 	result.trailing_standard_rank = conversion.trailing_standard_rank;
 	result.user_defined_identity = conversion.user_defined_identity;
+	result.derived_base_pointer_target = conversion.derived_base_pointer_target;
 	return result;
 }
 
