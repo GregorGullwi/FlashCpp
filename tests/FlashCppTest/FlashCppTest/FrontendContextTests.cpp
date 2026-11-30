@@ -3955,6 +3955,88 @@ TEST_SUITE("FrontendContext") {
 		CHECK_FALSE(static_cast<bool>(partial_definitions[0].template_decl_id));
 	}
 
+	TEST_CASE("Out-of-line member templates of member class templates adopt their declaration identities") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+
+		const std::string code =
+			"template<class T> struct ThreeHeadOwner {\n"
+			"  template<class U> struct Box {\n"
+			"    template<class V> V convert(V value);\n"
+			"    template<class V, class W> V convert(V value);\n"
+			"    template<class V> V select(T, V value);\n"
+			"    template<class V> V select(U, V value);\n"
+			"  };\n"
+			"  template<class U> struct Box<U*> {\n"
+			"    template<class V> V convert(V value);\n"
+			"  };\n"
+			"};\n"
+			"template<class T> template<class U> template<class V, class W>\n"
+			"V ThreeHeadOwner<T>::Box<U>::convert(V value) { return value; }\n"
+			"template<class T> template<class U> template<class R>\n"
+			"R ThreeHeadOwner<T>::Box<U>::convert(R value) { return value; }\n"
+			"template<class T> template<class U> template<class V>\n"
+			"V ThreeHeadOwner<T>::Box<U*>::convert(V value) { return value; }\n"
+			"namespace second_owner {\n"
+			"  template<class T> struct ThreeHeadOwner {\n"
+			"    template<class U> struct Box { template<class V> V convert(V value); };\n"
+			"  };\n"
+			"template<class T> template<class U> template<class V>\n"
+			"V ThreeHeadOwner<T>::Box<U>::convert(V value) { return value; }\n"
+			"}\n"
+			"template<class U> template<class T> template<class V>\n"
+			"V ThreeHeadOwner<U>::Box<T>::select(U, V value) { return value; }\n"
+			"template<class U> template<class T> template<class V>\n"
+			"V ThreeHeadOwner<U>::Box<T>::select(T, V value) { return value; }\n";
+		FrontendContext context;
+		CompileContext test_context;
+		test_context.setInputFile("three_head_member_template_identity_test.cpp");
+		Lexer lexer(code);
+		SemanticAnalysis sema(test_context, gSymbolTable);
+		Parser parser(lexer, test_context, sema);
+		REQUIRE(!parser.parse().is_error());
+
+		const auto definitions = gTemplateRegistry.getOutOfLineMemberFunctions("ThreeHeadOwner::Box");
+		REQUIRE(definitions.size() == 6u);
+		const StructDeclarationNode* owner = definitions[0].pattern_owner_struct_node;
+		REQUIRE(owner != nullptr);
+		REQUIRE(definitions[1].pattern_owner_struct_node == owner);
+		REQUIRE(owner->member_functions().size() == 4u);
+		const auto& unary = owner->member_functions()[0].function_declaration.as<TemplateFunctionDeclarationNode>();
+		const auto& binary = owner->member_functions()[1].function_declaration.as<TemplateFunctionDeclarationNode>();
+		REQUIRE(unary.has_template_decl_id());
+		REQUIRE(binary.has_template_decl_id());
+		CHECK(unary.template_decl_id() != binary.template_decl_id());
+		CHECK(definitions[0].template_decl_id == binary.template_decl_id());
+		CHECK(definitions[1].template_decl_id == unary.template_decl_id());
+		CHECK_FALSE(static_cast<bool>(definitions[2].template_decl_id));
+		CHECK(definitions[0].template_params.size() == 2u);
+		CHECK(definitions[0].inner_template_params.size() == 2u);
+		const auto& definition = definitions[1].function_node.as<FunctionDeclarationNode>();
+		const auto& type = definition.decl_node().type_specifier_node();
+		REQUIRE(type.has_template_parameter_decl());
+		CHECK(type.template_decl_id() == unary.template_decl_id());
+		CHECK(type.template_parameter_index() == 0u);
+
+		const auto second_owner_definitions = gTemplateRegistry.getOutOfLineMemberFunctions("second_owner::ThreeHeadOwner::Box");
+		REQUIRE(second_owner_definitions.size() == 1u);
+		REQUIRE(second_owner_definitions[0].pattern_owner_struct_node != nullptr);
+		CHECK(second_owner_definitions[0].pattern_owner_struct_node != owner);
+		REQUIRE(static_cast<bool>(second_owner_definitions[0].template_decl_id));
+		CHECK(second_owner_definitions[0].template_decl_id != unary.template_decl_id());
+		CHECK(definitions[3].template_decl_id == second_owner_definitions[0].template_decl_id);
+
+		const auto& selects_outer = owner->member_functions()[2].function_declaration.as<TemplateFunctionDeclarationNode>();
+		const auto& selects_inner = owner->member_functions()[3].function_declaration.as<TemplateFunctionDeclarationNode>();
+		REQUIRE(selects_outer.has_template_decl_id());
+		REQUIRE(selects_inner.has_template_decl_id());
+		CHECK(selects_outer.template_decl_id() != selects_inner.template_decl_id());
+		CHECK(definitions[4].template_decl_id == selects_outer.template_decl_id());
+		CHECK(definitions[5].template_decl_id == selects_inner.template_decl_id());
+	}
+
 	TEST_CASE("Out-of-line member function templates compare trailing requires clauses") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();

@@ -25,22 +25,18 @@ TypeIndex makeConstantValueTypeIndex(TypeCategory category, TypeIndex type_index
 	return TypeIndex{0, resolved_category};
 }
 
-// Publish a member function-template when its immediately enclosing class has
-// namespace/global EntityId ownership or is a direct published class template.
-// Nested-class owners deliberately remain unstamped because they have neither
-// identity at this parse point. Structural signatures merge redeclarations while
-// distinct overloads get separate function signature indices.
+// [temp.mem] A member function template belongs to its immediate class owner.
+// A member class template can supply that owner through its published TemplateDeclId.
+// Structural signatures merge redeclarations and distinguish overloads under that owner.
 std::optional<TemplateDeclId> tryPublishMemberFunctionTemplate(StructDeclarationNode& enclosing, TemplateFunctionDeclarationNode& member,
-	StringHandle simple_name, TemplateDeclId enclosing_template_decl, bool is_direct_member_of_top_level_class_template) {
+	StringHandle simple_name, TemplateDeclId enclosing_template_decl) {
 	if (!simple_name.isValid()) {
 		return std::nullopt;
 	}
 	OwnerId owner{};
 	if (enclosing.has_entity_id()) {
 		owner = ownerIdFromClassEntity(enclosing.entity_id());
-	} else if (is_direct_member_of_top_level_class_template &&
-		enclosing.has_template_decl_id() &&
-		enclosing.template_decl_id() == enclosing_template_decl) {
+	} else if (enclosing.has_template_decl_id() && enclosing.template_decl_id() == enclosing_template_decl) {
 		owner = ownerIdFromTemplateDecl(enclosing_template_decl);
 	} else if (enclosing.has_canonical_specialization_owner()) {
 		owner = ownerIdFromTemplateDecl(enclosing.canonical_specialization_owner_template_decl_id());
@@ -853,8 +849,7 @@ ParseResult Parser::parse_member_function_template(StructDeclarationNode& struct
 							func_node,
 							conversion_requires_clause);
 						auto& conversion_template = template_func_node.as<TemplateFunctionDeclarationNode>();
-						(void)tryPublishMemberFunctionTemplate(struct_node, conversion_template, identifier_token.handle(), active_template_decl_id_,
-							struct_parsing_context_stack_.size() == 1u);
+						(void)tryPublishMemberFunctionTemplate(struct_node, conversion_template, identifier_token.handle(), active_template_decl_id_);
 						stampPublishedFunctionTemplateParameters(conversion_template);
 
 						// Handle body: = default, = delete, { body }, or ;
@@ -915,12 +910,7 @@ ParseResult Parser::parse_member_function_template(StructDeclarationNode& struct
 	TemplateFunctionDeclarationNode& template_decl = template_func_node.as<TemplateFunctionDeclarationNode>();
 	FunctionDeclarationNode& func_decl = template_decl.function_decl_node();
 	const DeclarationNode& decl_node = func_decl.decl_node();
-	(void)tryPublishMemberFunctionTemplate(
-		struct_node,
-		template_decl,
-		decl_node.identifier_token().handle(),
-		active_template_decl_id_,
-		struct_parsing_context_stack_.size() == 1u);
+	(void)tryPublishMemberFunctionTemplate(struct_node, template_decl, decl_node.identifier_token().handle(), active_template_decl_id_);
 	stampPublishedFunctionTemplateParameters(template_decl);
 	StringHandle owner_qualified_name = getStructQualifiedNameForRegistration(struct_node);
 	func_decl.set_semantic_owner_name(owner_qualified_name);

@@ -156,6 +156,7 @@ inline bool functionDeclarationsHaveMatchingShape(
 		lhs.is_variadic() != rhs.is_variadic() ||
 		lhs.is_const_member_function() != rhs.is_const_member_function() ||
 		lhs.is_volatile_member_function() != rhs.is_volatile_member_function() ||
+		lhs.function_reference_qualifier() != rhs.function_reference_qualifier() ||
 		lhs.is_noexcept() != rhs.is_noexcept() ||
 		lhs.calling_convention() != rhs.calling_convention() ||
 		lhs.linkage() != rhs.linkage()) {
@@ -224,29 +225,38 @@ inline bool functionTemplateConstraintsAreEquivalent(const TemplateFunctionDecla
 	return ordering == FlashCpp::detail::ConstraintSubsumptionOrdering::Equivalent;
 }
 
-// Apply the positional identity of a function template's own Type parameters to
-// every signature specifier that names one. `template_parameters` is null when
-// clearing stamps left by a failed redeclaration probe.
-inline void applyFunctionTemplateOwnParameterStamps(FunctionDeclarationNode& function_decl, TemplateParameterVector* template_parameters,
-	TemplateDeclId template_decl_id) {
-	const auto stampFunctionType = [&](FunctionType& function_type) {
-		if (!function_type.template_parameter_name.isValid()) {
-			return;
+// Apply one head's positional identities to its type references in the
+// signature. Own function heads also stamp references within their parameters.
+inline void applyFunctionTemplateParameterStamps(FunctionDeclarationNode& function_decl, std::span<const TemplateParameterNode> template_parameters,
+	TemplateDeclId template_decl_id, TemplateParameterVector* own_template_parameters) {
+	const auto matchingParameterIndex = [&](StringHandle name, TypeIndex type) -> std::optional<uint32_t> {
+		for (uint32_t index = 0; index < template_parameters.size(); ++index) {
+			const TemplateParameterNode& parameter = template_parameters[index];
+			if (parameter.kind() != TemplateParameterKind::Type) {
+				continue;
+			}
+			// In-class signatures can retain only the legacy type registration for a
+			// class parameter. Its slot still identifies the parameter that introduced it.
+			const bool legacy_class_parameter = own_template_parameters == nullptr && !name.isValid() &&
+				type.is_valid() && type == parameter.registered_type_index();
+			if (legacy_class_parameter || (name.isValid() && name == parameter.nameHandle())) {
+				return index;
+			}
 		}
-		if (template_parameters == nullptr) {
+		return std::nullopt;
+	};
+	const auto stampFunctionType = [&](FunctionType& function_type) {
+		if (!template_decl_id) {
 			if (function_type.template_parameter_decl) {
 				function_type.template_parameter_decl = {};
 				function_type.template_parameter_index = 0;
 			}
 			return;
 		}
-		for (size_t index = 0; index < template_parameters->size(); ++index) {
-			const TemplateParameterNode& parameter = (*template_parameters)[index];
-			if (parameter.kind() == TemplateParameterKind::Type && parameter.nameHandle() == function_type.template_parameter_name) {
-				function_type.template_parameter_decl = template_decl_id;
-				function_type.template_parameter_index = static_cast<uint32_t>(index);
-				break;
-			}
+		if (const auto index = matchingParameterIndex(function_type.template_parameter_name, function_type.type_index)) {
+			function_type.template_parameter_name = template_parameters[*index].nameHandle();
+			function_type.template_parameter_decl = template_decl_id;
+			function_type.template_parameter_index = *index;
 		}
 	};
 	const auto stampFunctionSignature = [&](FunctionSignature& root_signature) {
@@ -276,21 +286,13 @@ inline void applyFunctionTemplateOwnParameterStamps(FunctionDeclarationNode& fun
 		while (!pending_types.empty()) {
 			TypeSpecifierNode& type_spec = *pending_types.back();
 			pending_types.pop_back();
-			if (type_spec.has_template_parameter_identity()) {
-				if (template_parameters == nullptr) {
-					if (type_spec.has_template_parameter_decl()) {
-						type_spec.clear_template_parameter_decl();
-					}
-				} else {
-					const StringHandle param_name = type_spec.template_parameter_name();
-					for (size_t index = 0; index < template_parameters->size(); ++index) {
-						const TemplateParameterNode& parameter = (*template_parameters)[index];
-						if (parameter.kind() == TemplateParameterKind::Type && parameter.nameHandle() == param_name) {
-							type_spec.set_template_parameter_decl(template_decl_id, static_cast<uint32_t>(index));
-							break;
-						}
-					}
+			if (!template_decl_id) {
+				if (type_spec.has_template_parameter_decl()) {
+					type_spec.clear_template_parameter_decl();
 				}
+			} else if (const auto index = matchingParameterIndex(type_spec.template_parameter_name(), type_spec.type_index())) {
+				type_spec.set_template_parameter_identity(template_parameters[*index].nameHandle());
+				type_spec.set_template_parameter_decl(template_decl_id, *index);
 			}
 			if (type_spec.has_function_signature()) {
 				FunctionSignature signature = type_spec.function_signature();
@@ -315,8 +317,8 @@ inline void applyFunctionTemplateOwnParameterStamps(FunctionDeclarationNode& fun
 	// A non-type parameter type or a default type can also name a Type parameter
 	// of this same function template; those specifiers participate in the
 	// template parameter shape comparison just like signature specifiers.
-	if (template_parameters != nullptr) {
-		for (TemplateParameterNode& parameter : *template_parameters) {
+	if (own_template_parameters != nullptr) {
+		for (TemplateParameterNode& parameter : *own_template_parameters) {
 			if (parameter.has_type()) {
 				stampTypeSpecifier(parameter.type_specifier_node());
 			}
@@ -339,22 +341,22 @@ inline void stampFunctionTemplateOwnParameters(TemplateFunctionDeclarationNode& 
 	if (!template_decl_id) {
 		return;
 	}
-	applyFunctionTemplateOwnParameterStamps(template_decl.function_decl_node(), &template_decl.template_parameters(), template_decl_id);
+	auto& parameters = template_decl.template_parameters();
+	applyFunctionTemplateParameterStamps(template_decl.function_decl_node(), parameters, template_decl_id, &parameters);
 }
 
-// Same stamping for an out-of-line definition whose own template head is stored
-// beside a plain FunctionDeclarationNode rather than in a
-// TemplateFunctionDeclarationNode wrapper.
-inline void stampFunctionTemplateOwnParameters(TemplateParameterVector& template_parameters, FunctionDeclarationNode& function_decl,
+// An out-of-line declarator can refer to parameters from each enclosing head.
+// Rebind the types belonging to one head using the corresponding declaration.
+inline void stampFunctionSignatureTemplateParameters(std::span<const TemplateParameterNode> template_parameters, FunctionDeclarationNode& function_decl,
 	TemplateDeclId template_decl_id) {
 	if (!template_decl_id) {
 		return;
 	}
-	applyFunctionTemplateOwnParameterStamps(function_decl, &template_parameters, template_decl_id);
+	applyFunctionTemplateParameterStamps(function_decl, template_parameters, template_decl_id, nullptr);
 }
 
 inline void clearFunctionTemplateOwnParameterStamps(FunctionDeclarationNode& function_decl) {
-	applyFunctionTemplateOwnParameterStamps(function_decl, nullptr, TemplateDeclId{});
+	applyFunctionTemplateParameterStamps(function_decl, {}, TemplateDeclId{}, nullptr);
 }
 
 // An out-of-line member function template definition redeclares the matching
@@ -394,7 +396,7 @@ inline std::optional<TemplateDeclId> resolveOutOfLineMemberTemplateDeclarationId
 		// probe's own declaration id, so use the candidate's id on both sides.
 		probe.set_template_decl_id(sibling.template_decl_id());
 		if (primaryFunctionTemplatesHaveMatchingSignature(probe, sibling) && functionTemplateConstraintsAreEquivalent(probe, sibling)) {
-			stampFunctionTemplateOwnParameters(own_template_parameters, definition, sibling.template_decl_id());
+			applyFunctionTemplateParameterStamps(definition, own_template_parameters, sibling.template_decl_id(), &own_template_parameters);
 			return sibling.template_decl_id();
 		}
 	}

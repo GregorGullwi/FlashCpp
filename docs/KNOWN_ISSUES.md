@@ -180,11 +180,6 @@ The following shapes remain unmerged and fail closed: the definition keeps no
 `TemplateDeclId`, and instantiation continues to attach through the in-class
 declaration's first-use path.
 
-- In the three-head form
-  `template<class T> template<class U> template<class V> V Owner<T>::Box<U>::f(V)`
-  the record stores the intervening member class's template head as its own
-  parameters, so the function's own parameter shape is unavailable and the
-  definition stays unmerged.
 - An out-of-line member function template of a non-template class has no
   registered class-template pattern owner, so this resolution cannot reach its
   in-class declaration.
@@ -192,8 +187,13 @@ declaration's first-use path.
   class head spells a parameter pack (`C<Ts...>`) declines identity, and
   partial-specialization heads such as `C<T*>`, `C<T&>`, `C<const T>`, and
   `C<T::type>` decline so they cannot adopt the primary owner's declaration.
-- Two in-class member templates with the same signature but different trailing
-  constraints, each defined out of line with its own constraint, still fail at
+  The same check applies to both class heads of a three-head definition
+  such as `Owner<T>::Box<U>::f`.
+- Three-head definitions with a `requires`-clause on the member class head,
+  combined function-head and trailing `requires`-clauses, or operator
+  declarators still decline identity.
+- In the two-head form, member templates with the same signature but different
+  trailing constraints, each defined out of line with its own constraint, still fail at
   class instantiation with `OutOfLineMemberNotAttached` (#1031). Reduced case:
   `concept Small = sizeof(T) <= 4;` and `Large = sizeof(T) > 4;`, with
   `requires Small<T> int pick(T)` and `requires Large<T> int pick(T)` in a class
@@ -207,6 +207,38 @@ Constrained redeclarations whose constraint formulas
 `compareMemberTemplateConstraints` cannot build also fail closed and remain
 distinct. Extending the formula builder is required before those shapes can
 merge.
+
+## Body replay can lose renamed enclosing template parameters
+
+An out-of-line definition such as `Owner<X>::Box<Y>::f(V)` can adopt its
+declaration ID even if its class heads use different names than the declaration.
+Replay of the body still uses the declaration's enclosing parameter names.
+In a reduced `Owner<char>::Box<short>` case, `sizeof(X)` in the definition's
+body evaluates to 8 instead of 1. Body replay needs the definition's parameter
+spellings bound to the enclosing template arguments by position.
+
+## Nested member function template overloads can rank the wrong class parameter
+
+Given these inline declarations, `box.select(static_cast<short>(7), 1)` with a
+`R<char>::S<short> box` selects the overload whose first parameter is `char`
+and returns 42. The exact `short` match should return 24.
+
+```cpp
+template<class T> struct R {
+	template<class U> struct S {
+		template<class V> V select(T, V v) { return v + 41; }
+		template<class V> V select(U, V v) { return v + 23; }
+	};
+};
+```
+
+## Nested class template lookup can drop the enclosing namespace
+
+If `first::Owner<T>` and `second::Owner<T>` each declare `Box<U>`, instantiating
+`second::Owner<int>::Box<short>` can select the first namespace's `Box` through
+the owner-relative `Owner::Box` lookup key. A call to an inline member then
+executes the first namespace's body. The out-of-line definition resolver
+already distinguishes the two declarations by their owners.
 
 ## Nominal import gaps are publication gaps, not importer gaps
 
