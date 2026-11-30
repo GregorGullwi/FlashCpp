@@ -149,10 +149,12 @@ template <typename LeftParamContainer, typename RightParamContainer> inline bool
 	return same_shape(same_shape, lhs, rhs);
 }
 
-inline bool functionDeclarationsHaveMatchingShape(
-	const FunctionDeclarationNode& lhs,
-	const FunctionDeclarationNode& rhs,
-	bool require_canonical_types) {
+enum class SignatureTypeMatchMode {
+	AllowStructuralFallback,
+	RequireCanonicalIdentity,
+};
+
+inline bool functionDeclarationsHaveMatchingShape(const FunctionDeclarationNode& lhs, const FunctionDeclarationNode& rhs, SignatureTypeMatchMode type_mode) {
 	if (lhs.parameter_nodes().size() != rhs.parameter_nodes().size() ||
 		lhs.is_variadic() != rhs.is_variadic() ||
 		lhs.is_const_member_function() != rhs.is_const_member_function() ||
@@ -164,7 +166,7 @@ inline bool functionDeclarationsHaveMatchingShape(
 		return false;
 	}
 	const auto sameSignatureType = [&](const TypeSpecifierNode& left, const TypeSpecifierNode& right) {
-		if (!require_canonical_types) {
+		if (type_mode == SignatureTypeMatchMode::AllowStructuralFallback) {
 			return sameTypeSpecifierShape(left, right);
 		}
 		CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
@@ -193,13 +195,11 @@ inline bool functionDeclarationsHaveMatchingShape(
 	return true;
 }
 
-inline bool primaryFunctionTemplatesHaveMatchingSignature(
-	const TemplateFunctionDeclarationNode& lhs,
-	const TemplateFunctionDeclarationNode& rhs,
-	bool require_canonical_types) {
+inline bool primaryFunctionTemplatesHaveMatchingSignature(const TemplateFunctionDeclarationNode& lhs, const TemplateFunctionDeclarationNode& rhs,
+	SignatureTypeMatchMode type_mode) {
 	return templateParameterListsHaveMatchingShape(lhs.template_parameters(), rhs.template_parameters()) &&
 		templateParameterListsHaveMatchingDefaults(lhs.template_parameters(), rhs.template_parameters()) &&
-		functionDeclarationsHaveMatchingShape(lhs.function_decl_node(), rhs.function_decl_node(), require_canonical_types);
+		functionDeclarationsHaveMatchingShape(lhs.function_decl_node(), rhs.function_decl_node(), type_mode);
 }
 
 // A function template spelling is constrained when it has a trailing
@@ -380,7 +380,7 @@ inline void clearFunctionTemplateOwnParameterStamps(FunctionDeclarationNode& fun
 // instead of guessing an identity.
 inline const TemplateFunctionDeclarationNode* resolveOutOfLineMemberTemplateDeclaration(const StructDeclarationNode* owner,
 	StringHandle simple_name, TemplateParameterVector& own_template_parameters, FunctionDeclarationNode& definition,
-	bool definition_has_requires_clause, const std::optional<ASTNode>& requires_clause, bool require_canonical_types) {
+	bool definition_has_requires_clause, const std::optional<ASTNode>& requires_clause, SignatureTypeMatchMode type_mode) {
 	if (owner == nullptr || !simple_name.isValid() || own_template_parameters.empty()) {
 		return nullptr;
 	}
@@ -405,7 +405,7 @@ inline const TemplateFunctionDeclarationNode* resolveOutOfLineMemberTemplateDecl
 		// Constraint formulas map stamped parameter references through the
 		// probe's own declaration id, so use the candidate's id on both sides.
 		probe.set_template_decl_id(sibling.template_decl_id());
-		if (primaryFunctionTemplatesHaveMatchingSignature(probe, sibling, require_canonical_types) && functionTemplateConstraintsAreEquivalent(probe, sibling)) {
+		if (primaryFunctionTemplatesHaveMatchingSignature(probe, sibling, type_mode) && functionTemplateConstraintsAreEquivalent(probe, sibling)) {
 			applyFunctionTemplateParameterStamps(definition, own_template_parameters, sibling.template_decl_id(), &own_template_parameters);
 			return &sibling;
 		}

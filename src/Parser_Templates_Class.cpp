@@ -1434,9 +1434,11 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 							stampFunctionSignatureTemplateParameters(inner_template_params, func_ref, pattern_owner_template->template_decl_id());
 						}
 					}
+					const SignatureTypeMatchMode type_mode = rebind_class_parameters
+						? SignatureTypeMatchMode::RequireCanonicalIdentity : SignatureTypeMatchMode::AllowStructuralFallback;
 					const TemplateFunctionDeclarationNode* declaration = resolveOutOfLineMemberTemplateDeclaration(
 						out_of_line_member.pattern_owner_struct_node, nested_func_name_token.handle(), out_of_line_member.inner_template_params, func_ref,
-						nested_has_requires_clause, out_of_line_member.requires_clause, rebind_class_parameters);
+						nested_has_requires_clause, out_of_line_member.requires_clause, type_mode);
 					if (rebind_class_parameters) {
 						if (declaration != nullptr) {
 							out_of_line_member.flags |= OutOfLineMemberFunctionFlags::HasCanonicalRenamedClassSignature;
@@ -1444,7 +1446,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 							// Unpublished signature types still need the existing replay checks.
 							declaration = resolveOutOfLineMemberTemplateDeclaration(
 								out_of_line_member.pattern_owner_struct_node, nested_func_name_token.handle(), out_of_line_member.inner_template_params, func_ref,
-								nested_has_requires_clause, out_of_line_member.requires_clause, false);
+								nested_has_requires_clause, out_of_line_member.requires_clause, SignatureTypeMatchMode::AllowStructuralFallback);
 						}
 					}
 					if (declaration != nullptr) {
@@ -5695,7 +5697,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 							continue;
 						}
 						stampFunctionTemplateOwnParameters(published_template, sibling.template_decl_id());
-						if (primaryFunctionTemplatesHaveMatchingSignature(published_template, sibling, false)) {
+						if (primaryFunctionTemplatesHaveMatchingSignature(published_template, sibling, SignatureTypeMatchMode::AllowStructuralFallback)) {
 							published_template.set_template_decl_id(sibling.template_decl_id());
 							break;
 						}
