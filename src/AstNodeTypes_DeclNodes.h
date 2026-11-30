@@ -4220,6 +4220,23 @@ inline void applyArrayToPointerDecay(TypeSpecifierNode& deduced_type) {
 	}
 }
 
+// C++20 [conv.func]/1: a value initialized from a function lvalue stores a
+// function pointer. `auto` deduction keeps the dereferenced function type, so
+// convert it here before the local variable reaches lowering.
+inline void applyFunctionToPointerDecay(TypeSpecifierNode& deduced_type) {
+	if (deduced_type.category() != TypeCategory::Function || !deduced_type.has_function_signature()) {
+		return;
+	}
+	TypeSpecifierNode decayed(
+		nativeTypeIndex(TypeCategory::FunctionPointer),
+		get_type_size_bits(TypeCategory::FunctionPointer),
+		deduced_type.token(),
+		CVQualifier::None,
+		ReferenceQualifier::None);
+	decayed.set_function_signature(deduced_type.function_signature());
+	deduced_type = std::move(decayed);
+}
+
 // Record an expression value category on the type decltype and overload
 // ranking read. An ordered spine keeps that category as its outermost
 // component; canonical import ignores a flat qualifier once components exist.
@@ -4264,6 +4281,7 @@ inline TypeSpecifierNode applyPlaceholderDeclaratorDeduction(
 	const ReferenceQualifier declarator_ref = declarator_type.reference_qualifier();
 	if (array_deduction == PlaceholderArrayDeduction::DecayToPointer && declarator_ref == ReferenceQualifier::None) {
 		applyArrayToPointerDecay(deduced_expr_type);
+		applyFunctionToPointerDecay(deduced_expr_type);
 	}
 	const ReferenceQualifier initializer_ref = deduced_expr_type.reference_qualifier();
 	const CVQualifier initializer_cv = deduced_expr_type.cv_qualifier();

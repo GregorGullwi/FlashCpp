@@ -35,13 +35,6 @@ Alias/non-type partial patterns still need grouped substitution and complete
 canonical publication. Keep those unsupported fields fail-closed; the lockstep
 follow-up entry below records the remaining paths.
 
-## Built-in indirection of a callable copy is unsupported
-
-`auto x = *function_pointer;` fails in IR conversion with
-"Type with no runtime size reached codegen" instead of a source diagnostic, and
-`int (*table[2])(int); auto& first = *table;` crashes. `auto& r = *function_pointer;`
-works.
-
 ## Remaining structural NTTP shapes need canonical value import
 
 Nested anonymous-union-in-anonymous-union hierarchy still needs an explicit

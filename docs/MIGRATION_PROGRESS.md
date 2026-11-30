@@ -706,7 +706,11 @@ remaining pattern schemas by identity, and remove the name fallback.
      subscript lowering treats pointer-to-array declarators as scalar pointers
      rather than array objects, builtin unary `*` consumes the canonical
      indirection result, and pointer arithmetic scales by the canonical pointee
-     size after ordered array decay. Built-in pointer comparisons classify each
+     size after ordered array decay. Value `auto` initialized from a
+     dereferenced function pointer now applies function-to-pointer decay, and
+     bare `*array` forms the first element address that reference and value
+     initialization expect; `test_callable_copy_indirection_ret0.cpp` covers
+     both direct function pointers and arrays of them. Built-in pointer comparisons classify each
      operand through `canonicalPointerShape` and widen pointer operands to the
      target pointer width, `[expr.add]` infers its result after the canonical
      array-to-pointer decay so a direct `values - other` comparison carries the
