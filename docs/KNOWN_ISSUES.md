@@ -202,18 +202,15 @@ declaration's first-use path.
   candidates by name, arity and signature only, so each definition sees both
   candidates and attachment is ambiguous. Replay matching must compare
   constraints before this shape can merge.
+- A two-head definition can fail with `OutOfLineMemberNotAttached` (#1031)
+  when its signature uses a renamed class template parameter. For example,
+  `Owner<T>` can declare `template<class V> int f(T, V)`, but attaching
+  `template<class X> template<class Y> int Owner<X>::f(X, Y)` still fails.
 
 Constrained redeclarations whose constraint formulas
 `compareMemberTemplateConstraints` cannot build also fail closed and remain
 distinct. Extending the formula builder is required before those shapes can
 merge.
-
-## Two-head member template bodies can lose renamed template parameters
-
-For `template<class T> struct Owner` with a member template declared as
-`template<class V, int N> int f(V)`, a two-head out-of-line definition can
-rename the parameters to `X`, `Y`, and `M`. Body replay can still leave `M`
-unbound in `return M + sizeof(X) + sizeof(Y)`.
 
 ## Nested member templates can reject calls with an empty deduced pack
 

@@ -368,16 +368,16 @@ inline void clearFunctionTemplateOwnParameterStamps(FunctionDeclarationNode& fun
 // trailing requires-clause. A missing owner or declaration leaves the definition
 // without a TemplateDeclId, so instantiation keeps its first-use behaviour
 // instead of guessing an identity.
-inline std::optional<TemplateDeclId> resolveOutOfLineMemberTemplateDeclarationId(const StructDeclarationNode* owner,
+inline const TemplateFunctionDeclarationNode* resolveOutOfLineMemberTemplateDeclaration(const StructDeclarationNode* owner,
 	StringHandle simple_name, TemplateParameterVector& own_template_parameters, FunctionDeclarationNode& definition,
 	bool definition_has_requires_clause, const std::optional<ASTNode>& requires_clause) {
 	if (owner == nullptr || !simple_name.isValid() || own_template_parameters.empty()) {
-		return std::nullopt;
+		return nullptr;
 	}
 	// A clause that was present but could not be parsed has no formula to compare.
 	// Never treat it as an unconstrained definition that matches a declaration.
 	if (definition_has_requires_clause && !requires_clause.has_value()) {
-		return std::nullopt;
+		return nullptr;
 	}
 	TemplateFunctionDeclarationNode probe(own_template_parameters, ASTNode(&definition), requires_clause);
 	for (const StructMemberFunctionDecl& candidate : owner->member_functions()) {
@@ -397,10 +397,10 @@ inline std::optional<TemplateDeclId> resolveOutOfLineMemberTemplateDeclarationId
 		probe.set_template_decl_id(sibling.template_decl_id());
 		if (primaryFunctionTemplatesHaveMatchingSignature(probe, sibling) && functionTemplateConstraintsAreEquivalent(probe, sibling)) {
 			applyFunctionTemplateParameterStamps(definition, own_template_parameters, sibling.template_decl_id(), &own_template_parameters);
-			return sibling.template_decl_id();
+			return &sibling;
 		}
 	}
 	// A failed probe must not leave another declaration's identity on this node.
 	clearFunctionTemplateOwnParameterStamps(definition);
-	return std::nullopt;
+	return nullptr;
 }
