@@ -2,8 +2,12 @@ struct Base {
 	int value;
 };
 
+struct Prefix {
+	long long padding;
+};
+
 template<class T>
-struct Derived : Base {
+struct Derived : Prefix, Base {
 	T tag;
 };
 
@@ -16,6 +20,9 @@ static bool truth(bool value) {
 }
 
 int select(const Base* base) {
+	if (base == nullptr) {
+		return 3;
+	}
 	return base->value == 37 ? 1 : 0;
 }
 
@@ -37,7 +44,7 @@ int main() {
 	if (!truth(reference) || truth(null_reference)) {
 		return 2;
 	}
-	if (select(pointer) != 1) {
+	if (select(pointer) != 1 || select(null) != 3) {
 		return 3;
 	}
 	DeepPointer deep = nullptr;

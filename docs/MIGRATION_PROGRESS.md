@@ -396,6 +396,10 @@ remaining pattern schemas by identity, and remove the name fallback.
    conversions under `[over.ics.rank]/4.1`; arithmetic-to-boolean conversions
    keep their ordinary rank. The class-pointer regression covers aliases,
    references, a 48-level pointer type, and a base-pointer overload.
+   The derived-to-base argument planner strips lvalue and cv wrappers before
+   consulting the published class graph while still checking pointee cv under
+   `[conv.qual]`. The class-pointer regression now has zero compatibility
+   fallbacks and exercises both a non-primary base offset and null preservation.
    `test_canonical_lvalue_object_pointer_bool_conversion_ret0.cpp` pins exact,
    multi-level, cv-qualified, and cv void pointer-to-boolean conversions. The
    existing pointer, cv void pointer, and array-decay regressions lower their
