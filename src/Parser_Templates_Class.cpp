@@ -1432,6 +1432,10 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				const QualifiedIdentifier owner_name = QualifiedIdentifier::fromQualifiedName(registered_owner, definition_namespace);
 				gTemplateRegistry.registerOutOfLineMember(owner_name, out_of_line_member);
 				if (three_head_member_template && out_of_line_member.template_decl_id) {
+					// [temp.mem] The definition's template heads supply the body spellings.
+					auto& body_parameters = out_of_line_member_template_body_parameters_[body_start];
+					body_parameters.enclosing_parameter_names.assign(out_of_line_member.template_param_names.begin(), out_of_line_member.template_param_names.end());
+					body_parameters.function_parameters.assign(out_of_line_member.inner_template_params.begin(), out_of_line_member.inner_template_params.end());
 					// Nested class replay uses the pattern's owner-relative registry key.
 					// The pattern pointer restricts attachment to this owner.
 					const StringHandle pattern_name = out_of_line_member.pattern_owner_struct_node->name();

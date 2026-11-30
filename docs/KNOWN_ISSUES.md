@@ -208,14 +208,19 @@ Constrained redeclarations whose constraint formulas
 distinct. Extending the formula builder is required before those shapes can
 merge.
 
-## Body replay can lose renamed enclosing template parameters
+## Two-head member template bodies can lose renamed template parameters
 
-An out-of-line definition such as `Owner<X>::Box<Y>::f(V)` can adopt its
-declaration ID even if its class heads use different names than the declaration.
-Replay of the body still uses the declaration's enclosing parameter names.
-In a reduced `Owner<char>::Box<short>` case, `sizeof(X)` in the definition's
-body evaluates to 8 instead of 1. Body replay needs the definition's parameter
-spellings bound to the enclosing template arguments by position.
+For `template<class T> struct Owner` with a member template declared as
+`template<class V, int N> int f(V)`, a two-head out-of-line definition can
+rename the parameters to `X`, `Y`, and `M`. Body replay can still leave `M`
+unbound in `return M + sizeof(X) + sizeof(Y)`.
+
+## Nested member templates can reject calls with an empty deduced pack
+
+An inline member template `template<class... Args> int count(Args...)` in
+`Owner<T>::Box<U>` can reject `box.count()` with
+`NoViableMemberFunctionCall` (#1705). Deduction should bind `Args` to an
+empty pack.
 
 ## Nested member function template overloads can rank the wrong class parameter
 
