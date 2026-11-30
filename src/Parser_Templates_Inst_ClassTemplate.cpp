@@ -3619,7 +3619,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				TypeSpecifierNode substituted_member_type_spec = *effective_type_spec;
 				substituted_member_type_spec.set_type_index(member_type_index);
 				if (const TypeInfo* concrete_member = tryGetTypeInfo(member_type_index)) {
-					(void)tryStampMaterializedClassTemplateType(substituted_member_type_spec, *concrete_member);
+					(void)tryStampMaterializedClassTemplateType(substituted_member_type_spec, *concrete_member, false);
 				}
 				materializeSubstitutedFunctionTypeMetadata(
 					*this,
@@ -4971,7 +4971,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 					TypeSpecifierNode& concrete = substituted_member_decl.as<DeclarationNode>().type_specifier_node();
 					concrete.set_type_index(concrete_index);
 					if (const TypeInfo* resolved = tryGetTypeInfo(concrete_index)) {
-						(void)tryStampMaterializedClassTemplateType(concrete, *resolved);
+						(void)tryStampMaterializedClassTemplateType(concrete, *resolved, false);
 					}
 				}
 				std::optional<ASTNode> substituted_default_initializer = member_decl.default_initializer.has_value()

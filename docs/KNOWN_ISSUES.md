@@ -140,10 +140,13 @@ patterns whose concept or requires-clause argument identity cannot be published.
 The fallback remains for
 a callable signature target, for a variadic alias parameter list, for an alias
 use whose argument count does not match the alias declaration's parameter list,
-for alias arguments that are not type arguments, and for an alias target whose
-shared template-parameter substitution cannot produce a type specifier. An alias
-target that is itself another alias-template-id (for example
-`template<class T> using Q = P<T*>`) does publish a canonical environment.
+and for an alias target whose shared template-parameter substitution cannot
+produce a type specifier. An alias target that is itself another alias-template-id
+(for example `template<class T> using Q = P<T*>`) does publish a canonical
+environment. A concrete non-type alias argument (for example
+`template<int N> using Buf = W<N>;` used as `Box<Buf<4>, T>`) now restamps the
+materialized target from its published primary and canonical value identity, so
+the pattern publishes a canonical environment instead of taking the name fallback.
 
 The class adapter still infers the enclosing-owner argument prefix by
 subtracting the member template-id argument count from

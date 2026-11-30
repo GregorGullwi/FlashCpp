@@ -6,6 +6,7 @@
 
 #include "CanonicalTypeAdapter.h"
 #include "InlineVector.h"
+#include "TemplateEnvironment.h"
 #include "TemplateRegistry_Types.h"
 
 // [class.copy.ctor] classifies a non-template constructor as a copy or move
@@ -152,9 +153,18 @@ inline void normalizeSubstitutedTypeSpec(TypeSpecifierNode& type_spec) {
 	}
 }
 
+// Keep the large TemplateTypeArg projection off the stamping frame. Non-type
+// argument identity comes from the published argument facts, never a spelling.
+inline std::optional<TypeId> tryImportCanonicalTemplateArgInfoValue(CanonicalTypeTable& table, const TypeInfo::TemplateArgInfo& argument) {
+	const TemplateTypeArg value = toTemplateTypeArg(argument);
+	return tryImportCanonicalValue(table, value.valueIdentity());
+}
+
 // Stamp already-materialized type arguments from their published primary and
 // owned argument facts. Dependent pack syntax stays unpublished until expansion.
-inline bool tryStampMaterializedClassTemplateType(TypeSpecifierNode& syntax, const TypeInfo& resolved) {
+// Concrete non-type arguments are permitted only when the caller opts in: their
+// identity is a canonical value, not a source spelling or a TypeIndex.
+inline bool tryStampMaterializedClassTemplateType(TypeSpecifierNode& syntax, const TypeInfo& resolved, bool allow_value_arguments) {
 	if (syntax.has_template_specialization() || !resolved.isTemplateInstantiation() || resolved.isDependentPlaceholder()) return false;
 	const StructTypeInfo* record = resolved.getStructInfo();
 	if (record == nullptr || record->declaration_node == nullptr) return false;
@@ -175,19 +185,39 @@ inline bool tryStampMaterializedClassTemplateType(TypeSpecifierNode& syntax, con
 		owner_specialization = owner_import.type;
 	}
 	std::vector<TypeSpecifierNode> arguments;
+	std::vector<SpecTemplateArgKind> argument_kinds;
+	std::vector<SpecNonTypeArgument> value_arguments;
 	arguments.reserve(resolved.templateArgs().size());
+	argument_kinds.reserve(resolved.templateArgs().size());
 	for (const TypeInfo::TemplateArgInfo& argument : resolved.templateArgs()) {
-		if (argument.is_pack || argument.is_value || argument.is_template_template_arg || argument.dependent_name.isValid()) return false;
+		if (argument.is_pack || argument.is_template_template_arg || argument.dependent_name.isValid() || argument.dependent_expr().has_value()) return false;
+		if (argument.is_value) {
+			if (!allow_value_arguments) return false;
+			const std::optional<TypeId> value_type = tryImportCanonicalTemplateArgInfoValue(context.canonicalTypes(), argument);
+			if (!value_type.has_value()) return false;
+			argument_kinds.push_back(SpecTemplateArgKind::Value);
+			value_arguments.emplace_back(*value_type);
+			continue;
+		}
 		auto type = makeTypeSpecifierFromTemplateArgInfo(argument, syntax.token());
 		if (!type.has_value()) return false;
 		tryBindPublishedTypeEntity(*type);
 		if (!tryImportSupportedCanonical(context.canonicalTypes(), *type).has_value()) return false;
+		argument_kinds.push_back(SpecTemplateArgKind::Type);
 		arguments.push_back(std::move(*type));
 	}
-	if (template_owned_owner) {
-		syntax.set_member_template_specialization(pattern->template_decl_id(), owner_specialization, std::move(arguments));
+	if (value_arguments.empty()) {
+		if (template_owned_owner) {
+			syntax.set_member_template_specialization(pattern->template_decl_id(), owner_specialization, std::move(arguments));
+		} else {
+			syntax.set_template_specialization(pattern->template_decl_id(), std::move(arguments));
+		}
 	} else {
-		syntax.set_template_specialization(pattern->template_decl_id(), std::move(arguments));
+		syntax.set_template_specialization_mixed(pattern->template_decl_id(), std::move(argument_kinds),
+			std::move(arguments), std::move(value_arguments), {}, {});
+		if (template_owned_owner) {
+			syntax.set_specialization_owner_type_id(owner_specialization);
+		}
 	}
 	transaction.commit();
 	return true;
@@ -401,35 +431,40 @@ inline bool partialPatternNoexceptIsSupported(const FunctionSignature& signature
 // The parameter slots belong to the caller's scratch frame, so adjustment
 // rewrites them in place instead of allocating a second list.
 inline TypeId canonicalCallableFromPartialPattern(CanonicalTypeTable& table, const FunctionSignature& signature, TypeId return_type,
-	std::span<TypeId> parameters) {
-	for (TypeId& parameter : parameters) {
-		parameter = table.withoutTopLevelQualifiers(parameter);
+	std::span<CanonicalTemplateArgument> parameters) {
+	std::vector<TypeId> adjusted_parameters;
+	adjusted_parameters.reserve(parameters.size());
+	for (CanonicalTemplateArgument& argument : parameters) {
+		TypeId parameter = table.withoutTopLevelQualifiers(argument.type);
 		const CanonicalTypeNode parameter_node = table.node(parameter);
 		if (parameter_node.kind == CanonicalTypeKind::Array) {
 			parameter = table.pointer(parameter_node.child);
 		} else if (parameter_node.kind == CanonicalTypeKind::Function) {
 			parameter = table.pointer(parameter);
 		}
+		argument.type = parameter;
+		adjusted_parameters.push_back(parameter);
 	}
-	return table.function(return_type, std::span<const TypeId>(parameters), signature.is_variadic, functionSignatureCV(signature),
+	return table.function(return_type, adjusted_parameters, signature.is_variadic, functionSignatureCV(signature),
 		signature.function_reference_qualifier, signature.is_noexcept, toCanonicalCallingConvention(signature.calling_convention),
 		toCanonicalDllLinkage(signature.linkage), signature.dependent_noexcept);
 }
 
-// Normalize captured type-only argument syntax without copying nested specifier
-// trees or mapping logical template depth to native calls. Frame syntax pointers
-// remain stable while nodes are interned. The caller owns the canonical
-// transaction; scratch frames are reclaimed before returning.
+// Normalize captured pattern argument syntax without copying nested specifier
+// trees or mapping logical template depth to native calls. Concrete non-type
+// arguments keep their published value identity. Frame syntax pointers remain
+// stable while nodes are interned. The caller owns the canonical transaction;
+// scratch frames are reclaimed before returning.
 inline std::optional<TypeId> tryImportCanonicalPartialTypePattern(CanonicalTypeTable& table, MonotonicScratchArena& scratch,
 	TemplateDeclId primary, std::span<const TemplateParameterNode> parameters, const TypeSpecifierNode& root, bool root_dependent) {
 	struct Frame {
 		const TypeSpecifierNode* syntax;
 		Frame* parent;
 		size_t next_argument;
-		TypeId* arguments() { return reinterpret_cast<TypeId*>(this + 1); }
+		CanonicalTemplateArgument* arguments() { return reinterpret_cast<CanonicalTemplateArgument*>(this + 1); }
 	};
 	static_assert(sizeof(Frame) == 24);
-	static_assert(std::is_trivially_destructible_v<Frame> && std::is_trivially_destructible_v<TypeId>);
+	static_assert(std::is_trivially_destructible_v<Frame> && std::is_trivially_destructible_v<CanonicalTemplateArgument>);
 	const ScratchArenaState scratch_mark = scratch.mark();
 	auto scratch_scope = ScopeGuard([&scratch, scratch_mark]() { scratch.rollbackTo(scratch_mark); });
 	const auto child_count = [](const TypeSpecifierNode& syntax) -> size_t {
@@ -442,12 +477,12 @@ inline std::optional<TypeId> tryImportCanonicalPartialTypePattern(CanonicalTypeT
 	// One allocation holds the frame header followed by its known-arity arguments.
 	const auto make_frame = [&scratch, &child_count](const TypeSpecifierNode& syntax, Frame* parent) {
 		const size_t count = child_count(syntax);
-		if (count > (std::numeric_limits<size_t>::max() - sizeof(Frame)) / sizeof(TypeId)) {
+		if (count > (std::numeric_limits<size_t>::max() - sizeof(Frame)) / sizeof(CanonicalTemplateArgument)) {
 			throw InternalError("partial pattern argument storage overflow");
 		}
-		void* storage = scratch.allocate(sizeof(Frame) + count * sizeof(TypeId), alignof(Frame));
+		void* storage = scratch.allocate(sizeof(Frame) + count * sizeof(CanonicalTemplateArgument), alignof(Frame));
 		Frame* frame = new (storage) Frame{&syntax, parent, 0};
-		if (count != 0) new (frame->arguments()) TypeId[count]{};
+		if (count != 0) new (frame->arguments()) CanonicalTemplateArgument[count]{};
 		return frame;
 	};
 	// A pattern base is either an alpha-normalized parameter placeholder or a
@@ -517,12 +552,17 @@ inline std::optional<TypeId> tryImportCanonicalPartialTypePattern(CanonicalTypeT
 		if (syntax.has_template_specialization() && !bare_function && !callable) {
 			if (frame.next_argument < count) {
 				const size_t index = frame.next_argument++;
+				if (syntax.specialization_arg_is_value(index)) {
+					frame.arguments()[index] = CanonicalTemplateArgument::makeValue(syntax.specialization_arg_value(index));
+					continue;
+				}
 				if (!syntax.specialization_arg_is_type(index))
 					return std::nullopt;
 				pending = make_frame(syntax.specialization_arg_type(index), &frame);
 				continue;
 			}
-			const TypeId base = table.templateSpecialization(syntax.specialization_template_decl(), std::span<const TypeId>(frame.arguments(), count));
+			const TypeId base = table.templateSpecialization(syntax.specialization_template_decl(),
+				std::span<const CanonicalTemplateArgument>(frame.arguments(), count));
 			const CanonicalTypeImport shaped = importCanonicalShapedBase(table, syntax, CanonicalTypeImportContext::Exact, base);
 			if (shaped.status != CanonicalTypeImportStatus::Supported)
 				return std::nullopt;
@@ -551,8 +591,9 @@ inline std::optional<TypeId> tryImportCanonicalPartialTypePattern(CanonicalTypeT
 				pending = make_frame(function_parameters.back(), &frame);
 				continue;
 			}
-			const TypeId return_type = frame.arguments()[0];
-			const TypeId function = canonicalCallableFromPartialPattern(table, signature, return_type, std::span<TypeId>(frame.arguments() + 1, count - 1));
+			const TypeId return_type = frame.arguments()[0].type;
+			const TypeId function = canonicalCallableFromPartialPattern(table, signature, return_type,
+				std::span<CanonicalTemplateArgument>(frame.arguments() + 1, count - 1));
 			// A bare function type already is the complete pattern shape. A
 			// function pointer or reference carries additional pointer, cv,
 			// reference, or array wrappers on the specifier.
@@ -564,7 +605,7 @@ inline std::optional<TypeId> tryImportCanonicalPartialTypePattern(CanonicalTypeT
 		pending = frame.parent;
 		if (pending == nullptr)
 			return result;
-		pending->arguments()[pending->next_argument - 1] = *result;
+		pending->arguments()[pending->next_argument - 1] = CanonicalTemplateArgument::makeType(*result);
 	}
 	throw InternalError("partial pattern normalization ended without a result");
 }
@@ -733,6 +774,18 @@ inline size_t expandPartialPatternAliasArguments(Parser& parser, TemplateArgumen
 		}
 		TypeSpecifierNode syntax = argument_syntax[index].as<TypeSpecifierNode>();
 		if (!expandPartialPatternAliasComponent(parser, syntax, 0)) {
+			// A concrete alias use is materialized before pattern registration: its
+			// syntax keeps the alias token while its TypeInfo carries the expanded
+			// template identity. Restamp that identity, including non-type value
+			// arguments, so canonical import reads the same shape as the matcher.
+			if (!arguments[index].isTypeArgument() || arguments[index].is_dependent) {
+				continue;
+			}
+			const TypeInfo* resolved = tryGetTypeInfo(syntax.type_index());
+			if (resolved == nullptr || !tryStampMaterializedClassTemplateType(syntax, *resolved, true)) {
+				continue;
+			}
+			argument_syntax[index] = ASTNode::emplace_node<TypeSpecifierNode>(std::move(syntax));
 			continue;
 		}
 		TemplateTypeArg expanded(syntax);
