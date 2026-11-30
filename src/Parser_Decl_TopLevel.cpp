@@ -950,6 +950,10 @@ ParseResult Parser::parse_using_directive_or_declaration() {
 						}
 					}
 
+					// [dcl.typedef]: a cv-qualifier after an alias name qualifies the
+					// denoted object, so `Pointer const` denotes `int* const`.
+					type_spec.addCvToDenotedType(parse_cv_qualifiers());
+
 					// [dcl.mptr]: Type Class::* or Type Class<Args>::*.
 					(void)tryConsumeMemberPointerDeclarator(type_spec);
 
