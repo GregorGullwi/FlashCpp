@@ -1066,14 +1066,8 @@ remaining pattern schemas by identity, and remove the name fallback.
    `Wrapped<T> = W<P<T*>>` also reaches one published environment. Verified by
    `test_canonical_partial_nested_alias_arg_environment_ret0.cpp`, which checks
    selection against the expanded shape, an equivalent alias spelling, a primary
-   control, and the environment-keyed deleted-constructor schema. The
-   `partial_pattern_name_fallback` counter is zero for this case before and
-   after the change. Both target-analysis helpers use an 8-entry inline
-   `TemplateVector` worklist with a `kMaxPartialPatternAliasExpansionDepth`
-   traversal budget that fails closed on exhaustion. Clang `-fstack-usage`
-   shows the nested-alias helper at 280 bytes and the callable-signature helper
-   at 264 bytes, with no growth in `parse_type_specifier`, the alias-expansion
-   helpers, or the canonical-import helpers.
+   control, and the environment-keyed deleted-constructor schema. Both
+   target-analysis helpers fail closed when their traversal budget is exhausted.
 
    Concrete non-type arguments of an alias-template-id now publish the same
    canonical pattern identity as the expanded target. The alias use is
@@ -1085,9 +1079,7 @@ remaining pattern schemas by identity, and remove the name fallback.
    `test_canonical_partial_non_type_alias_arg_environment_ret0.cpp`, which
    checks alias and expanded spellings reach one selection, an equivalent
    alias spelling, the environment-keyed deleted-constructor schema, and a
-   distinct non-type value on the primary. The
-   `partial_pattern_name_fallback` counter for that regression drops from 5
-   to 0; other corpus counters are unchanged.
+   distinct non-type value on the primary.
 
    A concrete use substitutes its nested alias argument as a
    complete type ([temp.alias]/2), so `Wrapped<int>` and `W<int**>` instantiate
