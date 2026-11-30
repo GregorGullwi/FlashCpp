@@ -223,6 +223,63 @@ inline bool tryStampMaterializedClassTemplateType(TypeSpecifierNode& syntax, con
 	return true;
 }
 
+// A dependent partial can keep the alias declaration's parameter spelling in an
+// expression slot while its resolved TypeInfo already carries the concrete
+// use-site value. Restamp only those slots from the published argument facts;
+// every dependent or unpublished value makes the caller fail closed.
+inline bool tryRestampPatternNonTypeArgsFromTypeInfo(TypeSpecifierNode& syntax, const TypeInfo& resolved) {
+	if (!syntax.has_template_specialization() || syntax.is_alias_template_specialization()) return false;
+	if (!resolved.isTemplateInstantiation()) return false;
+	FrontendContext& context = requireFrontendContext();
+	const auto primary_pattern = context.templateDecls().primaryClassTemplatePattern(syntax.specialization_template_decl());
+	if (!primary_pattern.has_value() || !primary_pattern->is<TemplateClassDeclarationNode>()) return false;
+	const auto registered = gTemplateRegistry.lookupTemplate(resolved.baseTemplateName());
+	if (!registered.has_value() || !registered->is<TemplateClassDeclarationNode>()) return false;
+	const TemplateClassDeclarationNode& primary = registered->as<TemplateClassDeclarationNode>();
+	if (!primary.has_template_decl_id() || primary.template_decl_id() != syntax.specialization_template_decl()) return false;
+	if (syntax.specialization_arg_count() != resolved.templateArgs().size()) return false;
+	bool folded = false;
+	std::vector<SpecTemplateArgKind> argument_kinds;
+	std::vector<TypeSpecifierNode> arguments;
+	std::vector<SpecNonTypeArgument> values;
+	argument_kinds.reserve(syntax.specialization_arg_count());
+	arguments.reserve(syntax.specialization_arg_count());
+	values.reserve(syntax.specialization_arg_count());
+	for (size_t index = 0; index < syntax.specialization_arg_count(); ++index) {
+		if (syntax.specialization_arg_is_type(index)) {
+			argument_kinds.push_back(SpecTemplateArgKind::Type);
+			arguments.push_back(syntax.specialization_arg_type(index));
+			continue;
+		}
+		if (syntax.specialization_arg_is_value(index)) {
+			argument_kinds.push_back(SpecTemplateArgKind::Value);
+			values.emplace_back(syntax.specialization_arg_value(index));
+			continue;
+		}
+		if (syntax.specialization_arg_is_template(index) || syntax.specialization_arg_is_dependent_template(index)) return false;
+		const TypeInfo::TemplateArgInfo& argument = resolved.templateArgs()[index];
+		if (!argument.is_value || argument.dependent_name.isValid() || argument.dependent_expr().has_value()) return false;
+		if (!std::holds_alternative<int64_t>(argument.value)) return false;
+		TypeIndex value_type = nativeTypeIndex(argument.category());
+		if (!value_type.is_valid()) value_type = TypeIndex{0, argument.category()};
+		const FlashCpp::NonTypeValueIdentity identity = FlashCpp::NonTypeValueIdentity::makeConcrete(
+			std::get<int64_t>(argument.value), value_type.withCategory(argument.category()));
+		CanonicalTypeTransaction transaction(context.canonicalTypes());
+		const std::optional<TypeId> value = tryImportCanonicalValue(context.canonicalTypes(), identity);
+		if (!value.has_value()) return false;
+		transaction.commit();
+		argument_kinds.push_back(SpecTemplateArgKind::Value);
+		values.emplace_back(*value);
+		folded = true;
+	}
+	if (!folded) return false;
+	const TemplateDeclId primary_id = syntax.specialization_template_decl();
+	const std::optional<TypeId> owner = syntax.has_specialization_owner() ? syntax.specialization_owner_type_id() : std::optional<TypeId>{};
+	syntax.set_template_specialization_mixed(primary_id, std::move(argument_kinds), std::move(arguments), std::move(values), {}, {});
+	if (owner.has_value()) syntax.set_specialization_owner_type_id(*owner);
+	return true;
+}
+
 inline int getSubstitutedTypeSizeBits(TypeIndex substituted_type_index) {
 	const ResolvedAliasTypeInfo resolved_alias = resolveAliasTypeInfo(substituted_type_index);
 	TypeIndex size_type_index = resolved_alias.type_index.is_valid()
@@ -774,15 +831,27 @@ inline size_t expandPartialPatternAliasArguments(Parser& parser, TemplateArgumen
 		}
 		TypeSpecifierNode syntax = argument_syntax[index].as<TypeSpecifierNode>();
 		if (!expandPartialPatternAliasComponent(parser, syntax, 0)) {
-			// A concrete alias use is materialized before pattern registration: its
-			// syntax keeps the alias token while its TypeInfo carries the expanded
-			// template identity. Restamp that identity, including non-type value
-			// arguments, so canonical import reads the same shape as the matcher.
-			if (!arguments[index].isTypeArgument() || arguments[index].is_dependent) {
+			// A materialized alias use is stamped from its published primary and
+			// argument facts before canonical import. A dependent alias use can keep
+			// the declaration's parameter spelling in a non-type slot while its
+			// TypeInfo already carries the concrete use-site value; that slot is
+			// restamped from the same facts instead of a spelling.
+			if (!arguments[index].isTypeArgument()) continue;
+			const TypeInfo* resolved = tryGetTypeInfo(syntax.type_index());
+			if (resolved == nullptr && arguments[index].type_index.is_valid()) {
+				resolved = tryGetTypeInfo(arguments[index].type_index);
+			}
+			if (resolved != nullptr &&
+				tryRestampPatternNonTypeArgsFromTypeInfo(syntax, *resolved)) {
+				argument_syntax[index] = ASTNode::emplace_node<TypeSpecifierNode>(std::move(syntax));
 				continue;
 			}
-			const TypeInfo* resolved = tryGetTypeInfo(syntax.type_index());
-			if (resolved == nullptr || !tryStampMaterializedClassTemplateType(syntax, *resolved, true)) {
+			// A concrete alias use can keep the alias token while its TypeInfo
+			// carries the expanded template identity. Restamp that identity,
+			// including non-type value arguments, so canonical import reads the
+			// same shape as the matcher.
+			if (arguments[index].is_dependent || resolved == nullptr ||
+				!tryStampMaterializedClassTemplateType(syntax, *resolved, true)) {
 				continue;
 			}
 			argument_syntax[index] = ASTNode::emplace_node<TypeSpecifierNode>(std::move(syntax));

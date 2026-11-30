@@ -3222,6 +3222,37 @@ ParseResult Parser::parse_type_specifier() {
 								return ParseResult::success(
 									emplace_node<TypeSpecifierNode>(*rewritten_dependent_type));
 							}
+							// [temp.alias]/2: a dependent use still substitutes every
+							// argument into the target. Only the mixed type/value
+							// shape needs that substitution here: its concrete
+							// non-type argument must replace the alias declaration's
+							// parameter spelling, or the pattern keeps the
+							// declaration-time placeholder instead of the use-site
+							// value. Other dependent aliases keep their existing path.
+							const bool has_concrete_non_type_arg = std::ranges::any_of(
+								*template_args,
+								[](const TemplateTypeArg& arg) {
+									return arg.is_value && !arg.is_dependent && !arg.dependent_name.isValid() && !arg.dependent_expr.has_value();
+								});
+							bool target_has_non_type_slot = false;
+							if (has_concrete_non_type_arg && alias_target.has_template_specialization()) {
+								for (size_t slot = 0; slot < alias_target.specialization_arg_count(); ++slot) {
+									if (!alias_target.specialization_arg_is_type(slot) && !alias_target.specialization_arg_is_template(slot) &&
+										!alias_target.specialization_arg_is_dependent_template(slot)) {
+										target_has_non_type_slot = true;
+										break;
+									}
+								}
+							}
+							if (has_concrete_non_type_arg && target_has_non_type_slot) {
+								ASTNode substituted_alias_target = substituteTemplateParameters(
+									ASTNode::emplace_node<TypeSpecifierNode>(resolved_alias_target_type_spec),
+									alias_node.template_parameters(),
+									*template_args);
+								if (substituted_alias_target.is<TypeSpecifierNode>()) {
+									instantiated_type = substituted_alias_target.as<TypeSpecifierNode>();
+								}
+							}
 							return ParseResult::success(emplace_node<TypeSpecifierNode>(instantiated_type));
 						}
 						return ParseResult::success(emplace_node<TypeSpecifierNode>(
