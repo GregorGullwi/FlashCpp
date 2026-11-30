@@ -1383,6 +1383,21 @@ std::optional<TemplateTypeArg> Parser::materializeDeferredAliasTemplateArg(
 			arg_node,
 			typed_template_parameters,
 			std::span<const TemplateTypeArg>(template_args.data(), template_args.size()))) {
+		// [temp.arg.nontype]/2: the folded expression is a converted constant
+		// expression of the target parameter's type. Without this coercion an
+		// expression such as sizeof(T) keeps the evaluator's size_t identity and
+		// never denotes the same specialization as an explicit int argument.
+		if (substituted_eval->is_value && !substituted_eval->has_typed_value_identity && target_template_param != nullptr &&
+			target_template_param->has_type() && substituted_eval->valueIdentity().kind == FlashCpp::NonTypeValueIdentityKind::Integral) {
+			const TypeCategory target_category = target_template_param->type_specifier_node().type();
+			if (isIntegralType(target_category)) {
+				substituted_eval->value = convertIntegralTemplateValueToType(substituted_eval->value, target_category);
+				TypeIndex target_index = nativeTypeIndex(target_category);
+				if (!target_index.is_valid()) target_index = TypeIndex{0, target_category};
+				substituted_eval->type_index = TemplateTypeArg::makeTypeIndex(target_index);
+				substituted_eval->setCategory(target_category);
+			}
+		}
 		return *substituted_eval;
 	}
 
