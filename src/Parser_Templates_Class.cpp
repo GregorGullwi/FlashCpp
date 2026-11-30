@@ -1399,6 +1399,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					nested_class_head_names_primary_parameters && !saw_member_class_template_arguments && !function_has_own_template_head;
 				const bool three_head_member_template = names_primary_class_heads && !nested_head_has_requires_clause &&
 					!(function_head_has_requires_clause && nested_trailing_has_requires_clause) && !nested_member_name.starts_with("operator"sv);
+				bool retain_body_parameters = false;
 				if ((two_head_member_template || three_head_member_template) && !out_of_line_member.inner_template_params.empty()) {
 					if (three_head_member_template && out_of_line_member.pattern_owner_struct_node != nullptr && enclosing_class_template != nullptr) {
 						const auto& member_class_template = owner_template->as<TemplateClassDeclarationNode>();
@@ -1420,22 +1421,32 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 						stampFunctionSignatureTemplateParameters(template_param_nodes, func_ref, outer_decl);
 						stampFunctionSignatureTemplateParameters(inner_template_params, func_ref, inner_decl);
 					}
-					const std::optional<TemplateDeclId> declaration_id = resolveOutOfLineMemberTemplateDeclarationId(
+					const TemplateFunctionDeclarationNode* declaration = resolveOutOfLineMemberTemplateDeclaration(
 						out_of_line_member.pattern_owner_struct_node, nested_func_name_token.handle(), out_of_line_member.inner_template_params, func_ref,
 						nested_has_requires_clause, out_of_line_member.requires_clause);
-					if (declaration_id.has_value()) {
-						out_of_line_member.template_decl_id = *declaration_id;
+					if (declaration != nullptr) {
+						out_of_line_member.template_decl_id = declaration->template_decl_id();
+						retain_body_parameters = three_head_member_template;
+						if (two_head_member_template) {
+							const auto& class_parameters = std::as_const(*owner_template).as<TemplateClassDeclarationNode>().template_parameters();
+							const auto parameter_name = &TemplateParameterNode::nameHandle;
+							retain_body_parameters = templateParameterListsHaveMatchingShape(class_parameters, template_param_nodes) &&
+								(!std::ranges::equal(class_parameters, template_param_nodes, {}, parameter_name, parameter_name) ||
+								 !std::ranges::equal(declaration->template_parameters(), inner_template_params, {}, parameter_name, parameter_name));
+						}
 					}
 				}
 
 				const StringHandle registered_owner = three_head_member_template && out_of_line_member.template_decl_id ? resolved_owner : spelled_owner;
 				const QualifiedIdentifier owner_name = QualifiedIdentifier::fromQualifiedName(registered_owner, definition_namespace);
 				gTemplateRegistry.registerOutOfLineMember(owner_name, out_of_line_member);
-				if (three_head_member_template && out_of_line_member.template_decl_id) {
+				if (retain_body_parameters) {
 					// [temp.mem] The definition's template heads supply the body spellings.
 					auto& body_parameters = out_of_line_member_template_body_parameters_[body_start];
 					body_parameters.enclosing_parameter_names.assign(out_of_line_member.template_param_names.begin(), out_of_line_member.template_param_names.end());
 					body_parameters.function_parameters.assign(out_of_line_member.inner_template_params.begin(), out_of_line_member.inner_template_params.end());
+				}
+				if (three_head_member_template && out_of_line_member.template_decl_id) {
 					// Nested class replay uses the pattern's owner-relative registry key.
 					// The pattern pointer restricts attachment to this owner.
 					const StringHandle pattern_name = out_of_line_member.pattern_owner_struct_node->name();

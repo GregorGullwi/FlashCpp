@@ -1016,11 +1016,11 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 		// Non-template members and unresolved declarations keep the existing
 		// first-use behaviour.
 		if (!inner_template_params.empty()) {
-			const std::optional<TemplateDeclId> declaration_id = resolveOutOfLineMemberTemplateDeclarationId(
+			const TemplateFunctionDeclarationNode* declaration = resolveOutOfLineMemberTemplateDeclaration(
 				out_of_line_member.pattern_owner_struct_node, function_name_token.handle(), out_of_line_member.inner_template_params, func_ref,
 				definition_has_requires_clause, out_of_line_member.requires_clause);
-			if (declaration_id.has_value()) {
-				out_of_line_member.template_decl_id = *declaration_id;
+			if (declaration != nullptr) {
+				out_of_line_member.template_decl_id = declaration->template_decl_id();
 			}
 		}
 
