@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "CanonicalTypeAdapter.h"
+#include "InlineVector.h"
 #include "TemplateRegistry_Types.h"
 
 // [class.copy.ctor] classifies a non-template constructor as a copy or move
@@ -582,9 +583,17 @@ inline constexpr size_t kMaxPartialPatternAliasExpansionDepth = 32;
 // aliases would project through a lossy TemplateTypeArg representation. A
 // nested alias-template-id is not opaque because the target syntax retains the
 // nested specialization's declaration identity for the same substitution path.
+// Both target walks use a small inline worklist. The traversal budget matches
+// the alias-expansion depth bound; exceeding it stays opaque/fail-closed rather
+// than silently reporting that no callable signature was found.
 inline bool partialPatternAliasTargetHasCallableSignature(const TypeSpecifierNode& syntax) {
-	std::vector<const TypeSpecifierNode*> pending{&syntax};
+	TemplateVector<const TypeSpecifierNode*, 8> pending{&syntax};
+	size_t visited = 0;
 	while (!pending.empty()) {
+		if (visited >= kMaxPartialPatternAliasExpansionDepth) {
+			return true;
+		}
+		++visited;
 		const TypeSpecifierNode& current = *pending.back();
 		pending.pop_back();
 		if (current.has_function_signature()) {
@@ -596,6 +605,39 @@ inline bool partialPatternAliasTargetHasCallableSignature(const TypeSpecifierNod
 		for (size_t index = 0; index < current.specialization_arg_count(); ++index) {
 			if (current.specialization_arg_is_type(index)) {
 				pending.push_back(&current.specialization_arg_type(index));
+			}
+		}
+	}
+	return false;
+}
+
+// An alias target that is an ordered template specialization can contain a
+// nested alias-template-id below one of its type arguments. Such a use must
+// keep its alias declaration identity so the partial-pattern expander can
+// substitute the use-site arguments before expanding the nested alias; the
+// identity lives on the nested specialization's published TemplateDeclId.
+// An exhausted traversal budget routes through the dependent alias-identity
+// path conservatively instead of silently claiming there was no nested alias.
+inline bool partialPatternAliasTargetHasNestedAliasTemplateId(const TypeSpecifierNode& syntax) {
+	TemplateVector<const TypeSpecifierNode*, 8> pending{&syntax};
+	size_t visited = 0;
+	while (!pending.empty()) {
+		if (visited >= kMaxPartialPatternAliasExpansionDepth) {
+			return true;
+		}
+		++visited;
+		const TypeSpecifierNode& current = *pending.back();
+		pending.pop_back();
+		if (!current.has_template_specialization()) {
+			continue;
+		}
+		for (size_t index = 0; index < current.specialization_arg_count(); ++index) {
+			if (current.specialization_arg_is_type(index)) {
+				const TypeSpecifierNode& argument = current.specialization_arg_type(index);
+				if (argument.is_alias_template_specialization()) {
+					return true;
+				}
+				pending.push_back(&argument);
 			}
 		}
 	}
@@ -638,8 +680,10 @@ inline bool expandPartialPatternAliasComponent(Parser& parser, TypeSpecifierNode
 		}
 		alias_arguments.emplace_back(argument_syntax);
 	}
+	// Substitute before expanding nested aliases. Expanding first would consume
+	// the nested alias's arguments in the alias declaration's own parameter
+	// environment, leaving the use-site arguments unbound in the result.
 	TypeSpecifierNode alias_target = alias_node.target_type_node();
-	expandPartialPatternAliasTargetArgs(parser, alias_target, depth + 1);
 	ASTNode substituted = parser.substituteTemplateParameters(ASTNode::emplace_node<TypeSpecifierNode>(alias_target),
 		alias_node.template_parameters(), alias_arguments);
 	if (!substituted.is<TypeSpecifierNode>()) {
