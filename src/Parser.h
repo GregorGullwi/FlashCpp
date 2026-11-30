@@ -1886,6 +1886,12 @@ private:
 	// parse, so vector-indexed storage avoids hash lookup/allocation overhead in
 	// speculative parser save/restore hot paths.
 	std::vector<std::optional<SavedToken>> saved_tokens_;
+	struct OutOfLineMemberTemplateBodyParameters {
+		std::vector<StringHandle> enclosing_parameter_names;
+		std::vector<TemplateParameterNode> function_parameters;
+	};
+	// A saved body position follows the definition through every instantiated stub.
+	std::unordered_map<SaveHandle, OutOfLineMemberTemplateBodyParameters> out_of_line_member_template_body_parameters_;
 	std::vector<FrontendPublicationCheckpoint> frontend_publication_checkpoints_;
 	size_t active_parser_local_checkpoint_count_ = 0;
 	size_t next_save_handle_ = 0;  // Auto-incrementing handle generator

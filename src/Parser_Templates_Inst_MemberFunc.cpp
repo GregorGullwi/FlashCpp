@@ -3309,41 +3309,59 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 		return new_func_node;
 	}
 
-	// Temporarily add the concrete types to the type system with template parameter names
+	// Install the lexical template bindings before re-parsing the saved body.
 	FlashCpp::TemplateParameterScope template_scope;
 	TemplateParamNameVector param_names;
-	for (const auto& tparam_node : template_params) {
-		param_names.push_back(tparam_node.nameHandle());
+	const auto body_parameters = out_of_line_member_template_body_parameters_.find(func_decl.template_body_position());
+	const bool has_definition_parameters = body_parameters != out_of_line_member_template_body_parameters_.end();
+	std::span<const TemplateParameterNode> body_template_params = template_params;
+	if (has_definition_parameters) {
+		const auto& [enclosing_names, function_parameters] = body_parameters->second;
+		if (enclosing_names.size() != outer_default_environment.bindings.size() || function_parameters.size() != template_params.size()) {
+			throw InternalError("Out-of-line member template body bindings do not match its declaration");
+		}
+		// The groups hold the concrete class arguments in declaration order.
+		// Replace the spellings by position, including when two names are exchanged.
+		for (size_t i = 0; i < enclosing_names.size(); ++i) {
+			outer_default_environment.bindings[i].name = enclosing_names[i];
+		}
+		body_template_params = function_parameters;
 	}
+	TemplateEnvironment substitution_environment = buildTemplateEnvironment(body_template_params, template_args,
+		outer_binding ? &outer_default_environment : nullptr);
+	FlashCpp::ScopedState body_environment_guard(current_grouped_template_environment_, has_definition_parameters);
+	if (has_definition_parameters) {
+		current_grouped_template_environment_ = &substitution_environment;
+		registerTypeParamsInScope(substitution_environment, template_scope);
+		const auto& enclosing_names = body_parameters->second.enclosing_parameter_names;
+		for (StringHandle name : enclosing_names) {
+			param_names.push_back(name);
+		}
+		template_param_pack_sizes_.clear();
+		for (const TemplateBinding& binding : substitution_environment.bindings) {
+			param_names.push_back(binding.name);
+			if (binding.is_pack) {
+				template_param_pack_sizes_.emplace_back(binding.name, binding.args.size());
+			}
+		}
+	} else {
+		for (const TemplateParameterNode& parameter : template_params) {
+			param_names.push_back(parameter.nameHandle());
+		}
+		registerTypeParamsInScope(template_params, template_args, template_scope);
 
-	// Kind::Value and Kind::Template entries are intentionally skipped by registerTypeParamsInScope:
-	// registering them would poison getTypesByNameMap() with Invalid/garbage TypeInfo entries.
-	registerTypeParamsInScope(template_params, template_args, template_scope);
-
-	// Also add outer template parameter bindings (e.g., T→int from class template)
-	if (func_decl.has_outer_template_bindings()) {
-		TemplateParamNameVector outer_param_names = func_decl.outer_template_param_names();
-		TemplateArgInfoVector outer_arg_infos = func_decl.outer_template_args();
-		TemplateArgumentVector outer_args;
-		outer_args.reserve(outer_arg_infos.size());
-		for (const auto& outer_arg : outer_arg_infos) {
-			outer_args.push_back(toTemplateTypeArg(outer_arg));
+		if (func_decl.has_outer_template_bindings()) {
+			const TemplateParamNameVector outer_param_names = func_decl.outer_template_param_names();
+			const TemplateArgInfoVector outer_arg_infos = func_decl.outer_template_args();
+			const TemplateArgumentVector outer_args = toTemplateTypeArgList(outer_arg_infos);
+			registerTypeParamsInScope(outer_param_names, outer_args, template_scope);
+			param_names.insert(param_names.end(), outer_param_names.begin(), outer_param_names.end());
 		}
-		registerTypeParamsInScope(outer_param_names, outer_args, template_scope);
-		for (StringHandle outer_name : outer_param_names) {
-			param_names.push_back(outer_name);
+		if (outer_binding != nullptr) {
+			// The registry can supply concrete arguments for a partial specialization.
+			registerOuterBindingInScope(*outer_binding, template_scope, nullptr);
+			param_names.insert(param_names.end(), outer_binding->param_names.begin(), outer_binding->param_names.end());
 		}
-		FLASH_LOG(Templates, Trace, "Added ", outer_param_names.size(), " outer template param bindings for body parsing");
-	}
-	if (outer_binding != nullptr) {
-		// Fallback for partial-specialization OOL member function templates: the
-		// func_decl can carry dependent outer bindings, but the registry has the
-		// concrete T->argument mapping for the instantiated owner.
-		registerOuterBindingInScope(*outer_binding, template_scope, nullptr);
-		for (StringHandle outer_name : outer_binding->param_names) {
-			param_names.push_back(outer_name);
-		}
-		FLASH_LOG(Templates, Trace, "Added outer template param bindings from registry for body parsing");
 	}
 
 	// Save current position
@@ -3425,10 +3443,6 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 	// try_instantiate_template_explicit for free function templates.
 	{
 		FlashCpp::ScopedState guard_subs(template_param_substitutions_);
-		TemplateEnvironment substitution_environment = buildTemplateEnvironment(
-			template_params,
-			template_args,
-			outer_binding ? &outer_default_environment : nullptr);
 		populateTemplateParamSubstitutions(template_param_substitutions_, substitution_environment);
 
 		// Phase 1 two-phase lookup (C++20 [temp.res]/9): record the template body's
@@ -3495,7 +3509,7 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 				// Substitute template parameters in the body (handles sizeof..., fold expressions, etc.)
 				ASTNode substituted_body = substituteTemplateParameters(
 					*block_result.node(),
-					template_params,
+					body_template_params,
 					inline_template_args,
 					current_owner_type_index,
 					!func_decl.is_static());
