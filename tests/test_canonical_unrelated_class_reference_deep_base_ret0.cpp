@@ -22,8 +22,13 @@ int update(...) { return -1; }
 int read(const Target& target) { return target.value; }
 int read(...) { return -1; }
 
+int readRoot(const Root* root) { return root->target.value; }
+int readRoot(...) { return -1; }
+
 int main() {
 	Source<96> source;
 	source.target.value = 37;
-	return update(source) == 42 && read(source) == 42 && source.target.value == 42 ? 0 : 1;
+	using SourcePointer = const Source<96>*;
+	SourcePointer pointer = &source;
+	return update(source) == 42 && read(source) == 42 && readRoot(pointer) == 42 && source.target.value == 42 ? 0 : 1;
 }

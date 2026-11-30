@@ -4753,6 +4753,60 @@ inline ConversionPlan buildOrderedDeclaratorConversionPlan(
 	return buildOrderedDeclaratorCompatibilityPlan(from, to);
 }
 
+// [conv.ptr]/3: use the declared class identities when pointer syntax loses its
+// pointee identity during canonical import.
+inline std::optional<ConversionPlan> tryBuildCanonicalDerivedBasePointerArgumentPlan(const TypeSpecifierNode& from, const TypeSpecifierNode& to) {
+	const auto is_single_class_pointer = [](const TypeSpecifierNode& type) {
+		return type.runtime_pointer_depth() == 1 && is_struct_type(type.type_index().category()) &&
+			!type.is_array_object() && !type.has_pointee_array_declarator() && !type.has_member_class();
+	};
+	if (!is_single_class_pointer(from) || !is_single_class_pointer(to) || to.is_reference() || orderedDeclaratorIsReference(to) ||
+		from.type_index() == to.type_index()) {
+		return std::nullopt;
+	}
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	TypeSpecifierNode from_class = from;
+	TypeSpecifierNode to_class = to;
+	from_class.remove_pointer_level();
+	to_class.remove_pointer_level();
+	tryBindPublishedTypeEntity(from_class);
+	tryBindPublishedTypeEntity(to_class);
+	const CanonicalTypeImport from_import = importCanonicalNominalComponent(table, from_class, CanonicalTypeImportContext::Exact);
+	const CanonicalTypeImport to_import = importCanonicalNominalComponent(table, to_class, CanonicalTypeImportContext::Exact);
+	if (from_import.status != CanonicalTypeImportStatus::Supported || to_import.status != CanonicalTypeImportStatus::Supported) {
+		return std::nullopt;
+	}
+
+	// [conv.lval]: the source reference marker is not part of the by-value argument type.
+	const TypeId derived = stripCanonicalTopCv(table, canonicalTypeWithoutReference(table, from_import.type)).first;
+	const TypeId base = stripCanonicalTopCv(table, to_import.type).first;
+	if (derived == base || !isCanonicalClassTypeKind(table.node(derived).kind) || !isCanonicalClassTypeKind(table.node(base).kind)) {
+		return std::nullopt;
+	}
+	// [conv.qual]: the base relation does not permit dropping pointee qualifiers.
+	const uint8_t source_cv = static_cast<uint8_t>(from.pointee_cv_for_pointer_conversion());
+	const uint8_t target_cv = static_cast<uint8_t>(to.pointee_cv_for_pointer_conversion());
+	if ((source_cv & ~target_cv) != 0) {
+		return ConversionPlan::no_match();
+	}
+	if (const TypeInfo* from_info = tryFindCanonicalOverloadClassTypeInfo(table, derived)) {
+		(void)tryPublishCanonicalClassBaseSchema(table, derived, *from_info);
+	}
+	if (const TypeInfo* to_info = tryFindCanonicalOverloadClassTypeInfo(table, base)) {
+		(void)tryPublishCanonicalClassBaseSchema(table, base, *to_info);
+	}
+	const auto base_conversion = classifyCanonicalDerivedBaseConversion(table, derived, base);
+	if (!base_conversion.has_value()) {
+		return std::nullopt;
+	}
+	transaction.commit();
+	if (base_conversion == DerivedBaseConversionKind::UniquePublicNonVirtual || base_conversion == DerivedBaseConversionKind::PublicVirtual) {
+		return ConversionPlan{ConversionRank::Conversion, StandardConversionKind::DerivedToBase, true};
+	}
+	return ConversionPlan::no_match();
+}
+
 // Build a unified conversion plan for full TypeSpecifierNode-level conversions.
 // Handles the full gamut of TypeSpecifierNode cases:
 //   • pointer-to-pointer (depth matching, const qualification, void* conversions)
@@ -4828,46 +4882,8 @@ inline ConversionPlan buildConversionPlan(const TypeSpecifierNode& from, const T
 		from.type_index() == to.type_index()) {
 		return ConversionPlan::no_match();
 	}
-	// [conv.ptr]/3: a pointer to a derived class converts to a pointer to its
-	// public base. The canonical import of a pointer-shaped syntax node can
-	// collapse to its builtin base projection, so decide this relation from the
-	// declared class identities and published base graph instead of the syntax
-	// compatibility tail.
-	if (from.runtime_pointer_depth() == 1 && to.runtime_pointer_depth() == 1 &&
-		is_struct_type(from.type_index().category()) && is_struct_type(to.type_index().category()) &&
-		from.type_index() != to.type_index()) {
-		CanonicalTypeTable& pointer_table = requireFrontendContext().canonicalTypes();
-		CanonicalTypeTransaction pointer_transaction(pointer_table);
-		TypeSpecifierNode from_class = from;
-		TypeSpecifierNode to_class = to;
-		from_class.remove_pointer_level();
-		to_class.remove_pointer_level();
-		tryBindPublishedTypeEntity(from_class);
-		tryBindPublishedTypeEntity(to_class);
-		const CanonicalTypeImport from_class_import = importCanonicalNominalComponent(pointer_table, from_class,
-			CanonicalTypeImportContext::Exact);
-		const CanonicalTypeImport to_class_import = importCanonicalNominalComponent(pointer_table, to_class,
-			CanonicalTypeImportContext::Exact);
-		if (from_class_import.status == CanonicalTypeImportStatus::Supported &&
-			to_class_import.status == CanonicalTypeImportStatus::Supported) {
-			if (const TypeInfo* from_info = tryFindCanonicalOverloadClassTypeInfo(pointer_table, from_class_import.type)) {
-				(void)tryPublishCanonicalClassBaseSchema(pointer_table, from_class_import.type, *from_info);
-			}
-			if (const TypeInfo* to_info = tryFindCanonicalOverloadClassTypeInfo(pointer_table, to_class_import.type)) {
-				(void)tryPublishCanonicalClassBaseSchema(pointer_table, to_class_import.type, *to_info);
-			}
-			const auto base_conversion = classifyCanonicalDerivedBaseConversion(pointer_table, from_class_import.type,
-				to_class_import.type);
-			if (base_conversion == DerivedBaseConversionKind::UniquePublicNonVirtual ||
-				base_conversion == DerivedBaseConversionKind::PublicVirtual) {
-				pointer_transaction.commit();
-				return ConversionPlan{ConversionRank::Conversion, StandardConversionKind::DerivedToBase, true};
-			}
-			if (base_conversion.has_value()) {
-				pointer_transaction.commit();
-				return ConversionPlan::no_match();
-			}
-		}
+	if (const auto pointer_plan = tryBuildCanonicalDerivedBasePointerArgumentPlan(from, to); pointer_plan.has_value()) {
+		return *pointer_plan;
 	}
 	recordCanonicalConversionCompatibilityFallback();
 	from.require_legacy_declarator_projection("overload/conversion resolution");
