@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 #include <charconv>
 #include <cstdlib>
@@ -4820,6 +4821,10 @@ private:	 // Resume private methods
 	void skip_function_trailing_specifiers(FlashCpp::MemberQualifiers& out_quals);	   // Skip all trailing specifiers after function parameters (stops before 'requires')
 	void skip_trailing_requires_clause();		  // Parse and discard trailing requires clause (if present)
 	std::optional<ASTNode> parse_trailing_requires_clause();	 // Parse trailing requires clause, return RequiresClauseNode
+	// Returns {clause present, parsed clause}. A present clause that fails to
+	// parse is skipped and still reported as present so callers fail closed.
+	std::pair<bool, std::optional<ASTNode>> parse_trailing_requires_clause_for_identity();
+	void skip_trailing_requires_clause_for_identity(); // Canonical token skip after a failed parse
 	// Parse a noexcept or throw() specifier at the cursor and record it in
 	// out_specs. The operand is parsed in a parameter scope so it may name the
 	// function's parameters ([basic.scope.param]). Returns an error result when

@@ -362,15 +362,22 @@ inline void clearFunctionTemplateOwnParameterStamps(FunctionDeclarationNode& fun
 // as in-class redeclarations: the resolved owner's member list, the simple name,
 // the own template parameter shape (arity, kind, packs, concept constraints),
 // the function signature shape (parameter count/types/packs, return type, cv,
-// noexcept, calling convention), and equivalent constraints. A missing owner or
-// declaration leaves the definition without a TemplateDeclId, so instantiation
-// keeps its first-use behaviour instead of guessing an identity.
+// noexcept, calling convention), and equivalent constraints, including a
+// trailing requires-clause. A missing owner or declaration leaves the definition
+// without a TemplateDeclId, so instantiation keeps its first-use behaviour
+// instead of guessing an identity.
 inline std::optional<TemplateDeclId> resolveOutOfLineMemberTemplateDeclarationId(const StructDeclarationNode* owner,
-	StringHandle simple_name, TemplateParameterVector& own_template_parameters, FunctionDeclarationNode& definition) {
+	StringHandle simple_name, TemplateParameterVector& own_template_parameters, FunctionDeclarationNode& definition,
+	bool definition_has_requires_clause, const std::optional<ASTNode>& requires_clause) {
 	if (owner == nullptr || !simple_name.isValid() || own_template_parameters.empty()) {
 		return std::nullopt;
 	}
-	TemplateFunctionDeclarationNode probe(own_template_parameters, ASTNode(&definition), std::nullopt);
+	// A clause that was present but could not be parsed has no formula to compare.
+	// Never treat it as an unconstrained definition that matches a declaration.
+	if (definition_has_requires_clause && !requires_clause.has_value()) {
+		return std::nullopt;
+	}
+	TemplateFunctionDeclarationNode probe(own_template_parameters, ASTNode(&definition), requires_clause);
 	for (const StructMemberFunctionDecl& candidate : owner->member_functions()) {
 		if (!candidate.function_declaration.is<TemplateFunctionDeclarationNode>()) {
 			continue;
@@ -383,6 +390,9 @@ inline std::optional<TemplateDeclId> resolveOutOfLineMemberTemplateDeclarationId
 		// Probe with the candidate's id so both sides compare with the same
 		// positional identity, exactly like an in-class redeclaration probe.
 		stampFunctionTemplateOwnParameters(probe, sibling.template_decl_id());
+		// Constraint formulas map stamped parameter references through the
+		// probe's own declaration id, so use the candidate's id on both sides.
+		probe.set_template_decl_id(sibling.template_decl_id());
 		if (primaryFunctionTemplatesHaveMatchingSignature(probe, sibling) && functionTemplateConstraintsAreEquivalent(probe, sibling)) {
 			stampFunctionTemplateOwnParameters(own_template_parameters, definition, sibling.template_decl_id());
 			return sibling.template_decl_id();

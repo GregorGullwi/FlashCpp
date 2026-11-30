@@ -158,10 +158,6 @@ The following shapes remain unmerged and fail closed: the definition keeps no
 `TemplateDeclId`, and instantiation continues to attach through the in-class
 declaration's first-use path.
 
-- The out-of-line scanner does not parse a trailing `requires`-clause, so a
-  declaration/definition pair constrained only by that clause cannot prove
-  constraint equivalence. Concept constraints on the template parameters
-  themselves are parsed and do participate.
 - In the three-head form
   `template<class T> template<class U> template<class V> V Owner<T>::Box<U>::f(V)`
   the record stores the intervening member class's template head as its own
@@ -174,6 +170,16 @@ declaration's first-use path.
   class head spells a parameter pack (`C<Ts...>`) declines identity, and
   partial-specialization heads such as `C<T*>`, `C<T&>`, `C<const T>`, and
   `C<T::type>` decline so they cannot adopt the primary owner's declaration.
+- Two in-class member templates with the same signature but different trailing
+  constraints, each defined out of line with its own constraint, still fail at
+  class instantiation with `OutOfLineMemberNotAttached` (#1031). Reduced case:
+  `concept Small = sizeof(T) <= 4;` and `Large = sizeof(T) > 4;`, with
+  `requires Small<T> int pick(T)` and `requires Large<T> int pick(T)` in a class
+  template plus matching out-of-line definitions. Redeclaration identity now
+  distinguishes the two declarations, but the replay matcher still picks
+  candidates by name, arity and signature only, so each definition sees both
+  candidates and attachment is ambiguous. Replay matching must compare
+  constraints before this shape can merge.
 
 Constrained redeclarations whose constraint formulas
 `compareMemberTemplateConstraints` cannot build also fail closed and remain

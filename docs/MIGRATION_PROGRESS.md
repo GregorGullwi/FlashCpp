@@ -1277,8 +1277,14 @@ These seed adjacent slices; the authoritative inventory is
 - **Out-of-line member function template identity:** a definition with a
   resolved class-template pattern owner adopts the in-class `TemplateDeclId`
   when the member name, template parameter shape, signature, and constraints
-  match. The definition stamps references to its own type parameters with that
-  ID and position. See the
+  match, including an equivalent trailing `requires`-clause. The definition
+  stamps references to its own type parameters with that ID and position.
+  `test_out_of_line_member_template_requires_ret0.cpp` covers the merged
+  trailing-constraint call and the unchanged concept-on-parameter control;
+  the frontend identity case checks that a mismatched clause or a clause added
+  only on the definition stays unadopted. A discovered gap remains: two
+  same-signature member templates distinguished only by their constraints still
+  fail replay attachment with `OutOfLineMemberNotAttached`. See the
   [unmerged cases](KNOWN_ISSUES.md#out-of-line-member-function-template-identity-has-unresolved-shapes).
 - **Negative tests:** encode the exact expected diagnostic ID multiset in the
   filename (`_e1001.cpp`, `_e1003_e1051.cpp`); `_fail.cpp` is reserved for the

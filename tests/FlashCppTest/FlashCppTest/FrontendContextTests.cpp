@@ -1,5 +1,6 @@
 #include <array>
 #include <deque>
+#include <map>
 #include <vector>
 
 #if defined(_WIN32) && defined(_DEBUG)
@@ -3952,6 +3953,82 @@ TEST_SUITE("FrontendContext") {
 			gTemplateRegistry.getOutOfLineMemberFunctions("PartialOutOfLineOwner");
 		REQUIRE(partial_definitions.size() == 1u);
 		CHECK_FALSE(static_cast<bool>(partial_definitions[0].template_decl_id));
+	}
+
+	TEST_CASE("Out-of-line member function templates compare trailing requires clauses") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+
+		const std::string code =
+			"template<typename T> concept TrailingMergeConcept = sizeof(T) > 0;\n"
+			"template<typename T> concept OtherTrailingConcept = sizeof(T) > 0;\n"
+			"template<typename Outer> struct TrailingRequiresOwner {\n"
+			"  template<typename T> requires TrailingMergeConcept<T> T convert(T value);\n"
+			"  template<typename T> requires TrailingMergeConcept<T> T mismatch(T value);\n"
+			"  template<typename T> T unconstrained(T value);\n"
+			"  template<TrailingMergeConcept T> T head_constrained(T value);\n"
+			"};\n"
+			"template<typename Outer> template<typename T> requires TrailingMergeConcept<T> T TrailingRequiresOwner<Outer>::convert(T value) { return value; }\n"
+			"template<typename Outer> template<typename T> requires OtherTrailingConcept<T> T TrailingRequiresOwner<Outer>::mismatch(T value) { return value; }\n"
+			"template<typename Outer> template<typename T> requires TrailingMergeConcept<T> T TrailingRequiresOwner<Outer>::unconstrained(T value) { return value; }\n"
+			"template<typename Outer> template<TrailingMergeConcept T> T TrailingRequiresOwner<Outer>::head_constrained(T value) { return value; }\n";
+		FrontendContext context;
+		CompileContext test_context;
+		test_context.setInputFile("out_of_line_trailing_requires_test.cpp");
+		Lexer lexer(code);
+		SemanticAnalysis sema(test_context, gSymbolTable);
+		Parser parser(lexer, test_context, sema);
+		REQUIRE(!parser.parse().is_error());
+
+		const auto owner_opt = gTemplateRegistry.lookupTemplate(StringTable::getOrInternStringHandle("TrailingRequiresOwner"));
+		REQUIRE(owner_opt.has_value());
+		REQUIRE(owner_opt->is<TemplateClassDeclarationNode>());
+		const TemplateClassDeclarationNode& owner = owner_opt->as<TemplateClassDeclarationNode>();
+
+		std::map<std::string_view, const TemplateFunctionDeclarationNode*> declarations;
+		for (const StructMemberFunctionDecl& member : owner.class_decl_node().member_functions()) {
+			if (!member.function_declaration.is<TemplateFunctionDeclarationNode>()) {
+				continue;
+			}
+			const TemplateFunctionDeclarationNode& candidate = member.function_declaration.as<TemplateFunctionDeclarationNode>();
+			declarations[candidate.function_decl_node().decl_node().identifier_token().value()] = &candidate;
+		}
+		REQUIRE(declarations.size() == 4u);
+		for (const auto& entry : declarations) {
+			REQUIRE(entry.second->has_template_decl_id());
+		}
+
+		const std::vector<OutOfLineMemberFunction> definitions =
+			gTemplateRegistry.getOutOfLineMemberFunctions("TrailingRequiresOwner");
+		REQUIRE(definitions.size() == 4u);
+		std::map<std::string_view, const OutOfLineMemberFunction*> out_of_line;
+		for (const OutOfLineMemberFunction& definition : definitions) {
+			REQUIRE(definition.function_node.is<FunctionDeclarationNode>());
+			out_of_line[definition.function_node.as<FunctionDeclarationNode>().decl_node().identifier_token().value()] = &definition;
+		}
+		REQUIRE(out_of_line.size() == 4u);
+
+		const OutOfLineMemberFunction* convert = out_of_line["convert"sv];
+		const OutOfLineMemberFunction* mismatch = out_of_line["mismatch"sv];
+		const OutOfLineMemberFunction* unconstrained = out_of_line["unconstrained"sv];
+		const OutOfLineMemberFunction* head_constrained = out_of_line["head_constrained"sv];
+		REQUIRE(convert != nullptr);
+		REQUIRE(mismatch != nullptr);
+		REQUIRE(unconstrained != nullptr);
+		REQUIRE(head_constrained != nullptr);
+
+		// An equivalent trailing requires-clause merges with the declaration.
+		REQUIRE(static_cast<bool>(convert->template_decl_id));
+		CHECK(convert->template_decl_id == declarations["convert"sv]->template_decl_id());
+		// A different concept, or a constraint added only on the definition,
+		// cannot prove equivalence and stays distinct.
+		CHECK_FALSE(static_cast<bool>(mismatch->template_decl_id));
+		CHECK_FALSE(static_cast<bool>(unconstrained->template_decl_id));
+		// Concept constraints on the template parameters themselves still merge.
+		REQUIRE(static_cast<bool>(head_constrained->template_decl_id));
+		CHECK(head_constrained->template_decl_id == declarations["head_constrained"sv]->template_decl_id());
 	}
 
 	TEST_CASE("Free function template overloads publish distinct TemplateDeclIds") {

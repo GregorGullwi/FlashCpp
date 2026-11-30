@@ -920,6 +920,11 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			}
 			advance(); // consume '>'
 
+			// A requires-clause after the inner template-head constrains the
+			// function template itself. Retain it for the identity probe; failed
+			// parses still report presence so resolution fails closed.
+			const auto [nested_head_has_requires_clause, nested_head_requires_clause] = parse_trailing_requires_clause_for_identity();
+
 			// A further template head declares the out-of-line function itself as
 			// a template (template<T> template<U> template<V> ... Box<U>::f(V)).
 			const bool function_has_own_template_head = (peek() == "template"_tok);
@@ -1236,8 +1241,13 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					}
 				}
 
-				// Skip trailing requires clause if present
-				skip_trailing_requires_clause();
+				// Parse the trailing requires clause so the definition can prove
+				// constraint equivalence with the in-class declaration.
+				const auto [nested_trailing_has_requires_clause, nested_trailing_requires_clause] = parse_trailing_requires_clause_for_identity();
+				const bool nested_has_requires_clause =
+					nested_head_has_requires_clause || nested_trailing_has_requires_clause;
+				std::optional<ASTNode> nested_requires_clause =
+					nested_head_requires_clause.has_value() ? nested_head_requires_clause : nested_trailing_requires_clause;
 
 				SaveHandle initializer_list_start{};
 				bool has_initializer_list = false;
@@ -1318,6 +1328,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				out_of_line_member.template_param_names = template_param_names;
 				out_of_line_member.inner_template_params = inner_template_params;
 				out_of_line_member.inner_template_param_names = inner_template_param_names;
+				out_of_line_member.requires_clause = nested_requires_clause;
 				setOutOfLineMemberFunctionFlag(
 					out_of_line_member.flags,
 					OutOfLineMemberFunctionFlags::InnerParamsBelongToMemberClass,
@@ -1347,7 +1358,8 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				// parameters, so identity stays unresolved (fail closed).
 				if (nested_class_head_names_primary_parameters && !saw_member_class_template_arguments && !out_of_line_member.inner_template_params.empty()) {
 					const std::optional<TemplateDeclId> declaration_id = resolveOutOfLineMemberTemplateDeclarationId(
-						out_of_line_member.pattern_owner_struct_node, nested_func_name_token.handle(), out_of_line_member.inner_template_params, func_ref);
+						out_of_line_member.pattern_owner_struct_node, nested_func_name_token.handle(), out_of_line_member.inner_template_params, func_ref,
+						nested_has_requires_clause, out_of_line_member.requires_clause);
 					if (declaration_id.has_value()) {
 						out_of_line_member.template_decl_id = *declaration_id;
 					}

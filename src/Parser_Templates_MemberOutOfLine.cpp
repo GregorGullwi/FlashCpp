@@ -774,19 +774,9 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 		}
 	}
 
-	// Skip requires clause if present
-	if (peek() == "requires"_tok) {
-		advance(); // consume 'requires'
-		// Skip the requires expression - could be complex
-		if (peek() == "("_tok) {
-			skip_balanced_parens();
-		} else {
-			// Simple requires clause - skip until { or ;
-			while (!peek().is_eof() && peek() != "{"_tok && peek() != ";"_tok && peek() != ":"_tok) {
-				advance();
-			}
-		}
-	}
+	// Parse the trailing requires clause so the definition can prove constraint
+	// equivalence with the in-class declaration before adopting its identity.
+	const auto [definition_has_requires_clause, requires_clause] = parse_trailing_requires_clause_for_identity();
 
 	// Skip member initializer list (for constructors): ": member(args), ..."
 	SaveHandle initializer_list_start{};
@@ -1006,6 +996,7 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 		out_of_line_member.template_param_names = template_param_names;
 		out_of_line_member.inner_template_params = inner_template_params;
 		out_of_line_member.inner_template_param_names = inner_template_param_names;
+		out_of_line_member.requires_clause = requires_clause;
 		setOutOfLineMemberFunctionFlag(
 			out_of_line_member.flags,
 			OutOfLineMemberFunctionFlags::HasInitializerList,
@@ -1026,7 +1017,8 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 		// first-use behaviour.
 		if (!inner_template_params.empty()) {
 			const std::optional<TemplateDeclId> declaration_id = resolveOutOfLineMemberTemplateDeclarationId(
-				out_of_line_member.pattern_owner_struct_node, function_name_token.handle(), out_of_line_member.inner_template_params, func_ref);
+				out_of_line_member.pattern_owner_struct_node, function_name_token.handle(), out_of_line_member.inner_template_params, func_ref,
+				definition_has_requires_clause, out_of_line_member.requires_clause);
 			if (declaration_id.has_value()) {
 				out_of_line_member.template_decl_id = *declaration_id;
 			}

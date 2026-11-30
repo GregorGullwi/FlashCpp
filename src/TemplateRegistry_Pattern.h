@@ -79,6 +79,10 @@ struct OutOfLineMemberFunction {
 	TemplateParamNameVector inner_template_param_names;
 	TemplateDefinitionLookupContext definition_lookup_context; // Definition-context lookup boundary for two-phase lookup
 	const StructDeclarationNode* pattern_owner_struct_node = nullptr;
+	// Trailing requires-clause of a function template definition. Kept so the
+	// redeclaration probe can compare constraint formulas with the in-class
+	// declaration before adopting its TemplateDeclId.
+	std::optional<ASTNode> requires_clause;
 	// Published identity of the in-class member template declaration this
 	// definition redeclares. Empty when no matching declaration was resolved;
 	// instantiation then keeps its existing first-use behaviour.
