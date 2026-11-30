@@ -2972,7 +2972,9 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		}
 		return tryBuildCanonicalMemberPointerConversionPlan(table, source_type, to_import.type);
 	}
-	if (from.has_function_signature() && to.has_function_signature()) {
+	const bool may_be_callable_to_bool = to.category() == TypeCategory::Bool && to.runtime_pointer_depth() == 0 &&
+		(from.has_function_signature() || from.is_member_object_pointer_type() || isCallablePointer(from));
+	if ((from.has_function_signature() && to.has_function_signature()) || may_be_callable_to_bool) {
 		if (to.is_reference() || to.is_rvalue_reference() ||
 			orderedDeclaratorIsReference(to)) {
 			return std::nullopt;
@@ -3008,6 +3010,18 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		}
 		source_type = stripCanonicalTopCv(table, source_type).first;
 		const TypeId target_type = stripCanonicalTopCv(table, to_import.type).first;
+		if (may_be_callable_to_bool) {
+			const CanonicalTypeNode target = table.node(target_type);
+			const CanonicalTypeKind source_kind = table.node(source_type).kind;
+			// [conv.bool]: function and member pointers convert to bool after
+			// the source lvalue transformation, independent of their signature.
+			if (target.kind == CanonicalTypeKind::Builtin && target.builtin == CanonicalBuiltinKind::Bool &&
+				(source_kind == CanonicalTypeKind::Pointer || source_kind == CanonicalTypeKind::Function ||
+					source_kind == CanonicalTypeKind::MemberFunctionPointer || source_kind == CanonicalTypeKind::MemberObjectPointer)) {
+				return buildCanonicalStructuralConversionPlan(table, source_type, target_type);
+			}
+			return std::nullopt;
+		}
 		if (table.node(source_type).kind == CanonicalTypeKind::Function && table.node(target_type).kind == CanonicalTypeKind::Pointer) {
 			return buildCanonicalStructuralConversionPlan(table, source_type, target_type);
 		}
