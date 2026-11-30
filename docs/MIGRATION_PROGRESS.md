@@ -1075,6 +1075,20 @@ remaining pattern schemas by identity, and remove the name fallback.
    at 264 bytes, with no growth in `parse_type_specifier`, the alias-expansion
    helpers, or the canonical-import helpers.
 
+   Concrete non-type arguments of an alias-template-id now publish the same
+   canonical pattern identity as the expanded target. The alias use is
+   materialized before pattern registration, so its syntax keeps the alias
+   token while its TypeInfo carries the expanded specialization. The pattern
+   argument expander restamps that syntax from the published primary and its
+   canonical value arguments, and the canonical pattern importer carries value
+   arguments through the same worklist frames as type arguments. Verified by
+   `test_canonical_partial_non_type_alias_arg_environment_ret0.cpp`, which
+   checks alias and expanded spellings reach one selection, an equivalent
+   alias spelling, the environment-keyed deleted-constructor schema, and a
+   distinct non-type value on the primary. The
+   `partial_pattern_name_fallback` counter for that regression drops from 5
+   to 0; other corpus counters are unchanged.
+
    A concrete use substitutes its nested alias argument as a
    complete type ([temp.alias]/2), so `Wrapped<int>` and `W<int**>` instantiate
    the same class. Nested partial deduction consumes the pointer layers written
