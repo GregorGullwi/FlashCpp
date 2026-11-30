@@ -138,14 +138,11 @@ The fallback also remains for non-type-parameter argument shapes and for
 patterns whose concept or requires-clause argument identity cannot be published.
 
 The fallback remains for
-an alias declaration whose target contains another alias-template-id below a
-template-specialization argument (for example `template<class T> using Wrapped =
-W<P<T*>>`, where the nested alias identity is no longer retained in the published
-target syntax), or a callable signature, for a variadic alias parameter list,
-for an alias use whose argument count does not match the alias declaration's
-parameter list, for alias arguments that are not type arguments, and for an alias
-target whose shared template-parameter substitution cannot produce a type
-specifier. An alias target that is itself another alias-template-id (for example
+a callable signature target, for a variadic alias parameter list, for an alias
+use whose argument count does not match the alias declaration's parameter list,
+for alias arguments that are not type arguments, and for an alias target whose
+shared template-parameter substitution cannot produce a type specifier. An alias
+target that is itself another alias-template-id (for example
 `template<class T> using Q = P<T*>`) does publish a canonical environment.
 
 The class adapter still infers the enclosing-owner argument prefix by
@@ -154,6 +151,25 @@ subtracting the member template-id argument count from
 supported member-partial materialization records it explicitly; the inference is
 kept only for declarations with no such producer and must be replaced when one
 appears rather than extended with a spelling heuristic.
+
+## Concrete alias identity and a partial `sizeof` member can drop for expanded templates
+
+`template<class T> using P = T*;`, `template<class T> struct W {};` and
+`template<class T> using Wrapped = W<P<T*>>;` make `__is_same(Wrapped<int>,
+W<int**>)` fail in a standalone translation unit with no partial specialization.
+The concrete alias materialization keeps a dependent alias identity instead of
+the expanded `W<int**>` spelling, so canonical type identity does not match the
+class-template specialization. Separately, a direct partial such as
+`template<class T> struct Box<W<T**>> { static constexpr int width = sizeof(T); }`
+selects correctly (`Box<W<int**>>::value == 1`), but a runtime read of `width`
+on `Box<W<int**>>` returns 8 where `sizeof(int)` is 4. The same read through an
+alias-shaped partial `Box<Wrapped<T>>` returns the expected 4. The
+partial-pattern environment path is fixed:
+`test_canonical_partial_nested_alias_arg_environment_ret0.cpp` asserts those
+compile-time values and the environment-keyed deleted-constructor schema. These
+gaps remain: concrete identity must come from the published alias target and its
+substituted arguments, and a selected direct partial's dependent `sizeof` member
+must be substituted with the bound template argument.
 
 ## Out-of-line member function template identity has unresolved shapes
 

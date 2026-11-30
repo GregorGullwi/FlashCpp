@@ -1051,9 +1051,21 @@ remaining pattern schemas by identity, and remove the name fallback.
    equivalent alias reach one published environment. Verified by
    `test_canonical_partial_nested_alias_target_environment_ret0.cpp`, which
    checks identity-based selection and the environment-keyed
-   deleted-constructor schema with zero name fallback. Clang `-fstack-usage`
-   shows the new recursive helper at 664 bytes and no growth in the existing
-   alias-expansion or canonical-import frames. Normalize
+   deleted-constructor schema with zero name fallback. An alias target that
+   contains a nested alias-template-id below an ordered template-specialization
+   argument now keeps the dependent use's alias identity long enough to
+   substitute use-site arguments before the nested alias is expanded, so
+   `Wrapped<T> = W<P<T*>>` also reaches one published environment. Verified by
+   `test_canonical_partial_nested_alias_arg_environment_ret0.cpp`, which checks
+   selection against the expanded shape, an equivalent alias spelling, a primary
+   control, and the environment-keyed deleted-constructor schema. The
+   `partial_pattern_name_fallback` counter is zero for this case before and
+   after the change. Both target-analysis helpers use an 8-entry inline
+   `TemplateVector` worklist with a `kMaxPartialPatternAliasExpansionDepth`
+   traversal budget that fails closed on exhaustion. Clang `-fstack-usage`
+   shows the nested-alias helper at 280 bytes and the callable-signature helper
+   at 264 bytes, with no growth in `parse_type_specifier`, the alias-expansion
+   helpers, or the canonical-import helpers. Normalize
    requires-clause constraints and extend
    canonical pattern import coverage for the remaining constraint and argument
    shapes, especially the callable wrappers and alias targets in
