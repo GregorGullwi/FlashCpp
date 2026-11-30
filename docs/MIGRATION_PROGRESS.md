@@ -1288,9 +1288,10 @@ These seed adjacent slices; the authoritative inventory is
   A three-head definition such as `Owner<T>::Box<U>::f` keeps its final
   template head for redeclaration matching. Signature types from both class
   heads compare by declaring head and position, and body attachment uses the
-  matched function declaration. For matched two- and three-head definitions,
-  body replay binds the concrete arguments to the definition's enclosing and
-  function parameter names by position. See the
+  matched function declaration. Two-head definitions with a renamed class
+  parameter also attach by declaration identity when their canonical signature
+  types match positionally. Body replay binds the concrete arguments to the
+  definition's enclosing and function parameter names by position. See the
   [unmerged cases](KNOWN_ISSUES.md#out-of-line-member-function-template-identity-has-unresolved-shapes).
 - **Negative tests:** encode the exact expected diagnostic ID multiset in the
   filename (`_e1001.cpp`, `_e1003_e1051.cpp`); `_fail.cpp` is reserved for the

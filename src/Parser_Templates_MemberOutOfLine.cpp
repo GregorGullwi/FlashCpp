@@ -1018,7 +1018,7 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 		if (!inner_template_params.empty()) {
 			const TemplateFunctionDeclarationNode* declaration = resolveOutOfLineMemberTemplateDeclaration(
 				out_of_line_member.pattern_owner_struct_node, function_name_token.handle(), out_of_line_member.inner_template_params, func_ref,
-				definition_has_requires_clause, out_of_line_member.requires_clause);
+				definition_has_requires_clause, out_of_line_member.requires_clause, false);
 			if (declaration != nullptr) {
 				out_of_line_member.template_decl_id = declaration->template_decl_id();
 			}

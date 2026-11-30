@@ -38,6 +38,9 @@ enum class OutOfLineMemberFunctionFlags : uint8_t {
 	// corresponding member as an explicitly-defaulted (empty-body) function
 	// instead of replaying a body.
 	IsDefaulted = 1 << 3,
+	// Both signatures publish identical canonical types after rebinding a
+	// renamed enclosing class head. Replay can use the resulting declaration ID.
+	HasCanonicalRenamedClassSignature = 1 << 4,
 };
 
 inline OutOfLineMemberFunctionFlags operator|(OutOfLineMemberFunctionFlags a,

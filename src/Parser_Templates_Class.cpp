@@ -1353,10 +1353,12 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				} else if (!function_has_own_template_head) {
 					owner_template = gTemplateRegistry.lookupTemplate(nested_qualified_class_name);
 				}
+				const TemplateClassDeclarationNode* pattern_owner_template = nullptr;
 				if (owner_template.has_value() && owner_template->is<TemplateClassDeclarationNode>()) {
-					const auto& owner = owner_template->as<TemplateClassDeclarationNode>();
+					const auto& owner = std::as_const(*owner_template).as<TemplateClassDeclarationNode>();
 					if (!function_has_own_template_head || templateParameterListsHaveMatchingShape(owner.template_parameters(), inner_template_params)) {
 						out_of_line_member.pattern_owner_struct_node = &owner.class_decl_node();
+						pattern_owner_template = &owner;
 					}
 				}
 				out_of_line_member.template_params = template_param_nodes;
@@ -1399,41 +1401,57 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					nested_class_head_names_primary_parameters && !saw_member_class_template_arguments && !function_has_own_template_head;
 				const bool three_head_member_template = names_primary_class_heads && !nested_head_has_requires_clause &&
 					!(function_head_has_requires_clause && nested_trailing_has_requires_clause) && !nested_member_name.starts_with("operator"sv);
+				const bool matching_two_head_class_parameters = two_head_member_template && pattern_owner_template != nullptr &&
+					templateParameterListsHaveMatchingShape(pattern_owner_template->template_parameters(), template_param_nodes);
+				const auto parameter_name = &TemplateParameterNode::nameHandle;
+				const bool renamed_class_parameters = matching_two_head_class_parameters &&
+					!std::ranges::equal(pattern_owner_template->template_parameters(), template_param_nodes, {}, parameter_name, parameter_name);
+				const bool rebind_class_parameters = renamed_class_parameters && pattern_owner_template->has_template_decl_id();
 				bool retain_body_parameters = false;
 				if ((two_head_member_template || three_head_member_template) && !out_of_line_member.inner_template_params.empty()) {
-					if (three_head_member_template && out_of_line_member.pattern_owner_struct_node != nullptr && enclosing_class_template != nullptr) {
-						const auto& member_class_template = owner_template->as<TemplateClassDeclarationNode>();
-						const TemplateDeclId outer_decl = enclosing_class_template->template_decl_id();
-						const TemplateDeclId inner_decl = member_class_template.template_decl_id();
+					const bool bind_both_class_heads = three_head_member_template && pattern_owner_template != nullptr && enclosing_class_template != nullptr;
+					if (rebind_class_parameters || bind_both_class_heads) {
+						const auto& outer_template = bind_both_class_heads ? *enclosing_class_template : *pattern_owner_template;
+						const TemplateDeclId outer_decl = outer_template.template_decl_id();
 						// [temp.over.link] Class parameter references compare by their declaring
 						// head and position, even when the definition exchanges their names.
-						for (const StructMemberFunctionDecl& member : member_class_template.class_decl_node().member_functions()) {
+						for (const StructMemberFunctionDecl& member : pattern_owner_template->class_decl_node().member_functions()) {
 							ASTNode candidate = member.function_declaration;
 							if (!candidate.is<TemplateFunctionDeclarationNode>()) {
 								continue;
 							}
 							FunctionDeclarationNode& function = candidate.as<TemplateFunctionDeclarationNode>().function_decl_node();
 							if (function.decl_node().identifier_token().handle() == nested_func_name_token.handle()) {
-								stampFunctionSignatureTemplateParameters(enclosing_class_template->template_parameters(), function, outer_decl);
-								stampFunctionSignatureTemplateParameters(member_class_template.template_parameters(), function, inner_decl);
+								stampFunctionSignatureTemplateParameters(outer_template.template_parameters(), function, outer_decl);
+								if (bind_both_class_heads) {
+									stampFunctionSignatureTemplateParameters(
+										pattern_owner_template->template_parameters(), function, pattern_owner_template->template_decl_id());
+								}
 							}
 						}
 						stampFunctionSignatureTemplateParameters(template_param_nodes, func_ref, outer_decl);
-						stampFunctionSignatureTemplateParameters(inner_template_params, func_ref, inner_decl);
+						if (bind_both_class_heads) {
+							stampFunctionSignatureTemplateParameters(inner_template_params, func_ref, pattern_owner_template->template_decl_id());
+						}
 					}
 					const TemplateFunctionDeclarationNode* declaration = resolveOutOfLineMemberTemplateDeclaration(
 						out_of_line_member.pattern_owner_struct_node, nested_func_name_token.handle(), out_of_line_member.inner_template_params, func_ref,
-						nested_has_requires_clause, out_of_line_member.requires_clause);
+						nested_has_requires_clause, out_of_line_member.requires_clause, rebind_class_parameters);
+					if (rebind_class_parameters) {
+						if (declaration != nullptr) {
+							out_of_line_member.flags |= OutOfLineMemberFunctionFlags::HasCanonicalRenamedClassSignature;
+						} else {
+							// Unpublished signature types still need the existing replay checks.
+							declaration = resolveOutOfLineMemberTemplateDeclaration(
+								out_of_line_member.pattern_owner_struct_node, nested_func_name_token.handle(), out_of_line_member.inner_template_params, func_ref,
+								nested_has_requires_clause, out_of_line_member.requires_clause, false);
+						}
+					}
 					if (declaration != nullptr) {
 						out_of_line_member.template_decl_id = declaration->template_decl_id();
-						retain_body_parameters = three_head_member_template;
-						if (two_head_member_template) {
-							const auto& class_parameters = std::as_const(*owner_template).as<TemplateClassDeclarationNode>().template_parameters();
-							const auto parameter_name = &TemplateParameterNode::nameHandle;
-							retain_body_parameters = templateParameterListsHaveMatchingShape(class_parameters, template_param_nodes) &&
-								(!std::ranges::equal(class_parameters, template_param_nodes, {}, parameter_name, parameter_name) ||
-								 !std::ranges::equal(declaration->template_parameters(), inner_template_params, {}, parameter_name, parameter_name));
-						}
+						retain_body_parameters = three_head_member_template || (matching_two_head_class_parameters &&
+							(renamed_class_parameters ||
+							 !std::ranges::equal(declaration->template_parameters(), inner_template_params, {}, parameter_name, parameter_name)));
 					}
 				}
 
@@ -5677,8 +5695,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 							continue;
 						}
 						stampFunctionTemplateOwnParameters(published_template, sibling.template_decl_id());
-						if (primaryFunctionTemplatesHaveMatchingSignature(
-								published_template, sibling)) {
+						if (primaryFunctionTemplatesHaveMatchingSignature(published_template, sibling, false)) {
 							published_template.set_template_decl_id(sibling.template_decl_id());
 							break;
 						}
