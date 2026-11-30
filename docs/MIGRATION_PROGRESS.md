@@ -391,6 +391,11 @@ remaining pattern schemas by identity, and remove the name fallback.
    for the lvalue transformation and boolean conversion. The callable argument
    regression checks null and non-null values, exact overload ranking, and a
    function signature with a 48-level pointer argument.
+   The same planner uses the nominal import bridge for class pointers passed
+   to `bool`. Pointer-to-boolean conversions lose ties with other standard
+   conversions under `[over.ics.rank]/4.1`; arithmetic-to-boolean conversions
+   keep their ordinary rank. The class-pointer regression covers aliases,
+   references, a 48-level pointer type, and a base-pointer overload.
    `test_canonical_lvalue_object_pointer_bool_conversion_ret0.cpp` pins exact,
    multi-level, cv-qualified, and cv void pointer-to-boolean conversions. The
    existing pointer, cv void pointer, and array-decay regressions lower their
