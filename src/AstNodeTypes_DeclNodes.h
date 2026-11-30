@@ -2396,6 +2396,8 @@ public:
 	// the StringHandle remains a lookup key only.
 	bool has_template_parameter_identity() const { return template_parameter_name_.isValid(); }
 	StringHandle template_parameter_name() const { return template_parameter_name_; }
+	// Use for a substitution lookup spelling with no published declaration; replaces
+	// a stale dependent-name stamp and leaves the specialization stamp and TemplateDeclId/index untouched.
 	void set_template_parameter_identity(StringHandle name) {
 		journalTypeSpecifierRewrite(*this);
 		clear_dependent_name_type();
@@ -2409,6 +2411,8 @@ public:
 	bool has_template_parameter_decl() const { return static_cast<bool>(template_decl_id_); }
 	TemplateDeclId template_decl_id() const { return template_decl_id_; }
 	uint32_t template_parameter_index() const { return template_parameter_index_; }
+	// Use when publishing a concrete template-parameter declaration identity; replaces
+	// stale dependent-name and specialization stamps and keeps the spelling lookup key.
 	void set_template_parameter_decl(TemplateDeclId template_decl, uint32_t parameter_index) {
 		journalTypeSpecifierRewrite(*this);
 		clear_dependent_name_type();
@@ -2420,6 +2424,14 @@ public:
 		journalTypeSpecifierRewrite(*this);
 		template_decl_id_ = {};
 		template_parameter_index_ = 0;
+	}
+	// Use when projecting alias-resolved identity onto a specifier that already carries
+	// a specialization or dependent-name stamp; both facts must survive.
+	void set_template_parameter_identity_preserving_stamp(StringHandle name, TemplateDeclId template_decl, uint32_t parameter_index) {
+		journalTypeSpecifierRewrite(*this);
+		template_parameter_name_ = name;
+		template_decl_id_ = template_decl;
+		template_parameter_index_ = parameter_index;
 	}
 
 	// Class-template specialization stamp: published primary TemplateDeclId plus
@@ -3604,15 +3616,17 @@ inline void applyResolvedAliasMemberOwner(
 // A resolved `using A = T[5]` denotes the template parameter with wrappers, not
 // the opaque placeholder row its chain terminates on. Project the parameter
 // identity kept by resolveAliasTypeInfo so import and substitution keep the
-// structural `T` instead of the row's spelling. The setters below clear a
-// dependent-name or specialization stamp, so a target that already publishes
-// one is a contradiction rather than something to discard silently.
+// structural `T` instead of the row's spelling. The ordinary setters clear an
+// existing dependent-name or specialization stamp; a materialization site whose
+// specifier is already stamped uses the preserving overlay so both facts survive.
 inline void applyResolvedAliasTemplateParameter(TypeSpecifierNode& type_spec, const ResolvedAliasTypeInfo& resolved) {
 	if (!resolved.template_parameter_name.isValid() && !resolved.template_parameter_decl) {
 		return;
 	}
 	if (type_spec.has_template_specialization() || type_spec.has_dependent_name_type()) {
-		throw InternalError("resolved alias template-parameter stamp would clear a structural type stamp");
+		type_spec.set_template_parameter_identity_preserving_stamp(resolved.template_parameter_name,
+			resolved.template_parameter_decl, resolved.template_parameter_index);
+		return;
 	}
 	if (resolved.template_parameter_name.isValid()) {
 		type_spec.set_template_parameter_identity(resolved.template_parameter_name);

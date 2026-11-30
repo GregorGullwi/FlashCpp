@@ -1217,6 +1217,109 @@ inline void checkAdapter() {
 	require(!table.hasRecordProperties(rolled_property_type));
 }
 
+inline void checkResolvedAliasProjectionOntoStampedTarget() {
+	CanonicalTypeTable table;
+	const StringHandle projected_name = StringTable::getOrInternStringHandle("ProjectedParameter");
+	const StringHandle other_spelling = StringTable::getOrInternStringHandle("DifferentSpelling");
+	const TemplateDeclId projected_decl{7311};
+	const uint32_t projected_index = 2;
+	TypeSpecifierNode int_arg(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	const std::vector<TypeSpecifierNode> specialization_args{int_arg};
+	ResolvedAliasTypeInfo resolved;
+	resolved.template_parameter_name = projected_name;
+	resolved.template_parameter_decl = projected_decl;
+	resolved.template_parameter_index = projected_index;
+	TypeSpecifierNode stamped_specialization(TypeCategory::Template, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+	stamped_specialization.set_template_specialization(TemplateDeclId{7312}, specialization_args);
+	applyResolvedAliasTemplateParameter(stamped_specialization, resolved);
+	require(stamped_specialization.has_template_specialization());
+	require(stamped_specialization.specialization_template_decl() == TemplateDeclId{7312});
+	require(stamped_specialization.specialization_arg_count() == 1);
+	require(stamped_specialization.has_template_parameter_identity());
+	require(stamped_specialization.template_parameter_name() == projected_name);
+	require(stamped_specialization.has_template_parameter_decl());
+	require(stamped_specialization.template_decl_id() == projected_decl);
+	require(stamped_specialization.template_parameter_index() == projected_index);
+	const auto imported_spec = importCanonicalType(table, stamped_specialization);
+	require(imported_spec.status == CanonicalTypeImportStatus::Supported);
+	require(imported_spec.type == table.templateParameter(projected_decl, projected_index));
+	require(imported_spec.type != table.templateParameter(projected_decl, projected_index + 1));
+	require(imported_spec.type != table.templateParameter(TemplateDeclId{7313}, projected_index));
+	TypeSpecifierNode same_identity(TypeCategory::Template, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+	same_identity.set_template_specialization(TemplateDeclId{7314}, specialization_args);
+	same_identity.set_type_index(TypeIndex{9001, TypeCategory::Template});
+	ResolvedAliasTypeInfo same_identity_resolved;
+	same_identity_resolved.template_parameter_name = other_spelling;
+	same_identity_resolved.template_parameter_decl = projected_decl;
+	same_identity_resolved.template_parameter_index = projected_index;
+	applyResolvedAliasTemplateParameter(same_identity, same_identity_resolved);
+	require(same_identity.has_template_specialization());
+	require(importCanonicalType(table, same_identity).type == imported_spec.type);
+	const TypeId stamped_parameter = table.templateParameter(TemplateDeclId{7315}, 0);
+	const TypeId stamped_dependency = table.dependentName(stamped_parameter, "type");
+	TypeSpecifierNode stamped_dependent(TypeCategory::UserDefined, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+	stamped_dependent.set_dependent_name_type(stamped_dependency);
+	ResolvedAliasTypeInfo dependent_resolved;
+	dependent_resolved.template_parameter_name = projected_name;
+	dependent_resolved.template_parameter_decl = projected_decl;
+	dependent_resolved.template_parameter_index = projected_index;
+	applyResolvedAliasTemplateParameter(stamped_dependent, dependent_resolved);
+	require(stamped_dependent.has_dependent_name_type());
+	require(stamped_dependent.dependent_name_type() == stamped_dependency);
+	require(stamped_dependent.has_template_parameter_identity());
+	require(stamped_dependent.template_parameter_name() == projected_name);
+	require(stamped_dependent.has_template_parameter_decl());
+	require(stamped_dependent.template_decl_id() == projected_decl);
+	require(stamped_dependent.template_parameter_index() == projected_index);
+	const auto imported_dependent = importCanonicalType(table, stamped_dependent);
+	require(imported_dependent.status == CanonicalTypeImportStatus::Supported);
+	require(imported_dependent.type == stamped_dependency);
+}
+
+inline void checkTemplateParameterIdentityStampPolicies() {
+	CanonicalTypeTable table;
+	const StringHandle old_name = StringTable::getOrInternStringHandle("OldParameterName");
+	const StringHandle new_name = StringTable::getOrInternStringHandle("NewParameterName");
+	TypeSpecifierNode int_arg(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	const std::vector<TypeSpecifierNode> specialization_args{int_arg};
+	TypeSpecifierNode name_only(TypeCategory::Template, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+	name_only.set_template_specialization(TemplateDeclId{7321}, specialization_args);
+	name_only.set_template_parameter_identity_preserving_stamp(old_name, TemplateDeclId{7322}, 3);
+	name_only.set_template_parameter_identity(new_name);
+	require(name_only.has_template_specialization());
+	require(name_only.specialization_template_decl() == TemplateDeclId{7321});
+	require(name_only.template_parameter_name() == new_name);
+	require(name_only.has_template_parameter_decl());
+	require(name_only.template_decl_id() == TemplateDeclId{7322});
+	require(name_only.template_parameter_index() == 3);
+	const TypeId dependency = table.dependentName(table.templateParameter(TemplateDeclId{7323}, 0), "type");
+	TypeSpecifierNode dependent_name_only(TypeCategory::UserDefined, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+	dependent_name_only.set_dependent_name_type(dependency);
+	dependent_name_only.set_template_parameter_identity(new_name);
+	require(!dependent_name_only.has_dependent_name_type());
+	require(dependent_name_only.template_parameter_name() == new_name);
+	TypeSpecifierNode decl_clears(TypeCategory::Template, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+	decl_clears.set_template_specialization(TemplateDeclId{7324}, specialization_args);
+	decl_clears.set_template_parameter_identity_preserving_stamp(old_name, TemplateDeclId{}, 0);
+	decl_clears.set_template_parameter_decl(TemplateDeclId{7325}, 1);
+	require(!decl_clears.has_template_specialization());
+	require(decl_clears.template_parameter_name() == old_name);
+	require(decl_clears.has_template_parameter_decl());
+	require(decl_clears.template_decl_id() == TemplateDeclId{7325});
+	require(decl_clears.template_parameter_index() == 1);
+	TypeSpecifierNode dependent_decl(TypeCategory::UserDefined, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+	dependent_decl.set_dependent_name_type(dependency);
+	dependent_decl.set_template_parameter_identity_preserving_stamp(old_name, TemplateDeclId{}, 0);
+	dependent_decl.set_template_parameter_decl(TemplateDeclId{7326}, 2);
+	require(!dependent_decl.has_dependent_name_type());
+	require(dependent_decl.template_parameter_name() == old_name);
+	require(dependent_decl.template_decl_id() == TemplateDeclId{7326});
+	require(dependent_decl.template_parameter_index() == 2);
+	decl_clears.clear_template_parameter_identity();
+	require(!decl_clears.has_template_parameter_identity());
+	require(!decl_clears.has_template_parameter_decl());
+}
+
 inline void checkTemplateDeclPublication() {
 	TemplateDeclTable decls;
 	const auto name_a = StringTable::getOrInternStringHandle("AlphaTemplate");
@@ -4814,6 +4917,8 @@ inline int run() {
 	checkCanonicalTypeIdentityHash();
 	checkTypeSpecifierSimilarityQuery();
 #endif
+	checkResolvedAliasProjectionOntoStampedTarget();
+	checkTemplateParameterIdentityStampPolicies();
 	checkPointerShapeQuery();
 	checkCvSimilarityQuery();
 	checkFunctionIdentityIndependence();

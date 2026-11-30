@@ -365,10 +365,13 @@ new site that builds a specifier from a resolution can omit the projection and
 silently fall back to the placeholder row's spelling, so the invariant is that a
 resolution result should project itself when it is materialized.
 
-The projection throws when its target already carries a template-specialization
-or dependent-name stamp, because `set_template_parameter_decl` clears both. A
-caller that legitimately needs to apply it to a stamped specifier needs an
-apply-without-clearing path instead of relying on the current assertion.
+The projection now has an apply-without-clearing overlay for a specifier that
+already carries a template-specialization or dependent-name stamp. Declaration
+identity stays keyed by the `TemplateDeclId` and index pair; the spelling is
+only a substitution lookup key. The native
+`checkResolvedAliasProjectionOntoStampedTarget` check pins that both the
+identity and the existing stamp survive, including when the spelling and the
+legacy `TypeIndex` differ.
 
 ## Flat pointer depth still differs from the canonical pointer shape
 

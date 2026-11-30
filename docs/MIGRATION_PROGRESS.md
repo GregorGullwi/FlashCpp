@@ -27,6 +27,16 @@ result and deletes that guard rather than extending it with another conversion
 tail. See boundary 4 in the
 [rearchitecture plan](2026-08-24-front-end-rearchitecture-plan.md).
 
+## Alias target identity on stamped specifiers
+
+Resolved alias targets now project their `TemplateDeclId` and parameter index
+onto a materialized specifier without clearing a template-specialization or
+dependent-name stamp. The native `checkResolvedAliasProjectionOntoStampedTarget`
+check pins both facts, including spelling- and `TypeIndex`-independent canonical
+identity, and `alias_stamped_target_materialization_ret0.cpp` covers a
+specialization-bound alias array and a dependent member alias array through
+instantiation. Both validations pass.
+
 ## Const-object member qualification boundary
 
 Assignment constness reads the published canonical structural type when one
