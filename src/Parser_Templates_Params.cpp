@@ -2818,7 +2818,8 @@ try_type_template_argument_parse:
 		const size_t member_saved_pointer_levels = type_node.pointer_levels().size();
 		while (peek() == "*"_tok) {
 			advance();
-			type_node.add_pointer_level(CVQualifier::None);
+			// [dcl.ptr]/1: any following cv-qualifiers apply to this pointer.
+			type_node.add_pointer_level(parse_cv_qualifiers());
 		}
 		if (peek().is_identifier()) {
 			Token owner_token = peek_info();
