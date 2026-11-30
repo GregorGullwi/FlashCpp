@@ -13283,6 +13283,19 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			const FunctionDeclarationNode& ool_func = out_of_line_member.function_node.as<FunctionDeclarationNode>();
 			const DeclarationNode& ool_decl = ool_func.decl_node();
 			std::string_view ool_func_name = ool_decl.identifier_token().value();
+			// [temp.over.link] Match the declaration whose constraints correspond.
+			// Keep structural attachment for families with incomplete constraints.
+			const bool has_constrained_redeclaration = out_of_line_member.template_decl_id &&
+				hasOutOfLineMemberFunctionFlag(out_of_line_member.flags, OutOfLineMemberFunctionFlags::HasCanonicalConstrainedSignature) &&
+				std::ranges::none_of(out_of_line_members, [&](const OutOfLineMemberFunction& other) {
+					if (!hasOutOfLineMemberFunctionFlag(other.flags, OutOfLineMemberFunctionFlags::HasUnmergedRequiresClauses) ||
+						(other.pattern_owner_struct_node != nullptr && other.pattern_owner_struct_node != &class_decl)) {
+						return false;
+					}
+					const FunctionDeclarationNode* other_function = get_function_decl_node(other.function_node);
+					return other_function != nullptr && other_function->decl_node().identifier_token().handle() == ool_decl.identifier_token().handle();
+				});
+			const bool match_redeclaration_id = has_redeclaration_id || has_constrained_redeclaration;
 			const bool out_of_line_ctor_stub = isOutOfLineConstructorStubName(
 				ool_func_name,
 				template_name,
@@ -13404,7 +13417,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				if (!isMatchingMemberTemplate(source_member, ool_func_name, ool_inner_template_param_count, ool_function_param_count)) {
 					continue;
 				}
-				if (has_redeclaration_id &&
+				if (match_redeclaration_id &&
 					source_member.function_declaration.as<TemplateFunctionDeclarationNode>().template_decl_id() != out_of_line_member.template_decl_id) {
 					continue;
 				}

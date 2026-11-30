@@ -328,6 +328,10 @@ ParseResult Parser::parse_template_function_declaration_body(
 		template_params,
 		*func_result_node,
 		final_requires_clause);
+	if (requires_clause.has_value() && trailing_requires_clause.has_value()) {
+		// [temp.constr.decl] Both clauses contribute to the associated constraints.
+		template_func_node.as<TemplateFunctionDeclarationNode>().mark_unmerged_requires_clauses();
+	}
 
 	out_template_node = template_func_node;
 	return ParseResult::success(template_func_node);

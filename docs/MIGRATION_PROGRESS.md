@@ -308,8 +308,10 @@ These seed adjacent slices; the authoritative inventory is
 - **Out-of-line member function template identity:** a definition with a resolved
   class-template pattern owner adopts the in-class `TemplateDeclId` when the
   member name, template parameter shape, signature, and constraints match,
-  including an equivalent trailing `requires`-clause; three-head and renamed
-  two-head definitions match by declaring head and position. See the
+  including an equivalent trailing `requires`-clause. Three-head and renamed
+  two-head definitions match by declaring head and position. Two-head overloads
+  sharing a signature use equivalent constraints to select the declaration
+  and verify the replayed signature before attaching the body. See the
   [unmerged cases](KNOWN_ISSUES.md#out-of-line-member-function-template-identity-has-unresolved-shapes).
 - **Negative tests:** encode the exact expected diagnostic ID multiset in the
   filename (`_e1001.cpp`, `_e1003_e1051.cpp`); `_fail.cpp` is reserved for the

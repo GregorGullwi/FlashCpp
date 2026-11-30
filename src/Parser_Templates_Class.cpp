@@ -1417,6 +1417,21 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				const bool renamed_class_parameters = matching_two_head_class_parameters &&
 					!std::ranges::equal(pattern_owner_template->template_parameters(), template_param_nodes, {}, parameter_name, parameter_name);
 				const bool rebind_class_parameters = renamed_class_parameters && pattern_owner_template->has_template_decl_id();
+				const bool has_unmerged_requires_clauses = function_head_has_requires_clause && nested_trailing_has_requires_clause;
+				setOutOfLineMemberFunctionFlag(out_of_line_member.flags, OutOfLineMemberFunctionFlags::HasUnmergedRequiresClauses, has_unmerged_requires_clauses);
+				bool resolve_constrained_redeclaration = matching_two_head_class_parameters && !renamed_class_parameters &&
+					nested_requires_clause.has_value() && !has_unmerged_requires_clauses;
+				if (resolve_constrained_redeclaration) {
+					// [temp.constr.decl] A partial constraint comparison cannot distinguish
+					// overloads when any candidate has an unmerged template-head clause.
+					resolve_constrained_redeclaration = std::ranges::none_of(pattern_owner_template->class_decl_node().member_functions(),
+						[&](const StructMemberFunctionDecl& member) {
+							const auto* candidate = member.function_declaration.get_if<TemplateFunctionDeclarationNode>();
+							return candidate != nullptr && candidate->has_unmerged_requires_clauses() &&
+								candidate->function_decl_node().decl_node().identifier_token().handle() == nested_func_name_token.handle();
+						});
+				}
+				const bool require_canonical_signature = rebind_class_parameters || resolve_constrained_redeclaration;
 				bool retain_body_parameters = false;
 				if ((two_head_member_template || three_head_member_template) && !out_of_line_member.inner_template_params.empty()) {
 					const bool bind_both_class_heads = three_head_member_template && pattern_owner_template != nullptr && enclosing_class_template != nullptr;
@@ -1444,14 +1459,17 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 							stampFunctionSignatureTemplateParameters(inner_template_params, func_ref, pattern_owner_template->template_decl_id());
 						}
 					}
-					const SignatureTypeMatchMode type_mode = rebind_class_parameters
+					const SignatureTypeMatchMode type_mode = require_canonical_signature
 						? SignatureTypeMatchMode::RequireCanonicalIdentity : SignatureTypeMatchMode::AllowStructuralFallback;
 					const TemplateFunctionDeclarationNode* declaration = resolveOutOfLineMemberTemplateDeclaration(
 						out_of_line_member.pattern_owner_struct_node, nested_func_name_token.handle(), out_of_line_member.inner_template_params, func_ref,
 						nested_has_requires_clause, out_of_line_member.requires_clause, type_mode);
-					if (rebind_class_parameters) {
+					if (require_canonical_signature) {
 						if (declaration != nullptr) {
-							out_of_line_member.flags |= OutOfLineMemberFunctionFlags::HasCanonicalRenamedClassSignature;
+							setOutOfLineMemberFunctionFlag(out_of_line_member.flags, OutOfLineMemberFunctionFlags::HasCanonicalRenamedClassSignature,
+								rebind_class_parameters);
+							setOutOfLineMemberFunctionFlag(out_of_line_member.flags, OutOfLineMemberFunctionFlags::HasCanonicalConstrainedSignature,
+								resolve_constrained_redeclaration);
 						} else {
 							// Unpublished signature types still need the existing replay checks.
 							declaration = resolveOutOfLineMemberTemplateDeclaration(

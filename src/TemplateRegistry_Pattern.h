@@ -41,6 +41,11 @@ enum class OutOfLineMemberFunctionFlags : uint8_t {
 	// Both signatures publish identical canonical types after rebinding a
 	// renamed enclosing class head. Replay can use the resulting declaration ID.
 	HasCanonicalRenamedClassSignature = 1 << 4,
+	// Canonical signature types and equivalent constraints identify the
+	// declaration for a two-head member template. Replay also checks its signature.
+	HasCanonicalConstrainedSignature = 1 << 5,
+	// Both a template-head and a trailing requires-clause were present.
+	HasUnmergedRequiresClauses = 1 << 6,
 };
 
 inline OutOfLineMemberFunctionFlags operator|(OutOfLineMemberFunctionFlags a,
