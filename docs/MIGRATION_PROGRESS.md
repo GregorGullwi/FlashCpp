@@ -194,6 +194,33 @@ rollup is **10/79 complete**; the only completed 3A exit criterion is that
 pointer-to-member overloads distinguish owner and pointee types. Passing tests or
 the breadth of landed code do not complete the boundary.
 
+### Explicit exit criteria
+
+The rollup counts these completed criteria:
+
+- Boundary 0 (3):
+  - outside-engine diagnostics have a baseline and a boundary-11 removal target;
+  - structured diagnostics are test-assertable;
+  - fixed-corpus counters and static inventories are visible in CI.
+- Boundary 1 (6):
+  - IDs cannot be constructed from pointers;
+  - discarded scratch bytes are bounded and measured;
+  - leaving scope preserves lookup information;
+  - initial declaration-merge regressions pass;
+  - the legacy allocation guard rejects non-legacy semantic nodes;
+  - no new semantic object enters `ChunkedAnyVector`.
+- Boundary 3A (1): pointer-to-member overloads distinguish owner and pointee types.
+
+Boundary 3A defines six criteria in the
+[plan](2026-08-24-front-end-rearchitecture-plan.md#architecture-boundary-3a-canonical-types);
+the other five remain open: canonicalization must not inspect parser or
+member-context stacks, parse order and string-table insertion order must not
+alter type identity, interleaved pointer/array/function/member-pointer
+declarators must have one structural representation, and flat pointer-level and
+array-dimension fields must be absent from migrated semantic paths.
+Mutation-validated evidence covers the two order-independence criteria for the
+canonical node families landed so far, but does not complete them.
+
 Canonical inheritance is published as `TypeId` class-base schemas, including the
 finalized ABI virtual-base table. Publication is transactional and rejects
 conflicting order, duplicate targets, and self edges. AstToIr derived-to-base
