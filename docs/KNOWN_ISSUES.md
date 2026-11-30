@@ -155,6 +155,25 @@ supported member-partial materialization records it explicitly; the inference is
 kept only for declarations with no such producer and must be replaced when one
 appears rather than extended with a spelling heuristic.
 
+## Non-type alias materialization and mixed alias selection remain unresolved
+
+Both cases below reproduce identically on the pre-change baseline and on the
+current branch. Neither is fixed by the canonical partial-environment work above,
+and both are out of scope for that slice.
+
+- A dependent non-type expression in an alias target is not substituted into the
+  concrete use: with `template<int N> struct W {};` and
+  `template<class T> using Buf = W<sizeof(T)>;`, `__is_same(Buf<int>, W<4>)` is
+  false. Concrete alias materialization must fold the expression through the
+  alias parameter binding before publishing the specialization identity.
+- A partial pattern whose alias use mixes a type and a non-type argument does not
+  select: with `template<class T, int N> struct W {};`,
+  `template<class T, int N> using Arr = W<T, N>;` and
+  `template<class T> struct Box<Arr<T, 4>, T> {};`, both `Box<W<int, 4>, int>` and
+  `Box<Arr<int, 4>, int>` stay on the primary. Mixed-alias expansion and the
+  matcher path need separate work; this slice covers only concrete non-type
+  alias arguments.
+
 ## Out-of-line member function template identity has unresolved shapes
 
 The following shapes remain unmerged and fail closed: the definition keeps no
