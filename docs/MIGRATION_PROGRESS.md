@@ -400,6 +400,14 @@ remaining pattern schemas by identity, and remove the name fallback.
    consulting the published class graph while still checking pointee cv under
    `[conv.qual]`. The class-pointer regression now has zero compatibility
    fallbacks and exercises both a non-primary base offset and null preservation.
+   Viable derived-to-base pointer conversions carry the destination class
+   `TypeId` into overload ranking, including after array decay ([conv.array]/1).
+   The published base graph prefers `Mid*` over `Base*` for a `Derived*`
+   argument when `Mid` derives from `Base` ([over.ics.rank]/4.4.1).
+   `test_canonical_closer_base_pointer_overload_ret0.cpp` covers a class-template
+   base, pointee cv, and array decay.
+   `test_canonical_unrelated_base_pointer_overload_e1701.cpp` keeps unrelated
+   bases ambiguous even at different inheritance depths.
    `test_canonical_lvalue_object_pointer_bool_conversion_ret0.cpp` pins exact,
    multi-level, cv-qualified, and cv void pointer-to-boolean conversions. The
    existing pointer, cv void pointer, and array-decay regressions lower their
