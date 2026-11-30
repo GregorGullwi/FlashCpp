@@ -1024,7 +1024,15 @@ remaining pattern schemas by identity, and remove the name fallback.
    pointer alias such as `S<Ptr<T>>` matches `S<int*>` and reads its
    environment-keyed record.
    `test_partial_alias_pattern_environment_ret0.cpp` pins pointer and array
-   patterns, equivalent alias spellings, and zero name fallback. Normalize
+   patterns, equivalent alias spellings, and zero name fallback. An alias
+   target that is itself an alias-template-id now expands through the same
+   declaration-identity path before canonical import, so `Q<T> = Ptr<T>` and an
+   equivalent alias reach one published environment. Verified by
+   `test_canonical_partial_nested_alias_target_environment_ret0.cpp`, which
+   checks identity-based selection and the environment-keyed
+   deleted-constructor schema with zero name fallback. Clang `-fstack-usage`
+   shows the new recursive helper at 664 bytes and no growth in the existing
+   alias-expansion or canonical-import frames. Normalize
    requires-clause constraints and extend
    canonical pattern import coverage for the remaining constraint and argument
    shapes, especially the callable wrappers and alias targets in

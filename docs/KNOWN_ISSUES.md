@@ -138,12 +138,15 @@ The fallback also remains for non-type-parameter argument shapes and for
 patterns whose concept or requires-clause argument identity cannot be published.
 
 The fallback remains for
-an alias declaration whose target is or contains another alias-template-id (for
-example `template<class T> using Q = P<T*>`) or a callable signature, for a
-variadic alias parameter list, for an alias use whose argument count does not
-match the alias declaration's parameter list, for alias arguments that are not
-type arguments, and for an alias target whose shared template-parameter
-substitution cannot produce a type specifier.
+an alias declaration whose target contains another alias-template-id below a
+template-specialization argument (for example `template<class T> using Wrapped =
+W<P<T*>>`, where the nested alias identity is no longer retained in the published
+target syntax), or a callable signature, for a variadic alias parameter list,
+for an alias use whose argument count does not match the alias declaration's
+parameter list, for alias arguments that are not type arguments, and for an alias
+target whose shared template-parameter substitution cannot produce a type
+specifier. An alias target that is itself another alias-template-id (for example
+`template<class T> using Q = P<T*>`) does publish a canonical environment.
 
 The class adapter still infers the enclosing-owner argument prefix by
 subtracting the member template-id argument count from
