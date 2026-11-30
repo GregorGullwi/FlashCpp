@@ -438,6 +438,13 @@ remaining pattern schemas by identity, and remove the name fallback.
    both lookup forms, leading and trailing spellings, volatile and combined cv,
    a short alias chain, pointer-cv versus pointee-cv controls, and runtime
    overload dispatch that distinguishes `int* const` from `const int*`.
+   A globally spelled namespace alias now materializes its alias chain from the
+   resolved declarator components, so `::Trailing` keeps the pointer-level cv
+   of `using Trailing = Pointer const;` instead of collapsing to `int*`.
+   `test_qualified_alias_pointer_cv_ret0.cpp` verifies unqualified and
+   `::`-qualified spellings, const/volatile/combined cv, alias chains, and
+   pointer-cv versus pointee-cv controls through compile-time checks and a
+   runtime overload.
    Class-pointer tails rank through the published canonical base graph, check
    access after selection, and preserve null for fixed-offset and virtual-base
    adjustments in lowering. Calling an inherited conversion operator adjusts the

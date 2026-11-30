@@ -69,6 +69,41 @@ void addAliasPointerLevels(const ResolvedAliasTypeInfo& resolved_alias, TypeSpec
 	}
 }
 
+// Materialize an alias chain onto a use-site specifier from its declarator shape
+// instead of rebuilding the pointer spine from pointer_depth. The ordered alias
+// components carry the cv written on each alias level's pointer object, which a
+// bare depth count cannot recover.
+TypeSpecifierNode makeTypeSpecifierFromResolvedAlias(const ResolvedAliasTypeInfo& resolved_alias, TypeIndex fallback_type_index, int type_size,
+	const Token& type_name_token) {
+	TypeSpecifierNode type_spec(resolved_alias.type_index.is_valid() ? resolved_alias.type_index : fallback_type_index, type_size, type_name_token,
+		resolved_alias.cv_qualifier, ReferenceQualifier::None);
+	if (resolved_alias.has_ordered_declarator) {
+		type_spec.set_ordered_declarator(resolved_alias.ordered_declarator);
+	} else {
+		addAliasPointerLevels(resolved_alias, type_spec);
+		if (resolved_alias.pointee_array_declarator) {
+			type_spec.set_pointee_array_dimensions(resolved_alias.array_dimensions);
+			type_spec.set_pointee_array_declarator(true);
+		} else if (resolved_alias.isArray()) {
+			type_spec.set_array_dimensions(resolved_alias.array_dimensions);
+		}
+		if (resolved_alias.has_unsized_outer_array_dimension) {
+			type_spec.set_unsized_outer_array_dimension(true);
+		}
+	}
+	if (resolved_alias.reference_qualifier != ReferenceQualifier::None) {
+		type_spec.set_reference_qualifier(resolved_alias.reference_qualifier);
+	}
+	if (resolved_alias.function_signature.has_value()) {
+		type_spec.set_function_signature(*resolved_alias.function_signature);
+	}
+	if (resolved_alias.has_member_class_owner()) {
+		applyResolvedAliasMemberOwner(type_spec, resolved_alias);
+	}
+	applyResolvedAliasTemplateParameter(type_spec, resolved_alias);
+	return type_spec;
+}
+
 // Substitution may already have expanded a nested alias target, so the alias
 // target's outer declarator components are a prefix of the substituted spine.
 // Refresh that prefix with the bounds-resolved target components instead of
@@ -1724,12 +1759,21 @@ ParseResult Parser::parse_type_specifier() {
 			TypeIndex user_type_index = type_info->type_index_;
 			int type_size_bits = static_cast<int>(type_info->sizeInBits().value);
 
-			// If the type alias carries a cv-qualifier (e.g. template binding First=const int),
-			// merge it with any explicit cv-qualifier from the token stream so that
-			// is_const<First> sees the concrete const-qualification.
-			if (const TypeSpecifierNode* alias_spec = type_info->aliasTypeSpecifier()) {
-				cv_qualifier = static_cast<CVQualifier>(
-					static_cast<uint8_t>(cv_qualifier) | static_cast<uint8_t>(alias_spec->cv_qualifier()));
+			// A globally spelled alias must keep the declarator shape of its alias
+			// chain. Reading the resolved ordered components preserves the cv on each
+			// pointer level instead of rebuilding a pointer from the chain's depth.
+			if (type_info->isTypeAlias()) {
+				const TypeIndex alias_fallback = type_info->registeredTypeIndex().withCategory(type_info->typeEnum());
+				const ResolvedAliasTypeInfo resolved_alias = resolveAliasTypeInfo(alias_fallback);
+				if (typeAliasPreservesSurfaceModifiers(resolved_alias)) {
+					int alias_size_bits = static_cast<int>(type_info->sizeInBits().value);
+					if (const int element_size_bits = resolvedAliasElementSizeBits(*type_info, resolved_alias); element_size_bits > 0) {
+						alias_size_bits = element_size_bits;
+					}
+					TypeSpecifierNode alias_spec = makeTypeSpecifierFromResolvedAlias(resolved_alias, alias_fallback, alias_size_bits, type_name_token);
+					alias_spec.addCvToDenotedType(cv_qualifier);
+					return ParseResult::success(emplace_node<TypeSpecifierNode>(alias_spec));
+				}
 			}
 
 			// Determine the correct Type value from the found TypeInfo
@@ -5363,42 +5407,9 @@ ParseResult Parser::parse_type_specifier() {
 				if (const int element_size_bits = resolvedAliasElementSizeBits(*type_info_ctx, resolved_alias); element_size_bits > 0) {
 					type_size = element_size_bits;
 				}
-				// Create TypeSpecifierNode and add pointer levels and reference qualifiers from typedef
-				auto type_spec_node = emplace_node<TypeSpecifierNode>(
-					resolved_alias.type_index.is_valid() ? resolved_alias.type_index : user_type_index.withCategory(resolved_type),
-					type_size, type_name_token, resolved_alias.cv_qualifier, ReferenceQualifier::None);
-				if (resolved_alias.has_ordered_declarator) {
-					type_spec_node.as<TypeSpecifierNode>().set_ordered_declarator(
-						resolved_alias.ordered_declarator);
-				} else {
-					addAliasPointerLevels(resolved_alias, type_spec_node.as<TypeSpecifierNode>());
-					if (resolved_alias.pointee_array_declarator) {
-						type_spec_node.as<TypeSpecifierNode>().set_pointee_array_dimensions(
-							resolved_alias.array_dimensions);
-						type_spec_node.as<TypeSpecifierNode>().set_pointee_array_declarator(true);
-					} else if (resolved_alias.isArray()) {
-						type_spec_node.as<TypeSpecifierNode>().set_array_dimensions(
-							resolved_alias.array_dimensions);
-					}
-					if (resolved_alias.has_unsized_outer_array_dimension) {
-						type_spec_node.as<TypeSpecifierNode>().set_unsized_outer_array_dimension(true);
-					}
-				}
-				// Add reference qualifiers from typedef
-				if (resolved_alias.reference_qualifier != ReferenceQualifier::None) {
-					type_spec_node.as<TypeSpecifierNode>().set_reference_qualifier(resolved_alias.reference_qualifier);
-				}
-				// Copy function signature for function pointer/reference type aliases
-				if (resolved_alias.function_signature.has_value()) {
-					type_spec_node.as<TypeSpecifierNode>().set_function_signature(*resolved_alias.function_signature);
-				}
-				if (resolved_alias.has_member_class_owner()) {
-					applyResolvedAliasMemberOwner(
-						type_spec_node.as<TypeSpecifierNode>(), resolved_alias);
-				}
-				applyResolvedAliasTemplateParameter(type_spec_node.as<TypeSpecifierNode>(), resolved_alias);
-				type_spec_node.as<TypeSpecifierNode>().addCvToDenotedType(cv_qualifier);
-				return ParseResult::success(type_spec_node);
+				TypeSpecifierNode alias_spec = makeTypeSpecifierFromResolvedAlias(resolved_alias, user_type_index.withCategory(resolved_type), type_size, type_name_token);
+				alias_spec.addCvToDenotedType(cv_qualifier);
+				return ParseResult::success(emplace_node<TypeSpecifierNode>(alias_spec));
 			} else {
 				// Not a typedef - might be a struct type without size set in TypeInfo
 				// Look up actual size from struct info if available

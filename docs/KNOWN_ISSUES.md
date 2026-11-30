@@ -579,15 +579,6 @@ constructor schema or declaration is unpublished, still keeps no identity and
 stays unordered. Those selections need a published declaration or entity identity
 before they can be ranked.
 
-## A globally qualified name loses pointer cv on a namespace alias
-
-An unqualified `using Trailing = Pointer const;` denotes `int* const`, but
-spelling the same alias as `::Trailing` resolves to `int*`: the qualified-name
-path rebuilds the pointer from the alias chain's pointer count and drops the
-per-level cv carried in the alias's flat declarator components. Class-scope
-aliases avoid this by publishing an ordered declarator; namespace-scope aliases
-still need the equivalent treatment in the qualified-name resolution path.
-
 ## An alias to a function type can lose its designator during reference lowering
 
 Given `using F = int(short) noexcept;`, using an `F&` parameter as a value
