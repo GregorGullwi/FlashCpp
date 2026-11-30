@@ -386,8 +386,11 @@ remaining pattern schemas by identity, and remove the name fallback.
    `UnmigratedNominal` fallback; it stays a cast-site legality check rather than
    a conversion planner. By-value argument conversion now strips the lvalue
    value-category marker for non-callable object pointer sources whose target is
-   `bool`, so pointer-to-boolean candidates use the structural planner; callable,
-   member, and class pointers keep their compatibility paths.
+   `bool`, so pointer-to-boolean candidates use the structural planner.
+   Function and member pointers passed to `bool` now use their imported `TypeId`s
+   for the lvalue transformation and boolean conversion. The callable argument
+   regression checks null and non-null values, exact overload ranking, and a
+   function signature with a 48-level pointer argument.
    `test_canonical_lvalue_object_pointer_bool_conversion_ret0.cpp` pins exact,
    multi-level, cv-qualified, and cv void pointer-to-boolean conversions. The
    existing pointer, cv void pointer, and array-decay regressions lower their

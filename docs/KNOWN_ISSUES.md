@@ -591,6 +591,13 @@ constructor schema or declaration is unpublished, still keeps no identity and
 stays unordered. Those selections need a published declaration or entity identity
 before they can be ranked.
 
+## An alias to a function type can lose its designator during reference lowering
+
+Given `using F = int(short) noexcept;`, using an `F&` parameter as a value
+can reach reference-load lowering as an object with no runtime size. A function
+designator needs function-to-pointer conversion under `[conv.func]` when used
+in `return function;` for a `bool` return type.
+
 ## Out-of-line static data member definition edge cases
 
 Two boundaries remain: a repeated out-of-line definition is accepted as another
