@@ -453,6 +453,14 @@ remaining pattern schemas by identity, and remove the name fallback.
    `::`-qualified spellings, const/volatile/combined cv, alias chains, and
    pointer-cv versus pointee-cv controls through compile-time checks and a
    runtime overload.
+   Qualified lookup of a specialization's member alias preserves the deduced
+   pointer layers and their cv ([dcl.typedef], [dcl.ptr]/1). Instantiation keys
+   also distinguish object pointer arguments with different per-level cv, so
+   `Select<int, short* const>::Bound` and `Select<int, short* volatile>::Bound`
+   keep their respective qualifications. The positive regression checks
+   alias chains, multiple pointer levels and a reference to a const pointer.
+   `test_partial_member_alias_const_pointer_reassignment_e1318.cpp` pins the
+   const-object assignment diagnostic for the qualified alias.
    Class-pointer tails rank through the published canonical base graph, check
    access after selection, and preserve null for fixed-offset and virtual-base
    adjustments in lowering. Calling an inherited conversion operator adjusts the

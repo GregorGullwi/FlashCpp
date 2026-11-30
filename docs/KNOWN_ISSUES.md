@@ -152,15 +152,6 @@ supported member-partial materialization records it explicitly; the inference is
 kept only for declarations with no such producer and must be replaced when one
 appears rather than extended with a spelling heuristic.
 
-## A partial specialization's member alias can lose a deduced pointer's const
-
-Given `template<class Tag, class T> struct Select;` and
-`template<class T> struct Select<int, T> { using Bound = T; };`, the type trait
-`__is_same(Select<int, short* const>::Bound, short* const)` returns false.
-A type comparison against `T` inside that specialization sees the correct
-`short* const`. The qualified member alias lookup must preserve the deduced
-pointer declarator when exposing `Bound`.
-
 ## Out-of-line member function template identity has unresolved shapes
 
 The following shapes remain unmerged and fail closed: the definition keeps no
