@@ -30,8 +30,7 @@ enum class OutOfLineMemberFunctionFlags : uint8_t {
 	// member may be a plain function and must not be matched as a function
 	// template by the inner parameter count.
 	InnerParamsBelongToMemberClass = 1 << 1,
-	// A further template head declares the out-of-line function itself as a
-	// template, e.g.
+	// The function has a third head after its two enclosing class heads, e.g.
 	//   template<typename T> template<typename U> template<typename V>
 	//   V Owner<T>::Box<U>::convert(V v);
 	FunctionHasOwnTemplateHead = 1 << 2,
@@ -67,14 +66,13 @@ inline void setOutOfLineMemberFunctionFlag(OutOfLineMemberFunctionFlags& flags,
 
 // Out-of-line template member function definition
 struct OutOfLineMemberFunction {
-	TemplateParameterVector template_params; // Template parameters (e.g., <typename T>)
+	TemplateParameterVector template_params; // Enclosing template parameters in declaration order
 	ASTNode function_node; // FunctionDeclarationNode
 	SaveHandle body_start; // Handle to saved position of function body for re-parsing
 	SaveHandle initializer_list_start{}; // Handle to saved position at ':' for ctor initializer re-parse
 	TemplateParamNameVector template_param_names; // Names of template parameters
-	// For nested templates (member function templates of class templates):
-	// template<typename T> template<typename U> T Container<T>::convert(U u) { ... }
-	// inner_template_params stores the inner template params (U), while template_params stores the outer (T)
+	// Function template parameters, or the member class's parameters for a
+	// two-head plain member (InnerParamsBelongToMemberClass).
 	TemplateParameterVector inner_template_params;
 	TemplateParamNameVector inner_template_param_names;
 	TemplateDefinitionLookupContext definition_lookup_context; // Definition-context lookup boundary for two-phase lookup

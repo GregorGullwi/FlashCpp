@@ -13268,14 +13268,16 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			hasOutOfLineMemberFunctionFlag(
 				out_of_line_member.flags,
 				OutOfLineMemberFunctionFlags::InnerParamsBelongToMemberClass);
-		const bool function_has_own_template_head =
-			hasOutOfLineMemberFunctionFlag(
-				out_of_line_member.flags,
-				OutOfLineMemberFunctionFlags::FunctionHasOwnTemplateHead);
-		const bool out_of_line_function_is_template =
-			!inner_params_belong_to_member_class || function_has_own_template_head;
-		if (out_of_line_function_is_template &&
+		if (!inner_params_belong_to_member_class &&
 			!out_of_line_member.inner_template_params.empty()) {
+			const bool three_head_definition = hasOutOfLineMemberFunctionFlag(out_of_line_member.flags, OutOfLineMemberFunctionFlags::FunctionHasOwnTemplateHead);
+			const bool has_redeclaration_id = three_head_definition && out_of_line_member.template_decl_id;
+			const std::span<const TemplateParameterNode> outer_params_span(out_of_line_member.template_params.data(), out_of_line_member.template_params.size());
+			const std::span<const TemplateTypeArg> outer_args_span = three_head_definition
+				? std::span<const TemplateTypeArg>(effective_template_args.data(), effective_template_args.size())
+				: std::span<const TemplateTypeArg>(template_args_to_use.data(), template_args_to_use.size());
+			const std::span<const TemplateParameterNode> out_of_line_inner_params(
+				out_of_line_member.inner_template_params.data(), out_of_line_member.inner_template_params.size());
 			const FunctionDeclarationNode& ool_func = out_of_line_member.function_node.as<FunctionDeclarationNode>();
 			const DeclarationNode& ool_decl = ool_func.decl_node();
 			std::string_view ool_func_name = ool_decl.identifier_token().value();
@@ -13299,12 +13301,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 							effective_member_functions.data(),
 							effective_member_functions.size()),
 						ool_func,
-						std::span<const TemplateParameterNode>(
-							out_of_line_member.template_params.data(),
-							out_of_line_member.template_params.size()),
-						std::span<const TemplateTypeArg>(
-							template_args_to_use.data(),
-							template_args_to_use.size()),
+						outer_params_span,
+						outer_args_span,
 						struct_type_info.registeredTypeIndex().withCategory(
 							TypeCategory::Struct),
 						std::span<const TemplateParameterNode>(
@@ -13401,18 +13399,11 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			bool saw_insufficient_replay_evidence = false;
 			bool saw_ambiguous_replay_match = false;
 			for (const auto& source_member : effective_member_functions) {
-				const bool candidate_matches =
-					inner_params_belong_to_member_class
-						? isMatchingMemberTemplateWithItsOwnParameters(
-							  source_member,
-							  ool_func_name,
-							  ool_function_param_count)
-						: isMatchingMemberTemplate(
-							  source_member,
-							  ool_func_name,
-							  ool_inner_template_param_count,
-							  ool_function_param_count);
-				if (!candidate_matches) {
+				if (!isMatchingMemberTemplate(source_member, ool_func_name, ool_inner_template_param_count, ool_function_param_count)) {
+					continue;
+				}
+				if (has_redeclaration_id &&
+					source_member.function_declaration.as<TemplateFunctionDeclarationNode>().template_decl_id() != out_of_line_member.template_decl_id) {
 					continue;
 				}
 				ASTNode* matched_stub = findSourceMemberStubByIdentity(
@@ -13432,43 +13423,17 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				if (matched_template_func_decl->has_template_body_position()) {
 					continue;
 				}
-				// When the out-of-line inner template head belongs to the member
-				// class template, the function's own template parameters were not
-				// captured by it; compare against the candidate's own parameters.
-				const std::span<const TemplateParameterNode> out_of_line_inner_params =
-					inner_params_belong_to_member_class
-						? std::span<const TemplateParameterNode>(
-							  source_member.function_declaration
-								  .as<TemplateFunctionDeclarationNode>()
-								  .template_parameters()
-								  .data(),
-							  source_member.function_declaration
-								  .as<TemplateFunctionDeclarationNode>()
-								  .template_parameters()
-								  .size())
-						: std::span<const TemplateParameterNode>(
-							  out_of_line_member.inner_template_params.data(),
-							  out_of_line_member.inner_template_params.size());
-				ReplaySignatureMatchResult signature_match =
-					nestedOutOfLineMemberTemplateMatchesCandidate(
-						*this,
-						source_member.function_declaration,
-						ool_func,
-						std::span<const TemplateParameterNode>(
-							out_of_line_member.template_params.data(),
-							out_of_line_member.template_params.size()),
-						std::span<const TemplateTypeArg>(
-							template_args_to_use.data(),
-							template_args_to_use.size()),
-						struct_type_info.registeredTypeIndex().withCategory(
-							TypeCategory::Struct),
-						out_of_line_inner_params);
-				if (signature_match == ReplaySignatureMatchResult::InsufficientEvidence) {
-					saw_insufficient_replay_evidence = true;
-					continue;
-				}
-				if (signature_match != ReplaySignatureMatchResult::Match) {
-					continue;
+				if (!has_redeclaration_id) {
+					const ReplaySignatureMatchResult signature_match = nestedOutOfLineMemberTemplateMatchesCandidate(
+						*this, source_member.function_declaration, ool_func, outer_params_span, outer_args_span,
+						struct_type_info.registeredTypeIndex().withCategory(TypeCategory::Struct), out_of_line_inner_params);
+					if (signature_match == ReplaySignatureMatchResult::InsufficientEvidence) {
+						saw_insufficient_replay_evidence = true;
+						continue;
+					}
+					if (signature_match != ReplaySignatureMatchResult::Match) {
+						continue;
+					}
 				}
 				if (inst_func_decl != nullptr &&
 					inst_func_decl != matched_template_func_decl) {
@@ -13500,12 +13465,6 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				copyDefinitionParameterTypesForDependentMemberTemplateSegments(
 					inst_func_decl->parameter_nodes(),
 					ool_func.parameter_nodes());
-				auto outer_params_span = std::span<const TemplateParameterNode>(
-					out_of_line_member.template_params.data(),
-					out_of_line_member.template_params.size());
-				auto outer_args_span = std::span<const TemplateTypeArg>(
-					template_args_to_use.data(),
-					template_args_to_use.size());
 				syncReplayAttachedMemberTemplateParameterTypesFromDefinition(
 					*this,
 					inst_func_decl->parameter_nodes(),

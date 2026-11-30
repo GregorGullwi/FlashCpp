@@ -920,24 +920,55 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			}
 			advance(); // consume '>'
 
-			// A requires-clause after the inner template-head constrains the
-			// function template itself. Retain it for the identity probe; failed
-			// parses still report presence so resolution fails closed.
+			// The second head can belong to the member class or to the function ([temp.mem]).
 			const auto [nested_head_has_requires_clause, nested_head_requires_clause] = parse_trailing_requires_clause_for_identity();
-
-			// A further template head declares the out-of-line function itself as
-			// a template (template<T> template<U> template<V> ... Box<U>::f(V)).
 			const bool function_has_own_template_head = (peek() == "template"_tok);
-
-			// Extract inner template parameter names
 			FlashCpp::TemplateParameterScope inner_template_scope;
 			TemplateParameterMetadata inner_template_param_metadata = registerTemplateParametersInScope(inner_template_params, inner_template_scope);
 			const TemplateParamNameVector& inner_template_param_names = inner_template_param_metadata.names;
-
 			discard_saved_token(inner_saved);
-			// Start of the declaration after both template heads. A static data
-			// member definition is re-parsed from here once the manual scan has
-			// identified its terminal name.
+
+			TemplateParameterMetadata declarator_metadata = template_param_metadata;
+			auto append_declarator_metadata = [&](const TemplateParameterMetadata& head) {
+				declarator_metadata.names.insert(declarator_metadata.names.end(), head.names.begin(), head.names.end());
+				declarator_metadata.kinds.insert(declarator_metadata.kinds.end(), head.kinds.begin(), head.kinds.end());
+				declarator_metadata.non_type_categories.insert(declarator_metadata.non_type_categories.end(),
+					head.non_type_categories.begin(), head.non_type_categories.end());
+				setCurrentTemplateParameters(declarator_metadata.names, declarator_metadata.kinds, declarator_metadata.non_type_categories);
+			};
+			append_declarator_metadata(inner_template_param_metadata);
+
+			TemplateParameterVector function_template_params;
+			TemplateParameterMetadata function_template_param_metadata;
+			FlashCpp::TemplateParameterScope function_template_scope;
+			bool function_head_has_requires_clause = nested_head_has_requires_clause;
+			std::optional<ASTNode> function_head_requires_clause = nested_head_requires_clause;
+			if (function_has_own_template_head) {
+				advance(); // consume 'template'
+				if (peek() != "<"_tok) {
+					cleanup_template_state();
+					return ParseResult::error("Expected '<' after member function template keyword", current_token_);
+				}
+				advance();
+				auto function_head_result = parse_template_parameter_list(function_template_params);
+				if (function_head_result.is_error()) {
+					cleanup_template_state();
+					return function_head_result;
+				}
+				if (peek() != ">"_tok) {
+					cleanup_template_state();
+					return ParseResult::error("Expected '>' after member function template head", current_token_);
+				}
+				advance();
+				function_template_param_metadata = registerTemplateParametersInScope(function_template_params, function_template_scope);
+				has_parameter_packs_ |= inner_template_param_metadata.has_packs || function_template_param_metadata.has_packs;
+				append_declarator_metadata(function_template_param_metadata);
+				auto [has_requires_clause, requires_clause] = parse_trailing_requires_clause_for_identity();
+				function_head_has_requires_clause = has_requires_clause;
+				function_head_requires_clause = std::move(requires_clause);
+			}
+
+			// Static data member definitions are re-parsed from the declarator.
 			SaveHandle nested_declaration_start = save_token_position();
 
 			// Manually parse the nested template out-of-line definition.
@@ -954,6 +985,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			// arguments (e.g. Owner<T>::Box<U>::value), which means the inner
 			// template head belongs to that member class template, not the function.
 			bool saw_member_class_template_arguments = false;
+			bool member_class_head_names_primary_parameters = false;
 			// True when the discovered class head is exactly the out-of-line
 			// definition's own template parameter list in order (`C<T>` or
 			// `C<X>`). A partial-specialization head (`C<T*>`) names the primary
@@ -966,7 +998,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			// must be a bare identifier equal to the corresponding outer template
 			// parameter name. Packed, qualified, pointer, reference, cv, concrete,
 			// and expression arguments decline so the caller fails closed.
-			auto classHeadNamesPrimaryParameters = [&]() {
+			auto classHeadNamesPrimaryParameters = [&](const TemplateParamNameVector& names) {
 				SaveHandle arguments_start = save_token_position();
 				bool matches = true;
 				size_t index = 0;
@@ -976,7 +1008,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 						advance();
 						break;
 					}
-					if (!peek().is_identifier() || index >= template_param_names.size() || StringTable::getStringView(template_param_names[index]) != peek_info().value()) {
+					if (!peek().is_identifier() || index >= names.size() || StringTable::getStringView(names[index]) != peek_info().value()) {
 						matches = false;
 						break;
 					}
@@ -993,7 +1025,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					matches = false;
 					break;
 				}
-				matches = matches && index == template_param_names.size();
+				matches = matches && index == names.size();
 				restore_lexer_position_only(arguments_start);
 				discard_saved_token(arguments_start);
 				return matches;
@@ -1025,11 +1057,13 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 
 						if (peek() == "<"_tok) {
 							Token class_token = current_ident;
-							const bool class_head_names_primary_parameters = classHeadNamesPrimaryParameters();
+							const bool class_head_names_primary_parameters = classHeadNamesPrimaryParameters(template_param_names);
 							skip_template_arguments();
 							if (peek() == "::"_tok) {
 								std::string owner_name = qualified_prefix;
 								appendQualifiedComponent(owner_name, class_token.value());
+								size_t member_class_head_count = 0;
+								bool member_class_head_matches = false;
 								advance(); // consume '::'
 
 								while (!peek().is_eof()) {
@@ -1089,15 +1123,19 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 
 									Token candidate_token = peek_info();
 									advance();
-									bool candidate_had_template_args = false;
-									if (peek() == "<"_tok) {
+									const bool candidate_had_template_args = (peek() == "<"_tok);
+									bool candidate_head_matches = false;
+									if (candidate_had_template_args) {
+										candidate_head_matches = function_has_own_template_head && classHeadNamesPrimaryParameters(inner_template_param_names);
 										skip_template_arguments();
-										candidate_had_template_args = true;
 									}
 
 									if (peek() == "::"_tok) {
 										if (candidate_had_template_args) {
-											saw_member_class_template_arguments = true;
+											++member_class_head_count;
+											member_class_head_matches = candidate_head_matches;
+										} else {
+											member_class_head_matches = false;
 										}
 										appendQualifiedComponent(owner_name, candidate_token.value());
 										nested_class_name = candidate_token.value();
@@ -1133,6 +1171,8 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 
 								// If '(' follows, this is the actual definition - stop
 								if (found_nested_def && peek() == "("_tok) {
+									saw_member_class_template_arguments = member_class_head_count != 0;
+									member_class_head_names_primary_parameters = member_class_head_count == 1 && member_class_head_matches;
 									break;
 								}
 
@@ -1155,35 +1195,6 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			}
 
 			if (found_nested_def && peek() == "("_tok) {
-				auto merge_template_metadata = []<typename T>(
-					TemplateVector<T, 4>& dest,
-					const TemplateVector<T, 4>& outer_values,
-					const TemplateVector<T, 4>& inner_values) {
-					dest.reserve(outer_values.size() + inner_values.size());
-					dest.insert(dest.end(), outer_values.begin(), outer_values.end());
-					dest.insert(dest.end(), inner_values.begin(), inner_values.end());
-				};
-
-				TemplateParamNameVector nested_template_param_names;
-				TemplateParameterKindVector nested_template_param_kinds;
-				TemplateTypeCategoryVector nested_template_param_non_type_categories;
-				merge_template_metadata(
-					nested_template_param_names,
-					template_param_metadata.names,
-					inner_template_param_metadata.names);
-				merge_template_metadata(
-					nested_template_param_kinds,
-					template_param_metadata.kinds,
-					inner_template_param_metadata.kinds);
-				merge_template_metadata(
-					nested_template_param_non_type_categories,
-					template_param_metadata.non_type_categories,
-					inner_template_param_metadata.non_type_categories);
-				setCurrentTemplateParameters(
-					nested_template_param_names,
-					nested_template_param_kinds,
-					nested_template_param_non_type_categories);
-
 				// Create a stub function declaration for registration. The
 				// redeclaration signature comparison also reads the return type, so
 				// recover the real spelling from the declaration start instead of
@@ -1230,6 +1241,9 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				// Skip trailing specifiers
 				FlashCpp::MemberQualifiers quals;
 				skip_function_trailing_specifiers(quals);
+				func_ref.set_is_const_member_function(quals.is_const());
+				func_ref.set_is_volatile_member_function(quals.is_volatile());
+				func_ref.set_function_reference_qualifier(quals.ref_qualifier);
 
 				// Handle trailing return type: auto Class<T>::method(params) -> RetType
 				if (peek() == "->"_tok) {
@@ -1238,16 +1252,18 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					if (trailing_type.node().has_value() && trailing_type.node()->is<TypeSpecifierNode>()) {
 						TypeSpecifierNode& trailing_ts = trailing_type.node()->as<TypeSpecifierNode>();
 						consume_pointer_ref_modifiers(trailing_ts);
+						if (function_has_own_template_head) {
+							func_decl_ref.type_specifier_node() = trailing_ts;
+						}
 					}
 				}
 
 				// Parse the trailing requires clause so the definition can prove
 				// constraint equivalence with the in-class declaration.
 				const auto [nested_trailing_has_requires_clause, nested_trailing_requires_clause] = parse_trailing_requires_clause_for_identity();
-				const bool nested_has_requires_clause =
-					nested_head_has_requires_clause || nested_trailing_has_requires_clause;
+				const bool nested_has_requires_clause = function_head_has_requires_clause || nested_trailing_has_requires_clause;
 				std::optional<ASTNode> nested_requires_clause =
-					nested_head_requires_clause.has_value() ? nested_head_requires_clause : nested_trailing_requires_clause;
+					function_head_requires_clause.has_value() ? function_head_requires_clause : nested_trailing_requires_clause;
 
 				SaveHandle initializer_list_start{};
 				bool has_initializer_list = false;
@@ -1309,30 +1325,60 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					advance();
 				}
 
-				// Register as out-of-line member with inner template params
 				OutOfLineMemberFunction out_of_line_member;
-				if (const std::optional<ASTNode> owner_template =
-						gTemplateRegistry.lookupTemplate(
-							StringTable::getOrInternStringHandle(
-								nested_qualified_class_name));
-					owner_template.has_value() &&
-					owner_template->is<TemplateClassDeclarationNode>()) {
-					out_of_line_member.pattern_owner_struct_node =
-						&owner_template->as<TemplateClassDeclarationNode>()
-							 .class_decl_node();
+				const bool names_primary_class_heads =
+					function_has_own_template_head && nested_class_head_names_primary_parameters && member_class_head_names_primary_parameters;
+				std::optional<ASTNode> owner_template;
+				const TemplateClassDeclarationNode* enclosing_class_template = nullptr;
+				const NamespaceHandle definition_namespace = gSymbolTable.get_current_namespace_handle();
+				const StringHandle spelled_owner = StringTable::getOrInternStringHandle(nested_qualified_class_name);
+				StringHandle resolved_owner = spelled_owner;
+				if (names_primary_class_heads) {
+					const StringHandle enclosing_name = StringTable::getOrInternStringHandle(spelled_owner.view().substr(0, spelled_owner.view().rfind("::")));
+					for (NamespaceHandle ns = definition_namespace; ns.isValid(); ns = gNamespaceRegistry.getParent(ns)) {
+						const auto enclosing_template = gTemplateRegistry.lookupTemplate(gNamespaceRegistry.buildQualifiedIdentifier(ns, enclosing_name));
+						if (enclosing_template.has_value() && enclosing_template->is<TemplateClassDeclarationNode>()) {
+							const auto& enclosing = enclosing_template->as<TemplateClassDeclarationNode>();
+							if (enclosing.has_template_decl_id() && templateParameterListsHaveMatchingShape(enclosing.template_parameters(), template_param_nodes)) {
+								resolved_owner = gNamespaceRegistry.buildQualifiedIdentifier(ns, spelled_owner);
+								owner_template = findClassTemplatePatternByIdentityChain(resolved_owner.view());
+								enclosing_class_template = &enclosing;
+							}
+							break;
+						}
+						if (ns.isGlobal()) {
+							break;
+						}
+					}
+				} else if (!function_has_own_template_head) {
+					owner_template = gTemplateRegistry.lookupTemplate(nested_qualified_class_name);
+				}
+				if (owner_template.has_value() && owner_template->is<TemplateClassDeclarationNode>()) {
+					const auto& owner = owner_template->as<TemplateClassDeclarationNode>();
+					if (!function_has_own_template_head || templateParameterListsHaveMatchingShape(owner.template_parameters(), inner_template_params)) {
+						out_of_line_member.pattern_owner_struct_node = &owner.class_decl_node();
+					}
 				}
 				out_of_line_member.template_params = template_param_nodes;
 				out_of_line_member.function_node = func_node;
 				out_of_line_member.body_start = body_start;
 				out_of_line_member.initializer_list_start = initializer_list_start;
 				out_of_line_member.template_param_names = template_param_names;
-				out_of_line_member.inner_template_params = inner_template_params;
-				out_of_line_member.inner_template_param_names = inner_template_param_names;
+				if (function_has_own_template_head) {
+					out_of_line_member.template_params.insert(out_of_line_member.template_params.end(), inner_template_params.begin(), inner_template_params.end());
+					out_of_line_member.template_param_names.insert(out_of_line_member.template_param_names.end(),
+						inner_template_param_names.begin(), inner_template_param_names.end());
+					out_of_line_member.inner_template_params = std::move(function_template_params);
+					out_of_line_member.inner_template_param_names = std::move(function_template_param_metadata.names);
+				} else {
+					out_of_line_member.inner_template_params = inner_template_params;
+					out_of_line_member.inner_template_param_names = inner_template_param_names;
+				}
 				out_of_line_member.requires_clause = nested_requires_clause;
 				setOutOfLineMemberFunctionFlag(
 					out_of_line_member.flags,
 					OutOfLineMemberFunctionFlags::InnerParamsBelongToMemberClass,
-					saw_member_class_template_arguments);
+					saw_member_class_template_arguments && !function_has_own_template_head);
 				setOutOfLineMemberFunctionFlag(
 					out_of_line_member.flags,
 					OutOfLineMemberFunctionFlags::FunctionHasOwnTemplateHead,
@@ -1345,18 +1391,35 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					out_of_line_member.flags,
 					OutOfLineMemberFunctionFlags::IsDefaulted,
 					nested_is_defaulted);
-				out_of_line_member.definition_lookup_context =
-					buildDefinitionLookupContextFromToken(
-						nested_func_name_token,
-						StringTable::getOrInternStringHandle(nested_qualified_class_name));
+				out_of_line_member.definition_lookup_context = buildDefinitionLookupContextFromToken(nested_func_name_token, spelled_owner);
 
-				// An out-of-line definition of a member function template redeclares
-				// the in-class declaration. Adopt that declaration's TemplateDeclId and
-				// stamp this node's own type-parameter references with the same
-				// positional identity. When the inner head belongs to an intervening
-				// member class template, this record does not hold the function's own
-				// parameters, so identity stays unresolved (fail closed).
-				if (nested_class_head_names_primary_parameters && !saw_member_class_template_arguments && !out_of_line_member.inner_template_params.empty()) {
+				// [temp.mem] Each class head identifies an enclosing template; only the final
+				// head supplies the member function's own parameters for redeclaration matching.
+				const bool two_head_member_template =
+					nested_class_head_names_primary_parameters && !saw_member_class_template_arguments && !function_has_own_template_head;
+				const bool three_head_member_template = names_primary_class_heads && !nested_head_has_requires_clause &&
+					!(function_head_has_requires_clause && nested_trailing_has_requires_clause) && !nested_member_name.starts_with("operator"sv);
+				if ((two_head_member_template || three_head_member_template) && !out_of_line_member.inner_template_params.empty()) {
+					if (three_head_member_template && out_of_line_member.pattern_owner_struct_node != nullptr && enclosing_class_template != nullptr) {
+						const auto& member_class_template = owner_template->as<TemplateClassDeclarationNode>();
+						const TemplateDeclId outer_decl = enclosing_class_template->template_decl_id();
+						const TemplateDeclId inner_decl = member_class_template.template_decl_id();
+						// [temp.over.link] Class parameter references compare by their declaring
+						// head and position, even when the definition exchanges their names.
+						for (const StructMemberFunctionDecl& member : member_class_template.class_decl_node().member_functions()) {
+							ASTNode candidate = member.function_declaration;
+							if (!candidate.is<TemplateFunctionDeclarationNode>()) {
+								continue;
+							}
+							FunctionDeclarationNode& function = candidate.as<TemplateFunctionDeclarationNode>().function_decl_node();
+							if (function.decl_node().identifier_token().handle() == nested_func_name_token.handle()) {
+								stampFunctionSignatureTemplateParameters(enclosing_class_template->template_parameters(), function, outer_decl);
+								stampFunctionSignatureTemplateParameters(member_class_template.template_parameters(), function, inner_decl);
+							}
+						}
+						stampFunctionSignatureTemplateParameters(template_param_nodes, func_ref, outer_decl);
+						stampFunctionSignatureTemplateParameters(inner_template_params, func_ref, inner_decl);
+					}
 					const std::optional<TemplateDeclId> declaration_id = resolveOutOfLineMemberTemplateDeclarationId(
 						out_of_line_member.pattern_owner_struct_node, nested_func_name_token.handle(), out_of_line_member.inner_template_params, func_ref,
 						nested_has_requires_clause, out_of_line_member.requires_clause);
@@ -1365,11 +1428,19 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					}
 				}
 
-				gTemplateRegistry.registerOutOfLineMember(QualifiedIdentifier::fromQualifiedName(nested_qualified_class_name, gSymbolTable.get_current_namespace_handle()),
-					std::move(out_of_line_member));
+				const StringHandle registered_owner = three_head_member_template && out_of_line_member.template_decl_id ? resolved_owner : spelled_owner;
+				const QualifiedIdentifier owner_name = QualifiedIdentifier::fromQualifiedName(registered_owner, definition_namespace);
+				gTemplateRegistry.registerOutOfLineMember(owner_name, out_of_line_member);
+				if (three_head_member_template && out_of_line_member.template_decl_id) {
+					// Nested class replay uses the pattern's owner-relative registry key.
+					// The pattern pointer restricts attachment to this owner.
+					const StringHandle pattern_name = out_of_line_member.pattern_owner_struct_node->name();
+					if (pattern_name != registered_owner && pattern_name != owner_name.identifier_handle) {
+						gTemplateRegistry.registerOutOfLineMember(pattern_name, std::move(out_of_line_member));
+					}
+				}
 
-				FLASH_LOG(Templates, Trace, "Registered nested template out-of-line member: ", nested_qualified_class_name, "::", nested_func_name_token.value(),
-					" (outer params: ", template_param_nodes.size(), ", inner params: ", inner_template_params.size(), ")");
+				FLASH_LOG(Templates, Trace, "Registered nested template out-of-line member: ", nested_qualified_class_name, "::", nested_func_name_token.value());
 
 				discard_saved_token(nested_declaration_start);
 				cleanup_template_state();
