@@ -1834,6 +1834,59 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 		// Return 64-bit pointer with incremented pointer depth
 		return makeExprResult(operandIrOperands.type_index.withCategory(operandType), SizeInBits{64}, IrOperand{result_var}, PointerDepth{static_cast<int>(operand_ptr_depth + 1)}, ValueStorage::ContainsData);
 	} else if (unaryOperatorNode.op() == "*") {
+		// [conv.array]/[expr.unary.op]: `*array` selects element zero. Form
+		// that element's address instead of dereferencing the array object.
+		auto emitDeclaredArrayFirstElementAddress = [&](const TypeSpecifierNode& declared_type,
+													  TempVar result) -> std::optional<int> {
+			const bool declared_is_array = orderedDeclaratorIsArrayObject(declared_type) ||
+				(!declared_type.has_ordered_declarator() && declared_type.is_array_object());
+			if (!declared_is_array || !declared_type.has_function_signature() ||
+				(!std::holds_alternative<StringHandle>(operandIrOperands.value) &&
+				 !std::holds_alternative<LocalVarId>(operandIrOperands.value))) {
+				return std::nullopt;
+			}
+			int element_bits = getRuntimeValueSizeBits(
+				declared_type.type_index().withCategory(declared_type.category()),
+				declared_type.size_in_bits(),
+				PointerDepth{});
+			if (element_bits <= 0) {
+				element_bits = POINTER_SIZE_BITS;
+			}
+			ComputeAddressOp compute_address;
+			compute_address.result = result;
+			compute_address.base_storage = ValueStorage::ContainsData;
+			if (const auto* name = std::get_if<StringHandle>(&operandIrOperands.value)) {
+				compute_address.base = *name;
+			} else {
+				compute_address.base = std::get<LocalVarId>(operandIrOperands.value);
+			}
+			ComputeAddressOp::ArrayIndex first_element;
+			first_element.index = 0ULL;
+			first_element.element_size_bits = SizeInBits{element_bits};
+			first_element.index_type_index = nativeTypeIndex(TypeCategory::Int);
+			first_element.index_size_bits = SizeInBits{32};
+			compute_address.array_indices.push_back(std::move(first_element));
+			compute_address.result_type_index = declared_type.type_index().withCategory(declared_type.category());
+			compute_address.result_size_bits = SizeInBits{element_bits};
+			ir_.addInstruction(IrInstruction(IrOpcode::ComputeAddress, std::move(compute_address), unaryOperatorNode.get_token()));
+			return element_bits;
+		};
+		if (context != ExpressionContext::LValueAddress &&
+			unaryOperatorNode.get_operand().is<ExpressionNode>()) {
+			const ExpressionNode& operand_expr = unaryOperatorNode.get_operand().as<ExpressionNode>();
+			if (const auto* identifier = std::get_if<IdentifierNode>(&operand_expr)) {
+				auto symbol = symbol_table.lookup(identifier->name());
+				const DeclarationNode* declaration = symbol.has_value() ? get_decl_from_symbol(*symbol) : nullptr;
+				if (declaration != nullptr) {
+					const TempVar element_address = var_counter.next();
+					if (std::optional<int> element_bits = emitDeclaredArrayFirstElementAddress(declaration->type_specifier_node(), element_address);
+						element_bits.has_value()) {
+						return makeExprResult(declaration->type_specifier_node().type_index().withCategory(declaration->type_specifier_node().category()),
+							SizeInBits{*element_bits}, IrOperand{element_address}, PointerDepth{}, ValueStorage::ContainsAddress);
+					}
+				}
+			}
+		}
 		// Dereference operator: *x
 		// When dereferencing a pointer, the result size depends on the pointer depth:
 		// - For single pointer (int*), result is the base type size (e.g., 32 for int)
@@ -1846,6 +1899,7 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 				// Get the element size (what we're storing to)
 			int element_size = 64; // Default to pointer size
 			int pointer_depth = 0;
+			const DeclarationNode* lvalue_decl = nullptr;
 
 				// Get pointer depth
 			if (operandIrOperands.pointer_depth.is_pointer()) {
@@ -1855,9 +1909,9 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 				if (std::holds_alternative<IdentifierNode>(operandExpr)) {
 					const IdentifierNode& identifier = std::get<IdentifierNode>(operandExpr);
 					auto symbol = symbol_table.lookup(identifier.name());
-					const DeclarationNode* decl = symbol.has_value() ? get_decl_from_symbol(*symbol) : nullptr;
-					if (decl) {
-						pointer_depth = static_cast<int>(decl->type_specifier_node().runtime_pointer_depth());
+					lvalue_decl = symbol.has_value() ? get_decl_from_symbol(*symbol) : nullptr;
+					if (lvalue_decl != nullptr) {
+						pointer_depth = static_cast<int>(lvalue_decl->type_specifier_node().runtime_pointer_depth());
 					}
 				}
 			}
@@ -1902,13 +1956,17 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 			} else {
 				rhs_value = 0ULL;
 			}
-			AssignmentOp copy_op;
-			copy_op.result = lvalue_temp;
-			copy_op.lhs = makeTypedValue(operandType, SizeInBits{64}, lvalue_temp);
-			copy_op.rhs = makeTypedValue(operandType, SizeInBits{64}, rhs_value);
-			copy_op.is_pointer_store = false;
-			copy_op.dereference_rhs_references = false;
-			ir_.addInstruction(IrInstruction(IrOpcode::Assignment, std::move(copy_op), Token()));
+			const bool array_element_address_emitted = lvalue_decl != nullptr &&
+				emitDeclaredArrayFirstElementAddress(lvalue_decl->type_specifier_node(), lvalue_temp).has_value();
+			if (!array_element_address_emitted) {
+				AssignmentOp copy_op;
+				copy_op.result = lvalue_temp;
+				copy_op.lhs = makeTypedValue(operandType, SizeInBits{64}, lvalue_temp);
+				copy_op.rhs = makeTypedValue(operandType, SizeInBits{64}, rhs_value);
+				copy_op.is_pointer_store = false;
+				copy_op.dereference_rhs_references = false;
+				ir_.addInstruction(IrInstruction(IrOpcode::Assignment, std::move(copy_op), Token()));
+			}
 
 			// Set lvalue metadata with Indirect kind (dereference)
 			LValueInfo lvalue_info(
