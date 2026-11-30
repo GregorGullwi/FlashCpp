@@ -273,6 +273,7 @@ enum class DiagnosticId : uint32_t {
 	UnexpectedToken = 1901,
 	MissingSemicolon = 1902,
 	UnexpectedEndOfFile = 1903,
+	MalformedRequiresClause = 1904,
 };
 
 inline std::string_view diagnosticIdName(DiagnosticId id) {
@@ -649,6 +650,8 @@ inline std::string_view diagnosticIdName(DiagnosticId id) {
 		return "MissingSemicolon";
 	case DiagnosticId::UnexpectedEndOfFile:
 		return "UnexpectedEndOfFile";
+	case DiagnosticId::MalformedRequiresClause:
+		return "MalformedRequiresClause";
 	case DiagnosticId::None:
 	default:
 		return "None";

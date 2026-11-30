@@ -4826,7 +4826,14 @@ private:	 // Resume private methods
 	void skip_noexcept_specifier();				// Skip noexcept or noexcept(expr) specifier
 	void skip_function_trailing_specifiers(FlashCpp::MemberQualifiers& out_quals);	   // Skip all trailing specifiers after function parameters (stops before 'requires')
 	void skip_trailing_requires_clause();		  // Parse and discard trailing requires clause (if present)
-	std::optional<ASTNode> parse_trailing_requires_clause();	 // Parse trailing requires clause, return RequiresClauseNode
+	// Whether a present 'requires' with no parseable constraint-expression reports
+	// MalformedRequiresClause. Speculative callers that report their own error use Silent.
+	enum class RequiresClauseDiagnosticMode : uint8_t {
+		Emit,
+		Silent,
+	};
+	std::optional<ASTNode> parse_trailing_requires_clause(RequiresClauseDiagnosticMode diagnostic_mode); // Parse trailing requires clause, return RequiresClauseNode
+	[[noreturn]] void diagnoseMalformedRequiresClause(const Token& requires_token, std::string_view detail) const;
 	// Returns {clause present, parsed clause}. A present clause that fails to
 	// parse is skipped and still reported as present so callers fail closed.
 	std::pair<bool, std::optional<ASTNode>> parse_trailing_requires_clause_for_identity();
