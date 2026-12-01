@@ -2417,36 +2417,46 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 			this_arg_is_pointer_value = true;
 			this_arg_storage = ValueStorage::ContainsAddress;
 		} else if (object_name.empty()) {
-			// Object is a temporary expression result (e.g., getContainer().method())
-			// Evaluate the expression to get a TempVar, then take its address for the this pointer
+			// Object is an expression result. A temporary resolves to a TempVar;
+			// a namespace-scope or static object resolves to its global name.
 			ExprResult obj_result = emitReceiver(object_node);
-			if (!std::holds_alternative<TempVar>(obj_result.value)) {
-				throw InternalError("Member function call on expression: did not produce a TempVar");
-			}
-			TempVar obj_temp = std::get<TempVar>(obj_result.value);
+			if (const auto* global_name = std::get_if<StringHandle>(&obj_result.value)) {
+				// The backend takes the global's address for the implicit object.
+				this_arg_value = IrValue(*global_name);
+				this_arg_is_pointer_value = true;
+				this_arg_storage = ValueStorage::ContainsAddress;
+			} else if (const auto* local_id = std::get_if<LocalVarId>(&obj_result.value)) {
+				this_arg_value = IrValue(*local_id);
+				this_arg_is_pointer_value = true;
+				this_arg_storage = ValueStorage::ContainsAddress;
+			} else if (const auto* temp_ptr = std::get_if<TempVar>(&obj_result.value)) {
+				TempVar obj_temp = *temp_ptr;
 
-			if (object_is_pointer_like) {
-				// Temporary is already a pointer/reference - pass through directly
-				this_arg_value = IrValue(obj_temp);
-				this_arg_is_pointer_value = obj_result.pointer_depth.is_pointer() &&
-					obj_result.storage == ValueStorage::ContainsData;
-				if (this_arg_is_pointer_value) {
+				if (object_is_pointer_like) {
+					// Temporary is already a pointer/reference - pass through directly
+					this_arg_value = IrValue(obj_temp);
+					this_arg_is_pointer_value = obj_result.pointer_depth.is_pointer() &&
+						obj_result.storage == ValueStorage::ContainsData;
+					if (this_arg_is_pointer_value) {
+						this_arg_storage = ValueStorage::ContainsAddress;
+					}
+				} else {
+					// Temporary is a value - take its address
+					TempVar this_addr = var_counter.next();
+					AddressOfOp addr_op;
+					addr_op.result = this_addr;
+					addr_op.operand.setType(object_type.category());
+					addr_op.operand.ir_type = toIrType(object_type.type());
+					addr_op.operand.size_in_bits = SizeInBits{object_type.size_in_bits()};
+					addr_op.operand.pointer_depth = PointerDepth{static_cast<int>(object_type.runtime_pointer_depth())};
+					addr_op.operand.value = obj_temp;
+					ir_.addInstruction(IrInstruction(IrOpcode::AddressOf, std::move(addr_op), callExprNode.called_from()));
+					this_arg_value = IrValue(this_addr);
+					this_arg_is_pointer_value = true;
 					this_arg_storage = ValueStorage::ContainsAddress;
 				}
 			} else {
-				// Temporary is a value - take its address
-				TempVar this_addr = var_counter.next();
-				AddressOfOp addr_op;
-				addr_op.result = this_addr;
-				addr_op.operand.setType(object_type.category());
-				addr_op.operand.ir_type = toIrType(object_type.type());
-				addr_op.operand.size_in_bits = SizeInBits{object_type.size_in_bits()};
-				addr_op.operand.pointer_depth = PointerDepth{static_cast<int>(object_type.runtime_pointer_depth())};
-				addr_op.operand.value = obj_temp;
-				ir_.addInstruction(IrInstruction(IrOpcode::AddressOf, std::move(addr_op), callExprNode.called_from()));
-				this_arg_value = IrValue(this_addr);
-				this_arg_is_pointer_value = true;
-				this_arg_storage = ValueStorage::ContainsAddress;
+				throw InternalError("Member function call on expression: did not produce a variable or TempVar");
 			}
 		} else if (object_is_pointer_like) {
 			bool requires_loaded_pointer_value = false;
