@@ -1228,7 +1228,19 @@ ExprResult AstToIr::generateIdentifierIr(const IdentifierNode& identifierNode,
 						member_size_bits = queryConcreteAliasResolvedStaticMemberSizeBits(*static_member);
 					}
 
-					if (context == ExpressionContext::LValueAddress && !static_member->is_reference()) {
+					// A static object of aggregate type is represented by its
+					// address, like any other global object. A scalar GlobalLoad
+					// would truncate it before a member access can use the layout.
+					bool static_member_is_aggregate = static_member->is_array ||
+						(static_member->pointer_depth == 0 && is_struct_type(static_member->type_index.category()));
+					if (!static_member_is_aggregate && static_member->canonical_type_id) {
+						const CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
+						const CanonicalTypeKind kind = canonical_types.node(
+							canonical_types.withoutTopLevelQualifiers(static_member->canonical_type_id)).kind;
+						static_member_is_aggregate = kind == CanonicalTypeKind::Record ||
+							kind == CanonicalTypeKind::TemplateSpecialization || kind == CanonicalTypeKind::Array;
+					}
+					if ((context == ExpressionContext::LValueAddress || static_member_is_aggregate) && !static_member->is_reference()) {
 						TypeIndex type_index = (is_struct_type(static_member->type_index.category())) ? static_member->type_index : TypeIndex{};
 						return makeExprResult(
 							type_index.withCategory(static_member->memberType()),
@@ -2073,6 +2085,16 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 					if (qsm_size_bits == 0) {
 						qsm_size_bits = queryConcreteAliasResolvedStaticMemberSizeBits(*static_member);
 					}
+					const StringHandle qualified_static_name =
+						StringTable::getOrInternStringHandle(StringBuilder().append(qualified_struct_name).append("::"sv).append(qualifiedIdNode.name()));
+					// An aggregate static object is named by its address; a scalar
+					// GlobalLoad would truncate it before a member access can use
+					// the complete layout.
+					if (!static_member->is_reference() && !static_member->is_array && static_member->pointer_depth == 0 &&
+						is_struct_type(static_member->memberType())) {
+						return makeExprResult(static_member->type_index, SizeInBits{qsm_size_bits},
+							IrOperand{qualified_static_name}, PointerDepth{}, ValueStorage::ContainsData);
+					}
 					TempVar result_temp = var_counter.next();
 					GlobalLoadOp op;
 					op.result.setType(static_member->type_index.category());
@@ -2080,7 +2102,7 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 					op.result.size_in_bits = SizeInBits{static_cast<int>(qsm_size_bits)};
 					op.result.value = result_temp;
 						// Use qualified name as the global symbol name: StructName::static_member
-					op.global_name = StringTable::getOrInternStringHandle(StringBuilder().append(qualified_struct_name).append("::"sv).append(qualifiedIdNode.name()));
+					op.global_name = qualified_static_name;
 					op.is_array = static_member->is_array;
 					ir_.addInstruction(IrInstruction(IrOpcode::GlobalLoad, std::move(op), Token()));
 

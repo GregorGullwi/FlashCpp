@@ -2115,6 +2115,15 @@ ExprResult AstToIr::generateMemberAccessIr(const MemberAccessNode& memberAccessN
 			sm_size_bits = queryConcreteAliasResolvedStaticMemberSizeBits(*static_member);
 		}
 
+		// An aggregate static object is named by its address; a scalar
+		// GlobalLoad would truncate it before the outer member access applies
+		// the complete layout.
+		if (!static_member->is_reference() && !static_member->is_array && static_member->pointer_depth == 0 &&
+			is_struct_type(static_member->memberType())) {
+			return makeExprResult(static_member->type_index, SizeInBits{sm_size_bits},
+				IrOperand{StringTable::getOrInternStringHandle(qualified_name)}, PointerDepth{}, ValueStorage::ContainsData);
+		}
+
 		// Build GlobalLoadOp for the static member
 		GlobalLoadOp global_load;
 		global_load.result.value = result_var;
