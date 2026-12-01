@@ -201,9 +201,12 @@ them.
 These seed adjacent slices; the authoritative inventory is
 [known issues](KNOWN_ISSUES.md).
 
-- Constraints: complex non-type concept argument expressions, constraints over
-  packs or arrays, member/function dependent decorations, and forms that cannot
-  be normalized leave candidates unordered. Constrained free-function templates,
+- Constraints: ordinary constrained member-template calls now evaluate
+  associated constraints, exclude unsatisfied candidates, and diagnose
+  incomparable satisfied constraints. Complex non-type concept argument
+  expressions, constraints over packs or arrays, member/function dependent
+  decorations, and forms that cannot be normalized still leave candidates
+  unordered. Constrained free-function templates,
   packs, and non-type template parameters are unsupported in address deduction;
   complex NTTP expressions, non-literal dependent arguments, non-type packs, and
   a C-style ellipsis combined with a pack are unsupported.

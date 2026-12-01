@@ -9512,23 +9512,35 @@ static bool functionTemplateHasAssociatedConstraints(const TemplateFunctionDecla
 			});
 }
 
-bool SemanticAnalysis::functionTemplateConstraintsSatisfied(const TemplateFunctionDeclarationNode& function_template,
-	const TemplateArgumentVector& template_arguments) {
-	const TemplateParameterVector& template_parameters = function_template.template_parameters();
+static ConstraintSatisfaction combineConstraintOutcomes(ConstraintSatisfaction lhs, ConstraintSatisfaction rhs) {
+	if (lhs == ConstraintSatisfaction::Unsatisfied || rhs == ConstraintSatisfaction::Unsatisfied) {
+		return ConstraintSatisfaction::Unsatisfied;
+	}
+	if (lhs == ConstraintSatisfaction::Unknown || rhs == ConstraintSatisfaction::Unknown) {
+		return ConstraintSatisfaction::Unknown;
+	}
+	return ConstraintSatisfaction::Satisfied;
+}
+
+static ConstraintSatisfaction evaluateFunctionTemplateConstraintState(const TemplateFunctionDeclarationNode& function_template,
+	const TemplateParameterVector& own_parameters, std::span<const TemplateParameterNode> parameters,
+	const TemplateArgumentVector& template_arguments, const TemplateArgumentVector& own_arguments,
+	Parser& parser) {
+	ConstraintSatisfaction outcome = ConstraintSatisfaction::Satisfied;
 	TemplateParamNameViewVector parameter_names;
-	parameter_names.reserve(template_parameters.size());
-	for (const TemplateParameterNode& parameter : template_parameters) {
+	parameter_names.reserve(parameters.size());
+	for (const TemplateParameterNode& parameter : parameters) {
 		parameter_names.push_back(parameter.name());
 	}
 	if (function_template.has_requires_clause()) {
 		const RequiresClauseNode& requires_clause = function_template.requires_clause()->as<RequiresClauseNode>();
 		const ConstraintEvaluationResult constraint_result = evaluateConstraint(requires_clause.constraint_expr(), template_arguments, parameter_names,
-			parser(), std::span<const TemplateParameterNode>(template_parameters));
-		if (!constraint_result.satisfied()) {
-			return false;
+			parser, parameters);
+		outcome = combineConstraintOutcomes(outcome, constraint_result.satisfaction);
+		if (outcome == ConstraintSatisfaction::Unsatisfied) {
+			return outcome;
 		}
 	}
-	bool all_concept_constraints_satisfied = true;
 	const auto template_argument_for_name = [&](std::string_view name) -> std::optional<TemplateTypeArg> {
 		const TemplateTypeArg* argument = findTemplateArgumentByName(
 			std::span<const std::string_view>(parameter_names.data(), parameter_names.size()),
@@ -9538,14 +9550,14 @@ bool SemanticAnalysis::functionTemplateConstraintsSatisfied(const TemplateFuncti
 		}
 		return *argument;
 	};
-	forEachNonPackTemplateParamArgBinding(template_parameters, template_arguments,
+	forEachNonPackTemplateParamArgBinding(own_parameters, own_arguments,
 		[&](const TemplateParameterNode& parameter, const TemplateTypeArg& argument, size_t) {
-			if (!parameter.has_concept_constraint() || !all_concept_constraints_satisfied) {
+			if (!parameter.has_concept_constraint() || outcome == ConstraintSatisfaction::Unsatisfied) {
 				return;
 			}
 			const auto concept_node = gConceptRegistry.lookupConcept(parameter.concept_constraint());
 			if (!concept_node.has_value() || !concept_node->is<ConceptDeclarationNode>()) {
-				all_concept_constraints_satisfied = false;
+				outcome = ConstraintSatisfaction::Unsatisfied;
 				return;
 			}
 			TemplateTypeArg concept_argument = argument;
@@ -9567,8 +9579,8 @@ bool SemanticAnalysis::functionTemplateConstraintsSatisfied(const TemplateFuncti
 						mapped_argument = template_argument_for_name(type.template_parameter_name().view());
 					}
 					if (!mapped_argument.has_value() && type.has_template_parameter_decl() &&
-						type.template_decl_id() == function_template.template_decl_id() && type.template_parameter_index() < template_arguments.size()) {
-						mapped_argument = template_arguments[type.template_parameter_index()];
+						type.template_decl_id() == function_template.template_decl_id() && type.template_parameter_index() < own_arguments.size()) {
+						mapped_argument = own_arguments[type.template_parameter_index()];
 					}
 					if (!mapped_argument.has_value() && !type.has_template_parameter_identity()) {
 						mapped_argument = TemplateTypeArg(type);
@@ -9579,7 +9591,7 @@ bool SemanticAnalysis::functionTemplateConstraintsSatisfied(const TemplateFuncti
 					mapped_argument = template_argument_for_name(unwrapped.as<TemplateParameterReferenceNode>().param_name().view());
 				}
 				if (!mapped_argument.has_value()) {
-					all_concept_constraints_satisfied = false;
+					outcome = ConstraintSatisfaction::Unsatisfied;
 					return;
 				}
 				concept_arguments.push_back(std::move(*mapped_argument));
@@ -9587,12 +9599,34 @@ bool SemanticAnalysis::functionTemplateConstraintsSatisfied(const TemplateFuncti
 			const ConceptDeclarationNode& concept_declaration = concept_node->as<ConceptDeclarationNode>();
 			appendDefaultConceptTemplateArguments(concept_declaration.template_params(), concept_arguments);
 			if (concept_declaration.template_params().size() != concept_arguments.size()) {
-				all_concept_constraints_satisfied = false;
+				outcome = ConstraintSatisfaction::Unsatisfied;
 				return;
 			}
-			all_concept_constraints_satisfied = evaluateConstraint(concept_declaration, concept_arguments, parser()).satisfied();
+			const ConstraintEvaluationResult concept_result = evaluateConstraint(concept_declaration, concept_arguments, parser);
+			outcome = combineConstraintOutcomes(outcome, concept_result.satisfaction);
 		});
-	return all_concept_constraints_satisfied;
+	return outcome;
+}
+
+bool SemanticAnalysis::functionTemplateConstraintsSatisfied(const TemplateFunctionDeclarationNode& function_template,
+	const TemplateArgumentVector& template_arguments) {
+	return evaluateFunctionTemplateConstraintState(function_template, function_template.template_parameters(),
+		std::span<const TemplateParameterNode>(function_template.template_parameters()),
+		template_arguments, template_arguments, parser()) != ConstraintSatisfaction::Unsatisfied;
+}
+
+bool SemanticAnalysis::functionTemplateConstraintsProven(const TemplateFunctionDeclarationNode& function_template,
+	std::span<const TemplateParameterNode> parameters, const TemplateArgumentVector& arguments,
+	const TemplateArgumentVector& own_arguments) {
+	return evaluateFunctionTemplateConstraintState(function_template, function_template.template_parameters(),
+		parameters, arguments, own_arguments, parser()) == ConstraintSatisfaction::Satisfied;
+}
+
+ConstraintSatisfaction SemanticAnalysis::functionTemplateConstraintState(const TemplateFunctionDeclarationNode& function_template,
+	std::span<const TemplateParameterNode> parameters, const TemplateArgumentVector& arguments,
+	const TemplateArgumentVector& own_arguments) {
+	return evaluateFunctionTemplateConstraintState(function_template, function_template.template_parameters(),
+		parameters, arguments, own_arguments, parser());
 }
 
 void SemanticAnalysis::checkMemberFunctionAddressAccessForTarget(

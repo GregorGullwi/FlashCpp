@@ -238,7 +238,7 @@ inline std::optional<ASTNode> TemplateEngine::tryInstantiateMemberFunctionTempla
 	std::string_view member_name,
 	std::span<const TypeSpecifierNode> arg_types) {
 	recordTemplateEngineOldEngineRoute();
-	return parser().try_instantiate_member_function_template(struct_name, member_name, arg_types, std::nullopt);
+	return parser().try_instantiate_member_function_template(struct_name, member_name, arg_types, std::nullopt, nullptr);
 }
 
 inline std::optional<ASTNode> TemplateEngine::tryInstantiateMemberFunctionTemplateExplicit(
@@ -254,7 +254,7 @@ inline std::optional<ASTNode> TemplateEngine::tryInstantiateMemberFunctionTempla
 	bool has_dependent_call_args, std::optional<ValueCategory> receiver_value_category) {
 	recordTemplateEngineOldEngineRoute();
 	return parser().tryInstantiateMemberFunctionTemplateCall(struct_name, member_name, explicit_template_args, call_arg_types, has_call_args,
-		has_dependent_call_args, receiver_value_category);
+		has_dependent_call_args, receiver_value_category, nullptr);
 }
 
 inline Parser::AliasTemplateMaterializationResult TemplateEngine::materializeTemplateInstantiationForLookup(

@@ -309,7 +309,7 @@ bool Parser::concreteOwnerHasMemberFunctionTemplate(
 std::optional<ASTNode> Parser::tryResolveMemberFunctionTemplate(
 	const std::optional<ASTNode>& object_expr, std::string_view member_name,
 	const std::optional<TemplateArgumentVector>& explicit_template_args,
-	std::span<const TypeSpecifierNode> arg_types) {
+	std::span<const TypeSpecifierNode> arg_types, bool* is_ambiguous) {
 	if (!object_expr.has_value())
 		return std::nullopt;
 	auto type_opt = get_expression_type(*object_expr);
@@ -343,7 +343,7 @@ std::optional<ASTNode> Parser::tryResolveMemberFunctionTemplate(
 			object_expr.has_value() ? inferPostfixExpressionValueCategory(*this, *object_expr) : std::nullopt);
 	} else if (!arg_types.empty()) {
 		return try_instantiate_member_function_template(struct_name, member_name, arg_types,
-			object_expr.has_value() ? inferPostfixExpressionValueCategory(*this, *object_expr) : std::nullopt);
+			object_expr.has_value() ? inferPostfixExpressionValueCategory(*this, *object_expr) : std::nullopt, is_ambiguous);
 	}
 	return std::nullopt;
 }
@@ -467,7 +467,8 @@ Parser::ConcreteCallOperatorResolution Parser::tryResolveConcreteCallOperator(
 					object_expr,
 					"operator()"sv,
 					std::nullopt,
-					arg_types);
+					arg_types,
+					nullptr);
 				instantiated_operator.has_value() &&
 				instantiated_operator->is<FunctionDeclarationNode>()) {
 				return {
@@ -531,7 +532,8 @@ Parser::ConcreteCallOperatorResolution Parser::tryResolveConcreteCallOperator(
 				object_expr,
 				"operator()"sv,
 				std::nullopt,
-				arg_types);
+				arg_types,
+				nullptr);
 			instantiated_operator.has_value() &&
 			instantiated_operator->is<FunctionDeclarationNode>()) {
 			return {
@@ -603,7 +605,7 @@ Parser::tryResolveQualifiedCallableObjectTemplateOperator(
 	}
 
 	std::optional<ASTNode> instantiated_operator =
-		try_instantiate_member_function_template(callable_struct_name, "operator()"sv, arg_types, ValueCategory::LValue);
+		try_instantiate_member_function_template(callable_struct_name, "operator()"sv, arg_types, ValueCategory::LValue, nullptr);
 	if (!instantiated_operator.has_value() ||
 		!instantiated_operator->is<FunctionDeclarationNode>()) {
 		return nullptr;
@@ -831,7 +833,7 @@ ParseResult Parser::finalizePostfixCallExpression(
 
 std::optional<ASTNode> Parser::tryInstantiateMemberFunctionTemplateCall(std::string_view struct_name, std::string_view member_name,
 	const std::optional<TemplateArgumentVector>& explicit_template_args, std::span<const TypeSpecifierNode> call_arg_types, bool has_call_args,
-	bool has_dependent_call_args, std::optional<ValueCategory> receiver_value_category) {
+	bool has_dependent_call_args, std::optional<ValueCategory> receiver_value_category, bool* is_ambiguous) {
 	// `has_call_args` tracks whether the parser saw any call arguments syntactically,
 	// while `call_arg_types` tracks only the arguments whose types are already known
 	// at this parse point and may therefore be only a partial subset.  If a
@@ -866,7 +868,7 @@ std::optional<ASTNode> Parser::tryInstantiateMemberFunctionTemplateCall(std::str
 		FLASH_LOG(Templates, Trace, failure_reason);
 		return failTemplateInstantiation(failure_reason, nullptr, std::nullopt);
 	}
-	return try_instantiate_member_function_template(struct_name, member_name, call_arg_types, receiver_value_category);
+	return try_instantiate_member_function_template(struct_name, member_name, call_arg_types, receiver_value_category, is_ambiguous);
 }
 
 bool Parser::callArgumentsRequireDelayedOverloadResolution(
@@ -1267,11 +1269,23 @@ ParseResult Parser::parse_member_postfix(std::optional<ASTNode>& result, const T
 		std::string_view qualified_owner_name =
 			materialized_owner.canonicalName();
 		std::optional<ASTNode> instantiated_func;
+		bool member_call_ambiguous = false;
 		const bool delay_overload_resolution =
 			callArgumentsRequireDelayedOverloadResolution(args);
 		if (!qualified_owner_name.empty()) {
 			instantiated_func = tryInstantiateMemberFunctionTemplateCall(qualified_owner_name, qualified_member_token.value(), member_template_args, arg_types,
-				!args.empty(), delay_overload_resolution, inferPostfixMemberReceiverValueCategory(*this, *result));
+				!args.empty(), delay_overload_resolution, inferPostfixMemberReceiverValueCategory(*this, *result), &member_call_ambiguous);
+		}
+		if (!instantiated_func.has_value() && member_call_ambiguous && isHardUseLikeInstantiationMode()) {
+			const std::string message =
+				"Ambiguous member function overload for '" + std::string(qualified_member_token.value()) + "'";
+			context_.diagnostics().report(
+				DiagnosticId::AmbiguousMemberFunctionCall,
+				DiagnosticSeverity::Error,
+				lexer_.getSourceLocation(qualified_member_token),
+				message,
+				{});
+			return ParseResult::error(message, qualified_member_token);
 		}
 
 		if (instantiated_func.has_value() &&
@@ -1459,6 +1473,7 @@ ParseResult Parser::parse_member_postfix(std::optional<ASTNode>& result, const T
 		}
 
 		std::optional<ASTNode> instantiated_func;
+		bool member_call_ambiguous = false;
 		if (object_struct_name.has_value()) {
 			std::optional<TemplateArgumentVector> member_template_args;
 			if (explicit_template_args) {
@@ -1473,7 +1488,19 @@ ParseResult Parser::parse_member_postfix(std::optional<ASTNode>& result, const T
 				// parse_function_arguments already produced the concrete arg-type list used
 				// by this postfix path; keep the existing "no extra dependent deferral" behavior.
 				false,
-				inferPostfixMemberReceiverValueCategory(*this, *result));
+				inferPostfixMemberReceiverValueCategory(*this, *result),
+				&member_call_ambiguous);
+		}
+		if (!instantiated_func.has_value() && member_call_ambiguous && isHardUseLikeInstantiationMode()) {
+			const std::string message =
+				"Ambiguous member function overload for '" + std::string(member_name_token.value()) + "'";
+			context_.diagnostics().report(
+				DiagnosticId::AmbiguousMemberFunctionCall,
+				DiagnosticSeverity::Error,
+				lexer_.getSourceLocation(member_name_token),
+				message,
+				{});
+			return ParseResult::error(message, member_name_token);
 		}
 
 		if (object_struct_name.has_value() && !instantiating_lazy_member_ &&
@@ -2233,7 +2260,7 @@ ParseResult Parser::parse_postfix_expression(ExpressionContext context) {
 				return std::nullopt;
 			}
 			return tryInstantiateMemberFunctionTemplateCall(*canonical_owner_name, member_name, explicit_template_args, arg_types, has_call_args,
-				has_dependent_call_args, inferPostfixExpressionValueCategory(*this, object_expr));
+				has_dependent_call_args, inferPostfixExpressionValueCategory(*this, object_expr), nullptr);
 		};
 	auto buildDeferredQualifiedMemberTemplatePlaceholder =
 		[&](const ASTNode& object_expr,
