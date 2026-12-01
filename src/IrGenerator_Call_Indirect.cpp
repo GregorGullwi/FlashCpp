@@ -1814,13 +1814,21 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 		vcall_op.result.value = ret_var;
 		vcall_op.object_type_index = object_type.type_index();
 		vcall_op.object_size = static_cast<int>(object_type.size_in_bits());
+		bool qualified_object_receiver = false;
 		if (object_name.empty()) {
-			// Object is a temporary expression result - evaluate it to get a TempVar
+			// Object is an expression result. A temporary resolves to a TempVar;
+			// a namespace-scope or static object resolves to its global name.
 			ExprResult obj_result = emitReceiver(object_node);
-			if (!std::holds_alternative<TempVar>(obj_result.value)) {
-				throw InternalError("Virtual call on expression: did not produce a TempVar");
+			if (const auto* temp_var = std::get_if<TempVar>(&obj_result.value)) {
+				vcall_op.object = *temp_var;
+			} else if (const auto* global_name = std::get_if<StringHandle>(&obj_result.value)) {
+				vcall_op.object = *global_name;
+				qualified_object_receiver = true;
+			} else if (const auto* local_id = std::get_if<LocalVarId>(&obj_result.value)) {
+				vcall_op.object = *local_id;
+			} else {
+				throw InternalError("Virtual call on expression: did not produce a variable or TempVar");
 			}
-			vcall_op.object = std::get<TempVar>(obj_result.value);
 		} else {
 			vcall_op.object = toVariableBase(resolvedVariableKey(object_name));
 		}
@@ -1828,7 +1836,11 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 		// Set is_pointer_access based on whether the object is accessed through a pointer (ptr->method)
 		// or through a reference (ref.method()). References are implemented as pointers internally,
 		// so they need the same treatment as pointer access for virtual dispatch.
-		vcall_op.is_pointer_access = (object_type.runtime_pointer_depth() > 0) || object_type.is_reference() || object_type.is_rvalue_reference();
+		// A namespace-scope object named directly is an object lvalue even though the
+		// semantic receiver query reports a reference type; use its address.
+		vcall_op.is_pointer_access = qualified_object_receiver
+			? object_type.runtime_pointer_depth() > 0
+			: ((object_type.runtime_pointer_depth() > 0) || object_type.is_reference() || object_type.is_rvalue_reference());
 
 		// Generate IR for function arguments through the same semantic conversion
 		// path as direct and non-virtual calls. Virtual dispatch changes only the
