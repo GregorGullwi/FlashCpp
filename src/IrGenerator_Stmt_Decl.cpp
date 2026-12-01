@@ -992,6 +992,9 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 			}
 		};
 		auto evalResultMemberToRaw = [](const ConstExpr::EvalResult& r, TypeCategory member_type) -> unsigned long long {
+			if (member_type == TypeCategory::MemberObjectPointer) {
+				return ConstExpr::memberObjectPointerObjectRepresentation(r);
+			}
 			if (member_type == TypeCategory::Float) {
 				float fval = static_cast<float>(r.as_double());
 				uint32_t fbits = 0;
@@ -1042,6 +1045,12 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					continue;
 				}
 				const ConstExpr::EvalResult& member_result = it->second;
+				// A union group has at most one active member. Writing every bound
+				// variant would let an inactive all-zero scalar overwrite the active
+				// member, including a data-member pointer's null sentinel.
+				if ((struct_info.is_union || member.anonymous_union_group_index.has_value()) && !member_result.is_active_union_member) {
+					continue;
+				}
 				const size_t abs_offset = base_offset + member.offset;
 				if (member.is_array && member_result.is_array) {
 					const size_t total_elements = structMemberArrayElementCount(member);
@@ -1083,7 +1092,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 		auto packStructEvalResultIntoInitData = [&](std::vector<char>& init_data, const StructTypeInfo& struct_info, const ConstExpr::EvalResult& eval_result,
 													size_t base_offset) -> void {
 			auto write_leaf = [&](size_t abs_offset, const StructMember& member, size_t leaf_size, const ConstExpr::EvalResult& leaf) {
-				unsigned long long value = evalResultMemberToRaw(leaf, member.memberType());
+				unsigned long long value = aggregateMemberLeafRawValue(member, leaf);
 				if (member.bitfield_width.has_value()) {
 					size_t width = *member.bitfield_width;
 					size_t bit_offset = member.bitfield_bit_offset;
@@ -1326,6 +1335,9 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 				return 0;
 			}
 
+			if (target_type == TypeCategory::MemberObjectPointer) {
+				return ConstExpr::memberObjectPointerObjectRepresentation(eval_result);
+			}
 			if (target_type == TypeCategory::Float) {
 				float f = static_cast<float>(eval_result.as_double());
 				uint32_t f_bits;
@@ -1445,15 +1457,31 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					const size_t element_bytes = static_cast<size_t>(ordered_array_element_bits / 8);
 					op.is_initialized = true;
 					op.element_count = ordered_array_element_count;
-					op.init_data.assign(ordered_array_element_count * element_bytes, 0);
+					fillStaticStorageZeroRepresentation(op.init_data, type_node, ordered_array_element_count * element_bytes);
 					std::vector<DataRelocation> element_relocations;
 					element_relocations.reserve(initializers.size());
+					bool ordered_element_is_member_object_pointer = false;
+					if (const TypeId ordered_canonical = sema_.canonicalStructuralTypeId(type_node)) {
+						const CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
+						TypeId ordered_element = ordered_canonical;
+						for (;;) {
+							const TypeId unqualified = canonical_types.withoutTopLevelQualifiers(ordered_element);
+							const CanonicalTypeNode element_node = canonical_types.node(unqualified);
+							if (element_node.kind != CanonicalTypeKind::Array || !element_node.child) {
+								break;
+							}
+							ordered_element = element_node.child;
+						}
+						ordered_element_is_member_object_pointer = isCanonicalMemberObjectPointerType(canonical_types, ordered_element);
+					}
+					const TypeCategory ordered_element_value_type =
+						ordered_element_is_member_object_pointer ? TypeCategory::MemberObjectPointer : TypeCategory::UnsignedLongLong;
 					for (size_t elem_i = 0; elem_i < initializers.size(); ++elem_i) {
 						if (const std::optional<StringHandle> target = resolveGlobalElementReloc(initializers[elem_i]); target.has_value()) {
 							element_relocations.push_back(DataRelocation{static_cast<uint32_t>(elem_i * element_bytes), *target, 0});
 							continue;
 						}
-						const unsigned long long value = evalToValue(initializers[elem_i], TypeCategory::UnsignedLongLong);
+						const unsigned long long value = evalToValue(initializers[elem_i], ordered_element_value_type);
 						writeRawValueAtOffset(op.init_data, elem_i * element_bytes, element_bytes, value);
 					}
 					op.data_relocations = std::move(element_relocations);
@@ -1468,14 +1496,14 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 							init_list,
 							constexpr_ctx);
 						if (object_result.success()) {
-							op.init_data.resize(toSizeT(struct_info_ptr->sizeInBytes()), 0);
+							fillStaticStorageZeroRepresentation(op.init_data, type_node, toSizeT(struct_info_ptr->sizeInBytes()));
 							packStructEvalResultIntoInitData(op.init_data, *struct_info_ptr, object_result, 0);
 							collectAggregateRelocations(op.data_relocations, op.init_data, *struct_info_ptr, object_result, 0);
 						} else {
 							if (shouldRejectStaticStorageEvalFailure(object_result.error_type)) {
 								throw makeStaticStorageEvaluationError(object_result);
 							}
-							op.init_data.resize(toSizeT(struct_info_ptr->sizeInBytes()), 0);
+							fillStaticStorageZeroRepresentation(op.init_data, type_node, toSizeT(struct_info_ptr->sizeInBytes()));
 							fillAggregateInitData(op.init_data, *struct_info_ptr, init_list, evalToValue);
 						}
 					} else {
@@ -1520,7 +1548,10 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 						const CanonicalPointerShape element_pointer = canonicalPointerShape(canonical_types, element);
 						if (element_pointer.isPointer() || element_pointer.pointee == CanonicalPointeeKind::MemberPointer) {
 							op.is_initialized = true;
-							op.init_data.assign(op.element_count * element_size, 0);
+							fillStaticStorageZeroRepresentation(op.init_data, type_node, op.element_count * element_size);
+							const TypeCategory element_value_type = element_pointer.pointee == CanonicalPointeeKind::MemberPointer
+								? TypeCategory::MemberObjectPointer
+								: TypeCategory::UnsignedLongLong;
 							std::vector<DataRelocation> element_relocations;
 							StaticArrayInitializerWalker(extents).walk(initializers, [&](const ASTNode& expression, size_t element_index) {
 								const size_t offset = element_index * element_size;
@@ -1529,7 +1560,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 									element_relocations.push_back(DataRelocation{static_cast<uint32_t>(offset), *target, 0});
 									return;
 								}
-								writeRawValueAtOffset(op.init_data, offset, element_size, evalToValue(expression, TypeCategory::UnsignedLongLong));
+								writeRawValueAtOffset(op.init_data, offset, element_size, evalToValue(expression, element_value_type));
 							});
 							op.data_relocations = std::move(element_relocations);
 							handled_as_pointer_array = true;
@@ -1575,7 +1606,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 							constexpr_ctx,
 							nullptr);
 						if (array_result.success()) {
-							op.init_data.assign(op.element_count * element_size, 0);
+							fillStaticStorageZeroRepresentation(op.init_data, type_node, op.element_count * element_size);
 							packArrayResultIntoInitData(op.init_data, array_result, type_node.type(), op.element_count, element_size);
 							size_t relocation_element_index = 0;
 							collectArrayRelocations(op.data_relocations, op.init_data, array_result, element_size, op.element_count, relocation_element_index);
@@ -1599,7 +1630,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 								if (op.element_count <= 1 && initializers.size() > 1) {
 									op.element_count = initializers.size();
 								}
-								op.init_data.resize(op.element_count * toSizeT(elem_struct->sizeInBytes()), 0);
+								fillStaticStorageZeroRepresentation(op.init_data, type_node, op.element_count * toSizeT(elem_struct->sizeInBytes()));
 								for (size_t elem_i = 0; elem_i < initializers.size(); ++elem_i) {
 									const ASTNode& elem_init = initializers[elem_i];
 									if (elem_init.is<InitializerListNode>()) {
@@ -1663,7 +1694,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					auto constexpr_result = ConstExpr::Evaluator::evaluate(init_node, constexpr_ctx);
 					if (constexpr_result.success() && !constexpr_result.object_member_bindings.empty()) {
 						op.is_initialized = true;
-						op.init_data.resize(toSizeT(si->sizeInBytes()), 0);
+						fillStaticStorageZeroRepresentation(op.init_data, type_node, toSizeT(si->sizeInBytes()));
 						packStructEvalResultIntoInitData(op.init_data, *si, constexpr_result, 0);
 						ctor_evaluated = true;
 					}
@@ -1731,14 +1762,14 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 						}
 						if (args_ok) {
 							op.is_initialized = true;
-							op.init_data.resize(toSizeT(si->sizeInBytes()), 0);
+							fillStaticStorageZeroRepresentation(op.init_data, type_node, toSizeT(si->sizeInBytes()));
 							for (const auto& member : si->members) {
-								unsigned long long member_val = 0;
+								unsigned long long member_val = aggregateMemberLeafRawValue(member, ConstExpr::EvalResult::from_int(0));
 								for (const auto& mem_init : matching_ctor->member_initializers()) {
 									if (mem_init.member_name == StringTable::getStringView(member.getName())) {
 										auto eval_r = ConstExpr::Evaluator::evaluate(mem_init.initializer_expr, eval_ctx);
 										if (eval_r.success())
-											member_val = evalResultMemberToRaw(eval_r, member.memberType());
+											member_val = aggregateMemberLeafRawValue(member, eval_r);
 										break;
 									}
 								}
@@ -1770,7 +1801,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 						// Fallback: zero-initialize aggregate/default-construction cases that
 						// do not have a missing user-declared constructor diagnostic above.
 					op.is_initialized = true;
-					op.init_data.resize(si ? toSizeT(si->sizeInBytes()) : element_size, 0);
+					fillStaticStorageZeroRepresentation(op.init_data, type_node, si ? toSizeT(si->sizeInBytes()) : element_size);
 				}
 			} else if (init_node.is<ExpressionNode>()) {
 					// Single value initialization
@@ -2022,7 +2053,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 						const TypeInfo* struct_type_info = resolveToConcreteStructTypeInfo(type_node.type_index());
 						const StructTypeInfo* struct_info = struct_type_info ? struct_type_info->getStructInfo() : nullptr;
 						if (struct_info && !eval_result.object_member_bindings.empty()) {
-							op.init_data.resize(toSizeT(struct_info->sizeInBytes()), 0);
+							fillStaticStorageZeroRepresentation(op.init_data, type_node, toSizeT(struct_info->sizeInBytes()));
 							packStructEvalResultIntoInitData(op.init_data, *struct_info, eval_result, 0);
 							collectAggregateRelocations(op.data_relocations, op.init_data, *struct_info, eval_result, 0);
 						} else if (struct_info && !eval_result.callable_bindings.empty()) {
@@ -2035,7 +2066,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 									synthetic_closure_result.object_member_bindings[member_name] = capture_it->second;
 								}
 							}
-							op.init_data.resize(toSizeT(struct_info->sizeInBytes()), 0);
+							fillStaticStorageZeroRepresentation(op.init_data, type_node, toSizeT(struct_info->sizeInBytes()));
 							packStructEvalResultIntoInitData(op.init_data, *struct_info, synthetic_closure_result, 0);
 							collectAggregateRelocations(op.data_relocations, op.init_data, *struct_info, synthetic_closure_result, 0);
 						} else {
@@ -2103,7 +2134,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 				// object in static storage with a direct vtable relocation.
 				if (isStaticVptrInitEligible()) {
 					op.is_initialized = true;
-					op.init_data.resize(toSizeT(struct_info->sizeInBytes()), 0);
+					fillStaticStorageZeroRepresentation(op.init_data, type_node, toSizeT(struct_info->sizeInBytes()));
 					op.reloc_target = StringTable::getOrInternStringHandle(struct_info->vtable_symbol);
 				} else if (struct_info && !struct_info->members.empty()) {
 						// Check if any members have default initializers
@@ -2118,12 +2149,19 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					if (has_default_inits) {
 							// Build initial data from default member initializers
 						op.is_initialized = true;
-						op.init_data.resize(toSizeT(struct_info->sizeInBytes()), 0);	 // Start with zeros
+						fillStaticStorageZeroRepresentation(op.init_data, type_node, toSizeT(struct_info->sizeInBytes()));
 
 						for (const auto& member : struct_info->members) {
 							if (member.default_initializer.has_value()) {
 									// Evaluate the default initializer
-								unsigned long long value = evalToValue(*member.default_initializer, member.memberType());
+								const CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
+								const bool member_is_member_object_pointer = member.canonical_type_id
+									? isCanonicalMemberObjectPointerType(canonical_types, member.canonical_type_id)
+									: member.memberType() == TypeCategory::MemberObjectPointer;
+								const TypeCategory default_value_type = member_is_member_object_pointer
+									? TypeCategory::MemberObjectPointer
+									: member.memberType();
+								unsigned long long value = evalToValue(*member.default_initializer, default_value_type);
 
 								if (member.bitfield_width.has_value()) {
 										// Bitfield: use bit-level OR to pack value into the storage unit
@@ -2170,6 +2208,25 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 			op.init_data.assign(element_size, 0);
 			writeRawValueAtOffset(op.init_data, 0, element_size, kNullMemberObjectPointerRepresentation);
 		}
+		// C++20 [basic.link]: An extern declaration without an initializer is a
+		// declaration, not a definition — it must not allocate storage.
+		// __declspec(dllimport) always refers to an external symbol provided by a
+		// DLL at runtime — it must never allocate local storage, regardless of
+		// initializer presence (initializers on dllimport are semantically invalid).
+		const bool is_extern_only_declaration = node.linkage() == Linkage::DllImport ||
+			(node.storage_class() == StorageClass::Extern && !node.initializer());
+		// A default-initialized static object is zero-initialized before any
+		// dynamic initialization. If its layout contains data-member-pointer
+		// subobjects, the all-zero .bss image is not that zero value: emit the
+		// sentinel-bearing object representation instead.
+		if (!op.is_initialized && !is_extern_only_declaration && op.element_count > 0) {
+			const size_t total_bytes = (op.size_in_bits.value / 8) * op.element_count;
+			const TypeId canonical_type_id = sema_.canonicalStructuralTypeId(type_node);
+			if (staticStorageTypeHasMemberPointerLeaf(type_node.type_index(), canonical_type_id, total_bytes)) {
+				fillStaticStorageZeroRepresentation(op.init_data, type_node.type_index(), canonical_type_id, total_bytes);
+				op.is_initialized = true;
+			}
+		}
 			// constexpr variables are compile-time constants and should go to .rodata (read-only data section).
 			// constinit variables may be modified at runtime, so they stay in .data.
 		if (node.is_constexpr() && op.is_initialized) {
@@ -2183,12 +2240,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 			// and `extern "C" int x __asm__("y");` (Linkage::C with StorageClass::None).
 		bool is_asm_alias_only = decl.has_mangled_name() &&
 								 !node.initializer();
-		// C++20 [basic.link]: An extern declaration without an initializer is a
-		// declaration, not a definition — it must not allocate storage.
-		// __declspec(dllimport) always refers to an external symbol provided by a
-		// DLL at runtime — it must never allocate local storage, regardless of
-		// initializer presence (initializers on dllimport are semantically invalid).
-		if (node.linkage() == Linkage::DllImport || (node.storage_class() == StorageClass::Extern && !node.initializer())) {
+		if (is_extern_only_declaration) {
 			op.is_extern_only = true;
 		}
 		if (!is_asm_alias_only) {

@@ -1680,15 +1680,24 @@ std::string_view getArrayNameForAddressOf(const ASTNode& array_expr) {
 // Create a zero-initialized EvalResult for the given dimensions and element type.
 // When dims is empty, returns a type-correct scalar zero (0.0 for float, 0u for unsigned, 0 for signed).
 // For non-empty dims, returns a nested is_array EvalResult of the appropriate depth.
+EvalResult make_zero_scalar_value(TypeCategory element_type) {
+	if (element_type == TypeCategory::MemberObjectPointer) {
+		EvalResult result = EvalResult::from_int(EvalResult::kNullMemberPointerSentinel);
+		result.is_null_member_pointer = true;
+		return result;
+	}
+	if (isFloatingPointType(element_type)) {
+		return EvalResult::from_double(0.0);
+	}
+	if (isUnsignedIntegralType(element_type)) {
+		return EvalResult::from_uint(0ULL);
+	}
+	return EvalResult::from_int(0LL);
+}
+
 EvalResult make_zero_array_for_dims(std::span<const size_t> dims, TypeCategory element_type) {
 	if (dims.empty()) {
-		if (isFloatingPointType(element_type)) {
-			return EvalResult::from_double(0.0);
-		}
-		if (isUnsignedIntegralType(element_type)) {
-			return EvalResult::from_uint(0ULL);
-		}
-		return EvalResult::from_int(0LL);
+		return make_zero_scalar_value(element_type);
 	}
 	EvalResult result;
 	result.is_array = true;
@@ -1782,7 +1791,7 @@ EvalResult materialize_member_initializer_value(
 			}
 		}
 		if (init_list.initializers().empty()) {
-			return applyAggregateMemberScalarInitialization(member_info, EvalResult::from_int(0), enforce_list_narrowing);
+			return applyAggregateMemberScalarInitialization(member_info, make_zero_scalar_value(member_info.memberType()), enforce_list_narrowing);
 		}
 	}
 

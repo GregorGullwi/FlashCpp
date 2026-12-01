@@ -901,7 +901,10 @@ private:
 					}
 				}
 
-				unsigned long long value = eval_to_value(member_init, member.memberType());
+				const bool member_object_pointer = member.canonical_type_id
+					? isCanonicalMemberObjectPointerType(requireFrontendContext().canonicalTypes(), member.canonical_type_id)
+					: member.memberType() == TypeCategory::MemberObjectPointer;
+				unsigned long long value = eval_to_value(member_init, member_object_pointer ? TypeCategory::MemberObjectPointer : member.memberType());
 				if (member.bitfield_width.has_value()) {
 					size_t width = *member.bitfield_width;
 					size_t bit_offset = member.bitfield_bit_offset;
@@ -1021,6 +1024,24 @@ private:
 
 	// Convert a scalar ConstExpr::EvalResult value to a raw unsigned long long.
 	static unsigned long long evalResultScalarToRaw(const ConstExpr::EvalResult& r);
+
+	// Convert one aggregate leaf to the bytes stored in static storage. A leaf of
+	// canonical data-member-pointer type carries the ABI null sentinel when it is
+	// zero-initialized or explicit-null, so an offset-zero member stays distinct.
+	unsigned long long aggregateMemberLeafRawValue(const StructMember& member, const ConstExpr::EvalResult& leaf) const;
+
+	// Fill a static-storage object with its zero-initialized object
+	// representation: every byte zero except data-member-pointer leaves, which
+	// receive the ABI null sentinel. Returns true when at least one sentinel was
+	// written, so the object cannot remain an all-zero .bss definition.
+	bool fillStaticStorageZeroRepresentation(std::vector<char>& data, const TypeSpecifierNode& type_node, size_t byte_count);
+	bool fillStaticStorageZeroRepresentation(std::vector<char>& data, TypeIndex type_index, TypeId canonical_type_id, size_t byte_count);
+	bool staticStorageTypeHasMemberPointerLeaf(TypeIndex type_index, TypeId canonical_type_id, size_t byte_count);
+
+	// Collect the byte sites of every data-member-pointer leaf in the
+	// zero-initialized representation. A null site vector is detection only.
+	bool collectStaticStorageZeroRepresentationSites(TypeIndex type_index, TypeId canonical_type_id, size_t byte_count,
+		std::vector<std::pair<size_t, size_t>>* sentinel_sites);
 
 	// Materialise a successful consteval aggregate/struct EvalResult into IR:
 	// emits VariableDecl + MemberStore instructions and returns the ExprResult

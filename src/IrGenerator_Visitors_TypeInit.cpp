@@ -541,6 +541,9 @@ void AstToIr::generateStaticMemberDeclarations() {
 		}
 	};
 	auto evalResultMemberToRaw = [](const ConstExpr::EvalResult& r, TypeCategory member_type) -> unsigned long long {
+		if (member_type == TypeCategory::MemberObjectPointer) {
+			return ConstExpr::memberObjectPointerObjectRepresentation(r);
+		}
 		if (member_type == TypeCategory::Float) {
 			float fval = static_cast<float>(r.as_double());
 			uint32_t fbits = 0;
@@ -575,6 +578,12 @@ void AstToIr::generateStaticMemberDeclarations() {
 			}
 
 			const ConstExpr::EvalResult& member_result = it->second;
+			// A union group has at most one active member. Writing every bound
+			// variant would let an inactive all-zero scalar overwrite the active
+			// member, including a data-member pointer's null sentinel.
+			if ((struct_info.is_union || member.anonymous_union_group_index.has_value()) && !member_result.is_active_union_member) {
+				continue;
+			}
 			const size_t abs_offset = base_offset + member.offset;
 			if (member.is_array && member_result.is_array) {
 				size_t total_elements = 1;
@@ -606,7 +615,7 @@ void AstToIr::generateStaticMemberDeclarations() {
 							init_data,
 							abs_offset + elem_i * element_size,
 							element_size,
-							evalResultMemberToRaw(member_result.array_elements[elem_i], member.memberType()));
+							aggregateMemberLeafRawValue(member, member_result.array_elements[elem_i]));
 					}
 				} else {
 					for (size_t elem_i = 0; elem_i < member_result.array_values.size() && elem_i < total_elements; ++elem_i) {
@@ -614,7 +623,7 @@ void AstToIr::generateStaticMemberDeclarations() {
 							init_data,
 							abs_offset + elem_i * element_size,
 							element_size,
-							evalResultMemberToRaw(ConstExpr::EvalResult::from_int(member_result.array_values[elem_i]), member.memberType()));
+							aggregateMemberLeafRawValue(member, ConstExpr::EvalResult::from_int(member_result.array_values[elem_i])));
 					}
 				}
 				continue;
@@ -628,7 +637,7 @@ void AstToIr::generateStaticMemberDeclarations() {
 				}
 			}
 
-			unsigned long long value = evalResultMemberToRaw(member_result, member.memberType());
+			unsigned long long value = aggregateMemberLeafRawValue(member, member_result);
 			if (member.bitfield_width.has_value()) {
 				size_t width = *member.bitfield_width;
 				size_t bit_offset = member.bitfield_bit_offset;
@@ -1333,9 +1342,7 @@ void AstToIr::generateStaticMemberDeclarations() {
 				// user-written initializer AST directly.
 				auto zero_initialize = [&]() {
 					size_t byte_count = op.size_in_bits.value / 8;
-					for (size_t i = 0; i < byte_count; ++i) {
-						op.init_data.push_back(0);
-					}
+					fillStaticStorageZeroRepresentation(op.init_data, static_member.type_index, static_member.canonical_type_id, byte_count);
 				};
 				auto can_defer_constexpr_initializer = [&]() {
 					if (!static_member.initializer.has_value()) {
@@ -1408,7 +1415,8 @@ void AstToIr::generateStaticMemberDeclarations() {
 								total_elements *= dim_size;
 							}
 							size_t element_size = toSizeT(static_struct_info->sizeInBytes());
-							op.init_data.resize(element_size * total_elements, 0);
+							fillStaticStorageZeroRepresentation(op.init_data, static_member.type_index, static_member.canonical_type_id,
+								element_size * total_elements);
 
 							auto pack_struct_array_level =
 								[&](const auto& self, const InitializerListNode& current_list, size_t dim_index, size_t base_offset) -> void {
@@ -1511,7 +1519,8 @@ void AstToIr::generateStaticMemberDeclarations() {
 									  "': struct total_size=", static_struct_info->sizeInBytes(),
 									  ", members=", static_struct_info->members.size(),
 									  ", type_index=", static_member.type_index.index());
-							op.init_data.resize(toSizeT(static_struct_info->sizeInBytes()), 0);
+							fillStaticStorageZeroRepresentation(op.init_data, static_member.type_index, static_member.canonical_type_id,
+								toSizeT(static_struct_info->sizeInBytes()));
 							ConstExpr::EvaluationContext object_ctx = makeStaticMemberEvalContext(struct_info);
 							ConstExpr::EvalResult object_result = materializeStructInitializerForStaticStorage(
 								*static_struct_info,
@@ -1573,7 +1582,7 @@ void AstToIr::generateStaticMemberDeclarations() {
 									total_elements *= dim_size;
 								}
 								size_t element_size = total_elements == 0 ? 0 : static_member.size / total_elements;
-								op.init_data.resize(static_member.size, 0);
+								fillStaticStorageZeroRepresentation(op.init_data, static_member.type_index, static_member.canonical_type_id, static_member.size);
 
 								size_t element_index = 0;
 								auto pack_native_array_level =
@@ -1651,7 +1660,8 @@ void AstToIr::generateStaticMemberDeclarations() {
 									? ConstExpr::Evaluator::materialize_constructor_object_value(ctor_call, object_ctx, nullptr)
 									: ConstExpr::Evaluator::evaluate(ASTNode(&init_expr), object_ctx);
 								if (object_result.success() && (aggregate_init || !object_result.object_member_bindings.empty())) {
-									op.init_data.resize(toSizeT(static_struct_info->sizeInBytes()), 0);
+									fillStaticStorageZeroRepresentation(op.init_data, static_member.type_index, static_member.canonical_type_id,
+										toSizeT(static_struct_info->sizeInBytes()));
 									packStructEvalResultIntoInitData(packStructEvalResultIntoInitData, op.init_data, *static_struct_info, object_result, 0, 0);
 									evaluated_ctor = true;
 									FLASH_LOG(Codegen, Debug, "Packed constructor-call initializer for static member '",
@@ -1758,9 +1768,10 @@ void AstToIr::generateStaticMemberDeclarations() {
 											if (args_ok) {
 												// Evaluate each member's value from constructor initializer list
 												size_t total_bytes = op.size_in_bits.value / 8;
-												op.init_data.resize(total_bytes, 0);
+												fillStaticStorageZeroRepresentation(op.init_data, ctor_struct_info->own_type_index_.value_or(static_member.type_index),
+													static_member.canonical_type_id, total_bytes);
 												for (const auto& member : ctor_struct_info->members) {
-													long long member_val = 0;
+													unsigned long long member_val = aggregateMemberLeafRawValue(member, ConstExpr::EvalResult::from_int(0));
 													for (const auto& mem_init : matching_ctor->member_initializers()) {
 														if (mem_init.member_name == StringTable::getStringView(member.getName())) {
 															// Try identifier lookup in param_values first
@@ -1769,18 +1780,18 @@ void AstToIr::generateStaticMemberDeclarations() {
 																if (const auto* identifier_ptr = std::get_if<IdentifierNode>(&init_e)) {
 																	auto it = param_values.find(identifier_ptr->name());
 																	if (it != param_values.end())
-																		member_val = it->second;
+																		member_val = static_cast<unsigned long long>(it->second);
 																}
 															}
 															// Also try full constexpr eval as fallback
 															auto eval_r = ConstExpr::Evaluator::evaluate(mem_init.initializer_expr, eval_ctx);
 															if (eval_r.success())
-																member_val = eval_r.as_int();
+																member_val = aggregateMemberLeafRawValue(member, eval_r);
 															break;
 														}
 													}
 													for (size_t bi = 0; bi < member.size && (member.offset + bi) < total_bytes; ++bi) {
-														op.init_data[member.offset + bi] = static_cast<char>((static_cast<unsigned long long>(member_val) >> (bi * 8)) & 0xFF);
+														op.init_data[member.offset + bi] = static_cast<char>((member_val >> (bi * 8)) & 0xFF);
 													}
 												}
 												evaluated_ctor = true;
@@ -2109,6 +2120,16 @@ void AstToIr::generateStaticMemberDeclarations() {
 							  "' because its initializer still depends on an unavailable template owner");
 					emitted_static_members_.erase(name_handle);
 					continue;
+				}
+
+				// An uninitialized static data member is zero-initialized, but a
+				// data-member-pointer leaf cannot stay in an all-zero .bss image.
+				if (!op.is_initialized && op.size_in_bits.is_set()) {
+					const size_t total_bytes = op.size_in_bits.value / 8;
+					if (staticStorageTypeHasMemberPointerLeaf(static_member.type_index, static_member.canonical_type_id, total_bytes)) {
+						fillStaticStorageZeroRepresentation(op.init_data, static_member.type_index, static_member.canonical_type_id, total_bytes);
+						op.is_initialized = true;
+					}
 				}
 
 				// static const/constexpr members with constant initializers go to .rodata (read-only).
