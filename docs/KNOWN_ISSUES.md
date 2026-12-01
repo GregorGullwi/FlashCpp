@@ -970,16 +970,17 @@ one runtime pointer level, and its class owner rather than the
 the offset-zero value is reclassified as null. Making the flat alias shape reach
 the explicit-cast lowering as a member-object pointer is the remaining fix.
 
-## Virtual calls on a namespace-scope derived object crash
+## Namespace-scope polymorphic objects: direct calls and non-primary bases
 
-A namespace-scope object of a class that inherits a polymorphic base and adds
-its own data crashes when a virtual function is called through a base reference
-or pointer; an automatic object of the same type works. For example,
-`struct P { virtual int f(); }; struct D : P { int x; }; D d;`
-followed by `P& r = d; r.f();` segfaults at run time. A direct `d.f()` also
-still trips the existing global-object virtual-call lookup gap. The static
-vptr relocation for the derived object or its base offset needs to be emitted
-consistently with the automatic-object path.
+A namespace-scope object of a class with a single non-virtual base at offset
+zero now receives a static vptr relocation to its complete-object vtable, so a
+virtual call through a base reference or pointer dispatches to the derived
+override. A direct `d.f()` on the object name still fails code generation with
+`handleVirtualCall object: variable not found in variables map: d`; the
+virtual-call handler only sees locals and temporaries. Objects with multiple
+bases or virtual bases still keep an all-zero image because secondary-vtable
+initialization is not performed, so virtual calls through such bases remain
+unusable.
 
 ## Namespace-scope aggregate objects cannot be copied by value
 
