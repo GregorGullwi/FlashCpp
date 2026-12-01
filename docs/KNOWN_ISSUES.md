@@ -181,17 +181,23 @@ merge.
 
 ## Constrained overload selection still has unresolved paths
 
-Deduced and explicit ordinary member-template calls now evaluate associated
-constraints, exclude proven-unsatisfied candidates, rank tied shapes by partial
-ordering, constrained versus unconstrained declarations, and subsumption, and
-diagnose incomparable satisfied constraints with `AmbiguousMemberFunctionCall`
-(#1703). Remaining gaps: ambiguity is diagnosed only when ordering is
-determinate, and `Unsupported` partial-ordering or subsumption results still
-fall back to the first candidate; sets where every constraint is `Unknown`
-keep first-wins behavior instead of diagnosing ambiguity; address-of
-member-template selection and conversion-function-template selection still use
-the legacy two-state helper where `Unknown` counts as satisfied; and explicit
-call ambiguity points at the current token rather than the member-name token.
+Deduced and explicit ordinary member-template calls evaluate associated
+constraints, exclude candidates whose constraint is proven unsatisfied or whose
+`Unknown` outcome comes from a concrete, unclassified atom, and rank tied shapes
+by partial ordering, constrainedness, and subsumption. Incomparable or
+undecidable ties are diagnosed with `AmbiguousMemberFunctionCall` (#1703) at the
+member-name token instead of selecting a body; an `Unknown` outcome with
+structurally dependent arguments only keeps the declaration visible to the
+enclosing requires-expression and cannot choose a body. Address-of and
+conversion-function-template selection use the same proven-only rule, so an
+`Unknown` outcome can no longer make a candidate viable. What remains is
+producer-side: a candidate whose constraint depends on an atom the evaluator
+cannot classify is rejected rather than instantiated, so those valid programs
+stay ill-formed until the canonical/constexpr atom path classifies the trait.
+The same conservative rejection applies when partial ordering has no
+`TemplateDeclId` or an unmigratable canonical signature, or when subsumption
+cannot key two declarations by corresponding template parameters; none of these
+cases is resolved by spelling-based identity or by selecting a first candidate.
 
 ## Nested member templates can reject calls with an empty deduced pack
 

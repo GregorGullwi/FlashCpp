@@ -9608,13 +9608,6 @@ static ConstraintSatisfaction evaluateFunctionTemplateConstraintState(const Temp
 	return outcome;
 }
 
-bool SemanticAnalysis::functionTemplateConstraintsSatisfied(const TemplateFunctionDeclarationNode& function_template,
-	const TemplateArgumentVector& template_arguments) {
-	return evaluateFunctionTemplateConstraintState(function_template, function_template.template_parameters(),
-		std::span<const TemplateParameterNode>(function_template.template_parameters()),
-		template_arguments, template_arguments, parser()) != ConstraintSatisfaction::Unsatisfied;
-}
-
 bool SemanticAnalysis::functionTemplateConstraintsProven(const TemplateFunctionDeclarationNode& function_template,
 	std::span<const TemplateParameterNode> parameters, const TemplateArgumentVector& arguments,
 	const TemplateArgumentVector& own_arguments) {
@@ -9905,8 +9898,10 @@ void SemanticAnalysis::checkMemberFunctionAddressAccessForTarget(
 						target_return_type_id,
 						return_type_deduced);
 				if (!template_arguments.has_value() ||
-					!functionTemplateConstraintsSatisfied(
+					!functionTemplateConstraintsProven(
 						function_template,
+						std::span<const TemplateParameterNode>(function_template.template_parameters()),
+						*template_arguments,
 						*template_arguments)) {
 					continue;
 				}
@@ -12917,7 +12912,9 @@ std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectCo
 		const auto& function_template = *member.declaration;
 		const auto arguments = deduceConversionTemplateArguments(function_template, target_type);
 		if (!arguments.has_value() || (functionTemplateHasAssociatedConstraints(function_template) &&
-			!functionTemplateConstraintsSatisfied(function_template, *arguments))) {
+			!functionTemplateConstraintsProven(function_template,
+				std::span<const TemplateParameterNode>(function_template.template_parameters()),
+				*arguments, *arguments))) {
 			continue;
 		}
 		CanonicalTypeTable& types = requireFrontendContext().canonicalTypes();

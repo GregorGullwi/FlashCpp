@@ -863,6 +863,10 @@ private:
 	// to be accessible in another function (e.g., parse_postfix_expression) for template instantiation
 	std::optional<TemplateArgumentVector> pending_explicit_template_args_;
 	const std::span<const TypeSpecifierNode>* current_explicit_call_arg_types_ = nullptr;
+	// The member-name token of the active explicit member-template call, so a
+	// selection failure is diagnosed at the name the call wrote rather than at
+	// whatever token the parser advanced to while instantiating candidates.
+	const Token* current_explicit_member_token_ = nullptr;
 
 	// Handle-based save/restore to avoid cursor position collisions
 	// Each save gets a unique handle from a static incrementing counter

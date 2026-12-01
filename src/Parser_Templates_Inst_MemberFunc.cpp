@@ -315,6 +315,13 @@ std::optional<size_t> rankConstrainedTemplateDeclarations(Parser& parser,
 			if (ordering == CanonicalTemplatePartialOrdering::SecondMoreSpecialized) {
 				return second;
 			}
+			// An undecidable ordering is not a basis for choosing a body. Report
+			// ambiguity instead of letting the caller fall through to its first
+			// candidate; a determinate `Neither` keeps the existing ranking path.
+			if (ordering == CanonicalTemplatePartialOrdering::Unsupported) {
+				ambiguous = true;
+				return std::nullopt;
+			}
 			if (ordering != CanonicalTemplatePartialOrdering::Equivalent) {
 				continue;
 			}
@@ -334,10 +341,11 @@ std::optional<size_t> rankConstrainedTemplateDeclarations(Parser& parser,
 			if (subsumption == FlashCpp::detail::ConstraintSubsumptionOrdering::SecondSubsumesFirst) {
 				return second;
 			}
-			if (subsumption == FlashCpp::detail::ConstraintSubsumptionOrdering::Neither) {
-				ambiguous = true;
-				return std::nullopt;
-			}
+			// An undecidable subsumption result is not a determinate reason to
+			// prefer either declaration. Keep the conservative ambiguity instead
+			// of letting the caller fall through to its first candidate.
+			ambiguous = true;
+			return std::nullopt;
 		}
 	}
 	return std::nullopt;
@@ -346,9 +354,9 @@ std::optional<size_t> rankConstrainedTemplateDeclarations(Parser& parser,
 }
 
 // A member template's associated constraints see both the inner deduced
-// bindings and the enclosing class template's bindings. Unknown outcomes are
-// rejected: they are not proof of satisfaction and cannot make a candidate
-// viable.
+// bindings and the enclosing class template's bindings. An Unknown outcome is
+// not proof of satisfaction; a caller keeps such a candidate only when the
+// arguments are structurally dependent and the call must stay deferred.
 ConstraintSatisfaction Parser::memberFunctionTemplateConstraintState(const TemplateFunctionDeclarationNode& declaration,
 	const OuterTemplateBinding* outer_binding, const TemplateArgumentVector& arguments) {
 	if (anyTemplateArgIsStructurallyDependent(arguments)) {
@@ -876,6 +884,11 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 			if (state == ConstraintSatisfaction::Unsatisfied) {
 				return std::nullopt;
 			}
+			const bool deferred = state == ConstraintSatisfaction::Unknown &&
+				anyTemplateArgIsStructurallyDependent(deduced_template_args);
+			if (state == ConstraintSatisfaction::Unknown && !deferred) {
+				return std::nullopt;
+			}
 			return CandidateResult{
 				&template_node_cand,
 				lookup_candidate.identity.lookup_name,
@@ -1031,6 +1044,11 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 		if (state == ConstraintSatisfaction::Unsatisfied) {
 			return std::nullopt;
 		}
+		const bool deferred = state == ConstraintSatisfaction::Unknown &&
+			anyTemplateArgIsStructurallyDependent(template_args);
+		if (state == ConstraintSatisfaction::Unknown && !deferred) {
+			return std::nullopt;
+		}
 		return CandidateResult{
 			&template_node_cand,
 			lookup_candidate.identity.lookup_name,
@@ -1087,34 +1105,36 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 		return std::nullopt;
 	}
 
-	// A constraint that could not be evaluated is not proof of satisfaction. Keep
-	// such candidates only when no candidate has proven constraints, so an
-	// unresolved constraint never outranks a satisfied one.
-	if (std::ranges::any_of(viable, [](const CandidateResult& candidate) {
-			return candidate.constraint_state == ConstraintSatisfaction::Satisfied;
-		})) {
-		OverloadVector<CandidateResult, 4> proven;
-		proven.reserve(viable.size());
-		for (CandidateResult& candidate : viable) {
-			if (candidate.constraint_state == ConstraintSatisfaction::Satisfied) {
-				proven.push_back(std::move(candidate));
-			}
-		}
-		viable = std::move(proven);
-		best_idx = 0;
-		best_specificity = viable[0].specificity;
-		for (size_t i = 1; i < viable.size(); ++i) {
-			if (viable[i].specificity > best_specificity ||
-				(viable[i].specificity == best_specificity && viable[i].receiver_rank > viable[best_idx].receiver_rank)) {
-				best_idx = i;
-				best_specificity = viable[i].specificity;
-			}
+	// Only a proven-satisfied constraint makes a candidate viable. An Unknown
+	// outcome with structurally dependent arguments belongs to a dependent call
+	// and is kept so the enclosing requires-expression can still see the
+	// declaration; it is not proof of satisfaction and cannot choose a body. A
+	// concrete Unknown outcome is an unproven constraint and was already dropped.
+	OverloadVector<CandidateResult, 4> proven;
+	proven.reserve(viable.size());
+	for (CandidateResult& candidate : viable) {
+		if (candidate.constraint_state == ConstraintSatisfaction::Satisfied) {
+			proven.push_back(std::move(candidate));
 		}
 	}
-	const bool constraints_resolved =
-		std::ranges::all_of(viable, [](const CandidateResult& candidate) {
-			return candidate.constraint_state == ConstraintSatisfaction::Satisfied;
-		});
+	if (!proven.empty()) {
+		viable = std::move(proven);
+	} else if (viable.size() > 1) {
+		// Several unproven dependent candidates give no basis to pick one body.
+		return std::nullopt;
+	}
+	if (viable.empty()) {
+		return std::nullopt;
+	}
+	best_idx = 0;
+	best_specificity = viable[0].specificity;
+	for (size_t i = 1; i < viable.size(); ++i) {
+		if (viable[i].specificity > best_specificity ||
+			(viable[i].specificity == best_specificity && viable[i].receiver_rank > viable[best_idx].receiver_rank)) {
+			best_idx = i;
+			best_specificity = viable[i].specificity;
+		}
+	}
 
 	// Shape-only overload resolution cannot see constraints, so its ambiguity
 	// signal is resolved here by constraint subsumption before a body is chosen.
@@ -1272,7 +1292,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 						break;
 					}
 				}
-			} else if (resolution.is_ambiguous && constraints_resolved) {
+			} else if (resolution.is_ambiguous) {
 				bool constrained_ambiguous = false;
 				const std::optional<size_t> ranked = rankConstrainedTie(constrained_ambiguous);
 				if (constrained_ambiguous) {
@@ -2083,7 +2103,10 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 			template_func,
 			gTemplateRegistry.getOuterTemplateBinding(candidate_qualified_name.view()),
 			template_args);
-		if (constraint_state == ConstraintSatisfaction::Unsatisfied) {
+		const bool constraints_deferred = constraint_state == ConstraintSatisfaction::Unknown &&
+			anyTemplateArgIsStructurallyDependent(template_args);
+		if (constraint_state == ConstraintSatisfaction::Unsatisfied ||
+			(constraint_state == ConstraintSatisfaction::Unknown && !constraints_deferred)) {
 			continue;
 		}
 		const TemplateFunctionDeclarationNode* candidate_identity =
@@ -2249,32 +2272,26 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		}
 	}
 
-	if (explicit_candidates.empty()) {
-		return std::nullopt;
-	}
-	if (std::ranges::any_of(explicit_candidates, [](const ExplicitCandidateResult& candidate) {
-			return candidate.constraint_state == ConstraintSatisfaction::Satisfied;
-		})) {
-		std::vector<ExplicitCandidateResult> proven;
-		proven.reserve(explicit_candidates.size());
-		for (const ExplicitCandidateResult& candidate : explicit_candidates) {
-			if (candidate.constraint_state == ConstraintSatisfaction::Satisfied) {
-				proven.push_back(candidate);
-			}
+	// Only proven constraints make an explicit candidate viable. A dependent
+	// Unknown outcome is kept so an enclosing requires-expression can observe the
+	// declaration, but it cannot outrank a proven candidate or pick a body when
+	// several of them remain. A concrete Unknown outcome was already dropped.
+	std::vector<ExplicitCandidateResult> proven;
+	proven.reserve(explicit_candidates.size());
+	for (ExplicitCandidateResult& candidate : explicit_candidates) {
+		if (candidate.constraint_state == ConstraintSatisfaction::Satisfied) {
+			proven.push_back(std::move(candidate));
 		}
+	}
+	if (!proven.empty()) {
 		explicit_candidates = std::move(proven);
+	} else if (explicit_candidates.size() > 1 && selected_template == nullptr) {
+		return std::nullopt;
 	}
 	if (explicit_candidates.empty()) {
 		return std::nullopt;
 	}
 	if (explicit_candidates.size() == 1 || selected_template != nullptr || !materialize_body) {
-		return explicit_candidates.front().instantiation;
-	}
-	const bool constraints_resolved =
-		std::ranges::all_of(explicit_candidates, [](const ExplicitCandidateResult& candidate) {
-			return candidate.constraint_state == ConstraintSatisfaction::Satisfied;
-		});
-	if (!constraints_resolved) {
 		return explicit_candidates.front().instantiation;
 	}
 	// Multiple explicit candidates can materialize to different effective
@@ -2309,11 +2326,13 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		if (isHardUseLikeInstantiationMode()) {
 			const std::string message =
 				"Ambiguous member function overload for '" + std::string(member_name) + "'";
+			const Token& diagnostic_token =
+				current_explicit_member_token_ != nullptr ? *current_explicit_member_token_ : current_token_;
 			throw makeStructuredCompileError(
 				context_.diagnostics(),
 				DiagnosticId::AmbiguousMemberFunctionCall,
 				DiagnosticSeverity::Error,
-				lexer_.getSourceLocation(current_token_),
+				lexer_.getSourceLocation(diagnostic_token),
 				message,
 				{});
 		}
