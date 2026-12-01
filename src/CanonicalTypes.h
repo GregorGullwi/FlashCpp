@@ -1612,6 +1612,15 @@ private:
 	std::unordered_map<uint32_t, size_t> record_member_property_schema_ids_;
 };
 
+// Classify a canonical type as a data-member pointer after stripping top-level
+// cv qualifiers, independent of the flat compatibility projection.
+inline bool isCanonicalMemberObjectPointerType(const CanonicalTypeTable& table, TypeId type_id) {
+	if (!type_id) {
+		return false;
+	}
+	return table.node(table.withoutTopLevelQualifiers(type_id)).kind == CanonicalTypeKind::MemberObjectPointer;
+}
+
 // Checkpoints publish only when the surrounding transaction commits. Nested
 // commit preserves the outer checkpoint; outer rollback discards both scopes.
 // IDs from a discarded probe must not escape it, as with declaration IDs.

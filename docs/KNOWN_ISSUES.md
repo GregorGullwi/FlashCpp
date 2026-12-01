@@ -970,20 +970,6 @@ one runtime pointer level, and its class owner rather than the
 the offset-zero value is reclassified as null. Making the flat alias shape reach
 the explicit-cast lowering as a member-object pointer is the remaining fix.
 
-## Static-storage aggregate members of data-member-pointer type zero-fill to a null offset
-
-Direct null member-pointer initialization now stores the all-bits-one sentinel:
-declarations and value-initialization, assignment, return, argument passing,
-`static_cast`/`reinterpret_cast`, and conditional operands all produce it, and
-equality/inequality, bool conversion, and base-subobject adjustment agree with
-it. `&D::first` (offset zero) therefore compares as a valid non-null
-pointer-to-member. Zero-initialized aggregate subobjects of that type still
-write zero bytes, which is a valid offset-zero member pointer rather than the
-null sentinel: a namespace-scope `Holder g{};` reads its member pointer back as
-non-null, and a zero-initialized array of data-member pointers has zero
-elements. Local struct aggregates and implicitly generated default constructors
-do write the sentinel.
-
 ## Local plain pointer operands of `.*`/`->*` can escape the operand check
 
 `object.*operand` and `pointer->*operand` now report

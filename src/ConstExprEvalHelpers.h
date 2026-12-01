@@ -217,6 +217,9 @@ std::optional<BoundWriteTarget> resolveBoundWriteTarget(
 
 std::string_view getArrayNameForAddressOf(const ASTNode& array_expr);
 
+// A type-correct zero value for a scalar subobject. A data-member pointer has
+// no all-zero null value on this ABI: its zero value is the null sentinel.
+EvalResult make_zero_scalar_value(TypeCategory element_type);
 EvalResult make_zero_array_for_dims(std::span<const size_t> dims, TypeCategory element_type);
 
 inline TypeSpecifierNode makeArrayTypeSpec(TypeIndex type_index, std::span<const size_t> array_dimensions) {

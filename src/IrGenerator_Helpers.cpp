@@ -8,6 +8,286 @@ void AstToIr::normalizePendingSemanticRoots() {
 	sema_.parserSemanticServices().normalizePendingSemanticRoots();
 }
 
+namespace {
+struct StaticStorageZeroFrame {
+	TypeId canonical_type_id{};
+	TypeIndex element_type_index{};
+	size_t offset = 0;
+	size_t size_bytes = 0;
+	// Non-zero when this frame walks an array one element at a time.
+	size_t array_extent = 0;
+	size_t array_index = 0;
+	size_t array_stride = 0;
+	TypeId array_child{};
+	// Non-null when this frame walks a record.
+	const StructTypeInfo* struct_info = nullptr;
+	size_t base_index = 0;
+	size_t member_index = 0;
+	size_t member_limit = 0;
+	std::vector<size_t> seen_union_groups;
+};
+
+size_t firstUnionZeroInitializedMember(const StructTypeInfo& struct_info) {
+	for (size_t index = 0; index < struct_info.members.size(); ++index) {
+		if (!struct_info.members[index].isUnnamedOrZeroWidthBitfield()) {
+			return index;
+		}
+	}
+	return struct_info.members.size();
+}
+
+size_t unionZeroInitializedMemberLimit(const StructTypeInfo& struct_info) {
+	const size_t first_member = firstUnionZeroInitializedMember(struct_info);
+	return first_member < struct_info.members.size() ? first_member + 1 : struct_info.members.size();
+}
+} // namespace
+
+bool AstToIr::fillStaticStorageZeroRepresentation(std::vector<char>& data, const TypeSpecifierNode& type_node, size_t byte_count) {
+	return fillStaticStorageZeroRepresentation(data, type_node.type_index(), sema_.canonicalStructuralTypeId(type_node), byte_count);
+}
+
+bool AstToIr::fillStaticStorageZeroRepresentation(std::vector<char>& data, TypeIndex type_index, TypeId canonical_type_id, size_t byte_count) {
+	std::vector<std::pair<size_t, size_t>> sentinel_sites;
+	const bool wrote_member_pointer = collectStaticStorageZeroRepresentationSites(type_index, canonical_type_id, byte_count, &sentinel_sites);
+	data.assign(byte_count, 0);
+	for (const auto& [offset, size] : sentinel_sites) {
+		const size_t byte_limit = std::min(size, sizeof(kNullMemberObjectPointerRepresentation));
+		for (size_t byte_index = 0; byte_index < byte_limit && offset + byte_index < data.size(); ++byte_index) {
+			data[offset + byte_index] = static_cast<char>((kNullMemberObjectPointerRepresentation >> (byte_index * 8)) & 0xFF);
+		}
+	}
+	return wrote_member_pointer;
+}
+
+bool AstToIr::staticStorageTypeHasMemberPointerLeaf(TypeIndex type_index, TypeId canonical_type_id, size_t byte_count) {
+	return collectStaticStorageZeroRepresentationSites(type_index, canonical_type_id, byte_count, nullptr);
+}
+
+// A static-storage object is zero-initialized byte-wise except that a
+// data-member pointer's zero value is the ABI null sentinel. Walking the record
+// and array layout here keeps every zero-fill site (namespace scope, static data
+// members, constexpr objects, and default-initialized objects) consistent
+// without inspecting already-written bytes, which cannot distinguish a null
+// member pointer from a valid offset-zero one.
+bool AstToIr::collectStaticStorageZeroRepresentationSites(TypeIndex type_index, TypeId canonical_type_id, size_t byte_count,
+	std::vector<std::pair<size_t, size_t>>* sentinel_sites) {
+	if (byte_count == 0) {
+		return false;
+	}
+	const CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
+	bool wrote_member_pointer = false;
+	auto record_null_member_pointer = [&](size_t offset, size_t size) {
+		wrote_member_pointer = true;
+		if (sentinel_sites != nullptr) {
+			sentinel_sites->emplace_back(offset, size);
+		}
+	};
+	auto member_is_member_object_pointer = [&](const StructMember& member) {
+		if (member.canonical_type_id) {
+			return isCanonicalMemberObjectPointerType(canonical_types, member.canonical_type_id);
+		}
+		return member.memberType() == TypeCategory::MemberObjectPointer;
+	};
+
+	std::vector<StaticStorageZeroFrame> frames;
+	StaticStorageZeroFrame root_frame;
+	root_frame.canonical_type_id = canonical_type_id;
+	root_frame.element_type_index = type_index;
+	root_frame.size_bytes = byte_count;
+	frames.push_back(std::move(root_frame));
+	while (!frames.empty()) {
+		StaticStorageZeroFrame& frame = frames.back();
+		if (frame.array_extent != 0) {
+			if (frame.array_index >= frame.array_extent) {
+				frames.pop_back();
+				continue;
+			}
+			const size_t element_index = frame.array_index++;
+			StaticStorageZeroFrame element;
+			element.canonical_type_id = frame.array_child;
+			element.element_type_index = frame.element_type_index;
+			element.offset = frame.offset + element_index * frame.array_stride;
+			element.size_bytes = frame.array_stride;
+			frames.push_back(std::move(element));
+			continue;
+		}
+
+		if (frame.struct_info != nullptr) {
+			const StructTypeInfo& struct_info = *frame.struct_info;
+			if (frame.base_index < struct_info.base_classes.size()) {
+				const BaseClassSpecifier& base = struct_info.base_classes[frame.base_index++];
+				const TypeInfo* base_type_info = resolveToConcreteStructTypeInfo(base.type_index);
+				const StructTypeInfo* base_struct_info = base_type_info ? base_type_info->getStructInfo() : nullptr;
+				if (base_struct_info == nullptr) {
+					continue;
+				}
+				StaticStorageZeroFrame base_frame;
+				base_frame.element_type_index = base.type_index;
+				base_frame.offset = frame.offset + base.offset;
+				base_frame.size_bytes = toSizeT(base_struct_info->sizeInBytes());
+				frames.push_back(std::move(base_frame));
+				continue;
+			}
+			if (frame.member_index >= frame.member_limit) {
+				frames.pop_back();
+				continue;
+			}
+			const StructMember& member = struct_info.members[frame.member_index++];
+			if (member.isUnnamedOrZeroWidthBitfield()) {
+				continue;
+			}
+			if (member.anonymous_union_group_index.has_value()) {
+				const size_t group = *member.anonymous_union_group_index;
+				bool already_selected = false;
+				for (const size_t seen_group : frame.seen_union_groups) {
+					if (seen_group == group) {
+						already_selected = true;
+						break;
+					}
+				}
+				if (already_selected) {
+					continue;
+				}
+				frame.seen_union_groups.push_back(group);
+			}
+			const size_t member_offset = frame.offset + member.offset;
+			if (member.is_array) {
+				size_t extent = 0;
+				TypeId child_type;
+				if (member.canonical_type_id) {
+					const CanonicalTypeNode member_node = canonical_types.node(canonical_types.withoutTopLevelQualifiers(member.canonical_type_id));
+					if (member_node.kind == CanonicalTypeKind::Array) {
+						extent = static_cast<size_t>(member_node.array_extent);
+						child_type = member_node.child;
+					}
+				}
+				if (extent == 0) {
+					if (const TypeInfo* element_type_info = tryGetTypeInfo(member.type_index); element_type_info && element_type_info->hasStoredSize()) {
+						const size_t element_size = toSizeT(element_type_info->sizeInBytes());
+						if (element_size > 0 && member.size % element_size == 0) {
+							extent = member.size / element_size;
+						}
+					}
+				}
+				if (extent == 0) {
+					throw InternalError("static-storage zero representation met an array member with no extent");
+				}
+				if (member.size % extent != 0) {
+					throw InternalError("static-storage zero representation met an array member with an indivisible size");
+				}
+				StaticStorageZeroFrame array_frame;
+				array_frame.element_type_index = member.type_index;
+				array_frame.offset = member_offset;
+				array_frame.size_bytes = member.size;
+				array_frame.array_extent = extent;
+				array_frame.array_stride = member.size / extent;
+				array_frame.array_child = child_type;
+				frames.push_back(std::move(array_frame));
+				continue;
+			}
+			if (member_is_member_object_pointer(member)) {
+				record_null_member_pointer(member_offset, member.size);
+				continue;
+			}
+			const TypeInfo* member_type_info = resolveToConcreteStructTypeInfo(member.type_index);
+			const StructTypeInfo* member_struct_info = member_type_info ? member_type_info->getStructInfo() : nullptr;
+			if (member_struct_info != nullptr) {
+				StaticStorageZeroFrame member_frame;
+				member_frame.canonical_type_id = member.canonical_type_id;
+				member_frame.element_type_index = member.type_index;
+				member_frame.offset = member_offset;
+				member_frame.size_bytes = member.size;
+				member_frame.struct_info = member_struct_info;
+				member_frame.member_limit = member_struct_info->is_union ? unionZeroInitializedMemberLimit(*member_struct_info)
+																	   : member_struct_info->members.size();
+				frames.push_back(std::move(member_frame));
+			}
+			continue;
+		}
+
+		if (frame.canonical_type_id) {
+			const CanonicalTypeNode node = canonical_types.node(canonical_types.withoutTopLevelQualifiers(frame.canonical_type_id));
+			if (node.kind == CanonicalTypeKind::MemberObjectPointer) {
+				record_null_member_pointer(frame.offset, frame.size_bytes);
+				frames.pop_back();
+				continue;
+			}
+			if (node.kind == CanonicalTypeKind::Array) {
+				const size_t extent = static_cast<size_t>(node.array_extent);
+				if (extent == 0 || frame.size_bytes % extent != 0) {
+					throw InternalError("static-storage zero representation met an array with no divisible extent");
+				}
+				frame.array_extent = extent;
+				frame.array_index = 0;
+				frame.array_stride = frame.size_bytes / extent;
+				frame.array_child = node.child;
+				continue;
+			}
+		}
+		if (type_index.is_valid() && type_index.category() == TypeCategory::MemberObjectPointer) {
+			record_null_member_pointer(frame.offset, frame.size_bytes);
+			frames.pop_back();
+			continue;
+		}
+		const TypeInfo* type_info = type_index.is_valid() ? resolveToConcreteStructTypeInfo(type_index) : nullptr;
+		const StructTypeInfo* struct_info = type_info ? type_info->getStructInfo() : nullptr;
+		if (struct_info == nullptr) {
+			frames.pop_back();
+			continue;
+		}
+		// Some base-class projections resolve back to the struct already being
+		// walked. The members still belong to this subobject, but following its
+		// bases again would cycle; only the base walk is skipped.
+		bool repeated_record = false;
+		for (size_t frame_index = 0; frame_index + 1 < frames.size(); ++frame_index) {
+			if (frames[frame_index].struct_info == struct_info) {
+				repeated_record = true;
+				break;
+			}
+		}
+		frame.struct_info = struct_info;
+		frame.base_index = repeated_record ? struct_info->base_classes.size() : 0;
+		if (struct_info->is_union) {
+			frame.member_index = firstUnionZeroInitializedMember(*struct_info);
+			frame.member_limit = unionZeroInitializedMemberLimit(*struct_info);
+		} else {
+			frame.member_index = 0;
+			frame.member_limit = struct_info->members.size();
+		}
+	}
+	return wrote_member_pointer;
+}
+
+unsigned long long AstToIr::aggregateMemberLeafRawValue(const StructMember& member, const ConstExpr::EvalResult& leaf) const {
+	const CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
+	bool member_object_pointer = member.memberType() == TypeCategory::MemberObjectPointer;
+	if (member.canonical_type_id) {
+		const CanonicalTypeNode member_node = canonical_types.node(canonical_types.withoutTopLevelQualifiers(member.canonical_type_id));
+		if (member_node.kind == CanonicalTypeKind::Array && member_node.child) {
+			member_object_pointer = isCanonicalMemberObjectPointerType(canonical_types, member_node.child);
+		} else {
+			member_object_pointer = member_node.kind == CanonicalTypeKind::MemberObjectPointer;
+		}
+	}
+	if (member_object_pointer) {
+		return ConstExpr::memberObjectPointerObjectRepresentation(leaf);
+	}
+	const TypeCategory member_type = member.memberType();
+	if (member_type == TypeCategory::Float) {
+		float fval = static_cast<float>(leaf.as_double());
+		uint32_t fbits = 0;
+		std::memcpy(&fbits, &fval, sizeof(float));
+		return static_cast<unsigned long long>(fbits);
+	}
+	if (member_type == TypeCategory::Double || member_type == TypeCategory::LongDouble) {
+		double dval = leaf.as_double();
+		unsigned long long dbits = 0;
+		std::memcpy(&dbits, &dval, sizeof(double));
+		return dbits;
+	}
+	return evalResultScalarToRaw(leaf);
+}
+
 void AstToIr::resetLocalVarIds() {
 	local_var_declarations_.clear();
 	local_var_spelling_uses_.clear();

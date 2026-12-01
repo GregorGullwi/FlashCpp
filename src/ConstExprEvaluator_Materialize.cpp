@@ -558,7 +558,7 @@ EvalResult Evaluator::materialize_array_value_with_spec(
 				} else if (isUnsignedIntegralType(elem_type)) {
 					zero_elem = EvalResult::from_uint(0ULL);
 				} else {
-					zero_elem = EvalResult::from_int(0LL);
+					zero_elem = make_zero_scalar_value(elem_type);
 				}
 				if (!base_result.array_values.empty() && !isFloatingPointType(elem_type)) {
 					base_result.array_values.push_back(0LL);
@@ -853,15 +853,10 @@ EvalResult Evaluator::bind_members_from_constructor_initializers(
 	clearUnionSelections(struct_info, member_bindings);
 
 	// Returns a type-correct zero EvalResult for a given element type.
-	// Floating-point types get 0.0, unsigned types get 0u, signed/bool get 0.
+	// Floating-point types get 0.0, unsigned types get 0u, signed/bool get 0,
+	// and a data-member pointer gets the ABI null sentinel.
 	auto make_zero_element = [](TypeCategory element_type) -> EvalResult {
-		if (isFloatingPointType(element_type)) {
-			return EvalResult::from_double(0.0);
-		}
-		if (isUnsignedIntegralType(element_type)) {
-			return EvalResult::from_uint(0ULL);
-		}
-		return EvalResult::from_int(0LL);
+		return make_zero_scalar_value(element_type);
 	};
 
 	for (const auto& mem_init : ctor_decl.member_initializers()) {

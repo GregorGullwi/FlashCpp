@@ -362,6 +362,19 @@ struct EvalResult {
 	}
 };
 
+// The target ABI object representation of a data-member pointer stored in an
+// EvalResult. A valid member always carries its member identity, so an offset
+// of zero stays a real member pointer. A result with no member identity is a
+// zero-initialized or explicit null and must use the ABI sentinel instead of
+// the all-zero bytes that would name the offset-zero member. A raw non-zero
+// result without member identity is preserved rather than silently nulled.
+inline unsigned long long memberObjectPointerObjectRepresentation(const EvalResult& result) {
+	if (!result.member_pointer_member.isValid() && (result.is_null_member_pointer || result.as_int() == 0)) {
+		return kNullMemberObjectPointerRepresentation;
+	}
+	return static_cast<unsigned long long>(result.as_int());
+}
+
 std::optional<FlashCpp::NonTypeValueIdentity> makeStructuralClassValueIdentity(
 	const EvalResult& result);
 const TemplateTypeArg* findTemplateValueParameterBinding(
