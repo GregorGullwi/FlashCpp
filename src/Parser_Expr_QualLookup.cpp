@@ -736,7 +736,7 @@ std::optional<ParseResult> Parser::try_parse_member_template_function_call(
 	const bool has_deferred_template_call_args =
 		has_dependent_call_arg || has_dependent_template_args;
 	std::optional<ASTNode> instantiated_func = tryInstantiateMemberFunctionTemplateCall(instantiated_class_name, member_name, member_template_args,
-		deduced_arg_types, !args.empty(), has_dependent_call_arg, std::nullopt);
+		deduced_arg_types, !args.empty(), has_dependent_call_arg, std::nullopt, nullptr);
 
 	// Trigger lazy member function instantiation if needed
 	if (!instantiated_func.has_value() &&

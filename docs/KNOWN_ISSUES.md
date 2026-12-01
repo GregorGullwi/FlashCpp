@@ -179,15 +179,19 @@ Constrained redeclarations whose constraint formulas
 distinct. Extending the formula builder is required before those shapes can
 merge.
 
-## Calls to constrained member template overloads can pick the wrong body
+## Constrained overload selection still has unresolved paths
 
-Ordinary calls can instantiate a member function template whose constraint is
-unsatisfied. With inline overloads `int pick(T) requires Small<T>` and
-`int pick(T) requires Large<T>` in a class template, where `Small` checks
-`sizeof(T) <= 4` and `Large` checks `sizeof(T) > 4`, a `long long` argument
-can call the `Small` overload. With two unrelated constraints both satisfied,
-an ordinary call can also select the first overload instead of diagnosing
-ambiguity.
+Deduced and explicit ordinary member-template calls now evaluate associated
+constraints, exclude proven-unsatisfied candidates, rank tied shapes by partial
+ordering, constrained versus unconstrained declarations, and subsumption, and
+diagnose incomparable satisfied constraints with `AmbiguousMemberFunctionCall`
+(#1703). Remaining gaps: ambiguity is diagnosed only when ordering is
+determinate, and `Unsupported` partial-ordering or subsumption results still
+fall back to the first candidate; sets where every constraint is `Unknown`
+keep first-wins behavior instead of diagnosing ambiguity; address-of
+member-template selection and conversion-function-template selection still use
+the legacy two-state helper where `Unknown` counts as satisfied; and explicit
+call ambiguity points at the current token rather than the member-name token.
 
 ## Nested member templates can reject calls with an empty deduced pack
 

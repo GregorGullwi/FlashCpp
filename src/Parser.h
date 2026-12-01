@@ -54,6 +54,8 @@
 
 using namespace std::literals::string_view_literals;
 
+enum class ConstraintSatisfaction : uint8_t;
+
 // A non-type template argument expression whose semantic identity is fully
 // captured by its interned structural AST node: bool and unsigned integral
 // literals. Other NTTP forms keep the surrounding call site deferred.
@@ -3335,8 +3337,10 @@ std::optional<CallArgDeductionInfo> buildDeductionMapFromCallArgs(
 			std::span<const TemplateParameterNode>(typed_params.data(), typed_params.size()),
 			std::span<const TemplateTypeArg>(template_args.data(), template_args.size()));
 	}
+	ConstraintSatisfaction memberFunctionTemplateConstraintState(const TemplateFunctionDeclarationNode& declaration,
+		const OuterTemplateBinding* outer_binding, const TemplateArgumentVector& arguments);
 	std::optional<ASTNode> try_instantiate_member_function_template(std::string_view struct_name, std::string_view member_name,
-		std::span<const TypeSpecifierNode> arg_types, std::optional<ValueCategory> receiver_value_category);
+		std::span<const TypeSpecifierNode> arg_types, std::optional<ValueCategory> receiver_value_category, bool* is_ambiguous);
 	std::optional<ASTNode> try_instantiate_member_function_template_explicit(std::string_view struct_name, std::string_view member_name,
 		std::span<const TemplateTypeArg> template_type_args, std::optional<ValueCategory> receiver_value_category);
 	std::optional<ASTNode> try_instantiate_member_function_template_explicit_candidate(std::string_view struct_name, std::string_view member_name,
@@ -4694,12 +4698,12 @@ private:	 // Resume private methods
 		const QualifiedIdentifierNode& receiver,
 		std::span<const TypeSpecifierNode> arg_types);
 	std::optional<ASTNode> tryResolveMemberFunctionTemplate(const std::optional<ASTNode>& object_expr, std::string_view member_name,
-		const std::optional<TemplateArgumentVector>& explicit_template_args, std::span<const TypeSpecifierNode> arg_types);
+		const std::optional<TemplateArgumentVector>& explicit_template_args, std::span<const TypeSpecifierNode> arg_types, bool* is_ambiguous);
 	// Shared member-template call dispatch once the caller knows whether arguments were
 	// syntactically present and whether any of them stayed dependent while collecting types.
 	std::optional<ASTNode> tryInstantiateMemberFunctionTemplateCall(std::string_view struct_name, std::string_view member_name,
 		const std::optional<TemplateArgumentVector>& explicit_template_args, std::span<const TypeSpecifierNode> call_arg_types, bool has_call_args,
-		bool has_dependent_call_args, std::optional<ValueCategory> receiver_value_category);
+		bool has_dependent_call_args, std::optional<ValueCategory> receiver_value_category, bool* is_ambiguous);
 	ParseResult parse_member_postfix(std::optional<ASTNode>& result, const Token& operator_start_token);
 	ASTNode makeUnresolvedMemberCallExpr(
 		ASTNode receiver,

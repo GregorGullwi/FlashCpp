@@ -1085,7 +1085,7 @@ std::optional<ASTNode> Parser::tryInstantiateMemberFunctionTemplateForAddress(
 	}
 
 	if (!target_return_type_id && !target_return_type.type_index().is_valid()) {
-		return try_instantiate_member_function_template(owner_name, member_name, target_parameter_types, std::nullopt);
+		return try_instantiate_member_function_template(owner_name, member_name, target_parameter_types, std::nullopt, nullptr);
 	}
 
 	const TemplateFunctionDeclarationNode* function_template = nullptr;
@@ -1096,13 +1096,13 @@ std::optional<ASTNode> Parser::tryInstantiateMemberFunctionTemplateForAddress(
 			continue;
 		}
 		if (function_template != nullptr) {
-			return try_instantiate_member_function_template(owner_name, member_name, target_parameter_types, std::nullopt);
+			return try_instantiate_member_function_template(owner_name, member_name, target_parameter_types, std::nullopt, nullptr);
 		}
 		function_template =
 			&member_function.function_decl.as<TemplateFunctionDeclarationNode>();
 	}
 	if (function_template == nullptr) {
-		return try_instantiate_member_function_template(owner_name, member_name, target_parameter_types, std::nullopt);
+		return try_instantiate_member_function_template(owner_name, member_name, target_parameter_types, std::nullopt, nullptr);
 	}
 
 	bool deduced_from_return_type = false;
@@ -1114,7 +1114,7 @@ std::optional<ASTNode> Parser::tryInstantiateMemberFunctionTemplateForAddress(
 			target_return_type_id,
 			deduced_from_return_type);
 	if (!template_args.has_value()) {
-		return try_instantiate_member_function_template(owner_name, member_name, target_parameter_types, std::nullopt);
+		return try_instantiate_member_function_template(owner_name, member_name, target_parameter_types, std::nullopt, nullptr);
 	}
 
 	FlashCpp::ScopedState guard_explicit_call_arg_types(
@@ -1127,7 +1127,7 @@ std::optional<ASTNode> Parser::tryInstantiateMemberFunctionTemplateForAddress(
 		return_type_deduced = deduced_from_return_type;
 		return return_deduced;
 	}
-	return try_instantiate_member_function_template(owner_name, member_name, target_parameter_types, std::nullopt);
+	return try_instantiate_member_function_template(owner_name, member_name, target_parameter_types, std::nullopt, nullptr);
 }
 
 std::optional<ASTNode>
@@ -2447,7 +2447,7 @@ std::optional<ASTNode> Parser::resolveDeferredQualifiedTemplateCall(
 		if (owner_type_info != nullptr &&
 			owner_type_info->getStructInfo() != nullptr) {
 			if (std::optional<ASTNode> resolved_member =
-					tryInstantiateMemberFunctionTemplateCall(owner_name, member_name, explicit_template_args, arg_types, !arguments.empty(), false, std::nullopt);
+					tryInstantiateMemberFunctionTemplateCall(owner_name, member_name, explicit_template_args, arg_types, !arguments.empty(), false, std::nullopt, nullptr);
 				resolved_member.has_value()) {
 				return resolved_member;
 			}
@@ -7134,7 +7134,7 @@ ParseResult Parser::parse_primary_expression(ExpressionContext context) {
 							if (member_template_args.has_value()) {
 								instantiated_member_lookup =
 									tryInstantiateMemberFunctionTemplateCall(gNamespaceRegistry.getQualifiedName(full_ns_handle), member_token.value(), member_template_args,
-										deduced_arg_types, !args.empty(), has_dependent_call_arg, std::nullopt);
+										deduced_arg_types, !args.empty(), has_dependent_call_arg, std::nullopt, nullptr);
 								if (instantiated_member_lookup.has_value() &&
 									instantiated_member_lookup->is<FunctionDeclarationNode>()) {
 									member_lookup = *instantiated_member_lookup;
