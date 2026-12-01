@@ -161,15 +161,11 @@ The following shapes remain unmerged and fail closed: the definition keeps no
 `TemplateDeclId`, and instantiation continues to attach through the in-class
 declaration's first-use path.
 
-- An out-of-line member function template of a non-template class has no
-  registered class-template pattern owner, so this resolution cannot reach its
-  in-class declaration.
-- The class-head check is lexical and conservative. A primary definition whose
-  class head spells a parameter pack (`C<Ts...>`) declines identity, and
-  partial-specialization heads such as `C<T*>`, `C<T&>`, `C<const T>`, and
-  `C<T::type>` decline so they cannot adopt the primary owner's declaration.
-  The same check applies to both class heads of a three-head definition
-  such as `Owner<T>::Box<U>::f`.
+- Partial-specialization class heads such as `C<T*>`, `C<T&>`, `C<const T>`,
+  and `C<T::type>` decline so they cannot adopt the primary owner's declaration.
+  Pack-expanded primary heads (`C<Ts...>`) adopt it in both one-head and
+  two-head (`Owner<Ts...>::Box<U>::f`) positions; only a declaratively variadic
+  parameter accepts a trailing `...` in the head.
 - Three-head definitions with a `requires`-clause on the member class head,
   combined function-head and trailing `requires`-clauses, or operator
   declarators still decline identity.

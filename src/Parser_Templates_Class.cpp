@@ -993,17 +993,18 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			bool member_class_head_names_primary_parameters = false;
 			// True when the discovered class head is exactly the out-of-line
 			// definition's own template parameter list in order (`C<T>` or
-			// `C<X>`). A partial-specialization head (`C<T*>`) names the primary
-			// template family but redeclares a different owner's member, so
-			// identity resolution must decline rather than match the primary's
-			// declaration.
+			// `C<Ts...>`). A partial-specialization head (`C<T*>`, `C<T&>`,
+			// `C<const T>`, `C<T::type>`) names the primary template family but
+			// redeclares a different owner's member, so identity resolution must
+			// decline rather than match the primary's declaration.
 			bool nested_class_head_names_primary_parameters = false;
 
-			// Conservative lexical check for a primary class head: every argument
-			// must be a bare identifier equal to the corresponding outer template
-			// parameter name. Packed, qualified, pointer, reference, cv, concrete,
-			// and expression arguments decline so the caller fails closed.
-			auto classHeadNamesPrimaryParameters = [&](const TemplateParamNameVector& names) {
+			// Check for a primary class head: every argument is the corresponding
+			// declared parameter, optionally expanded once when that parameter is
+			// a pack. A qualified, pointer, reference, cv, concrete, or expression
+			// argument declines so the caller fails closed. The identifier still
+			// serves only as a lookup key into the parsed head, never as identity.
+			auto classHeadNamesPrimaryParameters = [&](const TemplateParameterVector& parameters, const TemplateParamNameVector& names) {
 				SaveHandle arguments_start = save_token_position();
 				bool matches = true;
 				size_t index = 0;
@@ -1013,12 +1014,33 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 						advance();
 						break;
 					}
-					if (!peek().is_identifier() || index >= names.size() || StringTable::getStringView(names[index]) != peek_info().value()) {
+					if (!peek().is_identifier() || index >= names.size() || index >= parameters.size() ||
+						StringTable::getStringView(names[index]) != peek_info().value()) {
 						matches = false;
 						break;
 					}
+					const bool parameter_is_pack = parameters[index].is_variadic();
 					++index;
 					advance();
+					if (peek() == "..."_tok) {
+						// `Ts...` denotes the whole pack and must be the final
+						// argument; a partial argument cannot stand for it.
+						if (!parameter_is_pack || index != names.size()) {
+							matches = false;
+							break;
+						}
+						advance();
+						if (peek() != ">"_tok) {
+							matches = false;
+							break;
+						}
+						advance();
+						break;
+					}
+					if (parameter_is_pack) {
+						matches = false;
+						break;
+					}
 					if (peek() == ","_tok) {
 						advance();
 						continue;
@@ -1062,7 +1084,8 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 
 						if (peek() == "<"_tok) {
 							Token class_token = current_ident;
-							const bool class_head_names_primary_parameters = classHeadNamesPrimaryParameters(template_param_names);
+							const bool class_head_names_primary_parameters =
+								classHeadNamesPrimaryParameters(template_param_nodes, template_param_names);
 							skip_template_arguments();
 							if (peek() == "::"_tok) {
 								std::string owner_name = qualified_prefix;
@@ -1131,7 +1154,8 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 									const bool candidate_had_template_args = (peek() == "<"_tok);
 									bool candidate_head_matches = false;
 									if (candidate_had_template_args) {
-										candidate_head_matches = function_has_own_template_head && classHeadNamesPrimaryParameters(inner_template_param_names);
+										candidate_head_matches =
+											function_has_own_template_head && classHeadNamesPrimaryParameters(inner_template_params, inner_template_param_names);
 										skip_template_arguments();
 									}
 

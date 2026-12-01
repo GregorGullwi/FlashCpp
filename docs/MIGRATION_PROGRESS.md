@@ -315,9 +315,10 @@ These seed adjacent slices; the authoritative inventory is
   removing name-based partial-specialization replay and selection is boundary 8A.
   Synthesized `$pattern` names are diagnostics only in all three.
 - **Out-of-line member function template identity:** a definition with a resolved
-  class-template pattern owner adopts the in-class `TemplateDeclId` when the
-  member name, template parameter shape, signature, and constraints match,
-  including an equivalent trailing `requires`-clause. Three-head and renamed
+  class-template pattern owner or a published plain-class `EntityId` adopts the
+  in-class `TemplateDeclId` when the member name, template parameter shape,
+  signature, and constraints match, including an equivalent trailing
+  `requires`-clause. Pack-expanded primary class heads, three-head, and renamed
   two-head definitions match by declaring head and position. Two-head overloads
   sharing a signature use equivalent constraints to select the declaration
   and verify the replayed signature before attaching the body. See the

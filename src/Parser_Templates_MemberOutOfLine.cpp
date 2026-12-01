@@ -15,8 +15,7 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 			class_name,
 			gSymbolTable.get_current_namespace_handle());
 	};
-	auto resolvePatternOwner = [&](std::string_view class_name)
-		-> const StructDeclarationNode* {
+	auto resolveOwnerName = [&](std::string_view class_name) {
 		StringHandle exact_owner_name =
 			StringTable::getOrInternStringHandle(class_name);
 		const NamespaceHandle definition_namespace =
@@ -36,14 +35,43 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 						.commit());
 			}
 		}
+		return exact_owner_name;
+	};
+	auto resolvePatternOwner = [&](std::string_view class_name)
+		-> const StructDeclarationNode* {
 		const std::optional<ASTNode> owner_template =
-			gTemplateRegistry.lookupTemplate(exact_owner_name);
+			gTemplateRegistry.lookupTemplate(resolveOwnerName(class_name));
 		if (owner_template.has_value() &&
 			owner_template->is<TemplateClassDeclarationNode>()) {
 			return &owner_template->as<TemplateClassDeclarationNode>()
 				.class_decl_node();
 		}
 		return nullptr;
+	};
+	// A plain class has no registered class-template pattern owner. Its
+	// declaration is published under a class EntityId, so the type registry can
+	// hand back the owning declaration without deriving identity from a source
+	// spelling. Instances, injected patterns, and template-owned declarations
+	// are declined: their members must resolve through the owning template.
+	auto resolvePlainClassOwner = [&](std::string_view class_name)
+		-> StructDeclarationNode* {
+		const TypeInfo* owner_type = findTypeByName(resolveOwnerName(class_name));
+		if (owner_type == nullptr || !owner_type->isStruct() ||
+			owner_type->isTemplateInstantiation()) {
+			return nullptr;
+		}
+		const StructTypeInfo* owner_struct = owner_type->getStructInfo();
+		if (owner_struct == nullptr || owner_struct->declaration_node == nullptr) {
+			return nullptr;
+		}
+		const StructDeclarationNode& declaration = *owner_struct->declaration_node;
+		if (!declaration.has_entity_id() || declaration.has_template_decl_id() ||
+			declaration.has_canonical_specialization_owner()) {
+			return nullptr;
+		}
+		// ASTNode deliberately holds non-const pointers to globally-owned nodes;
+		// the declaration itself arrived from the published type registry.
+		return &ASTNode(&declaration).as<StructDeclarationNode>();
 	};
 
 	// Save position in case this isn't an out-of-line definition
@@ -331,21 +359,13 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 	return_type_node.as<TypeSpecifierNode>().add_cv_qualifier(
 		declaration_specs.cv_qualifier);
 
-	// Skip pointer/reference modifiers after the return type
-	// Pattern: Type*, Type&, Type&&, Type* const, Type const*, etc.
-	// This handles cases where the return type and class name are on separate lines:
-	//   template<typename T>
-	//   const typename Class<T>::nested_type*
-	//   Class<T>::method(...) { ... }
-	while (!peek().is_eof()) {
-		auto token_val = peek_info().value();
-		if (token_val == "*" || token_val == "&") {
-			advance();
-			// Also skip CV-qualifiers after pointer/reference
-			parse_cv_qualifiers();
-		} else {
-			break;
-		}
+	// Apply pointer/reference modifiers to the return type. The class-template
+	// scanner uses the same helper when it recovers a definition's return type,
+	// so both paths publish the same signature shape for a declarator such as
+	// `T* Class<T>::address(T*)`. The previous token-skipping loop dropped the
+	// pointer level and made a redeclaration probe fail against its declaration.
+	if (return_type_node.is<TypeSpecifierNode>()) {
+		consume_pointer_ref_modifiers(return_type_node.as<TypeSpecifierNode>());
 	}
 
 	// Check for class name (identifier) or constructor pattern
@@ -383,7 +403,9 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 	// This is optional - only present for template classes
 	// Uses skip_template_arguments() which correctly handles '>>' tokens
 	// for nested templates like hash<vector<bool, _Alloc>>
+	bool class_head_had_template_args = false;
 	if (peek() == "<"_tok) {
+		class_head_had_template_args = true;
 		skip_template_arguments();
 	}
 
@@ -1010,13 +1032,44 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 		// Adopt the matching in-class member template declaration's identity and
 		// stamp this node's own type-parameter references positionally with it.
 		// Non-template members and unresolved declarations keep the existing
-		// first-use behaviour.
+		// first-use behaviour. A plain (non-template) class owns its member
+		// templates through its published class EntityId, so the declaration is
+		// reached through the type registry's declaration instead of a pattern
+		// owner. A class-head template-id always belongs to the template path.
+		const TemplateFunctionDeclarationNode* declaration = nullptr;
+		StructDeclarationNode* plain_owner = nullptr;
 		if (!inner_template_params.empty()) {
-			const TemplateFunctionDeclarationNode* declaration = resolveOutOfLineMemberTemplateDeclaration(
+			declaration = resolveOutOfLineMemberTemplateDeclaration(
 				out_of_line_member.pattern_owner_struct_node, function_name_token.handle(), out_of_line_member.inner_template_params, func_ref,
 				definition_has_requires_clause, out_of_line_member.requires_clause, SignatureTypeMatchMode::AllowStructuralFallback);
-			if (declaration != nullptr) {
-				out_of_line_member.template_decl_id = declaration->template_decl_id();
+		} else if (!class_head_had_template_args) {
+			plain_owner = resolvePlainClassOwner(qualified_class_name);
+			TemplateParameterVector plain_function_params = template_params;
+			declaration = resolveOutOfLineMemberTemplateDeclaration(
+				plain_owner, function_name_token.handle(), plain_function_params, func_ref,
+				definition_has_requires_clause, out_of_line_member.requires_clause, SignatureTypeMatchMode::AllowStructuralFallback);
+		}
+		if (declaration != nullptr) {
+			out_of_line_member.template_decl_id = declaration->template_decl_id();
+			if (plain_owner != nullptr) {
+				// A plain class has no instantiation step that replays out-of-line
+				// definitions, so attach the delayed body directly to the matched
+				// in-class declaration and keep the definition's parameter names.
+				for (StructMemberFunctionDecl& member : plain_owner->member_functions()) {
+					auto* template_decl = member.function_declaration.get_if<TemplateFunctionDeclarationNode>();
+					if (template_decl == nullptr || template_decl != declaration) {
+						continue;
+					}
+					FunctionDeclarationNode& declaration_function = template_decl->function_decl_node();
+					if (!declaration_function.has_template_body_position() && !declaration_function.is_materialized()) {
+						declaration_function.set_template_body_position(out_of_line_member.body_start);
+						declaration_function.set_definition_lookup_context(out_of_line_member.definition_lookup_context);
+						copyDefinitionParameterIdentifiers(declaration_function.parameter_nodes(), func_ref.parameter_nodes());
+					}
+					break;
+				}
+				auto& body_parameters = out_of_line_member_template_body_parameters_[body_start];
+				body_parameters.function_parameters.assign(template_params.begin(), template_params.end());
 			}
 		}
 

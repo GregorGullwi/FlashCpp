@@ -4095,6 +4095,137 @@ TEST_SUITE("FrontendContext") {
 		CHECK(matched == 2u);
 	}
 
+	TEST_CASE("Pack-expanded class heads adopt out-of-line declaration identities") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+
+		const std::string code =
+			"template<class... Ts> struct PackHeadOwner {\n"
+			"  template<class V> V convert(V value);\n"
+			"  template<class V, class W> V convert(V value);\n"
+			"};\n"
+			"template<class... Ts> template<class V> V PackHeadOwner<Ts...>::convert(V value) { return value; }\n"
+			"template<class... Ts> template<class V, class W> V PackHeadOwner<Ts...>::convert(V value) { return value; }\n"
+			"template<class... Ts> struct NestedPackOwner {\n"
+			"  template<class U> struct Box {\n"
+			"    template<class V> V convert(V value);\n"
+			"  };\n"
+			"};\n"
+			"template<class... Ts> template<class U> template<class V>\n"
+			"V NestedPackOwner<Ts...>::Box<U>::convert(V value) { return value; }\n";
+		FrontendContext context;
+		CompileContext test_context;
+		test_context.setInputFile("pack_head_out_of_line_identity_test.cpp");
+		Lexer lexer(code);
+		SemanticAnalysis sema(test_context, gSymbolTable);
+		Parser parser(lexer, test_context, sema);
+		REQUIRE(!parser.parse().is_error());
+
+		const auto two_head_definitions = gTemplateRegistry.getOutOfLineMemberFunctions("PackHeadOwner");
+		REQUIRE(two_head_definitions.size() == 2u);
+		const auto owner_pattern = gTemplateRegistry.lookupTemplate(StringTable::getOrInternStringHandle("PackHeadOwner"sv));
+		REQUIRE(owner_pattern.has_value());
+		REQUIRE(owner_pattern->is<TemplateClassDeclarationNode>());
+		const StructDeclarationNode& owner = owner_pattern->as<TemplateClassDeclarationNode>().class_decl_node();
+		REQUIRE(owner.member_functions().size() == 2u);
+		for (size_t index = 0; index < two_head_definitions.size(); ++index) {
+			REQUIRE(static_cast<bool>(two_head_definitions[index].template_decl_id));
+			CHECK(two_head_definitions[index].template_decl_id ==
+				owner.member_functions()[index].function_declaration.as<TemplateFunctionDeclarationNode>().template_decl_id());
+		}
+		CHECK(two_head_definitions[0].template_decl_id != two_head_definitions[1].template_decl_id);
+
+		const auto three_head_definitions = gTemplateRegistry.getOutOfLineMemberFunctions("NestedPackOwner::Box");
+		REQUIRE(three_head_definitions.size() == 1u);
+		REQUIRE(static_cast<bool>(three_head_definitions[0].template_decl_id));
+		REQUIRE(three_head_definitions[0].pattern_owner_struct_node != nullptr);
+		CHECK_FALSE(three_head_definitions[0].pattern_owner_struct_node->member_functions().empty());
+	}
+
+	TEST_CASE("Non-primary class heads do not adopt out-of-line declaration identities") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+
+		const std::string code =
+			"struct HasType { using type = int; };\n"
+			"template<class T> struct RefHeadOwner { template<class V> V pick(V value); };\n"
+			"template<class T> struct ConstHeadOwner { template<class V> V pick(V value); };\n"
+			"template<class T> struct QualifiedHeadOwner { template<class V> V pick(V value); };\n"
+			"template<class T> template<class V> V RefHeadOwner<T&>::pick(V value) { return value; }\n"
+			"template<class T> template<class V> V ConstHeadOwner<const T>::pick(V value) { return value; }\n"
+			"template<class T> template<class V> V QualifiedHeadOwner<typename T::type>::pick(V value) { return value; }\n";
+		FrontendContext context;
+		CompileContext test_context;
+		test_context.setInputFile("non_primary_head_out_of_line_identity_test.cpp");
+		Lexer lexer(code);
+		SemanticAnalysis sema(test_context, gSymbolTable);
+		Parser parser(lexer, test_context, sema);
+		REQUIRE(!parser.parse().is_error());
+
+		for (const std::string_view owner_name : {"RefHeadOwner"sv, "ConstHeadOwner"sv, "QualifiedHeadOwner"sv}) {
+			const auto definitions = gTemplateRegistry.getOutOfLineMemberFunctions(owner_name);
+			REQUIRE(definitions.size() == 1u);
+			CHECK_FALSE(static_cast<bool>(definitions[0].template_decl_id));
+		}
+	}
+
+	TEST_CASE("Plain-class out-of-line member templates adopt declaration identities") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+
+		const std::string code =
+			"template<class T> concept Small = sizeof(T) <= 4;\n"
+			"template<class T> concept Large = sizeof(T) > 4;\n"
+			"struct PlainReplayOwner {\n"
+			"  template<class T> int pick(T value) requires Small<T>;\n"
+			"  template<class T> int pick(T value) requires Large<T>;\n"
+			"  template<class T> T* address(T* value);\n"
+			"};\n"
+			"template<class V> int PlainReplayOwner::pick(V value) requires Large<V> { return static_cast<int>(value) + 40; }\n"
+			"template<class V> int PlainReplayOwner::pick(V value) requires Small<V> { return static_cast<int>(value) + 10; }\n"
+			"template<class V> V* PlainReplayOwner::address(V* value) { return value; }\n";
+		FrontendContext context;
+		CompileContext test_context;
+		test_context.setInputFile("plain_class_out_of_line_identity_test.cpp");
+		Lexer lexer(code);
+		SemanticAnalysis sema(test_context, gSymbolTable);
+		Parser parser(lexer, test_context, sema);
+		REQUIRE(!parser.parse().is_error());
+
+		const auto definitions = gTemplateRegistry.getOutOfLineMemberFunctions("PlainReplayOwner");
+		REQUIRE(definitions.size() == 3u);
+		for (const auto& definition : definitions) {
+			REQUIRE(static_cast<bool>(definition.template_decl_id));
+		}
+		CHECK(definitions[0].template_decl_id != definitions[1].template_decl_id);
+		CHECK(definitions[2].template_decl_id != definitions[0].template_decl_id);
+
+		const TypeInfo* owner_type = findTypeByName(StringTable::getOrInternStringHandle("PlainReplayOwner"sv));
+		REQUIRE(owner_type != nullptr);
+		REQUIRE(owner_type->getStructInfo() != nullptr);
+		REQUIRE(owner_type->getStructInfo()->declaration_node != nullptr);
+		const StructDeclarationNode& owner = *owner_type->getStructInfo()->declaration_node;
+		size_t matched = 0;
+		for (const StructMemberFunctionDecl& member : owner.member_functions()) {
+			const auto* function_template = member.function_declaration.get_if<TemplateFunctionDeclarationNode>();
+			if (function_template == nullptr) {
+				continue;
+			}
+			const auto definition = std::ranges::find(definitions, function_template->template_decl_id(), &OutOfLineMemberFunction::template_decl_id);
+			REQUIRE(definition != definitions.end());
+			REQUIRE(function_template->function_decl_node().has_template_body_position());
+			CHECK(function_template->function_decl_node().template_body_position() == definition->body_start);
+			++matched;
+		}
+		CHECK(matched == 3u);
+	}
+
 	TEST_CASE("Out-of-line member function templates compare trailing requires clauses") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();
