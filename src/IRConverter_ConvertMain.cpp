@@ -4731,12 +4731,29 @@ int IrToObjConverter<TWriterClass>::resolveTypedValueFrameOffset(const TypedValu
 }
 
 template <class TWriterClass>
+bool IrToObjConverter<TWriterClass>::emitGlobalOperandAddress(X64Register target_reg, const TypedValue& arg, int32_t address_adjustment) {
+	const auto* global_name = std::get_if<StringHandle>(&arg.value);
+	if (global_name == nullptr || findVariableInfo(*global_name) != nullptr) {
+		return false;
+	}
+	const bool load_pointer = arg.pointer_depth.is_pointer() && !arg.is_reference();
+	const uint32_t reloc_offset = load_pointer
+		? emitMovRipRelative(target_reg, 64)
+		: emitLeaRipRelative(target_reg);
+	pending_global_relocations_.push_back({reloc_offset, *global_name, IMAGE_REL_AMD64_REL32});
+	if (address_adjustment != 0) {
+		emitAddRegImm32(textSectionData, target_reg, address_adjustment);
+	}
+	return true;
+}
+
+template <class TWriterClass>
 bool IrToObjConverter<TWriterClass>::emitLoadAddressLikeArgument(X64Register target_reg, const TypedValue& arg, int32_t address_adjustment) {
 	if (std::holds_alternative<StringHandle>(arg.value) || std::holds_alternative<LocalVarId>(arg.value)) {
 		const VariableKey var_key = variableKeyOf(arg.value).value();
 		const VariableInfo* var_info = findVariableInfo(var_key);
 		if (!var_info) {
-			return false;
+			return emitGlobalOperandAddress(target_reg, arg, address_adjustment);
 		}
 		int32_t var_offset = var_info->offset;
 		auto ref_info = getIndirectStackInfo(var_offset);
@@ -4833,14 +4850,32 @@ void IrToObjConverter<TWriterClass>::emitAggregateToStack(const TypedValue& arg,
 		regAlloc.release(temp_reg);
 		return;
 	}
-	int src_offset = resolveTypedValueFrameOffset(arg);
+	int src_offset = 0;
+	const auto* global_name = std::get_if<StringHandle>(&arg.value);
+	const bool global_source = global_name != nullptr && findVariableInfo(*global_name) == nullptr;
+	std::optional<X64Register> global_source_reg;
+	if (global_source) {
+		global_source_reg = allocateRegisterWithSpilling();
+		const uint32_t reloc_offset = emitLeaRipRelative(*global_source_reg);
+		pending_global_relocations_.push_back({reloc_offset, *global_name, IMAGE_REL_AMD64_REL32});
+	} else {
+		src_offset = resolveTypedValueFrameOffset(arg);
+	}
 	const size_t slot_count = static_cast<size_t>((arg.size_in_bits.value + 63) / 64);
 	for (size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
 		X64Register temp_reg = allocateRegisterWithSpilling();
 		const int slot_size_bits = std::min(64, arg.size_in_bits.value - static_cast<int>(slot_index * 64));
-		emitMovFromFrameBySize(temp_reg, src_offset + static_cast<int>(slot_index * 8), slot_size_bits);
+		if (global_source) {
+			emitMovFromMemory(temp_reg, *global_source_reg, static_cast<int32_t>(slot_index * 8),
+				static_cast<size_t>((slot_size_bits + 7) / 8));
+		} else {
+			emitMovFromFrameBySize(temp_reg, src_offset + static_cast<int>(slot_index * 8), slot_size_bits);
+		}
 		emitStoreToRSP(textSectionData, temp_reg, stack_offset + static_cast<int>(slot_index * 8));
 		regAlloc.release(temp_reg);
+	}
+	if (global_source_reg.has_value()) {
+		regAlloc.release(*global_source_reg);
 	}
 }
 
@@ -4871,20 +4906,45 @@ void IrToObjConverter<TWriterClass>::emitSysVAggregateToRegisters(
 		}
 		return;
 	}
-	const int src_offset = resolveTypedValueFrameOffset(arg);
+	int src_offset = 0;
+	const auto* global_name = std::get_if<StringHandle>(&arg.value);
+	const bool global_source = global_name != nullptr && findVariableInfo(*global_name) == nullptr;
+	std::optional<X64Register> global_source_reg;
+	if (global_source) {
+		global_source_reg = allocateRegisterWithSpilling();
+		const uint32_t reloc_offset = emitLeaRipRelative(*global_source_reg);
+		pending_global_relocations_.push_back({reloc_offset, *global_name, IMAGE_REL_AMD64_REL32});
+	} else {
+		src_offset = resolveTypedValueFrameOffset(arg);
+	}
 	for (size_t eightbyte_index = 0; eightbyte_index < layout.eightbyte_count; ++eightbyte_index) {
 		const int slot_size_bits = std::min(64, arg.size_in_bits.value - static_cast<int>(eightbyte_index * 64));
+		const size_t slot_size_bytes = static_cast<size_t>((slot_size_bits + 7) / 8);
 		if (layout.eightbytes[eightbyte_index] == SysVRegisterClass::Integer) {
 			X64Register target_reg = getIntParamReg<TWriterClass>(int_reg_index++);
-			emitMovFromFrameBySize(target_reg, src_offset + static_cast<int>(eightbyte_index * 8), slot_size_bits);
+			if (global_source) {
+				emitMovFromMemory(target_reg, *global_source_reg, static_cast<int32_t>(eightbyte_index * 8), slot_size_bytes);
+			} else {
+				emitMovFromFrameBySize(target_reg, src_offset + static_cast<int>(eightbyte_index * 8), slot_size_bits);
+			}
 		} else if (layout.eightbytes[eightbyte_index] == SysVRegisterClass::Sse) {
 			X64Register target_reg = getFloatParamReg<TWriterClass>(sse_reg_index++);
-			emitFloatMovFromFrame(target_reg, src_offset + static_cast<int>(eightbyte_index * 8), slot_size_bits <= 32);
+			if (global_source) {
+				X64Register temp_reg = allocateRegisterWithSpilling();
+				emitMovFromMemory(temp_reg, *global_source_reg, static_cast<int32_t>(eightbyte_index * 8), slot_size_bytes);
+				emitMovqGprToXmm(temp_reg, target_reg);
+				regAlloc.release(temp_reg);
+			} else {
+				emitFloatMovFromFrame(target_reg, src_offset + static_cast<int>(eightbyte_index * 8), slot_size_bits <= 32);
+			}
 		} else if (layout.eightbytes[eightbyte_index] == SysVRegisterClass::None) {
 			continue;
 		} else {
 			throw InternalError("Unsupported SysV aggregate argument register class");
 		}
+	}
+	if (global_source_reg.has_value()) {
+		regAlloc.release(*global_source_reg);
 	}
 }
 

@@ -979,16 +979,6 @@ Objects with multiple bases or virtual bases still keep an all-zero image
 because secondary-vtable initialization is not performed, so virtual calls
 through such bases remain unusable.
 
-## Namespace-scope aggregate objects cannot be copied by value
-
-`Derived g; Derived copy = g;` crashes at run time when `Derived` has data
-members beyond a scalar leading field. The ordinary global identifier path
-emits a scalar `GlobalLoad` for the object, and the copy-constructor argument
-then reads a truncated frame temporary; a qualified static aggregate now names
-the object instead, but the plain-global identifier path still loads it. An
-aggregate object reference needs an addressable value (or an aggregate copy)
-rather than a scalar global load.
-
 ## Local plain pointer operands of `.*`/`->*` can escape the operand check
 
 `object.*operand` and `pointer->*operand` now report

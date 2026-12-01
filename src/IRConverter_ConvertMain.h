@@ -472,6 +472,11 @@ private:
 
 	int resolveTypedValueFrameOffset(const TypedValue& arg);
 
+	/// Emit the address of a namespace-scope object operand, or its pointer
+	/// value when the operand denotes a pointer. Returns false when the operand
+	/// is not a global name; frame variables keep their existing path.
+	bool emitGlobalOperandAddress(X64Register target_reg, const TypedValue& arg, int32_t address_adjustment);
+
 	/// True when a by-value aggregate argument was constant-folded to a scalar and
 	/// therefore has no addressable frame slot to load from.
 	bool isImmediateAggregateValue(const TypedValue& arg) const;
