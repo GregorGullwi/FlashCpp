@@ -6200,9 +6200,16 @@ void IrToObjConverter<TWriterClass>::handleVirtualCall(const IrInstruction& inst
 
 		// Get object offset
 	int object_offset = 0;
+	bool object_is_global = false;
+	StringHandle global_object_name{};
 	if (const auto* temp_var_ptr = std::get_if<TempVar>(&op.object)) {
 		const TempVar& temp_var = *temp_var_ptr;
 		object_offset = getStackOffsetFromTempVar(temp_var);
+	} else if (const auto* global_name = std::get_if<StringHandle>(&op.object);
+			   global_name != nullptr && findVariableInfo(*global_name) == nullptr) {
+		// Namespace-scope objects live at a global symbol instead of a frame slot.
+		object_is_global = true;
+		global_object_name = *global_name;
 	} else {
 		const VariableKey object_key = variableKeyOf(op.object).value();
 		object_offset = getVariableOffsetOrThrow(object_key, "handleVirtualCall object");
@@ -6212,7 +6219,14 @@ void IrToObjConverter<TWriterClass>::handleVirtualCall(const IrInstruction& inst
 	const auto win64_copies = emitWin64SmallIndirectArgumentCopies(op.arguments, 1 + param_shift);
 
 	auto loadVirtualTarget = [&]() {
-		if (op.is_pointer_access) {
+		if (object_is_global) {
+			// The object is named by a global symbol, not a frame slot. A pointer
+			// object loads the pointer value; a direct object uses its address.
+			const uint32_t reloc_offset = op.is_pointer_access
+				? emitMovRipRelative(this_reg, 64)
+				: emitLeaRipRelative(this_reg);
+			pending_global_relocations_.push_back({reloc_offset, global_object_name, IMAGE_REL_AMD64_REL32});
+		} else if (op.is_pointer_access) {
 			emitMovFromFrame(this_reg, object_offset);
 		} else {
 			emitLeaFromFrame(this_reg, object_offset);

@@ -1720,6 +1720,14 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 			return emitReferenceAccessFromAddress(emitGlobalStoredAddressLoad(global_name, Token()), type_node, is_array_decl || sema_.typeDenotesArrayObject(type_node),
 				context, Token());
 		}
+		const bool is_array_type = is_array_decl || sema_.typeDenotesArrayObject(type_node) || orderedDeclaratorIsArrayObject(type_node);
+		// An aggregate record object is named by its address. A scalar GlobalLoad
+		// would truncate it before a member access or virtual call can use it.
+		if (!is_array_type && type_node.runtime_pointer_depth() == 0 && !type_node.has_ordered_declarator() &&
+			is_struct_type(type_node.category())) {
+			return makeExprResult(type_node.type_index(), SizeInBits{static_cast<int>(type_node.size_in_bits())},
+				IrOperand{global_name}, PointerDepth{}, ValueStorage::ContainsData);
+		}
 		if (type_node.has_ordered_declarator() &&
 			type_node.runtime_pointer_depth() == 0 &&
 			!type_node.is_reference() &&
@@ -1737,7 +1745,6 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 		const size_t runtime_pointer_depth = type_node.runtime_pointer_depth();
 		const bool ordered_pointer =
 			!type_node.ordered_declarator_has_legacy_projection();
-		const bool is_array_type = is_array_decl || sema_.typeDenotesArrayObject(type_node) || orderedDeclaratorIsArrayObject(type_node);
 		const bool is_ptr_or_ref = runtime_pointer_depth > 0 || type_node.is_reference() || type_node.is_function_pointer();
 		const int size_bits = (is_array_type || is_ptr_or_ref) ? 64 : static_cast<int>(type_node.size_in_bits());
 		GlobalLoadOp op;

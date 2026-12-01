@@ -988,17 +988,14 @@ one runtime pointer level, and its class owner rather than the
 the offset-zero value is reclassified as null. Making the flat alias shape reach
 the explicit-cast lowering as a member-object pointer is the remaining fix.
 
-## Namespace-scope polymorphic objects: direct calls and non-primary bases
+## Namespace-scope polymorphic objects with multiple or virtual bases
 
 A namespace-scope object of a class with a single non-virtual base at offset
-zero now receives a static vptr relocation to its complete-object vtable, so a
-virtual call through a base reference or pointer dispatches to the derived
-override. A direct `d.f()` on the object name still fails code generation with
-`handleVirtualCall object: variable not found in variables map: d`; the
-virtual-call handler only sees locals and temporaries. Objects with multiple
-bases or virtual bases still keep an all-zero image because secondary-vtable
-initialization is not performed, so virtual calls through such bases remain
-unusable.
+zero receives a static vptr relocation to its complete-object vtable, and direct
+as well as reference and pointer virtual calls dispatch to the derived override.
+Objects with multiple bases or virtual bases still keep an all-zero image
+because secondary-vtable initialization is not performed, so virtual calls
+through such bases remain unusable.
 
 ## Namespace-scope aggregate objects cannot be copied by value
 
