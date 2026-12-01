@@ -4748,6 +4748,27 @@ bool IrToObjConverter<TWriterClass>::emitGlobalOperandAddress(X64Register target
 }
 
 template <class TWriterClass>
+bool IrToObjConverter<TWriterClass>::emitGlobalScalarLoad(X64Register target_reg, const TypedValue& arg) {
+	const auto* global_name = std::get_if<StringHandle>(&arg.value);
+	if (global_name == nullptr || findVariableInfo(*global_name) != nullptr) {
+		return false;
+	}
+	const bool is_float_load = isIrFloatingPointType(arg.effectiveIrType()) &&
+		arg.pointer_depth.value == 0 && !arg.is_reference();
+	if (is_float_load) {
+		const uint32_t reloc_offset = emitFloatMovRipRelative(target_reg, arg.effectiveIrType() == IrType::Float);
+		pending_global_relocations_.push_back({reloc_offset, *global_name, IMAGE_REL_AMD64_REL32});
+	} else {
+		// A Win64 small aggregate carries its bytes in one integer register.
+		const int load_bits = std::max(1, std::min(64, arg.size_in_bits.value));
+		const uint32_t reloc_offset = emitMovRipRelative(target_reg, load_bits);
+		pending_global_relocations_.push_back({reloc_offset, *global_name, IMAGE_REL_AMD64_REL32});
+		regAlloc.flushSingleDirtyRegister(target_reg);
+	}
+	return true;
+}
+
+template <class TWriterClass>
 bool IrToObjConverter<TWriterClass>::emitLoadAddressLikeArgument(X64Register target_reg, const TypedValue& arg, int32_t address_adjustment) {
 	if (std::holds_alternative<StringHandle>(arg.value) || std::holds_alternative<LocalVarId>(arg.value)) {
 		const VariableKey var_key = variableKeyOf(arg.value).value();
@@ -5372,6 +5393,9 @@ void IrToObjConverter<TWriterClass>::handleFunctionCall(const IrInstruction& ins
 				}
 			} else if (const std::optional<VariableKey> arg_key = variableKeyOf(arg.value); arg_key.has_value()) {
 					// Load variable
+				if (findVariableInfo(*arg_key) == nullptr && emitGlobalScalarLoad(target_reg, arg)) {
+					continue;
+				}
 				int var_offset = getVariableOffsetOrThrow(*arg_key, "handleFunctionCall register arg");
 				if (is_float_arg) {
 						// For floating-point, use movsd/movss into XMM register
@@ -5957,6 +5981,9 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 					int param_offset = getStackOffsetFromTempVar(*temp_var_ptr);
 					emitFloatMovFromFrame(target_reg, param_offset, paramType == TypeCategory::Float);
 				} else if (const std::optional<VariableKey> key_ptr = variableKeyOf(paramValue); key_ptr.has_value()) {
+					if (findVariableInfo(*key_ptr) == nullptr && emitGlobalScalarLoad(target_reg, arg)) {
+						continue;
+					}
 					int param_offset = getVariableOffsetOrThrow(
 						*key_ptr,
 						"handleConstructorCall register float arg");
@@ -5992,6 +6019,9 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 					SizedRegister{target_reg, 64, false},
 					SizedStackSlot{param_offset, paramSize, isSignedType(paramType)});
 			} else if (const std::optional<VariableKey> key_ptr = variableKeyOf(paramValue); key_ptr.has_value()) {
+				if (findVariableInfo(*key_ptr) == nullptr && emitGlobalScalarLoad(target_reg, arg)) {
+					continue;
+				}
 				int param_offset = getVariableOffsetOrThrow(
 					*key_ptr,
 					"handleConstructorCall register integer arg");
@@ -6468,6 +6498,9 @@ void IrToObjConverter<TWriterClass>::handleVirtualCall(const IrInstruction& inst
 						bool is_float = (arg.effectiveIrType() == IrType::Float);
 						emitFloatMovFromFrame(target_reg, var_offset, is_float);
 					} else if (const std::optional<VariableKey> arg_key = variableKeyOf(arg.value); arg_key.has_value()) {
+						if (findVariableInfo(*arg_key) == nullptr && emitGlobalScalarLoad(target_reg, arg)) {
+							continue;
+						}
 						int var_offset = getVariableOffsetOrThrow(*arg_key, "loadTypedValueIntoRegister float");
 						bool is_float = (arg.effectiveIrType() == IrType::Float);
 						emitFloatMovFromFrame(target_reg, var_offset, is_float);
@@ -6489,6 +6522,9 @@ void IrToObjConverter<TWriterClass>::handleVirtualCall(const IrInstruction& inst
 						int var_offset = getStackOffsetFromTempVar(*temp_var);
 						emitMovFromFrame(target_reg, var_offset);
 					} else if (const std::optional<VariableKey> arg_key = variableKeyOf(arg.value); arg_key.has_value()) {
+						if (findVariableInfo(*arg_key) == nullptr && emitGlobalScalarLoad(target_reg, arg)) {
+							continue;
+						}
 						int var_offset = getVariableOffsetOrThrow(*arg_key, "loadTypedValueIntoRegister integer");
 						emitMovFromFrame(target_reg, var_offset);
 					}
@@ -11381,6 +11417,12 @@ X64Register IrToObjConverter<TWriterClass>::loadTypedValueIntoRegister(const Typ
 				);
 				regAlloc.flushSingleDirtyRegister(reg);
 			}
+		} else if (const auto* global_name = std::get_if<StringHandle>(&typed_value.value); global_name != nullptr) {
+			reg = allocateRegisterWithSpilling();
+			const int load_bits = std::max(1, std::min(64, typed_value.size_in_bits.value));
+			const uint32_t reloc_offset = emitMovRipRelative(reg, load_bits);
+			pending_global_relocations_.push_back({reloc_offset, *global_name, IMAGE_REL_AMD64_REL32});
+			regAlloc.flushSingleDirtyRegister(reg);
 		}
 	} else if (std::holds_alternative<unsigned long long>(typed_value.value)) {
 			// Load immediate value
@@ -16253,6 +16295,9 @@ void IrToObjConverter<TWriterClass>::handleIndirectCall(const IrInstruction& ins
 					SizedStackSlot{arg_offset, arg.size_in_bits.value, isSignedType(arg_type)});
 			}
 		} else if (const std::optional<VariableKey> arg_key = variableKeyOf(arg.value); arg_key.has_value()) {
+			if (findVariableInfo(*arg_key) == nullptr && emitGlobalScalarLoad(target_reg, arg)) {
+				continue;
+			}
 			int arg_offset = getVariableOffsetOrThrow(*arg_key, "handleIndirectCall register arg");
 			if (is_float_arg) {
 				bool is_float = (arg.effectiveIrType() == IrType::Float);
