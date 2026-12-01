@@ -3094,9 +3094,13 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 		is_builtin_type(to.category()) && from_scalar && to_scalar;
 	const bool may_be_nominal_object_conversion = from.category() == TypeCategory::Struct && to.category() == TypeCategory::Struct &&
 		from_scalar && to_scalar && !from.has_ordered_declarator() && !to.has_ordered_declarator();
+	// The nominal-component recovery exists only to rebuild identity from a
+	// published TypeIndex. Entity-stamped pointers without one must keep the
+	// regular import so distinct records still reach the base-relation check.
 	const bool may_be_same_record_pointer_conversion = may_be_pointer_pair && from.category() == TypeCategory::Struct &&
 		to.category() == TypeCategory::Struct && from.runtime_pointer_depth() == 1 && to.runtime_pointer_depth() == 1 &&
-		from.type_index() == to.type_index() && !from.is_array() && !to.is_array();
+		from.type_index().is_valid() && to.type_index().is_valid() && from.type_index() == to.type_index() &&
+		!from.is_array() && !to.is_array();
 	// [over.match.copy]/1: a non-class argument can initialize a class parameter
 	// through that class's converting constructor. Ask the published constructor
 	// schema before deferring to the syntax compatibility tail.

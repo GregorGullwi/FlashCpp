@@ -252,7 +252,7 @@ TEST_CASE("Materialized member type stamping rolls back an unused enclosing owne
 	TypeSpecifierNode syntax(TypeCategory::Struct, TypeQualifier::None, 0, Token{}, CVQualifier::None);
 	const size_t before = table.size();
 	for (size_t attempt = 0; attempt < 3; ++attempt) {
-		CHECK_FALSE(tryStampMaterializedClassTemplateType(syntax, created.info));
+		CHECK_FALSE(tryStampMaterializedClassTemplateType(syntax, created.info, false));
 		CHECK_FALSE(syntax.has_template_specialization());
 		CHECK(table.size() == before);
 	}
@@ -260,7 +260,7 @@ TEST_CASE("Materialized member type stamping rolls back an unused enclosing owne
 	arguments[1].type_index = nativeTypeIndex(TypeCategory::Double);
 	created.info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName("PublicationInner", NamespaceRegistry::GLOBAL_NAMESPACE),
 		arguments);
-	REQUIRE(tryStampMaterializedClassTemplateType(syntax, created.info));
+	REQUIRE(tryStampMaterializedClassTemplateType(syntax, created.info, false));
 	CHECK(syntax.has_specialization_owner());
 	const TypeId expected_owner = table.templateSpecialization(outer, std::span<const TypeId>{});
 	CHECK(syntax.specialization_owner_type_id() == expected_owner);
@@ -6416,7 +6416,8 @@ TEST_CASE("Canonical TypeIds bind pointer-to-bool conversion temporaries") {
 		tryBuildCanonicalReferenceBindingPlan(int_pointer, const_bool_reference, CanonicalReferenceBindingContext::Argument);
 	REQUIRE(const_reference_plan.has_value());
 	CHECK(const_reference_plan->is_valid);
-	CHECK(const_reference_plan->rank == ConversionRank::Conversion);
+	// [over.ics.rank]/4.1: pointer-to-bool loses to other standard conversions.
+	CHECK(const_reference_plan->rank == ConversionRank::PointerToBoolean);
 	CHECK(const_reference_plan->kind ==
 		StandardConversionKind::BooleanConversion);
 
@@ -6428,7 +6429,8 @@ TEST_CASE("Canonical TypeIds bind pointer-to-bool conversion temporaries") {
 		tryBuildCanonicalReferenceBindingPlan(int_pointer, bool_rvalue_reference, CanonicalReferenceBindingContext::Argument);
 	REQUIRE(rvalue_reference_plan.has_value());
 	CHECK(rvalue_reference_plan->is_valid);
-	CHECK(rvalue_reference_plan->rank == ConversionRank::Conversion);
+	// [over.ics.rank]/4.1: pointer-to-bool loses to other standard conversions.
+	CHECK(rvalue_reference_plan->rank == ConversionRank::PointerToBoolean);
 	CHECK(rvalue_reference_plan->kind ==
 		StandardConversionKind::BooleanConversion);
 
