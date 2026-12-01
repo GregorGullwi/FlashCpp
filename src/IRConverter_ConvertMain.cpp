@@ -4736,7 +4736,7 @@ bool IrToObjConverter<TWriterClass>::emitGlobalOperandAddress(X64Register target
 	if (global_name == nullptr || findVariableInfo(*global_name) != nullptr) {
 		return false;
 	}
-	const bool load_pointer = arg.pointer_depth.is_pointer() && !arg.is_reference();
+	const bool load_pointer = arg.pointer_depth.value > 0 && !arg.is_reference();
 	const uint32_t reloc_offset = load_pointer
 		? emitMovRipRelative(target_reg, 64)
 		: emitLeaRipRelative(target_reg);
