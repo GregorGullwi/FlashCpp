@@ -970,6 +970,29 @@ one runtime pointer level, and its class owner rather than the
 the offset-zero value is reclassified as null. Making the flat alias shape reach
 the explicit-cast lowering as a member-object pointer is the remaining fix.
 
+## Static data members of a derived class load members at the wrong offset
+
+`Value Static::value;` with `struct Base { int C::* p; };` and
+`struct Value : Base { int C::* q; };` lowers `Static::value.q` as a 4-byte
+access at offset zero instead of an 8-byte access after the base subobject.
+Reads compare the low half of the base member pointer, and writes corrupt the
+base subobject; `object.*Static::value.q` can crash the generated program. Direct
+globals and locals of the same type use the complete layout and are unaffected,
+and the static storage bytes themselves are written at the correct offsets. The
+static-member access path must apply the member's full offset and size from the
+complete layout instead of the flat inherited projection.
+
+## Virtual calls on a namespace-scope derived object crash
+
+A namespace-scope object of a class that inherits a polymorphic base and adds
+its own data crashes when a virtual function is called through a base reference
+or pointer; an automatic object of the same type works. For example,
+`struct P { virtual int f(); }; struct D : P { int x; }; D d;`
+followed by `P& r = d; r.f();` segfaults at run time. A direct `d.f()` also
+still trips the existing global-object virtual-call lookup gap. The static
+vptr relocation for the derived object or its base offset needs to be emitted
+consistently with the automatic-object path.
+
 ## Local plain pointer operands of `.*`/`->*` can escape the operand check
 
 `object.*operand` and `pointer->*operand` now report

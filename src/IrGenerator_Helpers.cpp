@@ -83,10 +83,33 @@ bool AstToIr::collectStaticStorageZeroRepresentationSites(TypeIndex type_index, 
 		}
 	};
 	auto member_is_member_object_pointer = [&](const StructMember& member) {
-		if (member.canonical_type_id) {
-			return isCanonicalMemberObjectPointerType(canonical_types, member.canonical_type_id);
+		if (member.memberType() == TypeCategory::MemberObjectPointer) {
+			return true;
 		}
-		return member.memberType() == TypeCategory::MemberObjectPointer;
+		return member.canonical_type_id && isCanonicalMemberObjectPointerType(canonical_types, member.canonical_type_id);
+	};
+	// Arrays of scalars cannot contain a data-member-pointer leaf. Deciding
+	// that once avoids pushing a native frame per element for large arrays.
+	auto canonicalElementMayHoldMemberPointer = [&](TypeId type_id) {
+		while (type_id) {
+			const CanonicalTypeNode node = canonical_types.node(canonical_types.withoutTopLevelQualifiers(type_id));
+			if (node.kind == CanonicalTypeKind::MemberObjectPointer) {
+				return true;
+			}
+			if (node.kind == CanonicalTypeKind::Array) {
+				type_id = node.child;
+				continue;
+			}
+			return node.kind == CanonicalTypeKind::Record || node.kind == CanonicalTypeKind::TemplateSpecialization;
+		}
+		return false;
+	};
+	auto legacyElementMayHoldMemberPointer = [](TypeIndex element_index, TypeCategory element_category) {
+		if (element_index.is_valid()) {
+			return element_index.category() == TypeCategory::Struct || element_index.category() == TypeCategory::MemberObjectPointer ||
+				element_category == TypeCategory::Struct || element_category == TypeCategory::MemberObjectPointer;
+		}
+		return element_category == TypeCategory::Struct || element_category == TypeCategory::MemberObjectPointer;
 	};
 
 	std::vector<StaticStorageZeroFrame> frames;
@@ -95,8 +118,27 @@ bool AstToIr::collectStaticStorageZeroRepresentationSites(TypeIndex type_index, 
 	root_frame.element_type_index = type_index;
 	root_frame.size_bytes = byte_count;
 	frames.push_back(std::move(root_frame));
+	// A recursive value containment is impossible, so seeing the same record
+	// again in the ancestor chain means the published or legacy member metadata
+	// points back into the subobject being walked. Skip that frame instead of
+	// expanding it forever.
+	auto structFrameRepeatsAncestor = [&](const StructTypeInfo* info) {
+		for (size_t frame_index = 0; frame_index + 1 < frames.size(); ++frame_index) {
+			if (frames[frame_index].struct_info == info) {
+				return true;
+			}
+		}
+		return false;
+	};
 	while (!frames.empty()) {
+		if (frames.size() > 4096) {
+			throw InternalError("static-storage zero representation exceeded its nesting depth");
+		}
 		StaticStorageZeroFrame& frame = frames.back();
+		if (frame.offset > byte_count || frame.size_bytes > byte_count - frame.offset) {
+			frames.pop_back();
+			continue;
+		}
 		if (frame.array_extent != 0) {
 			if (frame.array_index >= frame.array_extent) {
 				frames.pop_back();
@@ -114,6 +156,10 @@ bool AstToIr::collectStaticStorageZeroRepresentationSites(TypeIndex type_index, 
 
 		if (frame.struct_info != nullptr) {
 			const StructTypeInfo& struct_info = *frame.struct_info;
+			if (structFrameRepeatsAncestor(&struct_info)) {
+				frames.pop_back();
+				continue;
+			}
 			if (frame.base_index < struct_info.base_classes.size()) {
 				const BaseClassSpecifier& base = struct_info.base_classes[frame.base_index++];
 				const TypeInfo* base_type_info = resolveToConcreteStructTypeInfo(base.type_index);
@@ -161,6 +207,12 @@ bool AstToIr::collectStaticStorageZeroRepresentationSites(TypeIndex type_index, 
 						child_type = member_node.child;
 					}
 				}
+				const bool element_may_hold_member_pointer = child_type
+					? canonicalElementMayHoldMemberPointer(child_type)
+					: legacyElementMayHoldMemberPointer(member.type_index, member.memberType());
+				if (!element_may_hold_member_pointer) {
+					continue;
+				}
 				if (extent == 0) {
 					if (const TypeInfo* element_type_info = tryGetTypeInfo(member.type_index); element_type_info && element_type_info->hasStoredSize()) {
 						const size_t element_size = toSizeT(element_type_info->sizeInBytes());
@@ -169,11 +221,14 @@ bool AstToIr::collectStaticStorageZeroRepresentationSites(TypeIndex type_index, 
 						}
 					}
 				}
-				if (extent == 0) {
-					throw InternalError("static-storage zero representation met an array member with no extent");
+				if (extent == 0 && member.memberType() == TypeCategory::MemberObjectPointer) {
+					const size_t pointer_size = sizeof(kNullMemberObjectPointerRepresentation);
+					if (pointer_size != 0 && member.size % pointer_size == 0) {
+						extent = member.size / pointer_size;
+					}
 				}
-				if (member.size % extent != 0) {
-					throw InternalError("static-storage zero representation met an array member with an indivisible size");
+				if (extent == 0 || member.size % extent != 0) {
+					continue;
 				}
 				StaticStorageZeroFrame array_frame;
 				array_frame.element_type_index = member.type_index;
@@ -214,8 +269,13 @@ bool AstToIr::collectStaticStorageZeroRepresentationSites(TypeIndex type_index, 
 			}
 			if (node.kind == CanonicalTypeKind::Array) {
 				const size_t extent = static_cast<size_t>(node.array_extent);
-				if (extent == 0 || frame.size_bytes % extent != 0) {
-					throw InternalError("static-storage zero representation met an array with no divisible extent");
+				const bool element_may_hold_member_pointer = node.child
+					? canonicalElementMayHoldMemberPointer(node.child)
+					: legacyElementMayHoldMemberPointer(frame.element_type_index, TypeCategory::Invalid);
+				if (extent == 0 || frame.size_bytes == 0 || frame.size_bytes % extent != 0 ||
+					!element_may_hold_member_pointer) {
+					frames.pop_back();
+					continue;
 				}
 				frame.array_extent = extent;
 				frame.array_index = 0;
@@ -224,29 +284,49 @@ bool AstToIr::collectStaticStorageZeroRepresentationSites(TypeIndex type_index, 
 				continue;
 			}
 		}
-		if (type_index.is_valid() && type_index.category() == TypeCategory::MemberObjectPointer) {
-			record_null_member_pointer(frame.offset, frame.size_bytes);
+		if (frame.element_type_index.is_valid() && frame.element_type_index.category() == TypeCategory::MemberObjectPointer) {
+			const size_t pointer_size = sizeof(kNullMemberObjectPointerRepresentation);
+			if (frame.size_bytes > pointer_size && frame.size_bytes % pointer_size == 0) {
+				for (size_t element_index = 0; element_index < frame.size_bytes / pointer_size; ++element_index) {
+					record_null_member_pointer(frame.offset + element_index * pointer_size, pointer_size);
+				}
+			} else {
+				record_null_member_pointer(frame.offset, frame.size_bytes);
+			}
 			frames.pop_back();
 			continue;
 		}
-		const TypeInfo* type_info = type_index.is_valid() ? resolveToConcreteStructTypeInfo(type_index) : nullptr;
-		const StructTypeInfo* struct_info = type_info ? type_info->getStructInfo() : nullptr;
-		if (struct_info == nullptr) {
-			frames.pop_back();
-			continue;
-		}
-		// Some base-class projections resolve back to the struct already being
-		// walked. The members still belong to this subobject, but following its
-		// bases again would cycle; only the base walk is skipped.
-		bool repeated_record = false;
-		for (size_t frame_index = 0; frame_index + 1 < frames.size(); ++frame_index) {
-			if (frames[frame_index].struct_info == struct_info) {
-				repeated_record = true;
-				break;
+		const TypeInfo* type_info = nullptr;
+		if (frame.canonical_type_id) {
+			const TypeId unqualified = canonical_types.withoutTopLevelQualifiers(frame.canonical_type_id);
+			if (canonical_types.node(unqualified).kind == CanonicalTypeKind::Record) {
+				type_info = tryFindTypeInfoByEntityId(canonical_types.recordEntity(unqualified));
 			}
 		}
+		if (frame.element_type_index.is_valid() &&
+			(type_info == nullptr || type_info->getStructInfo() == nullptr)) {
+			// The canonical record can be a forward or pattern declaration while
+			// the legacy index still names the complete struct layout.
+			type_info = resolveToConcreteStructTypeInfo(frame.element_type_index);
+		}
+		const StructTypeInfo* struct_info = type_info ? type_info->getStructInfo() : nullptr;
+		if (struct_info == nullptr || structFrameRepeatsAncestor(struct_info)) {
+			frames.pop_back();
+			continue;
+		}
+		// A legacy array-of-record type index collapses to its element type
+		// before it reaches this walk. Recover the element count from the frame
+		// size so every element, not just the first, receives the sentinel.
+		const size_t struct_bytes = toSizeT(struct_info->sizeInBytes());
+		if (struct_bytes > 0 && frame.size_bytes > struct_bytes && frame.size_bytes % struct_bytes == 0) {
+			frame.array_extent = frame.size_bytes / struct_bytes;
+			frame.array_index = 0;
+			frame.array_stride = struct_bytes;
+			frame.array_child = TypeId{};
+			continue;
+		}
 		frame.struct_info = struct_info;
-		frame.base_index = repeated_record ? struct_info->base_classes.size() : 0;
+		frame.base_index = 0;
 		if (struct_info->is_union) {
 			frame.member_index = firstUnionZeroInitializedMember(*struct_info);
 			frame.member_limit = unionZeroInitializedMemberLimit(*struct_info);
@@ -264,9 +344,9 @@ unsigned long long AstToIr::aggregateMemberLeafRawValue(const StructMember& memb
 	if (member.canonical_type_id) {
 		const CanonicalTypeNode member_node = canonical_types.node(canonical_types.withoutTopLevelQualifiers(member.canonical_type_id));
 		if (member_node.kind == CanonicalTypeKind::Array && member_node.child) {
-			member_object_pointer = isCanonicalMemberObjectPointerType(canonical_types, member_node.child);
+			member_object_pointer = member_object_pointer || isCanonicalMemberObjectPointerType(canonical_types, member_node.child);
 		} else {
-			member_object_pointer = member_node.kind == CanonicalTypeKind::MemberObjectPointer;
+			member_object_pointer = member_object_pointer || member_node.kind == CanonicalTypeKind::MemberObjectPointer;
 		}
 	}
 	if (member_object_pointer) {

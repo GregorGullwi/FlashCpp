@@ -901,9 +901,9 @@ private:
 					}
 				}
 
-				const bool member_object_pointer = member.canonical_type_id
-					? isCanonicalMemberObjectPointerType(requireFrontendContext().canonicalTypes(), member.canonical_type_id)
-					: member.memberType() == TypeCategory::MemberObjectPointer;
+				const bool member_object_pointer = member.memberType() == TypeCategory::MemberObjectPointer ||
+					(member.canonical_type_id &&
+						isCanonicalMemberObjectPointerType(requireFrontendContext().canonicalTypes(), member.canonical_type_id));
 				unsigned long long value = eval_to_value(member_init, member_object_pointer ? TypeCategory::MemberObjectPointer : member.memberType());
 				if (member.bitfield_width.has_value()) {
 					size_t width = *member.bitfield_width;

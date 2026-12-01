@@ -2126,7 +2126,8 @@ void AstToIr::generateStaticMemberDeclarations() {
 				// data-member-pointer leaf cannot stay in an all-zero .bss image.
 				if (!op.is_initialized && op.size_in_bits.is_set()) {
 					const size_t total_bytes = op.size_in_bits.value / 8;
-					if (staticStorageTypeHasMemberPointerLeaf(static_member.type_index, static_member.canonical_type_id, total_bytes)) {
+					const bool has_leaf = staticStorageTypeHasMemberPointerLeaf(static_member.type_index, static_member.canonical_type_id, total_bytes);
+					if (has_leaf) {
 						fillStaticStorageZeroRepresentation(op.init_data, static_member.type_index, static_member.canonical_type_id, total_bytes);
 						op.is_initialized = true;
 					}
