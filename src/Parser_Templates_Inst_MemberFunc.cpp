@@ -315,15 +315,13 @@ std::optional<size_t> rankConstrainedTemplateDeclarations(Parser& parser,
 			if (ordering == CanonicalTemplatePartialOrdering::SecondMoreSpecialized) {
 				return second;
 			}
-			// An undecidable ordering is not a basis for choosing a body. Report
-			// ambiguity instead of letting the caller fall through to its first
-			// candidate; a determinate `Neither` keeps the existing ranking path.
-			if (ordering == CanonicalTemplatePartialOrdering::Unsupported) {
+			// Neither an incomparable nor an undecidable ordering is a basis for
+			// choosing a body. Only a determinate specialization may pick one, so
+			// stay conservative and report ambiguity for both outcomes.
+			if (ordering == CanonicalTemplatePartialOrdering::Neither ||
+				ordering == CanonicalTemplatePartialOrdering::Unsupported) {
 				ambiguous = true;
 				return std::nullopt;
-			}
-			if (ordering != CanonicalTemplatePartialOrdering::Equivalent) {
-				continue;
 			}
 			const bool lhs_constrained = is_constrained(lhs);
 			const bool rhs_constrained = is_constrained(rhs);
@@ -2109,11 +2107,10 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 			(constraint_state == ConstraintSatisfaction::Unknown && !constraints_deferred)) {
 			continue;
 		}
-		const TemplateFunctionDeclarationNode* candidate_identity =
-			selected_template != nullptr || receiver_value_category.has_value()
-				? &template_func
-				: nullptr;
-		StringHandle candidate_instantiation_name = discriminated_instantiation_name(candidate_qualified_name, candidate_identity);
+		// Every explicitly addressed overload must own its instantiation key. Without a
+		// per-declaration identity all candidates collapse onto one cache entry and the
+		// same body is wrapped in every candidate, hiding a genuine overload tie.
+		StringHandle candidate_instantiation_name = discriminated_instantiation_name(candidate_qualified_name, &template_func);
 		auto key = FlashCpp::makeInstantiationKey(candidate_instantiation_name, template_args);
 
 		// Determine call arg types for this explicit call path.  Do this before
