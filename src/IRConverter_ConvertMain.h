@@ -477,6 +477,11 @@ private:
 	/// is not a global name; frame variables keep their existing path.
 	bool emitGlobalOperandAddress(X64Register target_reg, const TypedValue& arg, int32_t address_adjustment);
 
+	/// Load a namespace-scope scalar value (including a small aggregate passed in
+	/// an integer register) directly from its global symbol. Returns false when
+	/// the operand is a frame variable.
+	bool emitGlobalScalarLoad(X64Register target_reg, const TypedValue& arg);
+
 	/// True when a by-value aggregate argument was constant-folded to a scalar and
 	/// therefore has no addressable frame slot to load from.
 	bool isImmediateAggregateValue(const TypedValue& arg) const;
