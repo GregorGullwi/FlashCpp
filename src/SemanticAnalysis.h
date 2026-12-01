@@ -723,7 +723,6 @@ private:
 	// re-running lookup. Shared by the builtin/enum and nominal-target paths.
 	bool annotateSelectedConversionOperator(const ASTNode& expr_node, CanonicalTypeId expr_type_id, CanonicalTypeId target_type_id,
 		const UserDefinedConversionOperatorSelection& selected_conversion, SemanticContextFlags context_flags);
-	bool functionTemplateConstraintsSatisfied(const TemplateFunctionDeclarationNode& function_template, const TemplateArgumentVector& arguments);
 	std::optional<TemplateArgumentVector> deduceConversionTemplateArguments(const TemplateFunctionDeclarationNode& function_template,
 		const TypeSpecifierNode& target_type);
 	std::optional<UserDefinedConversionOperatorSelection> trySelectConversionFunctionTemplate(

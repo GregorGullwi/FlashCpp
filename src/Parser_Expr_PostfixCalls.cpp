@@ -1273,6 +1273,8 @@ ParseResult Parser::parse_member_postfix(std::optional<ASTNode>& result, const T
 		const bool delay_overload_resolution =
 			callArgumentsRequireDelayedOverloadResolution(args);
 		if (!qualified_owner_name.empty()) {
+			FlashCpp::ScopedState guard_explicit_member_token(current_explicit_member_token_);
+			current_explicit_member_token_ = &qualified_member_token;
 			instantiated_func = tryInstantiateMemberFunctionTemplateCall(qualified_owner_name, qualified_member_token.value(), member_template_args, arg_types,
 				!args.empty(), delay_overload_resolution, inferPostfixMemberReceiverValueCategory(*this, *result), &member_call_ambiguous);
 		}
@@ -1475,6 +1477,8 @@ ParseResult Parser::parse_member_postfix(std::optional<ASTNode>& result, const T
 		std::optional<ASTNode> instantiated_func;
 		bool member_call_ambiguous = false;
 		if (object_struct_name.has_value()) {
+			FlashCpp::ScopedState guard_explicit_member_token(current_explicit_member_token_);
+			current_explicit_member_token_ = &member_name_token;
 			std::optional<TemplateArgumentVector> member_template_args;
 			if (explicit_template_args) {
 				member_template_args = explicit_template_args.read_template_type_args();
