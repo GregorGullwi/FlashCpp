@@ -237,7 +237,10 @@ These seed adjacent slices; the authoritative inventory is
   when the left operand does not determine the result.
 - Same-spelled class and member templates under distinct owners now keep
   distinct instantiation cache keys and generated names through their qualified
-  owner spellings rather than numeric `TemplateDeclId` suffixes.
+  owner spellings rather than numeric `TemplateDeclId` suffixes. Explicit calls
+  to different member-template overloads also keep separate declaration-keyed
+  instantiations, and replay of an enclosing template body preserves the
+  concrete owner identity and the substituted call-argument types.
 - Member alias target materialization now keeps grouped pack bindings, so
   adjacent expansions such as `Pack<A..., B...>` preserve argument boundaries
   for empty, trailing-empty, and multi-element packs.

@@ -3179,6 +3179,17 @@ ASTNode ExpressionSubstitutor::substituteFunctionCallImpl(const CallExprNode& ca
 			}
 			bool have_complete_substituted_arg_types =
 				parser_.tryCollectFunctionCallArgTypes(substituted_args_nodes, substituted_arg_types);
+			// Explicit member-template calls select an overload from the call's argument
+			// types.  Keep those types visible to the member instantiation path; without
+			// them every overload ties on shape and partial ordering picks a body that
+			// the call may not be viable for.
+			const std::span<const TypeSpecifierNode> explicit_arg_types_view(
+				substituted_arg_types.data(), substituted_arg_types.size());
+			FlashCpp::ScopedState guard_explicit_call_arg_types(
+				parser_.current_explicit_call_arg_types_);
+			if (have_complete_substituted_arg_types) {
+				parser_.current_explicit_call_arg_types_ = &explicit_arg_types_view;
+			}
 
 			auto tryInstantiateExplicitFunctionTemplate = [&](std::string_view template_name) -> std::optional<ASTNode> {
 				if (template_name.empty()) {

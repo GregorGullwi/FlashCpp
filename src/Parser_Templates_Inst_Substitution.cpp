@@ -3718,9 +3718,19 @@ Parser::AliasTemplateMaterializationResult Parser::resolveCanonicalInstantiatedO
 	const StringHandle owner_name_handle = StringTable::getOrInternStringHandle(owner_name);
 	if (const TypeInfo* initial_owner_type_info = findTypeByName(owner_name_handle);
 		initial_owner_type_info != nullptr) {
+		// A concrete instantiated class carries its own argument list. A dependent
+		// placeholder instead still needs the caller's arguments to become concrete;
+		// re-materializing a concrete owner with unrelated enclosing arguments creates
+		// another owner and can replay a member template without its injected class
+		// scope, losing the owner's static members in the body.
+		const std::span<const TemplateTypeArg> authoritative_args =
+			initial_owner_type_info->isTemplateInstantiation() &&
+			!initial_owner_type_info->isDependentPlaceholder()
+				? std::span<const TemplateTypeArg>{}
+				: owner_template_args;
 		return materializeCanonicalOwnerTypeForLookup(
 			*initial_owner_type_info,
-			owner_template_args);
+			authoritative_args);
 	}
 
 	if (!owner_template_args.empty()) {

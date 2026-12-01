@@ -198,6 +198,14 @@ The same conservative rejection applies when partial ordering has no
 `TemplateDeclId` or an unmigratable canonical signature, or when subsumption
 cannot key two declarations by corresponding template parameters; none of these
 cases is resolved by spelling-based identity or by selecting a first candidate.
+Explicit calls key each addressed overload by its declaration identity, so
+overloads that take the same template arguments no longer share one cached body.
+A replayed member-template body keeps the identity of its already-instantiated
+owner instead of being rematerialized with the enclosing template's arguments,
+which keeps the owner's static members visible, and substitution forwards the
+concrete call arguments so a value overload is not outranked by a pointer
+overload on an empty argument list. An ambiguous qualified explicit call is
+reported at the member-name token.
 
 ## Nested member templates can reject calls with an empty deduced pack
 

@@ -12676,6 +12676,13 @@ ParseResult Parser::parse_primary_expression(ExpressionContext context) {
 													member_template_context.struct_type_index)) {
 												defer_struct_member_template_instantiation = true;
 											} else {
+												const std::span<const TypeSpecifierNode> explicit_arg_types_view(arg_types.data(), arg_types.size());
+												FlashCpp::ScopedState guard_explicit_call_arg_types(current_explicit_call_arg_types_);
+												if (!arg_types.empty()) {
+													current_explicit_call_arg_types_ = &explicit_arg_types_view;
+												}
+												FlashCpp::ScopedState guard_explicit_member_token(current_explicit_member_token_);
+												current_explicit_member_token_ = &identifier_token;
 												instantiated_func =
 													try_instantiate_member_function_template_explicit(member_template_context.struct_name, identifier_token.value(),
 														*effective_template_args, std::nullopt);
