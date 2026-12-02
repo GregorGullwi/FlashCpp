@@ -3710,6 +3710,11 @@ public:
 	std::optional<KnownMemberTemplate> findKnownQualifiedMemberTemplate(
 		std::string_view qualified_name,
 		std::string_view simple_member_name);
+	// True when a qualified member template is published under the owner's
+	// canonical OwnerId, either directly or through a published base class.
+	// Layout completeness is irrelevant; an unresolvable owner or an ambiguous
+	// base declaration stays unpublished so the caller keeps the lookup deferred.
+	bool hasPublishedQualifiedMemberTemplate(std::string_view qualified_name);
 
 	// Shared Spec-stamping choke point: resolve the spelled primary template
 	// name to its published pattern node, or null when the name is invalid,

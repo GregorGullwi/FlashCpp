@@ -5592,6 +5592,104 @@ std::string Parser::describeUnsupportedStaticMemberType(
 	return std::string(message.commit());
 }
 
+bool Parser::hasPublishedQualifiedMemberTemplate(std::string_view qualified_name) {
+	const size_t separator = qualified_name.rfind("::");
+	if (separator == std::string_view::npos || separator + 2 >= qualified_name.size()) {
+		return false;
+	}
+	const std::string_view owner_chain = qualified_name.substr(0, separator);
+	const std::string_view member_name = qualified_name.substr(separator + 2);
+	if (owner_chain.empty() || member_name.empty()) {
+		return false;
+	}
+	const StringHandle member_handle = StringTable::getOrInternStringHandle(member_name);
+	const TemplateDeclTable& declarations = requireFrontendContext().templateDecls();
+	const auto publishedUnder = [&](const std::optional<OwnerId>& owner) {
+		if (!owner.has_value()) {
+			return false;
+		}
+		return declarations.findPrimaryClassTemplate(*owner, member_handle).has_value() ||
+			declarations.findPrimaryVariableTemplate(*owner, member_handle).has_value() ||
+			declarations.findPrimaryAliasTemplate(*owner, member_handle).has_value();
+	};
+	// A mid-instantiation owner may not have its injected class pattern attached
+	// yet, so the ordinary owner-chain resolver can miss it. The specialization's
+	// registered primary pattern still carries its published TemplateDeclId, which
+	// is the identity the member declaration was published under.
+	const auto ownerFromPrimary = [&](StringHandle primary_name) -> std::optional<OwnerId> {
+		if (!primary_name.isValid()) {
+			return std::nullopt;
+		}
+		auto primary = gTemplateRegistry.lookupTemplate(StringTable::getStringView(primary_name));
+		if (!primary.has_value() || !primary->is<TemplateClassDeclarationNode>()) {
+			return std::nullopt;
+		}
+		const TemplateDeclId primary_decl = primary->as<TemplateClassDeclarationNode>().template_decl_id();
+		if (!primary_decl) {
+			return std::nullopt;
+		}
+		return ownerIdFromTemplateDecl(primary_decl);
+	};
+	const auto ownerFromSpecializationName = [&](StringHandle name) -> std::optional<OwnerId> {
+		if (!name.isValid()) {
+			return std::nullopt;
+		}
+		const std::optional<StringHandle> pattern_name = gTemplateRegistry.get_instantiation_pattern(name);
+		return pattern_name.has_value() ? ownerFromPrimary(*pattern_name) : std::nullopt;
+	};
+	const auto publishedOwnerOf = [&](const TypeInfo& type_info) -> std::optional<OwnerId> {
+		if (type_info.name().isValid()) {
+			if (auto owner = resolveOwnerChainClassOwner(StringTable::getStringView(type_info.name()));
+				owner.has_value()) {
+				return owner;
+			}
+			if (auto owner = ownerFromSpecializationName(type_info.name()); owner.has_value()) {
+				return owner;
+			}
+		}
+		return ownerFromPrimary(gNamespaceRegistry.buildQualifiedIdentifier(
+			type_info.sourceNamespace(), type_info.baseTemplateName()));
+	};
+	if (publishedUnder(resolveOwnerChainClassOwner(owner_chain))) {
+		return true;
+	}
+	const StringHandle owner_handle = StringTable::getOrInternStringHandle(owner_chain);
+	if (publishedUnder(ownerFromSpecializationName(owner_handle))) {
+		return true;
+	}
+	const TypeInfo* owner_type_info = findTypeByName(owner_handle);
+	if (owner_type_info == nullptr || owner_type_info->getStructInfo() == nullptr) {
+		return false;
+	}
+	std::optional<OwnerId> declaring_owner;
+	bool ambiguous_owner = false;
+	const StructWalkOptions options{StructWalkFlags::ManualChildEdges | StructWalkFlags::SkipInvalidChildren,
+		StructWalkOrder::MembersFirst};
+	walkStructSubobjects(owner_type_info->getStructInfo(), options, [&](const StructTypeInfo& current, StructWalkQueue& queue) {
+		if (current.own_type_index_.has_value()) {
+			const TypeInfo* type_info = tryGetTypeInfo(*current.own_type_index_);
+			if (type_info != nullptr && type_info->name().isValid()) {
+				const std::optional<OwnerId> owner = publishedOwnerOf(*type_info);
+				if (publishedUnder(owner)) {
+					if (declaring_owner.has_value() && *declaring_owner != *owner) {
+						ambiguous_owner = true;
+						return StructWalkAction::Stop;
+					}
+					declaring_owner = owner;
+				}
+			}
+		}
+		for (auto base_it = current.base_classes.rbegin(); base_it != current.base_classes.rend(); ++base_it) {
+			queue.enqueue(base_it->type_index);
+		}
+		for (auto base_it = current.virtual_bases.rbegin(); base_it != current.virtual_bases.rend(); ++base_it) {
+			queue.enqueue(base_it->type_index);
+		}
+		return StructWalkAction::Continue;
+	});
+	return !ambiguous_owner && declaring_owner.has_value();
+}
+
 std::optional<TypeId> Parser::tryImportCanonicalStaticMemberType(
 	TypeSpecifierNode& type) {
 	tryBindPublishedTypeEntity(type);

@@ -1020,9 +1020,10 @@ generic non-constant initializer diagnostic. A member template is resolved by it
 full qualified name first; a template that merely shares the terminal simple name
 keeps the result deferred instead of marking it bound.
 
-Replay remains for initializers whose dependent unqualified call still needs the
-definition-context lookup state established by source replay, and for qualified
-owners that are still incomplete while their specialization is being evaluated.
+Replay remains for dependent unqualified calls needing definition-context lookup
+and for qualified members with no resolvable published declaration. A member
+template published under the owner's canonical identity, directly or through a
+published base, now binds structurally even when the owner's layout is incomplete.
 Qualified result classification performs ordinary member lookup (including base
 classes) rather than inferring the outcome from class layout completeness alone.
 A rebound dependent record is retired only after the terminal member lookup is
@@ -1034,7 +1035,7 @@ namespace-scope declarations from the argument types' associated namespaces, not
 only hidden friends, so ADL-only callees declared after the template are found
 and the selected function is stamped onto the substituted static-member
 initializer. The `NotYetAnalyzed` guard remains fail-closed for calls with no
-viable candidate; incomplete-owner deferral is unchanged.
+viable candidate; unresolved qualified-owner deferral is unchanged.
 
 ## Template instantiation recursion has very high per-level stack cost
 
