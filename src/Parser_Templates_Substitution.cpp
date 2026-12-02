@@ -341,11 +341,15 @@ Parser::StaticInitializerLookupClassification Parser::classify_qualified_identif
 	case QualifiedMemberLookupState::Unknown:
 		break;
 	}
-	// Resolve the member template by its full qualified name first. A simple
-	// name that happens to exist elsewhere must not make this owner's missing
-	// member look bound; at most it keeps the lookup deferred.
+	// Resolve the member template by its full qualified name first, using the
+	// published owner identity directly and through published base classes. A
+	// mid-instantiation owner can already publish the member declaration even
+	// though its record has no complete layout. A simple name that happens to
+	// exist elsewhere must not make this owner's missing member look bound; at
+	// most it keeps the lookup deferred.
 	const std::string qualified_member_name = qualified_id.full_name();
-	if (findKnownQualifiedMemberTemplate(qualified_member_name, std::string_view{}).has_value()) {
+	if (findKnownQualifiedMemberTemplate(qualified_member_name, std::string_view{}).has_value() ||
+		hasPublishedQualifiedMemberTemplate(qualified_member_name)) {
 		return classification;
 	}
 	if (findKnownQualifiedMemberTemplate(qualified_id.name(), std::string_view{}).has_value()) {
