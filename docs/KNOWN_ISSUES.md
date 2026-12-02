@@ -624,6 +624,12 @@ identity. The compatibility conversion tails remain where canonical import
 fails, and the ordered-declarator compatibility path still defers derived-to-base
 and deeper callable-component conversions.
 
+The address-of qualified-member conversion route maps its conversion plan through
+the shared argument-info helper, so the canonical class target of a member-pointer
+conversion reaches overload ranking. Pointer-to-member targets are compared toward
+the derived owner while object-pointer and reference targets are compared toward
+the base; unrelated owners stay unordered.
+
 Full durability needs member-function and constructor declaration entities:
 `FunctionDeclarationNode` has an `entity_id()` slot that is only stamped for
 free functions, `ConstructorDeclarationNode` has no `EntityId` field, and

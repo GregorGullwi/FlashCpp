@@ -153,7 +153,10 @@ struct ConversionPlan {
 	bool is_valid = false;
 	ConversionRank trailing_standard_rank = ConversionRank::NoMatch;
 	UserDefinedConversionIdentity user_defined_identity{};
-	TypeId derived_base_pointer_target{}; // Unqualified pointee of a viable derived-to-base pointer conversion.
+	// Class target of a viable pointer conversion: an unqualified pointee for
+	// derived-to-base object pointers, or the destination owner for pointers to
+	// members. The rank comparison knows the direction from the target types.
+	TypeId derived_base_pointer_target{};
 
 	// Convert to TypeConversionResult for backward compatibility with callers
 	// that only need rank + validity.
@@ -508,6 +511,21 @@ inline bool sameUserDefinedConversionIdentity(const ArgumentConversionInfo& lhs,
 
 inline int compareDerivedBasePointerTargets(TypeId lhs, TypeId rhs);
 
+// Object-pointer and reference conversions run from a derived class toward a
+// base, while pointer-to-member conversions run from the base owner toward a
+// derived owner. Both rank by proximity, but the target relation is reversed.
+inline bool conversionTargetsAreMemberPointers(const ArgumentConversionInfo& lhs, const ArgumentConversionInfo& rhs) {
+	const auto is_member_pointer = [](const TypeSpecifierNode* type) {
+		if (type == nullptr) {
+			return false;
+		}
+		return type->is_member_function_pointer() || type->is_member_object_pointer() ||
+			type->category() == TypeCategory::MemberFunctionPointer ||
+			type->category() == TypeCategory::MemberObjectPointer;
+	};
+	return is_member_pointer(lhs.parameter_type) && is_member_pointer(rhs.parameter_type);
+}
+
 // The second standard conversion sequence of a user-defined conversion sequence
 // is ranked only when both sequences selected the same conversion function or
 // constructor; different conversions stay indistinguishable ([over.ics.rank]/3.3).
@@ -524,6 +542,9 @@ inline int compareUserDefinedSecondStandardSequences(const ArgumentConversionInf
 	}
 	if (lhs.derived_base_pointer_target && rhs.derived_base_pointer_target &&
 		lhs.derived_base_pointer_target != rhs.derived_base_pointer_target) {
+		if (conversionTargetsAreMemberPointers(lhs, rhs)) {
+			return compareDerivedBasePointerTargets(rhs.derived_base_pointer_target, lhs.derived_base_pointer_target);
+		}
 		return compareDerivedBasePointerTargets(lhs.derived_base_pointer_target, rhs.derived_base_pointer_target);
 	}
 	if (lhs.parameter_type == nullptr || rhs.parameter_type == nullptr) {
@@ -582,6 +603,9 @@ inline int compareArgumentConversionInfo(const TypeSpecifierNode& argument_type,
 
 	if (lhs.rank != ConversionRank::UserDefined && lhs.derived_base_pointer_target && rhs.derived_base_pointer_target &&
 		lhs.derived_base_pointer_target != rhs.derived_base_pointer_target) {
+		if (conversionTargetsAreMemberPointers(lhs, rhs)) {
+			return compareDerivedBasePointerTargets(rhs.derived_base_pointer_target, lhs.derived_base_pointer_target);
+		}
 		return compareDerivedBasePointerTargets(lhs.derived_base_pointer_target, rhs.derived_base_pointer_target);
 	}
 
@@ -2891,7 +2915,10 @@ inline std::optional<ConversionPlan> tryBuildCanonicalMemberPointerConversionPla
 	return ConversionPlan{
 		ConversionRank::Conversion,
 		StandardConversionKind::PointerConversion,
-		true};
+		true,
+		ConversionRank::NoMatch,
+		{},
+		target_owner};
 }
 
 // Try the structural planner for an ordered overload conversion. Imports are
@@ -5718,6 +5745,18 @@ inline bool isNonZeroIntegerLiteralToPointerConversion(
 	const ASTNode* argument_node,
 	const TypeSpecifierNode& parameter_type);
 
+// One place copies the semantic tail of a conversion plan into the argument
+// info used by overload ranking, so every construction route carries the same
+// identity, trailing rank and pointer target. A route that builds information
+// by hand can silently drop a fact that the rank comparison depends on.
+inline ArgumentConversionInfo makeArgumentConversionInfoFromPlan(const ConversionPlan& conversion, const TypeSpecifierNode& parameter_type) {
+	ArgumentConversionInfo result{conversion.rank, &parameter_type, conversion.is_valid};
+	result.trailing_standard_rank = conversion.trailing_standard_rank;
+	result.user_defined_identity = conversion.user_defined_identity;
+	result.derived_base_pointer_target = conversion.derived_base_pointer_target;
+	return result;
+}
+
 inline ArgumentConversionInfo buildArgumentConversionInfo(
 	const TypeSpecifierNode& argument_type,
 	const TypeSpecifierNode& parameter_type,
@@ -5748,12 +5787,7 @@ inline ArgumentConversionInfo buildArgumentConversionInfo(
 		effective_argument_type,
 		parameter_type,
 		argument_node);
-	ArgumentConversionInfo result{
-		conversion.rank, &parameter_type, conversion.is_valid};
-	result.trailing_standard_rank = conversion.trailing_standard_rank;
-	result.user_defined_identity = conversion.user_defined_identity;
-	result.derived_base_pointer_target = conversion.derived_base_pointer_target;
-	return result;
+	return makeArgumentConversionInfoFromPlan(conversion, parameter_type);
 }
 
 inline bool callArgumentsHaveIncompatiblePointerToArrayPointee(
