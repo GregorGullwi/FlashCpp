@@ -198,12 +198,11 @@ concrete call arguments so a value overload is not outranked by a pointer
 overload on an empty argument list. An ambiguous qualified explicit call is
 reported at the member-name token.
 
-## Nested member templates can reject calls with an empty deduced pack
+## Variadic and non-variadic member templates can tie
 
-An inline member template `template<class... Args> int count(Args...)` in
-`Owner<T>::Box<U>` can reject `box.count()` with
-`NoViableMemberFunctionCall` (#1705). Deduction should bind `Args` to an
-empty pack.
+With `template<class... Args> int f(Args...)` and `template<class U> int f(U)`
+visible, `h.f(1)` reports `AmbiguousMemberFunctionCall` (#1703) instead of
+selecting the non-pack overload by template partial ordering.
 
 ## Nested member function template overloads can rank the wrong class parameter
 

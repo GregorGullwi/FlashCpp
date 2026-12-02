@@ -2067,6 +2067,31 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 			continue;
 		}
 
+		// A call with neither explicit template arguments nor call arguments still
+		// deduces a trailing function-parameter pack as empty. Run the shared
+		// shape-only deduction service for that case so pack binding and arity
+		// come from the same authority as ordinary deduced member-template calls.
+		bool has_template_parameter_pack = false;
+		for (const auto& template_param : template_params) {
+			if (template_param.is_variadic()) {
+				has_template_parameter_pack = true;
+				break;
+			}
+		}
+		const bool deduce_empty_pack = has_template_parameter_pack && template_type_args.empty() && selected_template == nullptr &&
+			(current_explicit_call_arg_types_ == nullptr || current_explicit_call_arg_types_->empty());
+		if (deduce_empty_pack) {
+			// Keep the shape-only deduction candidate in a small nested frame;
+			// only its viability verdict is needed in this recursive path.
+			const bool viable = [&]() {
+				const auto deduction = deduceTemplateCandidateViability(template_params, func_decl, std::span<const TypeSpecifierNode>{}, 0);
+				return deduction.has_value();
+			}();
+			if (!viable) {
+				continue;  // required parameters cannot be satisfied without arguments
+			}
+		}
+
 		TemplateArgumentVector completed_template_args;
 		const StringHandle candidate_qualified_name = lookup_candidate.identity.lookup_name;
 		for (const auto& arg : template_type_args) {
@@ -2075,6 +2100,9 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		bool has_all_template_args = true;
 		for (size_t i = completed_template_args.size(); i < template_params.size(); ++i) {
 			const auto& template_param = template_params[i];
+			if (deduce_empty_pack && template_param.is_variadic()) {
+				continue;  // the empty function-parameter pack deduces no arguments
+			}
 			if (!tryAppendMemberDefaultTemplateArg(
 					template_param,
 					template_params,
