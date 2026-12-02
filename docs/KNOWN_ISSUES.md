@@ -182,19 +182,6 @@ exists.
   an owner with a single same-shape declaration still uses the existing
   structural first-use path.
 
-## Member function templates named `operator+` do not call their bodies
-
-Independent of out-of-line identity: an inline `template<class V> V operator+(V)`
-member is not found by `box + value` (`OperatorOverloadNotFound` #1319). A
-reduced non-template-library reproduction is a single class template with one
-such member template. `operator()` member templates work and are the operator
-shape covered by out-of-line regressions. Inline `template<class V> V operator[](V)`
-members now take the same member-template instantiation path as `operator()` and
-call their bodies; `tests/test_member_template_subscript_body_ret0.cpp` and
-`tests/test_member_template_subscript_const_receiver_e1710.cpp` cover the
-resolved and rejected cases. The remaining `operator+` gap is in binary operator
-candidate lookup and call binding, not declaration identity.
-
 ## Constrained overload selection still has unresolved paths
 
 Deduced and explicit ordinary member-template calls evaluate associated

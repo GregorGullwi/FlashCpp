@@ -35,6 +35,7 @@ class ArraySubscriptNode;
 class MemberAccessNode;
 class BinaryOperatorNode;
 struct BinaryOperatorCallTarget;
+struct OperatorOverloadResult;
 class UnaryOperatorNode;
 class StructuredBindingNode;
 class StaticCastNode;
@@ -973,6 +974,8 @@ private:
 	bool tryResolveLateBinaryOperatorOverload(BinaryOperatorNode& bin_op,
 											  const CanonicalTypeDesc& lhs_desc,
 											  const CanonicalTypeDesc& rhs_desc);
+	OperatorOverloadResult tryResolveBinaryOperatorTemplateOverload(BinaryOperatorNode& bin_op,
+		OverloadableOperator op_kind, const CanonicalTypeDesc& lhs_desc, const TypeSpecifierNode& rhs_type_spec);
 
 	// State
 	Parser* parser_ = nullptr;

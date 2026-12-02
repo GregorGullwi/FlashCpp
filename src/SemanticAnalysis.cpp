@@ -12435,6 +12435,17 @@ bool SemanticAnalysis::tryResolveLateBinaryOperatorOverload(
 			  isTemplateDerivedFreeFunctionTarget(overload_result.free_function_overload)))) {
 			overload_result = OperatorOverloadResult(instantiated_overload);
 		}
+
+		// Class-owned operator templates are TemplateFunctionDeclarationNodes, so the
+		// canonical concrete-overload walk cannot see them. Deduce from the right
+		// operand and instantiate through the member-template path used by operator().
+		const bool should_override = !overload_result.has_match || overload_result.is_ambiguous ||
+			(overload_result.is_free_function && isTemplateDerivedFreeFunctionTarget(overload_result.free_function_overload));
+		if (should_override) {
+			const OperatorOverloadResult template_result = tryResolveBinaryOperatorTemplateOverload(bin_op, op_kind, lhs_desc, rhs_type_spec);
+			if (template_result.has_match || template_result.is_ambiguous)
+				overload_result = template_result;
+		}
 	}
 
 	bool equality_rewrite_negate = false;
@@ -15116,6 +15127,118 @@ static bool structHasOperatorTemplate(const StructTypeInfo* current_struct, Over
 		return StructWalkAction::Continue;
 	});
 	return found;
+}
+
+// An instantiated operator template still needs a semantic member-function record
+// so binary-operator call binding can use the member call path. The instantiated
+// function owns its body and mangled name; only this thin record is synthesized.
+static const StructMemberFunction* registerInstantiatedOperatorTemplateOverload(
+	TypeIndex owner_type_index, OverloadableOperator op_kind, const ASTNode& instantiated, AccessSpecifier access) {
+	const FunctionDeclarationNode* function = get_function_decl_node(instantiated);
+	if (function == nullptr)
+		return nullptr;
+	TypeInfo* owner_info = tryGetTypeInfoMut(owner_type_index.withCategory(TypeCategory::Struct));
+	if (owner_info == nullptr)
+		return nullptr;
+	StructTypeInfo* owner_struct = owner_info->getStructInfo();
+	if (owner_struct == nullptr)
+		return nullptr;
+	for (const StructMemberFunction& member : owner_struct->member_functions) {
+		if (member.operator_kind == op_kind && get_function_decl_node(member.function_decl) == function)
+			return &member;
+	}
+	StructMemberFunction& member = owner_struct->member_functions.emplace_back(
+		function->decl_node().identifier_token().handle(), instantiated, access, false, false, op_kind);
+	member.cv_qualifier = static_cast<CVQualifier>(static_cast<uint8_t>(function->is_const_member_function() ? CVQualifier::Const : CVQualifier::None) |
+		static_cast<uint8_t>(function->is_volatile_member_function() ? CVQualifier::Volatile : CVQualifier::None));
+	member.ref_qualifier = function->function_reference_qualifier();
+	member.is_noexcept = function->is_noexcept();
+	return &member;
+}
+
+struct InstantiatedBinaryOperatorTemplateMatch {
+	ASTNode instantiated;
+	TypeIndex owner_type_index;
+	AccessSpecifier access;
+};
+
+OperatorOverloadResult SemanticAnalysis::tryResolveBinaryOperatorTemplateOverload(
+	BinaryOperatorNode& bin_op, OverloadableOperator op_kind, const CanonicalTypeDesc& lhs_desc,
+	const TypeSpecifierNode& rhs_type_spec) {
+	const TypeInfo* const left_type_info = tryGetTypeInfo(lhs_desc.type_index);
+	const StructTypeInfo* const left_struct_info = left_type_info != nullptr ? left_type_info->getStructInfo() : nullptr;
+	if (left_struct_info == nullptr || !structHasOperatorTemplate(left_struct_info, op_kind))
+		return OperatorOverloadResult::no_overload();
+
+	const std::string_view op_name = StringBuilder().append("operator").append(bin_op.op()).commit();
+	const std::span<const TypeSpecifierNode> template_arg_types(&rhs_type_spec, 1);
+	const std::optional<TypeSpecifierNode> receiver_arg_type = getOverloadResolutionArgType(bin_op.get_lhs());
+	const bool receiver_is_const = receiver_arg_type.has_value() && receiver_arg_type->is_const();
+	const std::optional<ValueCategory> receiver_category = inferExpressionValueCategory(bin_op.get_lhs());
+	std::vector<InstantiatedBinaryOperatorTemplateMatch> matches;
+	bool template_ambiguous = false;
+	bool const_receiver_mismatch = false;
+	visitStructHierarchyDepthFirst(left_struct_info, [&](const StructTypeInfo& current) {
+		bool has_local_template = false;
+		AccessSpecifier local_access = AccessSpecifier::Public;
+		for (const StructMemberFunction& member : current.member_functions) {
+			if (member.operator_kind == op_kind && member.function_decl.is<TemplateFunctionDeclarationNode>()) {
+				has_local_template = true;
+				local_access = member.access;
+				break;
+			}
+		}
+		if (!has_local_template)
+			return true;
+		bool owner_ambiguous = false;
+		const std::optional<ASTNode> instantiated = parser_->try_instantiate_member_function_template(
+			StringTable::getStringView(current.name), op_name, template_arg_types, receiver_category, &owner_ambiguous);
+		if (owner_ambiguous) {
+			template_ambiguous = true;
+			return false;
+		}
+		if (!instantiated.has_value() || !instantiated->is<FunctionDeclarationNode>())
+			return false;
+		const FunctionDeclarationNode& function = instantiated->as<FunctionDeclarationNode>();
+		if (receiver_is_const && !function.is_const_member_function()) {
+			const_receiver_mismatch = true;
+			return false;
+		}
+		StringHandle owner_name = StringTable::getOrInternStringHandle(function.parent_struct_name());
+		if (!owner_name.isValid())
+			owner_name = current.name;
+		TypeIndex owner_type_index = current.own_type_index_.value_or(TypeIndex{});
+		if (!owner_type_index.is_valid()) {
+			if (const TypeInfo* owner_info = findTypeByName(owner_name))
+				owner_type_index = owner_info->registeredTypeIndex().withCategory(TypeCategory::Struct);
+		}
+		if (owner_type_index.is_valid())
+			matches.push_back({*instantiated, owner_type_index, local_access});
+		return false;
+	});
+
+	if (template_ambiguous || matches.size() > 1)
+		return OperatorOverloadResult::ambiguous();
+	if (matches.empty() && const_receiver_mismatch) {
+		StringBuilder message_builder;
+		message_builder.append("member template operator").append(bin_op.op()).append(" cannot be called through a const receiver");
+		const std::string_view message = message_builder.commit();
+		throw makeStructuredCompileError(
+			context_.diagnostics(),
+			DiagnosticId::NonConstCallThroughConstReceiver,
+			DiagnosticSeverity::Error,
+			SourceLocation::fromToken(bin_op.get_token()),
+			message,
+			{});
+	}
+	if (matches.empty())
+		return OperatorOverloadResult::no_overload();
+
+	const InstantiatedBinaryOperatorTemplateMatch& match = matches.front();
+	const StructMemberFunction* member = registerInstantiatedOperatorTemplateOverload(match.owner_type_index, op_kind, match.instantiated, match.access);
+	if (member == nullptr)
+		return OperatorOverloadResult::no_overload();
+	return OperatorOverloadResult(member, TypeId{}, match.owner_type_index);
 }
 
 // --- Callable operator() resolution ---
