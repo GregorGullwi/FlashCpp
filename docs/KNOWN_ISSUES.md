@@ -593,51 +593,43 @@ expression type and the parser should only consume it.
 ## User-defined conversion identity gaps
 
 A user-defined conversion sequence is ranked by its second standard conversion
-sequence only when the plan carries the selected conversion function or
-constructor identity. Member functions publish no declaration `EntityId`, so a
-conversion operator is identified by its declaring class `TypeId` plus its
-member-function ordinal, and a conversion function template specialization by an
-interned `TypeId` key over its published `TemplateDeclId`, the declaring class's
-canonical specialization when the member pattern was cloned, and canonical
-deduced template arguments. The key is interned, so equal keys mean an equal
-declaration and argument list; it is not a spelling, source location, raw
-address, or hash-only comparison. A lambda-closure conversion (declared on the
-closure or synthesized for it) and a constructor whose class publishes no schema
-entry for the selected declaration (or no declaration at all) publish no such
-identity. A conversion function template specialization whose deduced argument
-has no canonical identity (a pack, a dependent argument, a template-template
-argument, or a non-type value the canonical importer does not represent) also
-publishes no key. A sequence without identity keeps no standard tail and stays
-unordered, which is the conservative answer; ranking it needs a published
-numeric identity for the selected declaration.
+sequence only when the plan carries a canonical structural key for the selected
+conversion. Conversion operators are keyed by the canonical conversion-target
+`TypeId` plus its cv/ref shape, substituted with the declaring class's template
+arguments; converting constructors by a canonical parameter-shape `TypeId`
+built from the published constructor schema (order-independent and
+substitution-aware); and conversion function templates by the interned
+`TemplateDeclId` plus deduced-argument specialization key. Equal keys mean the
+same declaration and argument list; no key means no standard tail and an
+unordered sequence. Derived-to-base tails carry their base target `TypeId` into
+the comparison, so two overloads sharing one conversion function are ordered by
+the closer base while distinct conversions stay indistinguishable. The generic
+pointer-target comparison is skipped for user-defined sequences so it cannot
+bypass that identity.
 
-The conversion function template key includes the declaring class's canonical
-specialization when that class is a class-template instance. Member function
-templates cloned into different specializations of a class template keep the
-pattern's published `TemplateDeclId`, so the owner distinguishes the clones: two
-bases that are different specializations of one class template with identical
-deduced member arguments publish different keys and stay unordered instead of
-being ranked by their second standard sequences. A plain class declares each
-member template once, so the member declaration alone still keys it. When the
-declaring class is a class-template instance but its canonical specialization
-cannot be published, the selection publishes no key and stays unordered rather
-than falling back to a spelling or to a sibling specialization's key.
+A conversion function template key includes the declaring class's canonical
+specialization when that class is a class-template instance, so clones in
+different specializations stay distinct. A plain class is keyed by the member
+declaration alone. When the declaring class's specialization cannot be
+published, no key is produced rather than falling back to a spelling or a
+sibling specialization's key.
 
-The member-function ordinal and the constructor schema index are within-snapshot
-keys, not durable identity: they disambiguate selections inside one published
-schema snapshot and do not survive a schema republication that reorders entries.
-Both have to move to the declaration or entity identity once constructors and
-member functions publish one.
+Remaining gaps: a lambda-closure conversion, a constructor with no published
+schema entry or declaration, a deduced argument without canonical identity (a
+pack, dependent argument, template-template argument, or unrepresented non-type
+value), and any conversion whose target or parameter shape cannot import
+structurally publish no key and stay unordered. Constructor templates still use
+a within-snapshot compatibility key from both selection routes; it is not durable
+identity. The compatibility conversion tails remain where canonical import
+fails, and the ordered-declarator compatibility path still defers derived-to-base
+and deeper callable-component conversions.
 
-The compatibility declaration bridge now reports the canonical owner `TypeId` and
-schema index of the constructor it selected, so one constructor has one identity
-whichever route selected it. The mapping needs the class's published constructor
-schema and a declaration that lists the selected constructor; a constructor that
-exists only in the compatibility `StructTypeInfo` (for example an implicit
-special member synthesized without a declaration entry), or a class whose
-constructor schema or declaration is unpublished, still keeps no identity and
-stays unordered. Those selections need a published declaration or entity identity
-before they can be ranked.
+Full durability needs member-function and constructor declaration entities:
+`FunctionDeclarationNode` has an `entity_id()` slot that is only stamped for
+free functions, `ConstructorDeclarationNode` has no `EntityId` field, and
+constructor templates have no `TemplateDeclId`. Publishing those entities keyed
+by owner entity plus declaration shape is boundary-6 registry work; no spelling,
+location, address, or hash fallback is used in the meantime.
 
 ## An alias to a function type can lose its designator during reference lowering
 
