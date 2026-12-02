@@ -293,8 +293,7 @@ void appendMemberTemplateResolutionOuterBindings(
 // Ranks function templates whose parameter shapes tied in overload resolution.
 // A constrained template outranks an unconstrained one; two constraints are
 // ordered by subsumption. Incomparable constraints are diagnosed as ambiguous.
-std::optional<size_t> rankConstrainedTemplateDeclarations(Parser& parser,
-	std::span<const TemplateFunctionDeclarationNode* const> declarations, bool& ambiguous) {
+std::optional<size_t> rankConstrainedTemplateDeclarations(std::span<const TemplateFunctionDeclarationNode* const> declarations, bool& ambiguous) {
 	ambiguous = false;
 	const auto is_constrained = [](const TemplateFunctionDeclarationNode& declaration) {
 		return declaration.has_requires_clause() || std::ranges::any_of(declaration.template_parameters(), [](const TemplateParameterNode& parameter) {
@@ -306,7 +305,7 @@ std::optional<size_t> rankConstrainedTemplateDeclarations(Parser& parser,
 		for (size_t second = first + 1; second < declarations.size(); ++second) {
 			const TemplateFunctionDeclarationNode& lhs = *declarations[first];
 			const TemplateFunctionDeclarationNode& rhs = *declarations[second];
-			const CanonicalTemplatePartialOrdering ordering = parser.semanticAnalysis().compareFunctionTemplatePartialOrdering(lhs, rhs);
+			const CanonicalTemplatePartialOrdering ordering = compareMemberFunctionTemplatePartialOrdering(lhs, rhs);
 			if (ordering == CanonicalTemplatePartialOrdering::FirstMoreSpecialized) {
 				return first;
 			}
@@ -1140,7 +1139,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 			top_indices.push_back(i);
 			declarations.push_back(&viable[i].template_node->as<TemplateFunctionDeclarationNode>());
 		}
-		const std::optional<size_t> ranked = rankConstrainedTemplateDeclarations(*this, declarations, ambiguous);
+		const std::optional<size_t> ranked = rankConstrainedTemplateDeclarations(declarations, ambiguous);
 		return ranked.has_value() ? std::optional<size_t>(top_indices[*ranked]) : std::nullopt;
 	};
 
@@ -2334,7 +2333,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		declarations.push_back(candidate.declaration);
 	}
 	bool ambiguous = false;
-	const std::optional<size_t> ranked = rankConstrainedTemplateDeclarations(*this, declarations, ambiguous);
+	const std::optional<size_t> ranked = rankConstrainedTemplateDeclarations(declarations, ambiguous);
 	if (ambiguous) {
 		if (isHardUseLikeInstantiationMode()) {
 			const std::string message = "Ambiguous member function overload for '" + std::string(member_name) + "'";

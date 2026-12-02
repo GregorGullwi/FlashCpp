@@ -10,6 +10,7 @@
 #include "FrontendContext.h"
 #include "ChunkedString.h"
 #include "TemplateExpressionEquivalence.h"
+#include "TemplateFunctionSignatureShape.h"
 #include "TemplateTypes.h" // For FunctionSignatureKey
 #include "MigrationStats.h"
 #include "InlineVector.h"
@@ -9073,6 +9074,41 @@ inline CanonicalTemplatePartialOrdering compareCanonicalFunctionTemplateTypes(
 		CanonicalFunctionTemplateTypePattern{
 			second_function, std::nullopt, std::nullopt, {}},
 		second_template);
+}
+
+// Defined by the canonical import layer in SemanticAnalysis.cpp. The member
+// ranking path needs the same import with the template pack index supplied,
+// because a function-parameter pack has no canonical element without it.
+std::optional<CanonicalFunctionTemplateTypePattern> importCanonicalFunctionTemplateTypePattern(const FunctionDeclarationNode& function_decl,
+	const TemplateFunctionDeclarationNode& function_template, TemplateDeclId function_template_decl, std::optional<uint32_t> template_parameter_pack_index);
+
+inline CanonicalTemplatePartialOrdering compareMemberFunctionTemplatePartialOrdering(const TemplateFunctionDeclarationNode& first,
+	const TemplateFunctionDeclarationNode& second) {
+	if (!first.template_decl_id() || !second.template_decl_id()) {
+		return CanonicalTemplatePartialOrdering::Unsupported;
+	}
+	const FunctionTemplatePackInfo first_pack = functionTemplatePackInfo(first);
+	const FunctionTemplatePackInfo second_pack = functionTemplatePackInfo(second);
+	if (first_pack.shape == FunctionTemplatePackShape::Unsupported || second_pack.shape == FunctionTemplatePackShape::Unsupported) {
+		return CanonicalTemplatePartialOrdering::Unsupported;
+	}
+	std::optional<uint32_t> first_pack_index;
+	std::optional<uint32_t> second_pack_index;
+	if (first_pack.shape == FunctionTemplatePackShape::SingleTypePack) {
+		first_pack_index = first_pack.type_pack_index;
+	}
+	if (second_pack.shape == FunctionTemplatePackShape::SingleTypePack) {
+		second_pack_index = second_pack.type_pack_index;
+	}
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	const std::optional<CanonicalFunctionTemplateTypePattern> first_pattern =
+		importCanonicalFunctionTemplateTypePattern(first.function_decl_node(), first, first.template_decl_id(), first_pack_index);
+	const std::optional<CanonicalFunctionTemplateTypePattern> second_pattern =
+		importCanonicalFunctionTemplateTypePattern(second.function_decl_node(), second, second.template_decl_id(), second_pack_index);
+	if (!first_pattern.has_value() || !second_pattern.has_value()) {
+		return CanonicalTemplatePartialOrdering::Unsupported;
+	}
+	return compareCanonicalFunctionTemplateTypes(table, *first_pattern, first.template_decl_id(), *second_pattern, second.template_decl_id());
 }
 
 inline int templateArgumentSpecificityScore(const TypeInfo::TemplateArgInfo& argument) {
