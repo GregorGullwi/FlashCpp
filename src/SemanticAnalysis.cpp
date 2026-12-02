@@ -15095,6 +15095,29 @@ static void collectOperatorCandidatesRecursive(
 	});
 }
 
+// Operator templates are stored as TemplateFunctionDeclarationNode and therefore
+// never appear in collectOperatorCandidatesRecursive's concrete candidate set.
+// Detect them separately so subscript resolution can use the same instantiation
+// path that makes operator() member templates callable.
+static bool structHasOperatorTemplate(const StructTypeInfo* current_struct, OverloadableOperator op_kind) {
+	const StructWalkOptions options{
+		StructWalkFlags::SkipInvalidChildren | StructWalkFlags::FollowDeferredBases,
+		StructWalkOrder::DeclarationPreOrder};
+	bool found = false;
+	walkStructSubobjects(current_struct, options, [&](const StructTypeInfo& current, StructWalkQueue&) {
+		for (const auto& member_func : current.member_functions) {
+			if (member_func.operator_kind != op_kind)
+				continue;
+			if (!member_func.function_decl.is<TemplateFunctionDeclarationNode>())
+				continue;
+			found = true;
+			return StructWalkAction::Stop;
+		}
+		return StructWalkAction::Continue;
+	});
+	return found;
+}
+
 // --- Callable operator() resolution ---
 
 void SemanticAnalysis::tryResolveCallableOperatorImpl(const CallInfo& call_info, const void* call_key) {
@@ -15376,8 +15399,9 @@ void SemanticAnalysis::tryResolveSubscriptOperator(const ArraySubscriptNode& sub
 	// Collect all operator[] candidates from this struct and its base classes.
 	OverloadResolutionCandidateVector candidates;
 	collectOperatorCandidatesRecursive(struct_info, OverloadableOperator::Subscript, candidates);
+	const bool has_subscript_template = structHasOperatorTemplate(struct_info, OverloadableOperator::Subscript);
 
-	if (candidates.empty())
+	if (candidates.empty() && !has_subscript_template)
 		return;
 
 	const std::optional<TypeSpecifierNode> receiver_arg_type =
@@ -15419,6 +15443,35 @@ void SemanticAnalysis::tryResolveSubscriptOperator(const ArraySubscriptNode& sub
 				arg_types,
 				&compatible_ambiguous);
 			explicitly_ambiguous = compatible_ambiguous;
+		}
+	}
+
+	if (!best_match && !explicitly_ambiguous && index_arg_type.has_value() && has_subscript_template) {
+		// Operator templates are not part of the concrete candidate set. Deduce
+		// and instantiate them through the same path that resolves operator()
+		// member templates, so the subscript binds a real specialized body
+		// instead of falling through to built-in struct-member access.
+		TypeSpecifierNode template_arg_type = *index_arg_type;
+		std::span<const TypeSpecifierNode> template_arg_types(&template_arg_type, 1);
+		std::string_view struct_name = StringTable::getStringView(struct_info->name);
+		bool template_ambiguous = false;
+		const std::optional<ValueCategory> receiver_category = inferExpressionValueCategory(subscript_node.array_expr());
+		const std::optional<ASTNode> instantiated = parser().try_instantiate_member_function_template(
+			struct_name, "operator[]"sv, template_arg_types, receiver_category, &template_ambiguous);
+		if (instantiated.has_value() && instantiated->is<FunctionDeclarationNode>()) {
+			const FunctionDeclarationNode& function = instantiated->as<FunctionDeclarationNode>();
+			if (receiver_is_const && !function.is_const_member_function()) {
+				throw makeStructuredCompileError(
+					context_.diagnostics(),
+					DiagnosticId::NonConstCallThroughConstReceiver,
+					DiagnosticSeverity::Error,
+					SourceLocation::fromToken(subscript_node.bracket_token()),
+					"member template operator[] cannot be called through a const receiver",
+					{});
+			}
+			best_match = &function;
+		} else if (template_ambiguous) {
+			explicitly_ambiguous = true;
 		}
 	}
 
