@@ -186,16 +186,16 @@ registries and facade lookups remain boundary 6.
    pointer payloads stay fail-closed until their carriers can represent them.
    Long double structural values stay out of scope until the backend has real
    long-double support.
-4. **Finish keying partial-pattern artifacts by canonical identity.** Supported
-   partial patterns register their `StructTypeInfo` under the canonical pattern
-   environment. Extend coverage to the remaining constraint and argument shapes,
-   especially callable wrappers and alias targets in
-   [known issues](KNOWN_ISSUES.md#partial-patterns-without-a-canonical-environment-still-resolve-their-record-by-spelling),
-   then remove the name fallback. The per-declaration ordinal only makes
-   colliding pattern spellings unique; it is not identity and does not satisfy
-   the parse-order or string-table-order criteria. `TemplateDeclId`-keyed
-   registries and facade lookups belong to boundary 6; removing name-based
-   partial replay and selection belongs to boundary 8A.
+4. **Finish keying partial-pattern artifacts by canonical identity.** Callable
+   declarators and alias targets now register their `StructTypeInfo` under the
+   canonical pattern environment. The remaining name lookup in
+   [known issues](KNOWN_ISSUES.md#partial-patterns-without-a-canonical-environment-still-resolve-their-record-by-spelling)
+   covers only unnormalizable constraint identities and deferred dependent
+   aliases; deleting it needs constraint normalization or boundary-8A replay.
+   The per-declaration ordinal remains diagnostics-only and does not satisfy the
+   parse-order or string-table-order criteria. `TemplateDeclId`-keyed registries
+   and facade lookups belong to boundary 6; removing name-based partial replay
+   and selection belongs to boundary 8A.
 5. **Close and mutation-validate the 3A exit criteria.** Prove independence from
    parser/context stacks, parse order, and string-table insertion order; cover
    the remaining pointer-to-member, function, dependent, and template families;

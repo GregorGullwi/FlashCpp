@@ -3196,8 +3196,22 @@ ParseResult Parser::parse_type_specifier() {
 									});
 							const bool has_nested_alias_template_id =
 								partialPatternAliasTargetHasNestedAliasTemplateId(alias_target);
+							// [temp.dep.type]/1: a dependent alias-template-id keeps its
+							// declaration identity until every argument and the target
+							// import concretely. A variadic alias parameter list and an
+							// alias target that is still a dependent member type cannot be
+							// substituted into one type specifier here, so keep the alias
+							// specialization rather than projecting its lossy type index.
+							const bool has_variadic_alias_parameters =
+								std::ranges::any_of(alias_node.template_parameters(),
+									[](const TemplateParameterNode& parameter) { return parameter.is_variadic(); });
+							const bool alias_target_unmaterializable =
+								inPartialPatternAliasScope() &&
+								(alias_target.has_dependent_name_type() || alias_target.category() == TypeCategory::Invalid);
+							const bool variadic_pattern_alias = inPartialPatternAliasScope() && has_variadic_alias_parameters;
 							if (has_dependent_nttp || has_deferred_decltype_target || has_dependent_callable_target ||
-								alias_target.is_alias_template_specialization() || has_nested_alias_template_id) {
+								alias_target.is_alias_template_specialization() || has_nested_alias_template_id ||
+								variadic_pattern_alias || alias_target_unmaterializable) {
 								return ParseResult::success(emplace_node<TypeSpecifierNode>(
 									buildDependentAliasTemplateTypeSpecifier(
 										type_name,

@@ -3814,15 +3814,22 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					"Partial specialization requires a declared primary class template",
 					class_name_token);
 			}
-			auto pattern_args_opt = parse_explicit_template_arguments(
-				class_template_opt->as<TemplateClassDeclarationNode>().template_parameters(),
-				&pattern_arg_syntax_nodes);
+			std::optional<TemplateArgumentVector> pattern_args_opt;
+			{
+				ScopedPartialPatternAliasIdentity pattern_alias_scope;
+				pattern_args_opt = parse_explicit_template_arguments(
+					class_template_opt->as<TemplateClassDeclarationNode>().template_parameters(),
+					&pattern_arg_syntax_nodes);
+			}
 			if (!pattern_args_opt.has_value()) {
 				return ParseResult::error("Expected template argument pattern in partial specialization", current_token_);
 			}
 
 			TemplateArgumentVector pattern_args = *pattern_args_opt;
-			expandPartialPatternAliasArguments(*this, pattern_args, pattern_arg_syntax_nodes);
+			expandPartialPatternAliasArgumentsWithCanonicalIdentity(requireFrontendContext(), pattern_args, pattern_arg_syntax_nodes,
+				[this](TemplateArgumentVector& arguments, std::vector<ASTNode>& syntax) {
+					return expandPartialPatternAliasArguments(*this, arguments, syntax);
+				});
 
 			// Check for out-of-line member class definition: template<...> class Foo<...>::Bar { ... }
 			// E.g., template<typename _CharT, typename _Traits>
@@ -3953,9 +3960,15 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				primary.template_decl_id());
 			if (declaration_identity.has_value() && (partial_scope == ScopeType::Global || partial_scope == ScopeType::Namespace)) {
 				FrontendContext& front_end = requireFrontendContext();
-				const std::optional<TypeId> pattern = tryImportCanonicalPartialClassPattern(front_end, primary.template_decl_id(),
+				const TemplateDeclId primary_decl = primary.template_decl_id();
+				const auto legacy_pattern_import = [&front_end, primary_decl](std::span<const TemplateParameterNode> params,
+					std::span<const TemplateTypeArg> args, std::span<const ASTNode> arg_syntax) {
+					return tryImportCanonicalPartialClassPattern(front_end, primary_decl, params, args, arg_syntax,
+						kCanonicalPartialPatternComplete);
+				};
+				const std::optional<TypeId> pattern = tryImportExtendedCanonicalPartialClassPattern(front_end, primary_decl,
 					pattern_template_params, pattern_arguments, pattern_arg_syntax_nodes,
-					kCanonicalPartialPatternComplete);
+					kCanonicalPartialPatternExtendedComplete, legacy_pattern_import);
 				if (pattern.has_value()) {
 					const TemplateDeclId environment = front_end.templateDecls().publishClassPartialEnvironment(
 						primary.template_decl_id(), *pattern, *declaration_identity);
@@ -6434,16 +6447,23 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 				"Member partial specialization requires a declared primary class template",
 				struct_name_token);
 		}
-		auto pattern_args_opt = parse_explicit_template_arguments(
-			class_template_opt->as<TemplateClassDeclarationNode>().template_parameters(),
-			&pattern_arg_syntax_nodes);
+		std::optional<TemplateArgumentVector> pattern_args_opt;
+		{
+			ScopedPartialPatternAliasIdentity pattern_alias_scope;
+			pattern_args_opt = parse_explicit_template_arguments(
+				class_template_opt->as<TemplateClassDeclarationNode>().template_parameters(),
+				&pattern_arg_syntax_nodes);
+		}
 
 		if (!pattern_args_opt.has_value()) {
 			return ParseResult::error("Expected template argument pattern in partial specialization", current_token_);
 		}
 
 		TemplateArgumentVector pattern_args = *pattern_args_opt;
-		expandPartialPatternAliasArguments(*this, pattern_args, pattern_arg_syntax_nodes);
+		expandPartialPatternAliasArgumentsWithCanonicalIdentity(requireFrontendContext(), pattern_args, pattern_arg_syntax_nodes,
+			[this](TemplateArgumentVector& arguments, std::vector<ASTNode>& syntax) {
+				return expandPartialPatternAliasArguments(*this, arguments, syntax);
+			});
 		const auto& primary_template_params =
 			class_template_opt->as<TemplateClassDeclarationNode>().template_parameters();
 		auto is_bare_echo_of_partial_parameters =
@@ -6629,9 +6649,15 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 			partial_primary.template_decl_id());
 		if (declaration_identity.has_value() && partial_primary.has_template_decl_id()) {
 			FrontendContext& front_end = requireFrontendContext();
-			const std::optional<TypeId> pattern = tryImportCanonicalPartialClassPattern(front_end, partial_primary.template_decl_id(),
+			const TemplateDeclId partial_primary_decl = partial_primary.template_decl_id();
+			const auto legacy_pattern_import = [&front_end, partial_primary_decl](std::span<const TemplateParameterNode> params,
+				std::span<const TemplateTypeArg> args, std::span<const ASTNode> arg_syntax) {
+				return tryImportCanonicalPartialClassPattern(front_end, partial_primary_decl, params, args, arg_syntax,
+					kCanonicalPartialPatternComplete);
+			};
+			const std::optional<TypeId> pattern = tryImportExtendedCanonicalPartialClassPattern(front_end, partial_primary_decl,
 				pattern_template_params, pattern_arguments, pattern_arg_syntax_nodes,
-				kCanonicalPartialPatternComplete);
+				kCanonicalPartialPatternExtendedComplete, legacy_pattern_import);
 			if (pattern.has_value()) {
 				const TemplateDeclId environment = front_end.templateDecls().publishClassPartialEnvironment(
 					partial_primary.template_decl_id(), *pattern, *declaration_identity);
