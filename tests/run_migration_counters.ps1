@@ -6,7 +6,7 @@
 #
 # Usage:
 #   pwsh tests/run_migration_counters.ps1                 # enforce baseline
-#   pwsh tests/run_migration_counters.ps1 -UpdateBaseline # rewrite baseline
+#   pwsh tests/run_migration_counters.ps1 -UpdateBaseline # lower improved values in place
 
 param(
 	[switch]$UpdateBaseline = $false
@@ -46,8 +46,10 @@ if (-not (Test-Path -LiteralPath $baselinePath)) {
 }
 
 # Baseline format: path<TAB>counter<TAB>count
+$rawLines = @(Get-Content -LiteralPath $baselinePath)
 $entries = @()
-foreach ($line in Get-Content -LiteralPath $baselinePath) {
+for ($lineIndex = 0; $lineIndex -lt $rawLines.Count; $lineIndex++) {
+	$line = $rawLines[$lineIndex]
 	if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith("#")) { continue }
 	$parts = $line -split "`t"
 	if ($parts.Count -lt 3) {
@@ -63,6 +65,7 @@ foreach ($line in Get-Content -LiteralPath $baselinePath) {
 		Path = $parts[0].Trim()
 		Counter = $parts[1].Trim()
 		Baseline = $count
+		LineIndex = $lineIndex
 	}
 }
 if ($entries.Count -eq 0) {
@@ -112,6 +115,7 @@ try {
 			Counter = $entry.Counter
 			Actual = $actual
 			Baseline = $entry.Baseline
+			LineIndex = $entry.LineIndex
 		}
 		$status = Test-FlashCppMigrationCounterBaseline -ActualCount $actual -BaselineCount $entry.Baseline
 		switch ($status) {
@@ -129,14 +133,27 @@ if ($UpdateBaseline) {
 		$unmeasurable | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
 		exit 1
 	}
-	$lines = @("# FlashCpp migration counter baseline (path<TAB>counter<TAB>count).")
-	foreach ($path in ($compiledOutput.Keys | Sort-Object)) {
-		foreach ($counter in ($compiledOutput[$path].Keys | Sort-Object)) {
-			$lines += "$path`t$counter`t$($compiledOutput[$path][$counter])"
+	# Ratchet in place: only lower values that improved. A full rewrite reorders
+	# rows, drops comments and produces an unreadable diff for a handful of changes.
+	$loweredValues = @{}
+	$loweredCount = 0
+	foreach ($measurement in $measurements) {
+		if ($measurement.Actual -lt $measurement.Baseline) {
+			$loweredValues[$measurement.LineIndex] = $measurement.Actual
+			$loweredCount++
+		}
+	}
+	$lines = @()
+	for ($lineIndex = 0; $lineIndex -lt $rawLines.Count; $lineIndex++) {
+		if ($loweredValues.ContainsKey($lineIndex)) {
+			$parts = $rawLines[$lineIndex] -split "`t"
+			$lines += "$($parts[0])`t$($parts[1])`t$($loweredValues[$lineIndex])"
+		} else {
+			$lines += $rawLines[$lineIndex]
 		}
 	}
 	[System.IO.File]::WriteAllText($baselinePath, ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
-	Write-Host "Baseline updated with $($lines.Count - 1) measured entr(ies): $baselinePath"
+	Write-Host "Baseline updated: $baselinePath ($loweredCount value(s) lowered)"
 	exit 0
 }
 
