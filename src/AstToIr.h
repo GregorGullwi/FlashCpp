@@ -1044,6 +1044,16 @@ private:
 	// publish.
 	bool collectStaticVptrRelocations(const StructTypeInfo& struct_info, std::vector<DataRelocation>& relocations) const;
 
+	struct VptrSite {
+		uint32_t offset = 0;
+		StringHandle symbol{};
+	};
+
+	// Enumerate the primary and secondary vptr sites of a complete object. The
+	// class name must be the same authority used to build `vtable_symbol`.
+	std::vector<VptrSite> collectPolymorphicVptrSites(const StructTypeInfo& struct_info, StringHandle complete_name,
+		bool include_virtual_bases) const;
+
 	// Collect the byte sites of every data-member-pointer leaf in the
 	// zero-initialized representation. A null site vector is detection only.
 	bool collectStaticStorageZeroRepresentationSites(TypeIndex type_index, TypeId canonical_type_id, size_t byte_count,
