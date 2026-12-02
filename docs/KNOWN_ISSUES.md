@@ -995,6 +995,14 @@ each base. Objects with virtual bases still keep an all-zero image because
 virtual-base vptr and offset-table initialization is not performed, so virtual
 calls through a virtual base remain unusable.
 
+## A `.*` call on a namespace-scope object reads only its leading bytes
+
+`global_object.*pointer` evaluates the object as an lvalue, but the plain-global
+identifier fast-path still emits a scalar `GlobalLoad`, so the call takes the
+address of a truncated frame copy. A local object or a reference to the global
+works. The member-pointer call receiver needs the global object's address, as the
+virtual-call and aggregate-argument paths already do.
+
 ## Local plain pointer operands of `.*`/`->*` can escape the operand check
 
 `object.*operand` and `pointer->*operand` now report

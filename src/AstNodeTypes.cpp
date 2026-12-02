@@ -3760,6 +3760,8 @@ bool StructTypeInfo::buildVTable() {
 		// Check if this function overrides a base class virtual function
 		int override_index = -1;
 		bool overrides_secondary_base = false;
+		int32_t secondary_vtable_index = -1;
+		TypeIndex secondary_vtable_owner{};
 		const StructMemberFunction* base_func_ptr = nullptr;
 		for (size_t i = 0; i < vtable.size(); ++i) {
 			const StructMemberFunction* base_func = vtable[i];
@@ -3782,10 +3784,13 @@ bool StructTypeInfo::buildVTable() {
 					continue;
 				}
 
-				for (const auto* base_func : base_info->vtable) {
+				for (size_t base_slot = 0; base_slot < base_info->vtable.size(); ++base_slot) {
+					const StructMemberFunction* base_func = base_info->vtable[base_slot];
 					if (base_func != nullptr && base_func->getName() == func_name) {
 						overrides_secondary_base = true;
 						base_func_ptr = base_func;
+						secondary_vtable_index = static_cast<int32_t>(base_slot);
+						secondary_vtable_owner = base.type_index;
 						break;
 					}
 				}
@@ -3806,6 +3811,8 @@ bool StructTypeInfo::buildVTable() {
 			// Override existing vtable entry
 			vtable[override_index] = &func;
 			func.vtable_index = override_index;
+			func.secondary_vtable_index = -1;
+			func.secondary_vtable_owner = TypeIndex{};
 		} else if (overrides_secondary_base) {
 			if (base_func_ptr && base_func_ptr->is_final) {
 				reportFinalOverrideError(func_name, memberFunctionSourceLocation(func));
@@ -3814,9 +3821,13 @@ bool StructTypeInfo::buildVTable() {
 			// Secondary-base overrides are emitted into the secondary vtable, not the
 			// primary vtable layout tracked by this vector.
 			func.vtable_index = -1;
+			func.secondary_vtable_index = secondary_vtable_index;
+			func.secondary_vtable_owner = secondary_vtable_owner;
 		} else {
 			// Add new vtable entry
 			func.vtable_index = static_cast<int>(vtable.size());
+			func.secondary_vtable_index = -1;
+			func.secondary_vtable_owner = TypeIndex{};
 			vtable.push_back(&func);
 		}
 
