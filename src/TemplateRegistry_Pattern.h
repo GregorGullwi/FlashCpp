@@ -5,6 +5,478 @@
 #include "TemplateRegistry_Types.h"
 #include "TemplatePackExpansion.h"
 
+#include <deque>
+#include <limits>
+#include <new>
+#include <span>
+#include <unordered_set>
+
+// Parser-side scope for partial-specialization pattern arguments only. It is a
+// materialization bridge, not canonical identity: it keeps a dependent alias-id
+// on the pattern syntax so the importer can key it by declaration, while
+// ordinary template bodies still substitute aliases to their targets.
+inline thread_local bool gPartialPatternAliasScope = false;
+inline bool inPartialPatternAliasScope() { return gPartialPatternAliasScope; }
+
+struct ScopedPartialPatternAliasIdentity {
+	bool saved;
+
+	ScopedPartialPatternAliasIdentity() : saved(gPartialPatternAliasScope) { gPartialPatternAliasScope = true; }
+	~ScopedPartialPatternAliasIdentity() { gPartialPatternAliasScope = saved; }
+};
+
+// An alias-template-id whose declaration cannot be substituted into one type
+// specifier keeps its own canonical identity: the alias TemplateDeclId plus the
+// ordered use-site argument links. A variadic alias parameter list, a use whose
+// arity does not match the declaration, and a target that is still a dependent
+// member type are exactly the shapes the legacy alias expander cannot rewrite.
+// Keeping the alias specialization (rather than its lossy projected type index)
+// lets the canonical importer key the pattern without a spelling.
+inline bool partialPatternAliasKeepsDeclarationIdentity(FrontendContext& context, const ASTNode& argument) {
+	if (!argument.is<TypeSpecifierNode>()) {
+		return false;
+	}
+	const TypeSpecifierNode& syntax = argument.as<TypeSpecifierNode>();
+	if (!syntax.is_alias_template_specialization() || !syntax.specialization_template_decl()) {
+		return false;
+	}
+	const std::optional<ASTNode> published = context.templateDecls().primaryAliasPattern(syntax.specialization_template_decl());
+	if (!published.has_value() || !published->is<TemplateAliasNode>()) {
+		return false;
+	}
+	const TemplateAliasNode& alias = published->as<TemplateAliasNode>();
+	if (alias.template_parameters().size() != syntax.specialization_arg_count()) {
+		return true;
+	}
+	for (const TemplateParameterNode& parameter : alias.template_parameters()) {
+		if (parameter.is_variadic()) {
+			return true;
+		}
+	}
+	const TypeSpecifierNode& target = alias.target_type_node();
+	return target.has_dependent_name_type() || target.category() == TypeCategory::Invalid;
+}
+
+template <typename AliasExpander>
+inline size_t expandPartialPatternAliasArgumentsWithCanonicalIdentity(FrontendContext& context,
+	TemplateArgumentVector& arguments, std::vector<ASTNode>& argument_syntax, AliasExpander expand_aliases) {
+	const size_t count = std::min(arguments.size(), argument_syntax.size());
+	std::vector<std::optional<ASTNode>> kept_syntax;
+	std::vector<std::optional<TemplateTypeArg>> kept_arguments;
+	kept_syntax.reserve(count);
+	kept_arguments.reserve(count);
+	for (size_t index = 0; index < count; ++index) {
+		if (partialPatternAliasKeepsDeclarationIdentity(context, argument_syntax[index])) {
+			kept_syntax.push_back(argument_syntax[index]);
+			kept_arguments.push_back(arguments[index]);
+		} else {
+			kept_syntax.push_back(std::nullopt);
+			kept_arguments.push_back(std::nullopt);
+		}
+	}
+	const size_t expanded = expand_aliases(arguments, argument_syntax);
+	for (size_t index = 0; index < count; ++index) {
+		if (!kept_syntax[index].has_value()) {
+			continue;
+		}
+		argument_syntax[index] = *kept_syntax[index];
+		arguments[index] = *kept_arguments[index];
+	}
+	return expanded;
+}
+
+struct ExtendedPartialPatternScratchRollback {
+	MonotonicScratchArena& arena;
+	ScratchArenaState mark;
+
+	~ExtendedPartialPatternScratchRollback() { arena.rollbackTo(mark); }
+};
+
+// 3A canonical partial-pattern import for shapes whose flat spelling cannot be
+// normalized by the legacy importer. A member-pointer callable or an ordered
+// declarator with a function, array, reference, or member-pointer component owns
+// its canonical identity through the published declaration and the imported
+// signature/owner nodes, not through the synthesized `$pattern` spelling. An
+// alias-template-id that could not be expanded keeps its own declaration identity
+// and ordered argument links, which is still canonical and order-independent.
+// A named concept or requires-clause body that cannot be normalized stays
+// fail-closed: this importer never guesses an identity from a spelling.
+inline bool extendedPartialPatternIsBareFunction(const TypeSpecifierNode& syntax) {
+	if (!syntax.has_function_signature() || syntax.has_ordered_declarator() || syntax.has_member_class()) {
+		return false;
+	}
+	if (syntax.reference_qualifier() != ReferenceQualifier::None || syntax.is_array() || syntax.has_pointee_array_declarator() ||
+		syntax.has_unsized_outer_array_dimension()) {
+		return false;
+	}
+	return syntax.category() != TypeCategory::FunctionPointer && syntax.category() != TypeCategory::MemberFunctionPointer &&
+		syntax.category() != TypeCategory::MemberObjectPointer;
+}
+
+inline bool extendedPartialPatternIsPointerCallable(const TypeSpecifierNode& syntax) {
+	if (!syntax.has_function_signature() || syntax.has_member_class()) {
+		return false;
+	}
+	if (syntax.has_ordered_declarator()) {
+		bool pointer_only = true;
+		for (const DeclaratorComponent& component : syntax.declarator_components()) {
+			pointer_only &= component.kind == DeclaratorComponentKind::Pointer;
+		}
+		if (!pointer_only) {
+			return false;
+		}
+	}
+	if (extendedPartialPatternIsBareFunction(syntax)) {
+		return false;
+	}
+	return syntax.category() != TypeCategory::MemberFunctionPointer && syntax.category() != TypeCategory::MemberObjectPointer;
+}
+
+inline bool extendedPartialPatternNoexceptIsSupported(const FunctionSignature& signature) {
+	if (!signature.noexcept_expression.has_value()) {
+		return !static_cast<bool>(signature.dependent_noexcept);
+	}
+	return static_cast<bool>(signature.dependent_noexcept) && !signature.is_noexcept;
+}
+
+inline TypeId extendedPartialPatternCallable(CanonicalTypeTable& table, const FunctionSignature& signature, TypeId return_type,
+	std::span<CanonicalTemplateArgument> parameters) {
+	std::vector<TypeId> adjusted_parameters;
+	adjusted_parameters.reserve(parameters.size());
+	for (CanonicalTemplateArgument& argument : parameters) {
+		TypeId parameter = table.withoutTopLevelQualifiers(argument.type);
+		const CanonicalTypeNode parameter_node = table.node(parameter);
+		if (parameter_node.kind == CanonicalTypeKind::Array) {
+			parameter = table.pointer(parameter_node.child);
+		} else if (parameter_node.kind == CanonicalTypeKind::Function) {
+			parameter = table.pointer(parameter);
+		}
+		argument.type = parameter;
+		adjusted_parameters.push_back(parameter);
+	}
+	return table.function(return_type, adjusted_parameters, signature.is_variadic, functionSignatureCV(signature),
+		signature.function_reference_qualifier, signature.is_noexcept, toCanonicalCallingConvention(signature.calling_convention),
+		toCanonicalDllLinkage(signature.linkage), signature.dependent_noexcept);
+}
+
+// Rebind a pattern parameter spelling or flat registration onto the primary's
+// canonical slot so the shared canonical importer can compose nested signatures
+// and member-pointer owners. The copies are local; only published canonical
+// nodes survive the caller's transaction.
+inline void stampExtendedPartialFunctionSignature(FunctionSignature& signature, TemplateDeclId primary,
+	std::span<const TemplateParameterNode> parameters, std::vector<FunctionSignature*>& pending,
+	std::unordered_set<FunctionSignature*>& visited) {
+	const auto stamp_function_type = [&](FunctionType& type) {
+		for (uint32_t index = 0; index < parameters.size(); ++index) {
+			const TemplateParameterNode& parameter = parameters[index];
+			if (parameter.kind() != TemplateParameterKind::Type) {
+				continue;
+			}
+			const bool name_match = type.template_parameter_name.isValid() && type.template_parameter_name == parameter.nameHandle();
+			const bool index_match = type.type_index.is_valid() && type.type_index == parameter.registered_type_index();
+			if (!name_match && !index_match) {
+				continue;
+			}
+			type.template_parameter_name = parameter.nameHandle();
+			type.template_parameter_decl = primary;
+			type.template_parameter_index = index;
+			break;
+		}
+		if (type.callable_signature != nullptr && visited.insert(type.callable_signature).second) {
+			FunctionSignature* nested = allocatePersistentFunctionSignature(*type.callable_signature);
+			type.callable_signature = nested;
+			pending.push_back(nested);
+		}
+	};
+	signature.updateReturnType(stamp_function_type);
+	signature.updateParameterTypes([&](OverloadVector<FunctionType, 4>& types) {
+		for (FunctionType& type : types) {
+			stamp_function_type(type);
+		}
+	});
+}
+
+inline void stampExtendedPartialPatternParameters(TypeSpecifierNode& syntax, TemplateDeclId primary,
+	std::span<const TemplateParameterNode> parameters, std::vector<FunctionSignature*>& pending,
+	std::unordered_set<FunctionSignature*>& visited) {
+	// Source-level nesting can be deeper than the native stack allows, so the
+	// walk is iterative; signature nesting uses the same arena-owned worklist.
+	std::vector<TypeSpecifierNode*> pending_syntax{&syntax};
+	while (!pending_syntax.empty()) {
+		TypeSpecifierNode& current = *pending_syntax.back();
+		pending_syntax.pop_back();
+		for (uint32_t index = 0; index < parameters.size(); ++index) {
+			const TemplateParameterNode& parameter = parameters[index];
+			if (parameter.kind() != TemplateParameterKind::Type) {
+				continue;
+			}
+			const bool name_match = current.has_template_parameter_identity() && current.template_parameter_name() == parameter.nameHandle();
+			const bool index_match = current.type_index().is_valid() && current.type_index() == parameter.registered_type_index();
+			if (!name_match && !index_match) {
+				continue;
+			}
+			current.set_template_parameter_identity(parameter.nameHandle());
+			current.set_template_parameter_decl(primary, index);
+			break;
+		}
+		if (current.has_function_signature()) {
+			FunctionSignature signature = current.function_signature();
+			stampExtendedPartialFunctionSignature(signature, primary, parameters, pending, visited);
+			current.set_function_signature(signature);
+		}
+		if (current.has_template_specialization()) {
+			for (size_t index = 0; index < current.specialization_arg_count(); ++index) {
+				if (current.specialization_arg_is_type(index)) {
+					pending_syntax.push_back(&current.specialization_arg_type(index));
+				}
+			}
+		}
+	}
+}
+
+inline std::optional<TypeId> tryImportExtendedPartialTypePattern(CanonicalTypeTable& table, MonotonicScratchArena& scratch,
+	TemplateDeclId primary, std::span<const TemplateParameterNode> parameters, const TypeSpecifierNode& root, bool root_dependent) {
+	struct Frame {
+		const TypeSpecifierNode* syntax;
+		Frame* parent;
+		size_t next_argument;
+		CanonicalTemplateArgument* arguments() { return reinterpret_cast<CanonicalTemplateArgument*>(this + 1); }
+	};
+	static_assert(sizeof(Frame) == 24);
+	static_assert(std::is_trivially_destructible_v<Frame> && std::is_trivially_destructible_v<CanonicalTemplateArgument>);
+	const ScratchArenaState scratch_mark = scratch.mark();
+	ExtendedPartialPatternScratchRollback scratch_scope{scratch, scratch_mark};
+	const auto child_count = [](const TypeSpecifierNode& syntax) -> size_t {
+		if (extendedPartialPatternIsBareFunction(syntax) || extendedPartialPatternIsPointerCallable(syntax)) {
+			return syntax.function_signature().parameter_types().size() + 1;
+		}
+		return syntax.has_template_specialization() ? syntax.specialization_arg_count() : 0;
+	};
+	const auto make_frame = [&scratch, &child_count](const TypeSpecifierNode& syntax, Frame* parent) {
+		const size_t count = child_count(syntax);
+		if (count > (std::numeric_limits<size_t>::max() - sizeof(Frame)) / sizeof(CanonicalTemplateArgument)) {
+			throw InternalError("extended partial pattern argument storage overflow");
+		}
+		void* storage = scratch.allocate(sizeof(Frame) + count * sizeof(CanonicalTemplateArgument), alignof(Frame));
+		Frame* frame = new (storage) Frame{&syntax, parent, 0};
+		if (count != 0) new (frame->arguments()) CanonicalTemplateArgument[count]{};
+		return frame;
+	};
+	// Function signatures use arena-owned storage, so a stamped copy never holds
+	// a pointer into a stack frame that is about to be reclaimed.
+	std::vector<FunctionSignature*> stamped_signatures;
+	std::unordered_set<FunctionSignature*> visited_signatures;
+	const auto import_complete_shape = [&](const TypeSpecifierNode& syntax, bool conversion_from_root) -> std::optional<TypeId> {
+		const bool stamped_shape = syntax.has_function_signature() || syntax.has_ordered_declarator() || syntax.has_member_class() ||
+			syntax.category() == TypeCategory::MemberFunctionPointer || syntax.category() == TypeCategory::MemberObjectPointer;
+		if ((conversion_from_root && root_dependent && !stamped_shape) ||
+			(!stamped_shape && (syntax.has_template_parameter_identity() || syntax.has_template_parameter_decl()))) {
+			return std::nullopt;
+		}
+		TypeSpecifierNode bound = syntax;
+		tryBindPublishedTypeEntity(bound);
+		stampExtendedPartialPatternParameters(bound, primary, parameters, stamped_signatures, visited_signatures);
+		for (size_t index = 0; index < stamped_signatures.size(); ++index) {
+			stampExtendedPartialFunctionSignature(*stamped_signatures[index], primary, parameters, stamped_signatures, visited_signatures);
+		}
+		return tryImportSupportedCanonical(table, bound);
+	};
+	const auto import_base = [&](const TypeSpecifierNode& syntax, bool conversion_from_root) -> std::optional<TypeId> {
+		for (size_t index = 0; index < parameters.size(); ++index) {
+			const TypeIndex parameter = parameters[index].registered_type_index();
+			if (!syntax.has_function_signature() && parameter.is_valid() && parameter == syntax.type_index() &&
+				parameter.category() == syntax.type_index().category()) {
+				const TypeId base = table.templateParameter(primary, static_cast<uint32_t>(index));
+				const CanonicalTypeImport shaped = importCanonicalShapedBase(table, syntax, CanonicalTypeImportContext::Exact, base);
+				if (shaped.status != CanonicalTypeImportStatus::Supported) return std::nullopt;
+				return shaped.type;
+			}
+		}
+		// A callable or member-pointer specifier already composes its complete
+		// canonical shape from signatures and owner nodes. Unwrapping to a flat
+		// builtin would discard that signature, so keep the imported result.
+		if (syntax.has_function_signature() || syntax.has_ordered_declarator() || syntax.has_member_class() ||
+			syntax.category() == TypeCategory::MemberFunctionPointer || syntax.category() == TypeCategory::MemberObjectPointer) {
+			return import_complete_shape(syntax, conversion_from_root);
+		}
+		std::optional<TypeId> result = import_complete_shape(syntax, conversion_from_root);
+		if (!result.has_value()) return std::nullopt;
+		TypeId base = *result;
+		while (true) {
+			const CanonicalTypeNode node = table.node(base);
+			if (node.kind == CanonicalTypeKind::Qualified || node.kind == CanonicalTypeKind::Pointer || node.kind == CanonicalTypeKind::LValueReference ||
+				node.kind == CanonicalTypeKind::RValueReference || node.kind == CanonicalTypeKind::Array) {
+				base = node.child;
+				continue;
+			}
+			if (node.kind != CanonicalTypeKind::Builtin && node.kind != CanonicalTypeKind::Record && node.kind != CanonicalTypeKind::Enum) {
+				return std::nullopt;
+			}
+			break;
+		}
+		return base;
+	};
+	std::deque<TypeSpecifierNode> function_parameters;
+	Frame* pending = make_frame(root, nullptr);
+	while (pending != nullptr) {
+		Frame& frame = *pending;
+		const TypeSpecifierNode& syntax = *frame.syntax;
+		if (syntax.is_pack_expansion() || syntax.has_concept_constraint() || syntax.has_dependent_name_type()) {
+			return std::nullopt;
+		}
+		if (syntax.has_member_class() && !syntax.has_member_class_type_id() && !syntax.has_member_class_entity()) {
+			return std::nullopt;
+		}
+		for (const DeclaratorComponent& component : syntax.declarator_components()) {
+			if (component.kind == DeclaratorComponentKind::Function || component.kind == DeclaratorComponentKind::MemberFunctionPointer) {
+				if (!syntax.has_function_signature() || !syntax.function_signature().hasStructuredTypes() ||
+					syntax.function_signature().class_name.isValid() || !extendedPartialPatternNoexceptIsSupported(syntax.function_signature())) {
+					return std::nullopt;
+				}
+			} else if (component.kind == DeclaratorComponentKind::MemberObjectPointer && !component.hasMemberOwner()) {
+				return std::nullopt;
+			}
+		}
+		const bool bare_function = extendedPartialPatternIsBareFunction(syntax);
+		const bool callable = extendedPartialPatternIsPointerCallable(syntax);
+		if ((bare_function || callable) && !syntax.function_signature().hasStructuredTypes()) return std::nullopt;
+		const size_t count = child_count(syntax);
+		std::optional<TypeId> result;
+		if (syntax.has_template_specialization() && !bare_function && !callable) {
+			if (frame.next_argument < count) {
+				const size_t index = frame.next_argument++;
+				if (syntax.specialization_arg_is_value(index)) {
+					frame.arguments()[index] = CanonicalTemplateArgument::makeValue(syntax.specialization_arg_value(index));
+					continue;
+				}
+				if (!syntax.specialization_arg_is_type(index)) return std::nullopt;
+				pending = make_frame(syntax.specialization_arg_type(index), &frame);
+				continue;
+			}
+			const TypeId base = syntax.is_alias_template_specialization()
+				? table.aliasTemplateSpecialization(syntax.specialization_template_decl(),
+					std::span<const CanonicalTemplateArgument>(frame.arguments(), count))
+				: table.templateSpecialization(syntax.specialization_template_decl(),
+					std::span<const CanonicalTemplateArgument>(frame.arguments(), count));
+			const CanonicalTypeImport shaped = importCanonicalShapedBase(table, syntax, CanonicalTypeImportContext::Exact, base);
+			if (shaped.status != CanonicalTypeImportStatus::Supported) return std::nullopt;
+			result = shaped.type;
+		} else if (bare_function || callable) {
+			const FunctionSignature& signature = syntax.function_signature();
+			if (signature.class_name.isValid() || !extendedPartialPatternNoexceptIsSupported(signature)) {
+				return std::nullopt;
+			}
+			if (frame.next_argument < count) {
+				const size_t index = frame.next_argument++;
+				if (index == 0) {
+					function_parameters.push_back(typeSpecifierFromFunctionType(signature.return_type()));
+				} else {
+					const FunctionType& parameter = signature.parameter_types()[index - 1];
+					TypeSpecifierNode parameter_syntax = typeSpecifierFromFunctionType(parameter);
+					if (parameter.is_pack_expansion) {
+						parameter_syntax.set_pack_expansion(false);
+					}
+					function_parameters.push_back(std::move(parameter_syntax));
+				}
+				pending = make_frame(function_parameters.back(), &frame);
+				continue;
+			}
+			const TypeId return_type = frame.arguments()[0].type;
+			const TypeId function = extendedPartialPatternCallable(table, signature, return_type,
+				std::span<CanonicalTemplateArgument>(frame.arguments() + 1, count - 1));
+			result = bare_function ? function : shapeCanonicalCallableType(table, function, syntax, CanonicalTypeImportContext::Exact);
+		} else {
+			result = import_base(syntax, frame.syntax == &root);
+			if (!result.has_value()) return std::nullopt;
+		}
+		pending = frame.parent;
+		if (pending == nullptr) {
+			return result;
+		}
+		pending->arguments()[pending->next_argument - 1] = CanonicalTemplateArgument::makeType(*result);
+	}
+	throw InternalError("extended partial pattern normalization ended without a result");
+}
+
+struct CanonicalPartialPatternExtendedOptions {
+	bool allow_concept_constrained_parameters;
+	bool allow_non_type_literal_arguments;
+	bool allow_pack_parameters;
+};
+
+inline constexpr CanonicalPartialPatternExtendedOptions kCanonicalPartialPatternExtendedComplete{
+	.allow_concept_constrained_parameters = true,
+	.allow_non_type_literal_arguments = true,
+	.allow_pack_parameters = true,
+};
+
+template <typename LegacyImporter>
+inline std::optional<TypeId> tryImportExtendedCanonicalPartialClassPattern(FrontendContext& context, TemplateDeclId primary,
+	std::span<const TemplateParameterNode> parameters, std::span<const TemplateTypeArg> arguments,
+	std::span<const ASTNode> argument_syntax, CanonicalPartialPatternExtendedOptions options, LegacyImporter legacy_import) {
+	const std::optional<TypeId> legacy = legacy_import(parameters, arguments, argument_syntax);
+	if (legacy.has_value()) {
+		return legacy;
+	}
+	if (!primary || parameters.empty() || arguments.empty() || (!argument_syntax.empty() && argument_syntax.size() != arguments.size())) {
+		return std::nullopt;
+	}
+	for (const TemplateParameterNode& parameter : parameters) {
+		if (parameter.kind() != TemplateParameterKind::Type ||
+			(parameter.is_variadic() && !options.allow_pack_parameters) ||
+			(parameter.has_concept_constraint() && !options.allow_concept_constrained_parameters)) return std::nullopt;
+	}
+	CanonicalTypeTable& table = context.canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	MonotonicScratchArena& scratch = context.scratchArena();
+	const ScratchArenaState scratch_mark = scratch.mark();
+	ExtendedPartialPatternScratchRollback scratch_scope{scratch, scratch_mark};
+	if (arguments.size() > std::numeric_limits<size_t>::max() / sizeof(CanonicalTemplateArgument)) {
+		throw InternalError("extended partial pattern argument count overflow");
+	}
+	void* argument_storage = scratch.allocate(arguments.size() * sizeof(CanonicalTemplateArgument), alignof(CanonicalTemplateArgument));
+	CanonicalTemplateArgument* pattern_arguments = new (argument_storage) CanonicalTemplateArgument[arguments.size()]{};
+	for (size_t index = 0; index < arguments.size(); ++index) {
+		const TemplateTypeArg& argument = arguments[index];
+		if (argument.member_pointer_kind != MemberPointerKind::None) return std::nullopt;
+		if (argument.is_pack) {
+			if (!options.allow_pack_parameters || !argument.isTypeArgument() || !argument.dependent_name.isValid()) return std::nullopt;
+			size_t parameter_index = parameters.size();
+			for (size_t candidate = 0; candidate < parameters.size(); ++candidate) {
+				if (parameters[candidate].nameHandle() == argument.dependent_name) {
+					parameter_index = candidate;
+					break;
+				}
+			}
+			if (parameter_index == parameters.size() || !parameters[parameter_index].is_variadic()) return std::nullopt;
+			pattern_arguments[index] = CanonicalTemplateArgument::makeType(table.templateParameter(primary, static_cast<uint32_t>(parameter_index)));
+			continue;
+		}
+		if (!argument.isTypeArgument()) {
+			if (!options.allow_non_type_literal_arguments || !argument.is_value || argument.is_dependent ||
+				argument.is_template_template_arg) return std::nullopt;
+			const std::optional<TypeId> value = tryImportCanonicalValue(table, argument.valueIdentity());
+			if (!value.has_value()) return std::nullopt;
+			pattern_arguments[index] = CanonicalTemplateArgument::makeValue(*value);
+			continue;
+		}
+		std::optional<TypeId> imported;
+		if (argument_syntax.empty()) {
+			const TypeSpecifierNode syntax = typeSpecifierFromTemplateTypeArgProjection(argument);
+			imported = tryImportExtendedPartialTypePattern(table, scratch, primary, parameters, syntax, argument.is_dependent);
+		} else {
+			if (!argument_syntax[index].is<TypeSpecifierNode>()) return std::nullopt;
+			imported = tryImportExtendedPartialTypePattern(table, scratch, primary, parameters, argument_syntax[index].as<TypeSpecifierNode>(),
+				argument.is_dependent);
+		}
+		if (!imported.has_value() || !table.dependsOnlyOnTemplateParameters(*imported, primary)) return std::nullopt;
+		pattern_arguments[index] = CanonicalTemplateArgument::makeType(*imported);
+	}
+	const TypeId pattern = table.templateSpecialization(primary, std::span<const CanonicalTemplateArgument>(pattern_arguments, arguments.size()));
+	transaction.commit();
+	return pattern;
+}
+
 inline bool patternPointerDepthMatches(
 	const TemplateTypeArg& pattern_arg,
 	const TemplateTypeArg& concrete_arg,

@@ -3867,11 +3867,11 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 						  static_cast<int>(pattern_deleted_special_members));
 			}
 
-			// Also copy deleted constructor flags from the pattern's StructTypeInfo (if available).
 			// A published environment is the pattern's identity: the record is found
 			// through it and never through the synthesized spelling. Only a pattern
 			// whose canonical identity the importer cannot publish yet keeps the
-			// name-keyed fallback.
+			// name-keyed fallback; named concepts and requires bodies that cannot be
+			// normalized stay fail-closed at the importer boundary.
 			const TemplateDeclId pattern_environment = pattern_struct.partial_specialization_environment();
 			const StructTypeInfo* pattern_struct_info = gTemplateRegistry.tryGetPartialPatternStructInfo(pattern_environment);
 			if (pattern_struct_info == nullptr && pattern_environment) {

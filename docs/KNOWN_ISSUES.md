@@ -128,25 +128,23 @@ name plus a per-declaration ordinal. That suffix only makes the synthesized
 spelling unique; it is not identity and must not be used by a new consumer. The
 environment-keyed record is authoritative whenever an environment exists, and a
 missing record for a published environment fails closed.
-`partial_pattern_name_fallback` counts every remaining name lookup; extend
-canonical pattern import coverage and then delete the fallback.
+`partial_pattern_name_fallback` counts the remaining name lookups.
 
-Remaining unsupported callable shapes are member-pointer callables and
-ordered declarators with a non-pointer component (nested function, array,
-reference, or member-pointer spine).
-The fallback also remains for non-type-parameter argument shapes and for
-patterns whose concept or requires-clause argument identity cannot be published.
+Member-pointer callables, ordered declarators with non-pointer components
+(nested function, array, reference, and member-pointer spines), pack and non-type
+patterns, callable signature targets, variadic alias parameter lists,
+arity-mismatched alias uses, dependent alias targets, and callable-signature
+alias targets now publish canonical environments and resolve their records
+without the name lookup. New regressions report a zero fallback count where
+those shapes previously took it.
 
-The fallback remains for
-a callable signature target, for a variadic alias parameter list, for an alias
-use whose argument count does not match the alias declaration's parameter list,
-and for an alias target whose shared template-parameter substitution cannot
-produce a type specifier. An alias target that is itself another alias-template-id
-(for example `template<class T> using Q = P<T*>`) does publish a canonical
-environment. A concrete non-type alias argument (for example
-`template<int N> using Buf = W<N>;` used as `Box<Buf<4>, T>`) now restamps the
-materialized target from its published primary and canonical value identity, so
-the pattern publishes a canonical environment instead of taking the name fallback.
+The lookup remains only for named-concept and `requires`-clause bodies whose
+constraint identity cannot be normalized, and for deferred dependent-alias forms
+that cannot be reduced. Making that path fail closed broke 27 tests; deleting it
+needs constraint normalization or boundary-8A replay work, not a spelling
+heuristic. Separately, two partials differing only in a member-pointer array
+bound or owner can select the wrong partial: environment publication and record
+keying are correct, but the legacy argument matcher mis-deduces that shape.
 
 The class adapter still infers the enclosing-owner argument prefix by
 subtracting the member template-id argument count from

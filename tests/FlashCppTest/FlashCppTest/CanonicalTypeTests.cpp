@@ -12703,3 +12703,90 @@ TEST_CASE("Canonical member-function schema publishes lookup metadata") {
 	CHECK(conversion.name == TypeId{});
 
 }
+
+// The shapes that used to take the `$pattern` name fallback now publish a
+// canonical environment and register their pattern record through it. Distinct
+// declarator spines and alias declarations must not collapse onto one identity.
+std::vector<TemplateDeclId> parsePublishedExtendedPatternEnvironments(std::string_view source) {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear();
+	gConceptRegistry.clear();
+	gSymbolTable.clear();
+	initialize_native_types();
+	FrontendContext context;
+	CompileContext compile_context;
+	compile_context.setInputFile("extended_pattern.cpp");
+	Lexer lexer(source);
+	SemanticAnalysis semantic_analysis(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, semantic_analysis);
+	TemplateEngine template_engine;
+	parser.attachTemplateEngine(template_engine);
+	REQUIRE(!parser.parse().is_error());
+	REQUIRE(gTemplateRegistry.specialization_patterns_.size() == 1);
+	std::vector<TemplateDeclId> environments;
+	for (const TemplatePattern& pattern : gTemplateRegistry.specialization_patterns_.begin()->second) {
+		const ASTNode& node = pattern.specialized_node;
+		REQUIRE(node.is<StructDeclarationNode>());
+		const StructDeclarationNode& declaration = node.as<StructDeclarationNode>();
+		const TemplateDeclId environment = declaration.partial_specialization_environment();
+		REQUIRE(environment);
+		CHECK(gTemplateRegistry.tryGetPartialPatternStructInfo(environment) != nullptr);
+		environments.push_back(environment);
+	}
+	return environments;
+}
+
+TEST_CASE("Extended canonical partial patterns publish environment-keyed records") {
+	struct Probe {
+		std::string_view name;
+		std::string_view source;
+	};
+	const Probe probes[] = {
+		{"variadic alias", R"(template<class... Ts> struct Tuple {};
+template<class... Ts> using Tup = Tuple<Ts...>;
+template<class T> struct S { static constexpr int value = 0; };
+template<class T> struct S<Tup<T, int>> { static constexpr int value = 1; };
+)"},
+		{"alias arity mismatch", R"(template<class T, class U> using First = T;
+template<class T> struct S { static constexpr int value = 0; };
+template<class T> struct S<First<T, T>> { static constexpr int value = 1; };
+)"},
+		{"dependent alias target", R"(template<class T> using Member = typename T::type;
+template<class T> struct S { static constexpr int value = 0; };
+template<class T> struct S<Member<T>> { static constexpr int value = 1; };
+)"},
+		{"callable signature alias", R"(template<class T> using Fn = T(int);
+template<class T> struct S { static constexpr int value = 0; };
+template<class T> struct S<Fn<T>> { static constexpr int value = 1; };
+)"},
+		{"member-pointer callable", R"(struct Owner {};
+template<class T> struct S { static constexpr int value = 0; };
+template<class T> struct S<T (Owner::*)(int)> { static constexpr int value = 1; };
+)"},
+		{"nested function spine", R"(template<class T> struct S { static constexpr int value = 0; };
+template<class T> struct S<T (*(*)(int))(long)> { static constexpr int value = 1; };
+)"},
+		{"member-pointer array spine", R"(struct Owner {};
+template<class T> struct S { static constexpr int value = 0; };
+template<class T> struct S<T (Owner::*)[3]> { static constexpr int value = 1; };
+)"},
+		{"array spine", R"(template<class T> struct S { static constexpr int value = 0; };
+template<class T> struct S<T (*)[3]> { static constexpr int value = 1; };
+)"},
+	};
+	for (const Probe& probe : probes) {
+		CAPTURE(probe.name);
+		CHECK(parsePublishedExtendedPatternEnvironments(probe.source).size() == 1);
+	}
+	const std::vector<TemplateDeclId> environments = parsePublishedExtendedPatternEnvironments(R"(
+struct Owner {};
+template<class T> struct S { static constexpr int value = 0; };
+template<class T> struct S<T (Owner::*)(int)> { static constexpr int value = 1; };
+template<class T> struct S<T (Owner::*)(long)> { static constexpr int value = 2; };
+template<class T> struct S<T (*(*)(int))(long)> { static constexpr int value = 3; };
+)");
+	REQUIRE(environments.size() == 3);
+	CHECK(environments[0] != environments[1]);
+	CHECK(environments[0] != environments[2]);
+	CHECK(environments[1] != environments[2]);
+}
