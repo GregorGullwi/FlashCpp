@@ -1084,8 +1084,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 
 						if (peek() == "<"_tok) {
 							Token class_token = current_ident;
-							const bool class_head_names_primary_parameters =
-								classHeadNamesPrimaryParameters(template_param_nodes, template_param_names);
+							const bool class_head_names_primary_parameters = classHeadNamesPrimaryParameters(template_param_nodes, template_param_names);
 							skip_template_arguments();
 							if (peek() == "::"_tok) {
 								std::string owner_name = qualified_prefix;
@@ -1154,8 +1153,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 									const bool candidate_had_template_args = (peek() == "<"_tok);
 									bool candidate_head_matches = false;
 									if (candidate_had_template_args) {
-										candidate_head_matches =
-											function_has_own_template_head && classHeadNamesPrimaryParameters(inner_template_params, inner_template_param_names);
+										candidate_head_matches = function_has_own_template_head && classHeadNamesPrimaryParameters(inner_template_params, inner_template_param_names);
 										skip_template_arguments();
 									}
 

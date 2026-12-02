@@ -3724,9 +3724,7 @@ Parser::AliasTemplateMaterializationResult Parser::resolveCanonicalInstantiatedO
 		// another owner and can replay a member template without its injected class
 		// scope, losing the owner's static members in the body.
 		const std::span<const TemplateTypeArg> authoritative_args =
-			initial_owner_type_info->isTemplateInstantiation() &&
-			!initial_owner_type_info->isDependentPlaceholder()
-				? std::span<const TemplateTypeArg>{}
+			initial_owner_type_info->isTemplateInstantiation() && !initial_owner_type_info->isDependentPlaceholder() ? std::span<const TemplateTypeArg>{}
 				: owner_template_args;
 		return materializeCanonicalOwnerTypeForLookup(
 			*initial_owner_type_info,

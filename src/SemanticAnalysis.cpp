@@ -9524,8 +9524,7 @@ static ConstraintSatisfaction combineConstraintOutcomes(ConstraintSatisfaction l
 
 static ConstraintSatisfaction evaluateFunctionTemplateConstraintState(const TemplateFunctionDeclarationNode& function_template,
 	const TemplateParameterVector& own_parameters, std::span<const TemplateParameterNode> parameters,
-	const TemplateArgumentVector& template_arguments, const TemplateArgumentVector& own_arguments,
-	Parser& parser) {
+	const TemplateArgumentVector& template_arguments, const TemplateArgumentVector& own_arguments, Parser& parser) {
 	ConstraintSatisfaction outcome = ConstraintSatisfaction::Satisfied;
 	TemplateParamNameViewVector parameter_names;
 	parameter_names.reserve(parameters.size());
@@ -9609,17 +9608,14 @@ static ConstraintSatisfaction evaluateFunctionTemplateConstraintState(const Temp
 }
 
 bool SemanticAnalysis::functionTemplateConstraintsProven(const TemplateFunctionDeclarationNode& function_template,
-	std::span<const TemplateParameterNode> parameters, const TemplateArgumentVector& arguments,
-	const TemplateArgumentVector& own_arguments) {
+	std::span<const TemplateParameterNode> parameters, const TemplateArgumentVector& arguments, const TemplateArgumentVector& own_arguments) {
 	return evaluateFunctionTemplateConstraintState(function_template, function_template.template_parameters(),
 		parameters, arguments, own_arguments, parser()) == ConstraintSatisfaction::Satisfied;
 }
 
 ConstraintSatisfaction SemanticAnalysis::functionTemplateConstraintState(const TemplateFunctionDeclarationNode& function_template,
-	std::span<const TemplateParameterNode> parameters, const TemplateArgumentVector& arguments,
-	const TemplateArgumentVector& own_arguments) {
-	return evaluateFunctionTemplateConstraintState(function_template, function_template.template_parameters(),
-		parameters, arguments, own_arguments, parser());
+	std::span<const TemplateParameterNode> parameters, const TemplateArgumentVector& arguments, const TemplateArgumentVector& own_arguments) {
+	return evaluateFunctionTemplateConstraintState(function_template, function_template.template_parameters(), parameters, arguments, own_arguments, parser());
 }
 
 void SemanticAnalysis::checkMemberFunctionAddressAccessForTarget(
@@ -12913,8 +12909,7 @@ std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectCo
 		const auto arguments = deduceConversionTemplateArguments(function_template, target_type);
 		if (!arguments.has_value() || (functionTemplateHasAssociatedConstraints(function_template) &&
 			!functionTemplateConstraintsProven(function_template,
-				std::span<const TemplateParameterNode>(function_template.template_parameters()),
-				*arguments, *arguments))) {
+				std::span<const TemplateParameterNode>(function_template.template_parameters()), *arguments, *arguments))) {
 			continue;
 		}
 		CanonicalTypeTable& types = requireFrontendContext().canonicalTypes();

@@ -467,8 +467,7 @@ Parser::ConcreteCallOperatorResolution Parser::tryResolveConcreteCallOperator(
 					object_expr,
 					"operator()"sv,
 					std::nullopt,
-					arg_types,
-					nullptr);
+					arg_types, nullptr);
 				instantiated_operator.has_value() &&
 				instantiated_operator->is<FunctionDeclarationNode>()) {
 				return {
@@ -532,8 +531,7 @@ Parser::ConcreteCallOperatorResolution Parser::tryResolveConcreteCallOperator(
 				object_expr,
 				"operator()"sv,
 				std::nullopt,
-				arg_types,
-				nullptr);
+				arg_types, nullptr);
 			instantiated_operator.has_value() &&
 			instantiated_operator->is<FunctionDeclarationNode>()) {
 			return {
@@ -1095,8 +1093,7 @@ ParseResult Parser::parse_member_postfix(std::optional<ASTNode>& result, const T
 				DiagnosticId::NoViableMemberFunctionCall,
 				DiagnosticSeverity::Error,
 				lexer_.getSourceLocation(member_operator_name_token),
-				message,
-				{});
+				message, {});
 			return ParseResult::error(message, member_operator_name_token);
 		}
 
@@ -1279,14 +1276,9 @@ ParseResult Parser::parse_member_postfix(std::optional<ASTNode>& result, const T
 				!args.empty(), delay_overload_resolution, inferPostfixMemberReceiverValueCategory(*this, *result), &member_call_ambiguous);
 		}
 		if (!instantiated_func.has_value() && member_call_ambiguous && isHardUseLikeInstantiationMode()) {
-			const std::string message =
-				"Ambiguous member function overload for '" + std::string(qualified_member_token.value()) + "'";
+			const std::string message = "Ambiguous member function overload for '" + std::string(qualified_member_token.value()) + "'";
 			context_.diagnostics().report(
-				DiagnosticId::AmbiguousMemberFunctionCall,
-				DiagnosticSeverity::Error,
-				lexer_.getSourceLocation(qualified_member_token),
-				message,
-				{});
+				DiagnosticId::AmbiguousMemberFunctionCall, DiagnosticSeverity::Error, lexer_.getSourceLocation(qualified_member_token), message, {});
 			return ParseResult::error(message, qualified_member_token);
 		}
 
@@ -1492,18 +1484,12 @@ ParseResult Parser::parse_member_postfix(std::optional<ASTNode>& result, const T
 				// parse_function_arguments already produced the concrete arg-type list used
 				// by this postfix path; keep the existing "no extra dependent deferral" behavior.
 				false,
-				inferPostfixMemberReceiverValueCategory(*this, *result),
-				&member_call_ambiguous);
+				inferPostfixMemberReceiverValueCategory(*this, *result), &member_call_ambiguous);
 		}
 		if (!instantiated_func.has_value() && member_call_ambiguous && isHardUseLikeInstantiationMode()) {
-			const std::string message =
-				"Ambiguous member function overload for '" + std::string(member_name_token.value()) + "'";
+			const std::string message = "Ambiguous member function overload for '" + std::string(member_name_token.value()) + "'";
 			context_.diagnostics().report(
-				DiagnosticId::AmbiguousMemberFunctionCall,
-				DiagnosticSeverity::Error,
-				lexer_.getSourceLocation(member_name_token),
-				message,
-				{});
+				DiagnosticId::AmbiguousMemberFunctionCall, DiagnosticSeverity::Error, lexer_.getSourceLocation(member_name_token), message, {});
 			return ParseResult::error(message, member_name_token);
 		}
 
@@ -1557,10 +1543,7 @@ ParseResult Parser::parse_member_postfix(std::optional<ASTNode>& result, const T
 				"No matching member function template for call to '" + std::string(member_name_token.value()) + "'";
 			context_.diagnostics().report(
 				DiagnosticId::NoViableMemberFunctionTemplateCall,
-				DiagnosticSeverity::Error,
-				lexer_.getSourceLocation(member_name_token),
-				message,
-				{});
+				DiagnosticSeverity::Error, lexer_.getSourceLocation(member_name_token), message, {});
 			return ParseResult::error(message, member_name_token);
 		}
 		if (known_member_func && !instantiated_func.has_value()) {

@@ -297,8 +297,7 @@ std::optional<size_t> rankConstrainedTemplateDeclarations(Parser& parser,
 	std::span<const TemplateFunctionDeclarationNode* const> declarations, bool& ambiguous) {
 	ambiguous = false;
 	const auto is_constrained = [](const TemplateFunctionDeclarationNode& declaration) {
-		return declaration.has_requires_clause() ||
-			std::ranges::any_of(declaration.template_parameters(), [](const TemplateParameterNode& parameter) {
+		return declaration.has_requires_clause() || std::ranges::any_of(declaration.template_parameters(), [](const TemplateParameterNode& parameter) {
 				return parameter.has_concept_constraint();
 			});
 	};
@@ -307,8 +306,7 @@ std::optional<size_t> rankConstrainedTemplateDeclarations(Parser& parser,
 		for (size_t second = first + 1; second < declarations.size(); ++second) {
 			const TemplateFunctionDeclarationNode& lhs = *declarations[first];
 			const TemplateFunctionDeclarationNode& rhs = *declarations[second];
-			const CanonicalTemplatePartialOrdering ordering =
-				parser.semanticAnalysis().compareFunctionTemplatePartialOrdering(lhs, rhs);
+			const CanonicalTemplatePartialOrdering ordering = parser.semanticAnalysis().compareFunctionTemplatePartialOrdering(lhs, rhs);
 			if (ordering == CanonicalTemplatePartialOrdering::FirstMoreSpecialized) {
 				return first;
 			}
@@ -331,8 +329,7 @@ std::optional<size_t> rankConstrainedTemplateDeclarations(Parser& parser,
 			if (!lhs_constrained) {
 				continue;
 			}
-			const FlashCpp::detail::ConstraintSubsumptionOrdering subsumption =
-				FlashCpp::detail::compareMemberTemplateConstraints(canonical_types, lhs, rhs);
+			const FlashCpp::detail::ConstraintSubsumptionOrdering subsumption = FlashCpp::detail::compareMemberTemplateConstraints(canonical_types, lhs, rhs);
 			if (subsumption == FlashCpp::detail::ConstraintSubsumptionOrdering::FirstSubsumesSecond) {
 				return first;
 			}
@@ -379,8 +376,7 @@ ConstraintSatisfaction Parser::memberFunctionTemplateConstraintState(const Templ
 		}
 	}
 	return semanticAnalysis().functionTemplateConstraintState(declaration,
-		std::span<const TemplateParameterNode>(parameters.data(), parameters.size()),
-		combined_arguments, arguments);
+		std::span<const TemplateParameterNode>(parameters.data(), parameters.size()), combined_arguments, arguments);
 }
 
 Parser::ScopedInjectedClassOwnerContext::ScopedInjectedClassOwnerContext(
@@ -855,8 +851,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 		// cannot make a candidate viable. The enclosing class bindings participate
 		// because a member constraint may name an outer template parameter.
 		const auto constraint_state = [&](const TemplateArgumentVector& deduced_args) {
-			return memberFunctionTemplateConstraintState(
-				template_func, candidate_outer_binding, deduced_args);
+			return memberFunctionTemplateConstraintState(template_func, candidate_outer_binding, deduced_args);
 		};
 
 		if (!functionTemplateAcceptsCallArgumentCount(func_decl, arg_types.size())) {
@@ -882,8 +877,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 			if (state == ConstraintSatisfaction::Unsatisfied) {
 				return std::nullopt;
 			}
-			const bool deferred = state == ConstraintSatisfaction::Unknown &&
-				anyTemplateArgIsStructurallyDependent(deduced_template_args);
+			const bool deferred = state == ConstraintSatisfaction::Unknown && anyTemplateArgIsStructurallyDependent(deduced_template_args);
 			if (state == ConstraintSatisfaction::Unknown && !deferred) {
 				return std::nullopt;
 			}
@@ -1042,8 +1036,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 		if (state == ConstraintSatisfaction::Unsatisfied) {
 			return std::nullopt;
 		}
-		const bool deferred = state == ConstraintSatisfaction::Unknown &&
-			anyTemplateArgIsStructurallyDependent(template_args);
+		const bool deferred = state == ConstraintSatisfaction::Unknown && anyTemplateArgIsStructurallyDependent(template_args);
 		if (state == ConstraintSatisfaction::Unknown && !deferred) {
 			return std::nullopt;
 		}
@@ -1147,8 +1140,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 			top_indices.push_back(i);
 			declarations.push_back(&viable[i].template_node->as<TemplateFunctionDeclarationNode>());
 		}
-		const std::optional<size_t> ranked =
-			rankConstrainedTemplateDeclarations(*this, declarations, ambiguous);
+		const std::optional<size_t> ranked = rankConstrainedTemplateDeclarations(*this, declarations, ambiguous);
 		return ranked.has_value() ? std::optional<size_t>(top_indices[*ranked]) : std::nullopt;
 	};
 
@@ -2098,11 +2090,8 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		}
 		const auto& template_args = completed_template_args;
 		const ConstraintSatisfaction constraint_state = memberFunctionTemplateConstraintState(
-			template_func,
-			gTemplateRegistry.getOuterTemplateBinding(candidate_qualified_name.view()),
-			template_args);
-		const bool constraints_deferred = constraint_state == ConstraintSatisfaction::Unknown &&
-			anyTemplateArgIsStructurallyDependent(template_args);
+			template_func, gTemplateRegistry.getOuterTemplateBinding(candidate_qualified_name.view()), template_args);
+		const bool constraints_deferred = constraint_state == ConstraintSatisfaction::Unknown && anyTemplateArgIsStructurallyDependent(template_args);
 		if (constraint_state == ConstraintSatisfaction::Unsatisfied ||
 			(constraint_state == ConstraintSatisfaction::Unknown && !constraints_deferred)) {
 			continue;
@@ -2303,8 +2292,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 	for (const ExplicitCandidateResult& candidate : explicit_candidates) {
 		resolved_shapes.push_back(candidate.instantiation);
 	}
-	const OverloadResolutionResult resolution = resolve_overload_with_argument_nodes(
-		resolved_shapes, resolution_arg_types, std::span<const ASTNode>{});
+	const OverloadResolutionResult resolution = resolve_overload_with_argument_nodes(resolved_shapes, resolution_arg_types, std::span<const ASTNode>{});
 	if (resolution.has_match && !resolution.is_ambiguous && resolution.selected_overload != nullptr) {
 		for (size_t i = 0; i < resolved_shapes.size(); ++i) {
 			if (resolution.selected_overload == &resolved_shapes[i]) {
@@ -2321,17 +2309,10 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 	const std::optional<size_t> ranked = rankConstrainedTemplateDeclarations(*this, declarations, ambiguous);
 	if (ambiguous) {
 		if (isHardUseLikeInstantiationMode()) {
-			const std::string message =
-				"Ambiguous member function overload for '" + std::string(member_name) + "'";
-			const Token& diagnostic_token =
-				current_explicit_member_token_ != nullptr ? *current_explicit_member_token_ : current_token_;
+			const std::string message = "Ambiguous member function overload for '" + std::string(member_name) + "'";
+			const Token& diagnostic_token = current_explicit_member_token_ != nullptr ? *current_explicit_member_token_ : current_token_;
 			throw makeStructuredCompileError(
-				context_.diagnostics(),
-				DiagnosticId::AmbiguousMemberFunctionCall,
-				DiagnosticSeverity::Error,
-				lexer_.getSourceLocation(diagnostic_token),
-				message,
-				{});
+				context_.diagnostics(), DiagnosticId::AmbiguousMemberFunctionCall, DiagnosticSeverity::Error, lexer_.getSourceLocation(diagnostic_token), message, {});
 		}
 		return std::nullopt;
 	}

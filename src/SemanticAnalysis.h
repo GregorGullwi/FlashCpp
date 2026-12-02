@@ -292,11 +292,9 @@ public:
 		const TemplateFunctionDeclarationNode& first,
 		const TemplateFunctionDeclarationNode& second);
 	bool functionTemplateConstraintsProven(const TemplateFunctionDeclarationNode& function_template,
-		std::span<const TemplateParameterNode> parameters, const TemplateArgumentVector& arguments,
-		const TemplateArgumentVector& own_arguments);
+		std::span<const TemplateParameterNode> parameters, const TemplateArgumentVector& arguments, const TemplateArgumentVector& own_arguments);
 	ConstraintSatisfaction functionTemplateConstraintState(const TemplateFunctionDeclarationNode& function_template,
-		std::span<const TemplateParameterNode> parameters, const TemplateArgumentVector& arguments,
-		const TemplateArgumentVector& own_arguments);
+		std::span<const TemplateParameterNode> parameters, const TemplateArgumentVector& arguments, const TemplateArgumentVector& own_arguments);
 
 	// C++20 [expr.unary.op]/1 with [conv.array]: the result type of builtin
 	// unary * on the given operand type. Array operands decay before the
