@@ -1,7 +1,10 @@
+#include <limits>
+
 #include "Parser.h"
 #include "IrGenerator.h"
 #include "MigrationStats.h"
 #include "SemanticAnalysis.h"
+#include "StructHierarchyWalk.h"
 #include "TypeTraitEvaluator.h"
 
 void AstToIr::normalizePendingSemanticRoots() {
@@ -338,95 +341,113 @@ bool AstToIr::collectStaticStorageZeroRepresentationSites(TypeIndex type_index, 
 	return wrote_member_pointer;
 }
 
+std::vector<AstToIr::VptrSite> AstToIr::collectPolymorphicVptrSites(const StructTypeInfo& struct_info,
+	StringHandle complete_name, bool include_virtual_bases) const {
+	std::vector<VptrSite> sites;
+	const std::string_view complete_name_view = StringTable::getStringView(complete_name);
+	auto addSite = [&](size_t offset, const TypeInfo& base_type_info) -> void {
+		const StructTypeInfo* base_info = base_type_info.getStructInfo();
+		if (offset == 0 || base_info == nullptr || !base_info->has_vtable) {
+			return;
+		}
+		if (offset > static_cast<size_t>(std::numeric_limits<uint32_t>::max())) {
+			throw InternalError("Secondary vtable offset exceeds the relocation offset range");
+		}
+		sites.push_back(VptrSite{static_cast<uint32_t>(offset),
+			NameMangling::generateSecondaryVTableSymbol(complete_name_view,
+				StringTable::getStringView(base_type_info.name()), offset)});
+	};
+	if (struct_info.has_vtable) {
+		sites.push_back(VptrSite{0, StringTable::getOrInternStringHandle(struct_info.vtable_symbol)});
+	}
+	for (const BaseClassSpecifier& base : struct_info.base_classes) {
+		if (base.is_virtual) {
+			continue;
+		}
+		const TypeInfo* base_type_info = resolveToConcreteStructTypeInfo(base.type_index);
+		if (base_type_info != nullptr) {
+			addSite(base.offset, *base_type_info);
+		}
+	}
+	if (include_virtual_bases) {
+		for (const BaseClassSpecifier& base : struct_info.virtual_bases) {
+			const TypeInfo* base_type_info = resolveToConcreteStructTypeInfo(base.type_index);
+			if (base_type_info != nullptr) {
+				addSite(base.offset, *base_type_info);
+			}
+		}
+	}
+	return sites;
+}
+
 bool AstToIr::collectStaticVptrRelocations(const StructTypeInfo& struct_info, std::vector<DataRelocation>& relocations) const {
 	if (struct_info.has_vtable && struct_info.vtable_symbol.empty()) {
 		return false;
 	}
-	bool has_polymorphic_base = false;
-	for (const BaseClassSpecifier& base : struct_info.base_classes) {
-		if (base.is_virtual) {
-			return false;
-		}
-		const TypeInfo* base_type_info = resolveToConcreteStructTypeInfo(base.type_index);
-		const StructTypeInfo* base_info = base_type_info ? base_type_info->getStructInfo() : nullptr;
-		if (base_info == nullptr) {
-			return false;
-		}
-		if (base_info->has_vtable) {
-			has_polymorphic_base = true;
-		}
-	}
-	if (!struct_info.has_vtable && !has_polymorphic_base) {
-		return false;
-	}
+	bool eligible = true;
+	// The walk uses explicit child edges because a record member must be
+	// rejected, not expanded, and a resolved pointer keeps alias-chasing
+	// identical to resolveToConcreteStructTypeInfo.
 	// A non-virtual primary chain at offset zero shares the object's primary
 	// vptr. Each further direct polymorphic base needs a secondary-vtable
-	// relocation at its own offset; those symbols are published for direct bases
-	// only, so a base at a nonzero offset must itself be a leaf.
-	std::vector<const StructTypeInfo*> pending{&struct_info};
-	std::vector<const StructTypeInfo*> visited;
-	while (!pending.empty()) {
-		const StructTypeInfo* current = pending.back();
-		pending.pop_back();
-		bool already_visited = false;
-		for (const StructTypeInfo* visited_info : visited) {
-			if (visited_info == current) {
-				already_visited = true;
-				break;
+	// relocation at its own offset. Deeper levels may only continue through
+	// offset-zero chains, because secondary symbols are published for the
+	// complete object's direct bases only.
+	const StructWalkOptions options{
+		StructWalkFlags::ManualChildEdges | StructWalkFlags::SkipInvalidChildren,
+		StructWalkOrder::MembersFirst};
+	const StructWalkOutcome outcome = walkStructSubobjects(&struct_info, options,
+		[&](const StructTypeInfo& current, StructWalkQueue& queue) {
+			if (current.is_union || !current.virtual_bases.empty() ||
+				!current.hasCompleteObjectLayout() || current.has_deferred_base_classes ||
+				structHasDeferredBase(current) || current.hasDefaultMemberInitializers()) {
+				eligible = false;
+				return StructWalkAction::Stop;
 			}
-		}
-		if (already_visited || current->is_union || !current->virtual_bases.empty()) {
-			return false;
-		}
-		visited.push_back(current);
-		for (const StructMember& member : current->members) {
-			if (member.default_initializer.has_value() || member.is_reference()) {
-				return false;
-			}
-			if (member.type_index.is_valid()) {
-				if (const TypeInfo* member_type_info = resolveToConcreteStructTypeInfo(member.type_index)) {
-					if (member_type_info->getStructInfo()) {
-						return false;
+			for (const StructMember& member : current.members) {
+				if (member.is_reference()) {
+					eligible = false;
+					return StructWalkAction::Stop;
+				}
+				if (member.type_index.is_valid()) {
+					if (const TypeInfo* member_type_info = resolveToConcreteStructTypeInfo(member.type_index)) {
+						if (member_type_info->getStructInfo()) {
+							eligible = false;
+							return StructWalkAction::Stop;
+						}
 					}
 				}
 			}
-		}
-		for (const BaseClassSpecifier& base : current->base_classes) {
-			if (base.is_virtual) {
-				return false;
+			for (const BaseClassSpecifier& base : current.base_classes) {
+				if (base.is_virtual || (&current != &struct_info && base.offset != 0)) {
+					eligible = false;
+					return StructWalkAction::Stop;
+				}
+				const TypeInfo* base_type_info = resolveToConcreteStructTypeInfo(base.type_index);
+				const StructTypeInfo* base_info = base_type_info ? base_type_info->getStructInfo() : nullptr;
+				if (base_info == nullptr) {
+					eligible = false;
+					return StructWalkAction::Stop;
+				}
+				if (!queue.enqueue(base_info)) {
+					eligible = false;
+					return StructWalkAction::Stop;
+				}
 			}
-			if (current != &struct_info && base.offset != 0) {
-				return false;
-			}
-			const TypeInfo* base_type_info = resolveToConcreteStructTypeInfo(base.type_index);
-			const StructTypeInfo* base_info = base_type_info ? base_type_info->getStructInfo() : nullptr;
-			if (base_info == nullptr) {
-				return false;
-			}
-			if (base.offset != 0 && !base_info->base_classes.empty()) {
-				return false;
-			}
-			pending.push_back(base_info);
-		}
+			return StructWalkAction::Continue;
+		});
+	if (outcome != StructWalkOutcome::Completed || !eligible) {
+		return false;
 	}
-	const std::string_view complete_name = StringTable::getStringView(struct_info.getName());
-	if (struct_info.has_vtable) {
-		relocations.push_back(DataRelocation{0, StringTable::getOrInternStringHandle(struct_info.vtable_symbol), 0});
+	const std::vector<VptrSite> sites = collectPolymorphicVptrSites(struct_info, struct_info.getName(), false);
+	if (sites.empty()) {
+		return false;
 	}
-	for (const BaseClassSpecifier& base : struct_info.base_classes) {
-		if (base.is_virtual || base.offset == 0) {
-			continue;
-		}
-		const TypeInfo* base_type_info = resolveToConcreteStructTypeInfo(base.type_index);
-		const StructTypeInfo* base_info = base_type_info ? base_type_info->getStructInfo() : nullptr;
-		if (base_info == nullptr || !base_info->has_vtable) {
-			continue;
-		}
-		const StringHandle secondary_symbol = NameMangling::generateSecondaryVTableSymbol(
-			complete_name, StringTable::getStringView(base_type_info->name()), base.offset);
-		relocations.push_back(DataRelocation{static_cast<uint32_t>(base.offset), secondary_symbol, 0});
+	relocations.clear();
+	for (const VptrSite& site : sites) {
+		relocations.push_back(DataRelocation{site.offset, site.symbol, 0});
 	}
-	return !relocations.empty();
+	return true;
 }
 
 unsigned long long AstToIr::aggregateMemberLeafRawValue(const StructMember& member, const ConstExpr::EvalResult& leaf) const {

@@ -30,9 +30,23 @@ struct RightAfterPlain : Plain, Right {
 	int right() const override { return 50; }
 };
 
+struct DiamondBase {
+	virtual int diamond() { return 1; }
+	int diamond_value;
+};
+
+struct DiamondLeft : DiamondBase {};
+
+struct DiamondRight : DiamondBase {};
+
+struct Diamond : DiamondLeft, DiamondRight {
+	int diamond() override { return 60; }
+};
+
 Combined global_combined;
 Other global_other;
 RightAfterPlain global_after_plain;
+Diamond global_diamond;
 
 struct Holder {
 	static Combined value;
@@ -129,6 +143,28 @@ int main() {
 	Holder::value.right_value = 32;
 	if (member_left.left_value != 31 || member_right.right_value != 32) {
 		return 18;
+	}
+
+	Diamond diamond;
+	DiamondLeft& diamond_left = diamond;
+	DiamondRight& diamond_right = diamond;
+	DiamondBase& diamond_left_base = diamond_left;
+	DiamondBase& diamond_right_base = diamond_right;
+	if (diamond_left_base.diamond() != 60) {
+		return 19;
+	}
+	if (diamond_right_base.diamond() != 60) {
+		return 20;
+	}
+	DiamondLeft& global_diamond_left = global_diamond;
+	DiamondRight& global_diamond_right = global_diamond;
+	DiamondBase& global_diamond_left_base = global_diamond_left;
+	DiamondBase& global_diamond_right_base = global_diamond_right;
+	if (global_diamond_left_base.diamond() != 60) {
+		return 21;
+	}
+	if (global_diamond_right_base.diamond() != 60) {
+		return 22;
 	}
 	return 0;
 }

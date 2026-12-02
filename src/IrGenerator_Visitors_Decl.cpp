@@ -1982,7 +1982,15 @@ void AstToIr::emitRuntimeDispatchStores(const StructTypeInfo* struct_info, const
 	if (!most_derived_type.is_valid()) {
 		throw InternalError("Runtime virtual-base initialization is missing the most-derived type index");
 	}
-	const std::string_view struct_name_for_ctor_view = StringTable::getStringView(struct_name_for_ctor);
+	const std::vector<VptrSite> vptr_sites = collectPolymorphicVptrSites(*struct_info, struct_name_for_ctor, include_virtual_base_vptrs);
+	auto findVptrSite = [&](size_t offset) -> StringHandle {
+		for (const VptrSite& site : vptr_sites) {
+			if (site.offset == offset) {
+				return site.symbol;
+			}
+		}
+		return StringHandle{};
+	};
 
 	auto makeVirtualBaseTableSymbol = [](TypeIndex most_derived, TypeIndex source_type, size_t source_offset) {
 		return StringTable::getOrInternStringHandle(
@@ -2061,7 +2069,11 @@ void AstToIr::emitRuntimeDispatchStores(const StructTypeInfo* struct_info, const
 	};
 
 	if (struct_info->has_vtable) {
-		addDispatchStore(0, StringTable::getOrInternStringHandle(struct_info->vtable_symbol), StringHandle{}, {});
+		const StringHandle primary_symbol = findVptrSite(0);
+		if (!primary_symbol.isValid()) {
+			throw InternalError("Runtime dispatch is missing its primary vtable symbol");
+		}
+		addDispatchStore(0, primary_symbol, StringHandle{}, {});
 	} else {
 		emitVirtualBaseTable(struct_info, most_derived_type, 0);
 	}
@@ -2076,8 +2088,11 @@ void AstToIr::emitRuntimeDispatchStores(const StructTypeInfo* struct_info, const
 			continue;
 		}
 		if (base_struct_info->has_vtable) {
-			addDispatchStore(static_cast<int64_t>(base.offset), NameMangling::generateSecondaryVTableSymbol(struct_name_for_ctor_view,
-				StringTable::getStringView(base_type_info->name()), base.offset), StringHandle{}, {});
+			const StringHandle secondary_symbol = findVptrSite(base.offset);
+			if (!secondary_symbol.isValid()) {
+				throw InternalError("Runtime dispatch is missing a secondary vtable symbol");
+			}
+			addDispatchStore(static_cast<int64_t>(base.offset), secondary_symbol, StringHandle{}, {});
 		} else {
 			emitVirtualBaseTable(base_struct_info, base.type_index, base.offset);
 		}
@@ -2094,8 +2109,11 @@ void AstToIr::emitRuntimeDispatchStores(const StructTypeInfo* struct_info, const
 				continue;
 			}
 			if (base_struct_info->has_vtable) {
-				addDispatchStore(static_cast<int64_t>(virtual_base.offset), NameMangling::generateSecondaryVTableSymbol(struct_name_for_ctor_view,
-					StringTable::getStringView(base_type_info->name()), virtual_base.offset), StringHandle{}, {});
+				const StringHandle secondary_symbol = findVptrSite(virtual_base.offset);
+				if (!secondary_symbol.isValid()) {
+					throw InternalError("Runtime dispatch is missing a virtual-base vtable symbol");
+				}
+				addDispatchStore(static_cast<int64_t>(virtual_base.offset), secondary_symbol, StringHandle{}, {});
 			} else {
 				emitVirtualBaseTable(base_struct_info, virtual_base.type_index, virtual_base.offset);
 			}
