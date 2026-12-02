@@ -998,19 +998,6 @@ each base. Objects with virtual bases still keep an all-zero image because
 virtual-base vptr and offset-table initialization is not performed, so virtual
 calls through a virtual base remain unusable.
 
-## Local plain pointer operands of `.*`/`->*` can escape the operand check
-
-`object.*operand` and `pointer->*operand` now report
-`InvalidDataMemberPointerOperand` at the operator for a right operand that is
-conclusively not a pointer-to-member: `int`, `double`, `nullptr`, an enum, a
-class without a conversion, a function pointer, or a plain-pointer parameter.
-A plain-pointer *local* remains deferred: dependent member-pointer return
-substitution can collapse `T C::*` to a plain pointer before sema sees
-the call result, and the legacy lowering peels that pointer back to the member,
-so a local that is genuinely `int*` is not distinguishable from the collapsed
-form at this boundary. Member-pointer owner identity itself is carried by one
-substitution rule; see the projection notes below.
-
 ## Dependent member-pointer owners the shared nested-name-specifier parse cannot resolve
 
 Member-pointer owners parse through one nested-name-specifier block, which

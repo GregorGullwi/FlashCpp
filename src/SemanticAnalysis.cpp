@@ -7779,7 +7779,21 @@ void SemanticAnalysis::annotateDataMemberPointerAccess(const PointerToMemberAcce
 		if (parameter_declares_plain_pointer()) {
 			return false;
 		}
-		return !symbols_.lookup(identifier->getOrInternNameHandle()).has_value();
+		if (symbols_.lookup(identifier->getOrInternNameHandle()).has_value()) {
+			return false;
+		}
+		// Function locals are not in the parser symbol table. The semantic scope
+		// stack carries their canonical declared type, which is authoritative
+		// unless the type is still dependent.
+		const CanonicalTypeId local_type = lookupLocalType(identifier->getOrInternNameHandle());
+		if (local_type.value != 0) {
+			const CanonicalTypeImport local_import = tryImportCanonicalTypeDesc(type_context_.get(local_type));
+			if (local_import.status == CanonicalTypeImportStatus::Supported) {
+				return table.hasDependentTypeComponents(local_import.type);
+			}
+			return true;
+		}
+		return true;
 	};
 	const bool operand_pointer_is_ambiguous = ambiguous_pointer_operand();
 	if (member_pointer) {
