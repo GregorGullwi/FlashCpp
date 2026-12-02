@@ -188,7 +188,9 @@ registries and facade lookups remain boundary 6.
    long-double support.
 4. **Finish keying partial-pattern artifacts by canonical identity.** Callable
    declarators and alias targets now register their `StructTypeInfo` under the
-   canonical pattern environment. The remaining name lookup in
+   canonical pattern environment, and ordered member-pointer array patterns
+   match by their declared spine rather than the flat element projection. The
+   remaining name lookup in
    [known issues](KNOWN_ISSUES.md#partial-patterns-without-a-canonical-environment-still-resolve-their-record-by-spelling)
    covers only unnormalizable constraint identities and deferred dependent
    aliases; deleting it needs constraint normalization or boundary-8A replay.
