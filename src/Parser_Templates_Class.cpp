@@ -6200,6 +6200,26 @@ const TemplateClassDeclarationNode* Parser::findPrimaryClassTemplateForStamping(
 ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_node, [[maybe_unused]] AccessSpecifier access) {
 	ScopedTokenPosition saved_position(*this);
 
+	// The legacy `Owner::Member` registry key drops the enclosing namespace and
+	// collides when two namespaces declare the same class/member template pair.
+	// Only a class-template owner needs the namespace-qualified bridge: plain
+	// nested classes already resolve their members through published EntityIds
+	// and must not acquire spelling alias keys. The struct parsing context
+	// carries the namespace-qualified owner chain that published the enclosing
+	// class's TemplateDeclId, so identity-chain resolution binds the member by
+	// declaration once the namespace is preserved.
+	auto namespaceQualifiedMemberKey = [this](const StructDeclarationNode& owner, std::string_view member_name) {
+		if (!owner.has_template_decl_id()) {
+			return StringHandle{};
+		}
+		const StringHandle owner_name = getStructQualifiedNameForRegistration(owner);
+		if (!owner_name.isValid()) {
+			return StringHandle{};
+		}
+		return StringTable::getOrInternStringHandle(
+			StringBuilder().append(owner_name).append("::"sv).append(member_name).commit());
+	};
+
 	// Consume 'template' keyword
 	if (!consume("template"_tok)) {
 		return ParseResult::error("Expected 'template' keyword", peek_info());
@@ -6414,9 +6434,15 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 
 		// Register under the legacy owner-prefix key and the simple member
 		// name. Qualified owner-chain spellings resolve through published
-		// EntityId identity, not registry aliases.
+		// EntityId identity, not registry aliases. The namespace-qualified
+		// alias keeps the enclosing namespace when the owner-relative key
+		// would be shared by another namespace's same-named owner template.
 		gTemplateRegistry.registerTemplate(qualified_name, template_struct_node);
 		gTemplateRegistry.registerTemplate(struct_name_token.handle(), template_struct_node);
+		const StringHandle namespace_qualified_name = namespaceQualifiedMemberKey(struct_node, struct_name);
+		if (namespace_qualified_name.isValid() && namespace_qualified_name != qualified_name) {
+			gTemplateRegistry.registerTemplate(namespace_qualified_name, template_struct_node);
+		}
 
 		FLASH_LOG_FORMAT(Parser, Info, "Registered member struct template forward declaration: {}",
 						 StringTable::getStringView(qualified_name));
@@ -7274,6 +7300,22 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 			template_struct_node,
 			std::nullopt, requires_clause);
 
+		// The primary registers a namespace-qualified bridge key, so the
+		// partial must be reachable under that key too or a qualified-id would
+		// match only the primary and lose this specialization's nested members.
+		// An invalid namespace handle makes the registry use the handle itself
+		// as the single key instead of adding a second spelling alias.
+		const StringHandle namespace_qualified_name = namespaceQualifiedMemberKey(struct_node, struct_name);
+		if (namespace_qualified_name.isValid() && namespace_qualified_name != qualified_simple_name) {
+			gTemplateRegistry.registerSpecializationPattern(
+				QualifiedIdentifier{NamespaceHandle{}, namespace_qualified_name},
+				template_param_nodes,
+				pattern_args.toVector(),
+				template_struct_node,
+				std::nullopt,
+				requires_clause);
+		}
+
 		FLASH_LOG_FORMAT(Parser, Info, "Registered member struct template partial specialization: {} with pattern",
 						 StringTable::getStringView(qualified_pattern_name));
 
@@ -7884,9 +7926,15 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 
 	// Register under the legacy owner-prefix key and the simple member name.
 	// Qualified owner-chain spellings resolve through published EntityId
-	// identity, not registry aliases.
+	// identity, not registry aliases. The namespace-qualified alias preserves
+	// the enclosing namespace for an instantiation of a same-named owner in
+	// another namespace, which the legacy `Owner::Member` key cannot express.
 	gTemplateRegistry.registerTemplate(qualified_name, template_struct_node);
 	gTemplateRegistry.registerTemplate(struct_name_token.handle(), template_struct_node);
+	const StringHandle namespace_qualified_name = namespaceQualifiedMemberKey(struct_node, struct_name);
+	if (namespace_qualified_name.isValid() && namespace_qualified_name != qualified_name) {
+		gTemplateRegistry.registerTemplate(namespace_qualified_name, template_struct_node);
+	}
 
 		FLASH_LOG_FORMAT(Parser, Info, "Registered member struct template: {}", StringTable::getStringView(qualified_name));
 

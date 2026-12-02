@@ -219,13 +219,12 @@ template<class T> struct R {
 };
 ```
 
-## Nested class template lookup can drop the enclosing namespace
+## Legacy owner-relative member template key remains
 
-If `first::Owner<T>` and `second::Owner<T>` each declare `Box<U>`, instantiating
-`second::Owner<int>::Box<short>` can select the first namespace's `Box` through
-the owner-relative `Owner::Box` lookup key. A call to an inline member then
-executes the first namespace's body. The out-of-line definition resolver
-already distinguishes the two declarations by their owners.
+Namespace-qualified bridge keys now preserve the enclosing namespace for member
+class templates with a published owner `TemplateDeclId`; plain nested classes
+still resolve by `EntityId`. The legacy `Owner::Box` key stays for callers not yet
+using published owner identity; retire it once they migrate.
 
 ## Nominal import gaps are publication gaps, not importer gaps
 
