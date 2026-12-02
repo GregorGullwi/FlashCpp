@@ -1029,11 +1029,12 @@ A rebound dependent record is retired only after the terminal member lookup is
 conclusive and its namespace is directly resolvable; otherwise the record stays
 for a later substitution pass.
 
-A dependent unqualified call that is still not analyzed after post-parse
-normalization trips `Normalized dependent unqualified direct-call query remained
-NotYetAnalyzed` in `ConstExprEvaluator_Core.cpp`. The reduction is an ADL-only
-lookup such as `probe(T{})` with `probe` declared after the template; the
-ordinary-lookup resolution path does not currently complete that query.
+Point-of-instantiation lookup for dependent unqualified calls now includes
+namespace-scope declarations from the argument types' associated namespaces, not
+only hidden friends, so ADL-only callees declared after the template are found
+and the selected function is stamped onto the substituted static-member
+initializer. The `NotYetAnalyzed` guard remains fail-closed for calls with no
+viable candidate; incomplete-owner deferral is unchanged.
 
 ## Template instantiation recursion has very high per-level stack cost
 
