@@ -15069,6 +15069,11 @@ void IrToObjConverter<TWriterClass>::handleMemberStore(const IrInstruction& inst
 					emitLeaFromFrame(value_reg, var_offset);
 				}
 				pointer_loaded = true;
+			} else if (const auto* global_name = std::get_if<StringHandle>(&op.value.value)) {
+				// A namespace-scope/static lvalue binds to its own storage.
+				const uint32_t reloc_offset = emitLeaRipRelative(value_reg);
+				pending_global_relocations_.push_back({reloc_offset, *global_name, IMAGE_REL_AMD64_REL32});
+				pointer_loaded = true;
 			}
 		} else if (!is_literal) {
 				// TempVar - load its value (which is already a pointer from addressof)

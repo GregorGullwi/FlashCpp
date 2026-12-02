@@ -24,6 +24,19 @@ result and deletes that guard rather than extending it with another conversion
 tail. See boundary 4 in the
 [rearchitecture plan](2026-08-24-front-end-rearchitecture-plan.md).
 
+IR lowering has the same bridge in three places: `isExprResultLValue` in
+`IrGenerator_Stmt_Decl.cpp` decides reference-initializer address
+materialization from `TempVar` metadata; qualified namespace-scope objects
+return a named lvalue designator while qualified static data members stay on the
+value-load path because their store lowering is not lvalue-uniform yet; and the
+reference declaration and reference-member store backends still have
+named-global LEA cases. Boundary 4's
+semantic expression result carries value category and addressability for every
+named storage form (globals, static data members, function-local statics), so
+all of them lower through one designator path. Then delete the metadata
+predicate, the scoped `lvalue_names` split in `emitQualifiedGlobalLoad`, and the
+backend global-LEA case instead of extending them.
+
 ## Current state
 
 Boundary **3A (canonical types)** is active and incomplete. The explicit-criteria
