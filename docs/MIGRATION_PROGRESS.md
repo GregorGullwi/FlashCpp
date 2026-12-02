@@ -244,10 +244,13 @@ These seed adjacent slices; the authoritative inventory is
   class-template-owned `operator[]` member templates now participate in subscript
   call binding: semantic analysis finds the operator template separately from
   concrete overloads, deduces its arguments from the index, and instantiates the
-  selected body through the path already used by `operator()`. A non-const
-  template cannot bind through a const receiver and reports #1710; the remaining
-  `operator+` member-template gap is in
-  [known issues](KNOWN_ISSUES.md#member-function-templates-named-operator-do-not-call-their-bodies).
+  selected body through the path already used by `operator()`. Inline
+  class-template-owned binary operator templates use the same shared mechanism:
+  semantic analysis detects operator templates in the visible class hierarchy,
+  deduces from the right operand, instantiates through the member-template path,
+  and binds the selected body through the member call target. A non-const
+  template cannot bind through a const receiver and reports #1710; multiple
+  visible template owners report #1305 instead of binding one body.
 - Member alias target materialization now keeps grouped pack bindings, so
   adjacent expansions such as `Pack<A..., B...>` preserve argument boundaries
   for empty, trailing-empty, and multi-element packs.
