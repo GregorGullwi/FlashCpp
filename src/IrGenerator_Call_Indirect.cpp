@@ -71,8 +71,13 @@ std::optional<ExprResult> AstToIr::tryGenerateMemberPointerCallIr(const CallExpr
 	if (access.is_arrow() || object_result.storage == ValueStorage::ContainsAddress) {
 		this_value = toIrValue(object_result.value);
 	} else if (const auto* global_name = std::get_if<StringHandle>(&object_result.value)) {
-		// The receiver is a named namespace-scope lvalue; take the global storage.
-		this_value = IrValue(emitGlobalObjectAddress(*global_name, callExprNode.called_from()));
+		// The receiver is a named lvalue. A parameter or local still lives in a
+		// frame slot; only a namespace-scope/static name needs a global address.
+		if (symbol_table.lookup(*global_name).has_value()) {
+			this_value = IrValue(emitAddressOf(object_category, object_size_bits, toIrValue(object_result.value), callExprNode.called_from()));
+		} else {
+			this_value = IrValue(emitGlobalObjectAddress(*global_name, callExprNode.called_from()));
+		}
 	} else if (const auto* receiver_temp = std::get_if<TempVar>(&object_result.value)) {
 		if (const auto lvalue_info = getTempVarLValueInfo(*receiver_temp);
 			lvalue_info.has_value() && lvalue_info->kind == LValueInfo::Kind::Global) {
