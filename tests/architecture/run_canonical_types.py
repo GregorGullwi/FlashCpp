@@ -273,6 +273,26 @@ def main():
                 "\t\t\t\tDeclaratorComponent::pointer(pending_pointer_cv));",
                 "if (false) result.components.push_back(\n"
                 "\t\t\t\tDeclaratorComponent::pointer(pending_pointer_cv));"),
+            # Interleaved member-pointer declarators keep the owner in the
+            # canonical node, and structured callable parameters keep their
+            # declared order; either change must be rejected by the regression.
+            run_adapter_order_mutation(
+                "lost_interleaved_member_owner",
+                "const TypeId owner = component.memberOwnerType()\n"
+                "\t\t\t\t? component.memberOwnerType()\n"
+                "\t\t\t\t: table.record(component.memberOwnerEntity());\n"
+                "\t\t\tid = table.qualify(\n"
+                "\t\t\t\ttable.memberFunctionPointer(owner, imported_function.type),",
+                "const TypeId owner = table.record(EntityId{1});\n"
+                "\t\t\tid = table.qualify(\n"
+                "\t\t\t\ttable.memberFunctionPointer(owner, imported_function.type),"),
+            run_adapter_order_mutation(
+                "reversed_ordered_function_parameters",
+                "parameters.reserve(structured_parameters.size());\n"
+                "\t\tfor (const FunctionType& parameter : structured_parameters) {",
+                "parameters.reserve(structured_parameters.size());\n"
+                "\t\tfor (size_t index = structured_parameters.size(); index-- > 0;) {\n"
+                "\t\t\tconst FunctionType& parameter = structured_parameters[index];"),
         ]
         original = read_text(IMPL)
         mutations = {
@@ -319,6 +339,50 @@ def main():
                 "kind == CanonicalTypeKind::NameBytes;",
                 "false;"),
             "duplicate_identity": ("if (existing != ids_.end()) {", "if (false) {"),
+            # Parse-order and string-table-order evidence: composite TypeIds
+            # must be deduplicated by structure, identifier links must carry
+            # byte content rather than table insertion state, and dependent
+            # template-member arguments must keep declared order.
+            "composite_interning_by_request_order": (
+                "const auto existing = ids_.find(node);\n"
+                "\t\tif (existing != ids_.end()) {\n"
+                "\t\t\treturn existing->second;\n"
+                "\t\t}",
+                "const auto existing = node.kind == CanonicalTypeKind::Builtin ? ids_.find(node) : ids_.end();\n"
+                "\t\tif (existing != ids_.end()) {\n"
+                "\t\t\treturn existing->second;\n"
+                "\t\t}"),
+            "identifier_bytes_from_table_order": (
+                ".array_extent = bytes,", ".array_extent = bytes ^ static_cast<uint64_t>(live_count_),"),
+            "lost_member_object_pointee": (
+                ".child = pointee,\n"
+                "\t\t\t.kind = CanonicalTypeKind::MemberObjectPointer,",
+                ".child = TypeId{1},\n"
+                "\t\t\t.kind = CanonicalTypeKind::MemberObjectPointer,"),
+            "lost_member_function_owner": (
+                ".child = function,\n"
+                "\t\t\t.kind = CanonicalTypeKind::MemberFunctionPointer,\n"
+                "\t\t\t.builtin = CanonicalBuiltinKind::Void,\n"
+                "\t\t\t.qualifiers = CVQualifier::None,\n"
+                "\t\t\t.flags = CanonicalTypeNodeFlags::None,\n"
+                "\t\t\t.array_extent = record_owner.value,",
+                ".child = function,\n"
+                "\t\t\t.kind = CanonicalTypeKind::MemberFunctionPointer,\n"
+                "\t\t\t.builtin = CanonicalBuiltinKind::Void,\n"
+                "\t\t\t.qualifiers = CVQualifier::None,\n"
+                "\t\t\t.flags = CanonicalTypeNodeFlags::None,\n"
+                "\t\t\t.array_extent = record_owner.value & 0u,"),
+            "reversed_dependent_template_member_arguments": (
+                "for (size_t index = arguments.size(); index-- > 0;) {\n"
+                "\t\t\tconst TypeId argument = arguments[index];\n"
+                "\t\t\tconst CanonicalTypeNode argument_node = nodeUnlocked(argument);\n"
+                "\t\t\tif (isInternalLink(argument_node.kind)) {\n"
+                "\t\t\t\tthrow InternalError(\"canonical type: invalid dependent template-member argument\");",
+                "for (size_t index = 0; index < arguments.size(); ++index) {\n"
+                "\t\t\tconst TypeId argument = arguments[index];\n"
+                "\t\t\tconst CanonicalTypeNode argument_node = nodeUnlocked(argument);\n"
+                "\t\t\tif (isInternalLink(argument_node.kind)) {\n"
+                "\t\t\t\tthrow InternalError(\"canonical type: invalid dependent template-member argument\");"),
             "lost_pointee": (
                 ".child = pointee,\n"
                 "\t\t\t.kind = CanonicalTypeKind::Pointer,",

@@ -69,8 +69,9 @@ member-context stacks, parse order and string-table insertion order must not
 alter type identity, interleaved pointer/array/function/member-pointer
 declarators must have one structural representation, and flat pointer-level and
 array-dimension fields must be absent from migrated semantic paths.
-Mutation-validated evidence covers the two order-independence criteria for the
-canonical node families landed so far, but does not complete them.
+Mutation evidence now covers parse-order and string-table-order independence
+across the landed families, including owner/pointee and argument order.
+Parser/member-context independence stays static-guard evidence and flat fields remain unproved.
 
 Canonical inheritance is published as `TypeId` class-base schemas, including the
 finalized ABI virtual-base table. Publication is transactional and rejects

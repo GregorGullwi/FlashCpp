@@ -3337,6 +3337,113 @@ inline void internUnrelatedCanonicalSpelling(std::string_view spelling) {
 	StringTable::getOrInternStringHandle(spelling);
 }
 
+// Owner and pointee, declarator spine, ordered parameters, dependent argument
+// lists, and specialization arguments are all structural facts. Two tables that
+// request the same facts in opposite order, with unrelated spellings interned in
+// opposite order, must produce the same canonical graph.
+inline void checkCanonicalFamilyOrderIndependence() {
+	CanonicalTypeTable forward;
+	internUnrelatedCanonicalSpelling("unrelated family order spelling D");
+	const TypeId integer = forward.builtin(CanonicalBuiltinKind::Int);
+	const TypeId longer = forward.builtin(CanonicalBuiltinKind::Long);
+	const TypeId owner = forward.record(EntityId{9301});
+	const TypeId other_owner = forward.record(EntityId{9302});
+	const TypeId mop = forward.memberObjectPointer(owner, integer);
+	const TypeId mop_long = forward.memberObjectPointer(owner, longer);
+	const TypeId other_mop = forward.memberObjectPointer(other_owner, integer);
+	const TypeId ordered_args[] = {integer, longer};
+	const TypeId swapped_args[] = {longer, integer};
+	const TypeId function = forward.function(integer, ordered_args, false, CVQualifier::None, ReferenceQualifier::None, false, CanonicalCallingConvention::Default,
+		CanonicalDllLinkage::None, ExprId{});
+	const TypeId swapped_function = forward.function(integer, swapped_args, false, CVQualifier::None, ReferenceQualifier::None, false,
+		CanonicalCallingConvention::Default, CanonicalDllLinkage::None, ExprId{});
+	const TypeId mfp = forward.memberFunctionPointer(owner, function);
+	const TypeId parameter = forward.templateParameter(TemplateDeclId{9301}, 0);
+	const TypeId dependent = forward.dependentTemplateMember(parameter, "Member", ordered_args);
+	const TypeId dependent_swapped = forward.dependentTemplateMember(parameter, "Member", swapped_args);
+	const TypeId dependent_arg_link = forward.dependentTemplateMemberArguments(dependent);
+	const TypeId spec = forward.templateSpecialization(TemplateDeclId{9302}, ordered_args);
+	require(mop != mop_long && mop != other_mop && function != swapped_function);
+	require(dependent != dependent_swapped);
+	require(forward.templateArgumentType(dependent_arg_link) == integer);
+	require(forward.templateArgumentType(forward.templateArgumentNext(dependent_arg_link)) == longer);
+
+	FunctionCallableTypes callable;
+	callable.return_type = makeFunctionTypeFromSpecifier(TypeSpecifierNode(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None));
+	callable.parameter_types.push_back(makeFunctionTypeFromSpecifier(TypeSpecifierNode(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None)));
+	callable.parameter_types.push_back(makeFunctionTypeFromSpecifier(TypeSpecifierNode(TypeCategory::Long, TypeQualifier::None, 64, Token{}, CVQualifier::None)));
+	FunctionSignature signature;
+	signature.return_type_index = callable.return_type.type_index;
+	signature.callable_types = &callable;
+	TypeSpecifierNode function_syntax(TypeCategory::Function, TypeQualifier::None, 64, Token{}, CVQualifier::None);
+	function_syntax.set_function_signature(signature);
+	const CanonicalTypeImport imported_function = importCanonicalType(forward, function_syntax);
+	require(imported_function.status == CanonicalTypeImportStatus::Supported);
+	require(imported_function.type == function);
+
+	TypeSpecifierNode interleaved_mop(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	interleaved_mop.set_ordered_declarator({
+		DeclaratorComponent::pointer(CVQualifier::None),
+		DeclaratorComponent::array(3),
+		DeclaratorComponent::memberPointer(EntityId{9301}, false, CVQualifier::None),
+	});
+	const CanonicalTypeImport imported_mop = importCanonicalType(forward, interleaved_mop);
+	require(imported_mop.status == CanonicalTypeImportStatus::Supported);
+	require(imported_mop.type == forward.pointer(forward.array(mop, 3)));
+
+	const size_t forward_count = forward.size();
+	internUnrelatedCanonicalSpelling("unrelated family order spelling C");
+	require(forward.memberObjectPointer(owner, integer) == mop);
+	internUnrelatedCanonicalSpelling("unrelated family order spelling B");
+	require(forward.dependentTemplateMember(parameter, "Member", ordered_args) == dependent);
+	internUnrelatedCanonicalSpelling("unrelated family order spelling A");
+	require(forward.templateSpecialization(TemplateDeclId{9302}, ordered_args) == spec);
+	require(forward.size() == forward_count);
+
+	CanonicalTypeTable reverse;
+	internUnrelatedCanonicalSpelling("unrelated family order spelling A");
+	reverse.builtin(CanonicalBuiltinKind::Char);
+	internUnrelatedCanonicalSpelling("unrelated family order spelling B");
+	const TypeId reverse_long = reverse.builtin(CanonicalBuiltinKind::Long);
+	const TypeId reverse_int = reverse.builtin(CanonicalBuiltinKind::Int);
+	reverse.templateParameter(TemplateDeclId{9399}, 0);
+	const TypeId reverse_ordered_args[] = {reverse_int, reverse_long};
+	const TypeId reverse_swapped_args[] = {reverse_long, reverse_int};
+	const TypeId reverse_spec = reverse.templateSpecialization(TemplateDeclId{9302}, reverse_ordered_args);
+	const TypeId reverse_parameter = reverse.templateParameter(TemplateDeclId{9301}, 0);
+	const TypeId reverse_dependent_swapped = reverse.dependentTemplateMember(reverse_parameter, "Member", reverse_swapped_args);
+	const TypeId reverse_dependent = reverse.dependentTemplateMember(reverse_parameter, "Member", reverse_ordered_args);
+	const TypeId reverse_swapped_function = reverse.function(reverse_int, reverse_swapped_args, false, CVQualifier::None, ReferenceQualifier::None, false,
+		CanonicalCallingConvention::Default, CanonicalDllLinkage::None, ExprId{});
+	const TypeId reverse_function = reverse.function(reverse_int, reverse_ordered_args, false, CVQualifier::None, ReferenceQualifier::None, false,
+		CanonicalCallingConvention::Default, CanonicalDllLinkage::None, ExprId{});
+	const TypeId reverse_owner = reverse.record(EntityId{9301});
+	const TypeId reverse_other_owner = reverse.record(EntityId{9302});
+	const TypeId reverse_mfp = reverse.memberFunctionPointer(reverse_owner, reverse_function);
+	const TypeId reverse_other_mop = reverse.memberObjectPointer(reverse_other_owner, reverse_int);
+	const TypeId reverse_mop_long = reverse.memberObjectPointer(reverse_owner, reverse_long);
+	const TypeId reverse_mop = reverse.memberObjectPointer(reverse_owner, reverse_int);
+	TypeSpecifierNode reverse_function_syntax = function_syntax;
+	TypeSpecifierNode reverse_interleaved_mop = interleaved_mop;
+	const CanonicalTypeImport reverse_imported_function = importCanonicalType(reverse, reverse_function_syntax);
+	const CanonicalTypeImport reverse_imported_mop = importCanonicalType(reverse, reverse_interleaved_mop);
+	require(reverse_imported_function.status == CanonicalTypeImportStatus::Supported);
+	require(reverse_imported_mop.status == CanonicalTypeImportStatus::Supported);
+	internUnrelatedCanonicalSpelling("unrelated family order spelling C");
+	internUnrelatedCanonicalSpelling("unrelated family order spelling D");
+	require(sameStructure(forward, mop, reverse, reverse_mop));
+	require(sameStructure(forward, mfp, reverse, reverse_mfp));
+	require(sameStructure(forward, function, reverse, reverse_function));
+	require(sameStructure(forward, imported_function.type, reverse, reverse_imported_function.type));
+	require(sameStructure(forward, imported_mop.type, reverse, reverse_imported_mop.type));
+	require(sameStructure(forward, dependent, reverse, reverse_dependent));
+	require(sameStructure(forward, spec, reverse, reverse_spec));
+	require(!sameStructure(forward, mop, reverse, reverse_mop_long));
+	require(!sameStructure(forward, mop, reverse, reverse_other_mop));
+	require(!sameStructure(forward, function, reverse, reverse_swapped_function));
+	require(!sameStructure(forward, dependent, reverse, reverse_dependent_swapped));
+}
+
 inline void checkFunctionIdentityIndependence() {
 	CanonicalTypeTable forward;
 	const auto void_type = forward.builtin(CanonicalBuiltinKind::Void);
@@ -4818,6 +4925,7 @@ inline int run() {
 	checkCvSimilarityQuery();
 	checkFunctionIdentityIndependence();
 	checkDeclaratorIdentityIndependence();
+	checkCanonicalFamilyOrderIndependence();
 	checkRecordSpecializationIdentityIndependence();
 	checkDependentIdentityIndependence();
 	checkMemberAliasOwnerIdentityIndependence();
