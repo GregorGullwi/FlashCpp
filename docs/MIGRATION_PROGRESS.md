@@ -9,13 +9,14 @@ only in [KNOWN_ISSUES](KNOWN_ISSUES.md); link there instead of restating them.
 
 ## Next 3A action
 
-**Make `TypeId` the conversion currency** (Remaining 3A work item 1). The
-conversion-template discovery is complete; remaining conversion identity gaps
-are tracked in
-[known issues](KNOWN_ISSUES.md#user-defined-conversion-identity-gaps).
-Callable-pattern gaps in that inventory and the flat-consumer migration in item
-2 stay independent. Type-pack materialization stays deferred to boundary 8A
-until 3A closes.
+**Finish conversion declaration identity** (Remaining 3A work item 1). Conversion
+operators, constructors, and conversion function templates are keyed by canonical
+structural facts rather than schema positions; remaining gaps are tracked in
+[known issues](KNOWN_ISSUES.md#user-defined-conversion-identity-gaps). Publishing
+durable member-function/constructor declaration entities is boundary-6 registry
+work. Callable-pattern gaps and the flat-consumer migration in item 2 stay
+independent. Type-pack materialization stays deferred to boundary 8A until 3A
+closes.
 
 The consolidated lvalue-marker guard in the projectable conversion planner is a
 temporary 3A bridge. Value category still rides on `TypeSpecifierNode` for
@@ -162,13 +163,12 @@ registries and facade lookups remain boundary 6.
 
 ## Remaining 3A work
 
-1. **Make `TypeId` the conversion currency.** Finish replacing syntax-facing
-   conversion ranking with structural planning. Remove compatibility selection
-   where canonical import and declaration publication cover the source;
-   implement substitution-aware ranking for unsupported callable conversions and
-   user-defined constructor paths; complete derived-to-base and callable tails.
-   Keep compatibility only for shapes the canonical importer or declaration
-   bridge cannot represent, and audit those boundaries before deleting them.
+1. **Finish conversion declaration identity.** Publish declaration entities for
+   member functions and constructors (boundary 6) so constructor templates can
+   drop their within-snapshot compatibility key. Complete the derived-to-base
+   and callable tails and remove compatibility selection where canonical import
+   covers the source; keep it only for unrepresentable shapes and audit those
+   boundaries before deleting them.
 2. **Migrate remaining flat consumers (independent parallel track).** Move the
    remaining consumers onto published canonical facts and constructor/record
    schemas, leaving compatibility only where those schemas are incomplete.

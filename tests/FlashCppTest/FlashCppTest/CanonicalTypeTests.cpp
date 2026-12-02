@@ -12455,7 +12455,8 @@ TEST_CASE("Compatibility constructor selections share the canonical schema ident
 	REQUIRE(canonical.has_value());
 	CHECK(*canonical);
 	CHECK(canonical_identity.kind == UserDefinedConversionIdentity::Kind::CanonicalConstructor);
-	CHECK(canonical_identity.ordinal == 0);
+	CHECK(hasUserDefinedConversionIdentity(canonical_identity));
+	REQUIRE(canonical_identity.declaration);
 
 	const StructMemberFunction* source_constructor = nullptr;
 	const StructMemberFunction* scalar_constructor = nullptr;
@@ -12478,13 +12479,18 @@ TEST_CASE("Compatibility constructor selections share the canonical schema ident
 	const UserDefinedConversionIdentity compatibility_identity =
 		tryMakeCompatibilityConstructorIdentity(target_spec, *target, *source_constructor);
 	CHECK(hasUserDefinedConversionIdentity(compatibility_identity));
+	CHECK(compatibility_identity.kind == UserDefinedConversionIdentity::Kind::CanonicalConstructor);
+	CHECK(canonical_identity.kind == UserDefinedConversionIdentity::Kind::CanonicalConstructor);
 	CHECK(sameUserDefinedConversionIdentity(canonical_identity, compatibility_identity));
 
-	// A different constructor of the same owner keeps its own index.
+	// A different constructor of the same owner keeps its own canonical
+	// parameter shape, not just a different schema index.
 	const UserDefinedConversionIdentity scalar_identity =
 		tryMakeCompatibilityConstructorIdentity(target_spec, *target, *scalar_constructor);
+	CHECK(scalar_identity.kind == UserDefinedConversionIdentity::Kind::CanonicalConstructor);
 	CHECK(hasUserDefinedConversionIdentity(scalar_identity));
 	CHECK(scalar_identity.owner == compatibility_identity.owner);
+	CHECK(scalar_identity.declaration != compatibility_identity.declaration);
 	CHECK_FALSE(sameUserDefinedConversionIdentity(canonical_identity, scalar_identity));
 	CHECK_FALSE(sameUserDefinedConversionIdentity(compatibility_identity, scalar_identity));
 
@@ -12504,6 +12510,49 @@ TEST_CASE("Compatibility constructor selections share the canonical schema ident
 	ArgumentConversionInfo distinct_const_lvalue = shared_const_lvalue;
 	distinct_const_lvalue.user_defined_identity = scalar_identity;
 	CHECK(compareArgumentConversionInfo(source_spec, shared_rvalue, distinct_const_lvalue) == 0);
+}
+
+TEST_CASE("Shared converting constructor identity ranks reference tails") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear(); gConceptRegistry.clear(); gSymbolTable.clear();
+	FrontendContext frontend;
+	CompileContext compile_context;
+	compile_context.setInputFile("shared_constructor_tail.cpp");
+	Lexer lexer("struct Source { int value; }; struct Target { Target(Source); }; Source source;");
+	SemanticAnalysis sema(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, sema);
+	REQUIRE(!parser.parse().is_error());
+	auto class_spec = [](std::string_view name) {
+		const TypeInfo* info = findTypeByName(StringTable::getOrInternStringHandle(name));
+		REQUIRE(info != nullptr);
+		TypeSpecifierNode spec(TypeCategory::Struct, TypeQualifier::None, 8, Token{}, CVQualifier::None);
+		spec.set_type_index(info->registeredTypeIndex());
+		tryBindPublishedTypeEntity(spec);
+		return spec;
+	};
+	const TypeSpecifierNode source_spec = class_spec("Source");
+	const TypeSpecifierNode target_spec = class_spec("Target");
+	const auto source_object = gSymbolTable.lookup(StringTable::getOrInternStringHandle("source"));
+	REQUIRE(source_object.has_value());
+	const DeclarationNode* source_declaration = get_decl_from_symbol(*source_object);
+	REQUIRE(source_declaration != nullptr);
+	const ASTNode source_argument = ASTNode::emplace_node<IdentifierNode>(source_declaration->identifier_token());
+	TypeSpecifierNode lvalue_source = source_spec;
+	lvalue_source.set_reference_qualifier(ReferenceQualifier::LValueReference);
+	TypeSpecifierNode rvalue_parameter = target_spec;
+	rvalue_parameter.set_reference_qualifier(ReferenceQualifier::RValueReference);
+	TypeSpecifierNode const_lvalue_parameter = target_spec;
+	const_lvalue_parameter.set_cv_qualifier(CVQualifier::Const);
+	const_lvalue_parameter.set_reference_qualifier(ReferenceQualifier::LValueReference);
+	const ArgumentConversionInfo rvalue = sema.buildCallArgumentConversion(lvalue_source, rvalue_parameter, &source_argument);
+	const ArgumentConversionInfo const_lvalue = sema.buildCallArgumentConversion(lvalue_source, const_lvalue_parameter, &source_argument);
+	REQUIRE(rvalue.is_valid);
+	REQUIRE(const_lvalue.is_valid);
+	REQUIRE(hasUserDefinedConversionIdentity(rvalue));
+	CHECK(sameUserDefinedConversionIdentity(rvalue, const_lvalue));
+	CHECK(rvalue.trailing_standard_rank == ConversionRank::ExactMatch);
+	CHECK(const_lvalue.trailing_standard_rank == ConversionRank::ExactMatch);
+	CHECK(compareArgumentConversionInfo(source_spec, rvalue, const_lvalue) < 0);
 }
 
 TEST_CASE("Canonical constructor selection scopes non-complete statuses by arity") {
@@ -12571,6 +12620,73 @@ TEST_CASE("Canonical constructor selection scopes non-complete statuses by arity
 		table, matching_target, arguments, CanonicalConstructorSelectionPolicy::RequireCompleteSchema);
 	CHECK(required_matching.status == CanonicalConstructorSelectionStatus::Unknown);
 	CHECK(required_matching.reason == CanonicalConstructorSelectionReason::IncompleteSchema);
+}
+
+TEST_CASE("Constructor template conversions keep an explicit compatibility identity") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear(); gConceptRegistry.clear(); gSymbolTable.clear();
+	FrontendContext frontend;
+	CompileContext compile_context;
+	compile_context.setInputFile("constructor_template_identity.cpp");
+	Lexer lexer("struct Source { int value; }; struct Target { template<class T> Target(T); };");
+	SemanticAnalysis sema(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, sema);
+	REQUIRE(!parser.parse().is_error());
+	auto class_spec = [](std::string_view name) {
+		const TypeInfo* info = findTypeByName(StringTable::getOrInternStringHandle(name));
+		REQUIRE(info != nullptr);
+		TypeSpecifierNode spec(TypeCategory::Struct, TypeQualifier::None, 8, Token{}, CVQualifier::None);
+		spec.set_type_index(info->registeredTypeIndex());
+		tryBindPublishedTypeEntity(spec);
+		return spec;
+	};
+	const TypeSpecifierNode source_spec = class_spec("Source");
+	const TypeSpecifierNode target_spec = class_spec("Target");
+	const TypeInfo* target_info = findTypeByName(StringTable::getOrInternStringHandle("Target"));
+	REQUIRE(target_info != nullptr);
+	const StructTypeInfo* target = target_info->getStructInfo();
+	REQUIRE(target != nullptr);
+	const StructMemberFunction* selected = nullptr;
+	for (const StructMemberFunction& member : target->member_functions) {
+		if (getImplicitCtorFirstParamType(member) != nullptr) {
+			selected = &member;
+			break;
+		}
+	}
+	REQUIRE(selected != nullptr);
+	const UserDefinedConversionIdentity identity =
+		tryMakeCompatibilityConstructorIdentity(target_spec, *target, *selected);
+	REQUIRE(hasUserDefinedConversionIdentity(identity));
+	CHECK(identity.kind == UserDefinedConversionIdentity::Kind::CompatibilityConstructor);
+	CHECK(identity.owner);
+	CHECK(identity.ordinal != kInvalidUserDefinedConversionOrdinal);
+	CHECK(sameUserDefinedConversionIdentity(identity, identity));
+	UserDefinedConversionIdentity different = identity;
+	++different.ordinal;
+	CHECK_FALSE(sameUserDefinedConversionIdentity(identity, different));
+}
+
+TEST_CASE("Constructor conversion identity is independent of schema order") {
+	FrontendContext frontend;
+	CanonicalTypeTable& table = frontend.canonicalTypes();
+	std::array<TypeId, 1> int_parameters{table.builtin(CanonicalBuiltinKind::Int)};
+	std::array<TypeId, 1> long_parameters{table.builtin(CanonicalBuiltinKind::LongLong)};
+	const CanonicalRecordConstructorSpec int_constructor{int_parameters, CanonicalRecordFunctionFlags::None, false};
+	const CanonicalRecordConstructorSpec long_constructor{long_parameters, CanonicalRecordFunctionFlags::None, false};
+	const std::array<CanonicalRecordConstructorSpec, 2> int_first{int_constructor, long_constructor};
+	const std::array<CanonicalRecordConstructorSpec, 2> long_first{long_constructor, int_constructor};
+	table.publishRecordConstructors(table.record(EntityId{905101}), int_first);
+	table.publishRecordConstructors(table.record(EntityId{905102}), long_first);
+	const TypeId int_first_int = tryMakeCanonicalConstructorDeclarationKey(table, table.record(EntityId{905101}), 0);
+	const TypeId long_first_int = tryMakeCanonicalConstructorDeclarationKey(table, table.record(EntityId{905102}), 1);
+	REQUIRE(int_first_int);
+	CHECK(int_first_int == long_first_int);
+	CHECK(tryMakeCanonicalConstructorDeclarationKey(table, table.record(EntityId{905101}), 1) != int_first_int);
+	const CanonicalRecordConstructorSpec non_complete_entry{
+		.parameter_types = {}, .status = CanonicalRecordConstructorStatus::Conditional, .declared_parameter_count = 1};
+	const std::array<CanonicalRecordConstructorSpec, 1> non_complete{non_complete_entry};
+	table.publishRecordConstructors(table.record(EntityId{905103}), non_complete);
+	CHECK_FALSE(tryMakeCanonicalConstructorDeclarationKey(table, table.record(EntityId{905103}), 0));
 }
 
 TEST_CASE("Canonical expression exception facts are transactional and immutable") {

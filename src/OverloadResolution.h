@@ -82,20 +82,33 @@ inline constexpr uint32_t kInvalidUserDefinedConversionOrdinal = 0xFFFFFFFFu;
 
 // [over.ics.rank]/3.3: two user-defined conversion sequences are ordered by
 // their second standard conversion sequence only when both contain the same
-// conversion function or constructor. This records that selected identity using
-// numeric semantic identities only; a declaration address is never identity.
+// conversion function or constructor. Durable keys are canonical structural
+// identities published by the owner's member-function or constructor schema:
+// a canonical conversion-target shape, a canonical constructor parameter
+// shape, or an interned template specialization. No spelling, source
+// location, raw address, or hash-only value participates. The separate
+// CompatibilityConstructor kind is explicitly non-durable and records the
+// remaining within-snapshot index boundary.
 struct UserDefinedConversionIdentity {
 	enum class Kind : uint8_t {
 		None = 0,
 		CanonicalMemberFunction = 1,
 		CanonicalConstructor = 2,
 		ConversionFunctionTemplate = 3,
+		// Compatibility boundary: a constructor declaration with no canonical
+		// parameter shape (for example a constructor template) is keyed by its
+		// within-snapshot schema index. It is not durable and never claims to be;
+		// both routes must report the same index for the same snapshot.
+		CompatibilityConstructor = 4,
 	};
 
 	Kind kind = Kind::None;
 	// Declaring class of the selected member conversion function or constructor.
 	TypeId owner{};
-	// Member-function ordinal or constructor index inside owner's published schema.
+	// Canonical declaration key: the conversion target plus cv/ref shape for a
+	// conversion operator, or the canonical parameter shape for a constructor.
+	TypeId declaration{};
+	// Compatibility-only schema index, meaningful for CompatibilityConstructor.
 	uint32_t ordinal = kInvalidUserDefinedConversionOrdinal;
 	// Interned key of one conversion function template specialization: the
 	// published template declaration, the declaring class's canonical
@@ -106,17 +119,29 @@ struct UserDefinedConversionIdentity {
 };
 
 inline bool hasUserDefinedConversionIdentity(const UserDefinedConversionIdentity& identity) {
-	return identity.kind != UserDefinedConversionIdentity::Kind::None;
+	if (identity.kind == UserDefinedConversionIdentity::Kind::None) {
+		return false;
+	}
+	if (identity.kind == UserDefinedConversionIdentity::Kind::ConversionFunctionTemplate) {
+		return static_cast<bool>(identity.template_specialization);
+	}
+	if (identity.kind == UserDefinedConversionIdentity::Kind::CompatibilityConstructor) {
+		return static_cast<bool>(identity.owner) && identity.ordinal != kInvalidUserDefinedConversionOrdinal;
+	}
+	return static_cast<bool>(identity.owner && identity.declaration);
 }
 
 inline bool sameUserDefinedConversionIdentity(const UserDefinedConversionIdentity& lhs, const UserDefinedConversionIdentity& rhs) {
-	if (lhs.kind == UserDefinedConversionIdentity::Kind::None || lhs.kind != rhs.kind) {
+	if (!hasUserDefinedConversionIdentity(lhs) || lhs.kind != rhs.kind) {
 		return false;
 	}
 	if (lhs.kind == UserDefinedConversionIdentity::Kind::ConversionFunctionTemplate) {
 		return lhs.template_specialization == rhs.template_specialization;
 	}
-	return lhs.owner == rhs.owner && lhs.ordinal == rhs.ordinal;
+	if (lhs.kind == UserDefinedConversionIdentity::Kind::CompatibilityConstructor) {
+		return lhs.owner == rhs.owner && lhs.ordinal == rhs.ordinal;
+	}
+	return lhs.owner == rhs.owner && lhs.declaration == rhs.declaration;
 }
 
 // Unified conversion plan: combines ConversionRank (for overload resolution ranking)
@@ -481,6 +506,8 @@ inline bool sameUserDefinedConversionIdentity(const ArgumentConversionInfo& lhs,
 	return sameUserDefinedConversionIdentity(lhs.user_defined_identity, rhs.user_defined_identity);
 }
 
+inline int compareDerivedBasePointerTargets(TypeId lhs, TypeId rhs);
+
 // The second standard conversion sequence of a user-defined conversion sequence
 // is ranked only when both sequences selected the same conversion function or
 // constructor; different conversions stay indistinguishable ([over.ics.rank]/3.3).
@@ -495,6 +522,10 @@ inline int compareUserDefinedSecondStandardSequences(const ArgumentConversionInf
 			return 1;
 		}
 	}
+	if (lhs.derived_base_pointer_target && rhs.derived_base_pointer_target &&
+		lhs.derived_base_pointer_target != rhs.derived_base_pointer_target) {
+		return compareDerivedBasePointerTargets(lhs.derived_base_pointer_target, rhs.derived_base_pointer_target);
+	}
 	if (lhs.parameter_type == nullptr || rhs.parameter_type == nullptr) {
 		return 0;
 	}
@@ -507,8 +538,6 @@ inline int compareUserDefinedSecondStandardSequences(const ArgumentConversionInf
 	}
 	return compareReferenceBindingCvDestinations(*lhs.parameter_type, *rhs.parameter_type);
 }
-
-inline int compareDerivedBasePointerTargets(TypeId lhs, TypeId rhs);
 
 inline int compareArgumentConversionInfo(const TypeSpecifierNode& argument_type, const ArgumentConversionInfo& lhs, const ArgumentConversionInfo& rhs) {
 	if (lhs.rank < rhs.rank) {
@@ -551,7 +580,8 @@ inline int compareArgumentConversionInfo(const TypeSpecifierNode& argument_type,
 		}
 	}
 
-	if (lhs.derived_base_pointer_target && rhs.derived_base_pointer_target && lhs.derived_base_pointer_target != rhs.derived_base_pointer_target) {
+	if (lhs.rank != ConversionRank::UserDefined && lhs.derived_base_pointer_target && rhs.derived_base_pointer_target &&
+		lhs.derived_base_pointer_target != rhs.derived_base_pointer_target) {
 		return compareDerivedBasePointerTargets(lhs.derived_base_pointer_target, rhs.derived_base_pointer_target);
 	}
 
@@ -1107,9 +1137,10 @@ struct UserDefinedConversionOperatorSelection {
 	const TemplateFunctionDeclarationNode* conversion_template = nullptr;
 	TypeIndex compatibility_declaring_type_index{};
 	TypeId declaring_type{};
-	// Ordinal of the selected member in its declaring class's published
-	// member-function schema; the numeric identity of that conversion function.
-	uint32_t member_ordinal = kInvalidUserDefinedConversionOrdinal;
+	// Canonical declaration key published by the declaring class's schema and
+	// substituted with that class's template arguments. Empty when no canonical
+	// target exists, so the selection stays unkeyed.
+	TypeId declaration_signature{};
 	// Interned canonical key of the conversion function template specialization:
 	// template declaration, declaring class specialization when the member
 	// pattern was cloned, plus deduced arguments. Empty when the selection has
@@ -1117,6 +1148,9 @@ struct UserDefinedConversionOperatorSelection {
 	TypeId template_specialization{};
 	StandardConversionKind trailing_standard_kind = StandardConversionKind::None;
 	ConversionRank trailing_standard_rank = ConversionRank::NoMatch;
+	// Base target of a derived-to-base second sequence, kept so the tail can be
+	// ranked against another sequence that uses the same conversion function.
+	TypeId trailing_base_target{};
 	CVQualifier member_cv_qualifier = CVQualifier::None;
 	AccessSpecifier access = AccessSpecifier::Public;
 	bool ambiguous = false;
@@ -1136,11 +1170,31 @@ inline bool canonicalConversionOperatorAllowsValueCategory(ReferenceQualifier re
 	return true;
 }
 
-// A conversion function is identified by the member-function ordinal its
-// declaring class published, or by its template specialization key. A selection
-// with neither keeps no identity and therefore no standard tail: the sequence
-// stays unordered instead of being ranked against a conversion it may not
-// actually share.
+// A conversion operator is declared by its target type and its cv/ref
+// qualification; its schema already publishes both as canonical facts. The
+// resulting function-type key is a durable declaration identity even when the
+// full member signature cannot be imported (for example an alias-dependent
+// result). A schema without a canonical target keeps no identity.
+inline TypeId makeCanonicalConversionOperatorDeclarationKey(CanonicalTypeTable& table, TypeId conversion_target,
+	CVQualifier cv_qualifier, ReferenceQualifier ref_qualifier) {
+	if (!conversion_target) {
+		return {};
+	}
+	CanonicalTypeTransaction transaction(table);
+	const TypeId declaration = table.function(conversion_target, {}, false, cv_qualifier, ref_qualifier,
+		false, CanonicalCallingConvention::Default, CanonicalDllLinkage::None, ExprId{});
+	transaction.commit();
+	return declaration;
+}
+
+inline TypeId makeCanonicalConversionOperatorDeclarationKey(CanonicalTypeTable& table, const CanonicalMemberFunction& schema) {
+	return makeCanonicalConversionOperatorDeclarationKey(table, schema.conversion_target, schema.cv_qualifier, schema.ref_qualifier);
+}
+
+// A conversion function is identified by its published canonical declaration
+// key or by its template specialization key. A selection with neither keeps no
+// identity and therefore no standard tail: the sequence stays unordered
+// instead of being ranked against a conversion it may not actually share.
 inline UserDefinedConversionIdentity makeUserDefinedConversionFunctionIdentity(const UserDefinedConversionOperatorSelection& selection) {
 	UserDefinedConversionIdentity identity;
 	if (selection.conversion_template != nullptr || selection.template_specialization) {
@@ -1150,10 +1204,10 @@ inline UserDefinedConversionIdentity makeUserDefinedConversionFunctionIdentity(c
 		}
 		return identity;
 	}
-	if (selection.declaring_type && selection.member_ordinal != kInvalidUserDefinedConversionOrdinal) {
+	if (selection.declaring_type && selection.declaration_signature) {
 		identity.kind = UserDefinedConversionIdentity::Kind::CanonicalMemberFunction;
 		identity.owner = selection.declaring_type;
-		identity.ordinal = selection.member_ordinal;
+		identity.declaration = selection.declaration_signature;
 	}
 	return identity;
 }
@@ -1169,6 +1223,7 @@ inline ConversionPlan makeUserDefinedConversionFunctionPlan(const UserDefinedCon
 	plan.user_defined_identity = makeUserDefinedConversionFunctionIdentity(selection);
 	if (hasUserDefinedConversionIdentity(plan.user_defined_identity)) {
 		plan.trailing_standard_rank = selection.trailing_standard_rank;
+		plan.derived_base_pointer_target = selection.trailing_base_target;
 	}
 	return plan;
 }
@@ -1968,13 +2023,37 @@ inline std::optional<ConversionPlan> tryBuildCanonicalReferenceArgumentConversio
 std::optional<bool> tryHasCanonicalImplicitConvertingConstructorForArgument(const TypeSpecifierNode& target_type,
 	const TypeSpecifierNode& source_type, const ASTNode* argument_node, UserDefinedConversionIdentity* selected_identity);
 
+// The constructor schema publishes canonical parameter TypeIds in declaration
+// order, but that order is a snapshot detail. The canonical parameter shape is
+// a durable structural declaration key: it survives a republication that
+// reorders entries and already carries the substituted argument types of a
+// class-template specialization. Non-complete entries have no parameter types
+// and stay unkeyed rather than inventing an identity.
+inline TypeId tryMakeCanonicalConstructorDeclarationKey(CanonicalTypeTable& table, TypeId owner, size_t constructor_index) {
+	CanonicalTypeTransaction transaction(table);
+	const CanonicalRecordConstructor constructor = table.recordConstructorAt(owner, constructor_index);
+	if (constructor.status != CanonicalRecordConstructorStatus::Complete) {
+		return {};
+	}
+	std::vector<TypeId> parameters;
+	parameters.reserve(constructor.parameter_count);
+	for (size_t parameter_index = 0; parameter_index < constructor.parameter_count; ++parameter_index) {
+		parameters.push_back(table.recordConstructorParameterAt(owner, constructor_index, parameter_index));
+	}
+	const TypeId declaration = table.function(table.builtin(CanonicalBuiltinKind::Void), parameters,
+		hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Variadic),
+		CVQualifier::None, ReferenceQualifier::None, constructor.is_noexcept != 0,
+		CanonicalCallingConvention::Default, CanonicalDllLinkage::None, ExprId{});
+	transaction.commit();
+	return declaration;
+}
+
 // The declaration bridge selects a constructor without naming it numerically,
 // but the same declaration is one entry of its owner's published constructor
-// schema, which is published in declaration order. That schema index is the
-// identity a canonical selection records, so the bridge can report the same one
-// constructor instead of a second, unordered identity. A class whose schema is
-// unpublished, or whose declaration list does not contain the selection, keeps
-// no identity rather than inventing an ordinal.
+// schema. Both routes key that entry by its canonical parameter shape, so the
+// bridge reports the same constructor instead of a second, unordered identity.
+// A class whose schema is unpublished, or whose declaration list does not
+// contain the selection, keeps no identity rather than inventing one.
 inline UserDefinedConversionIdentity tryMakeCompatibilityConstructorIdentity(const TypeSpecifierNode& target_type_spec, const StructTypeInfo& target,
 	const StructMemberFunction& selected) {
 	const StructDeclarationNode* declaration = target.declaration_node;
@@ -2014,9 +2093,20 @@ inline UserDefinedConversionIdentity tryMakeCompatibilityConstructorIdentity(con
 		!table.hasRecordConstructors(owner) || ordinal >= table.recordConstructorCount(owner)) {
 		return UserDefinedConversionIdentity{};
 	}
+	// The key must outlive this probe's import transaction.
+	transaction.commit();
 	UserDefinedConversionIdentity identity;
-	identity.kind = UserDefinedConversionIdentity::Kind::CanonicalConstructor;
 	identity.owner = owner;
+	const TypeId declaration_key = tryMakeCanonicalConstructorDeclarationKey(table, owner, ordinal);
+	if (declaration_key) {
+		identity.kind = UserDefinedConversionIdentity::Kind::CanonicalConstructor;
+		identity.declaration = declaration_key;
+		return identity;
+	}
+	// The declaration has no canonical parameter shape (a constructor template
+	// or a non-complete schema entry). Keep the within-snapshot index as an
+	// explicitly non-durable compatibility key rather than inventing a TypeId.
+	identity.kind = UserDefinedConversionIdentity::Kind::CompatibilityConstructor;
 	identity.ordinal = static_cast<uint32_t>(ordinal);
 	return identity;
 }
@@ -3496,16 +3586,23 @@ collectCanonicalConversionOperators(CanonicalTypeTable& table, TypeId source_typ
 				if (!canonicalConversionOperatorAllowsValueCategory(member_function.ref_qualifier, source_value_category)) {
 					return;
 				}
-				// The declaring class's member index is the conversion function's
-				// numeric identity. It is the ordinal the canonical schema publishes
-				// for this declaration, and it stays available when that schema cannot
-				// be published for the class.
-				const size_t member_index = static_cast<size_t>(&member_function - struct_info->member_functions.data());
-				const bool member_index_fits = member_index < kInvalidUserDefinedConversionOrdinal;
+				// The canonical schema supplies the substituted conversion target,
+				// which is a durable declaration identity for this conversion
+				// operator. A class without a canonical target keeps no identity
+				// rather than falling back to a within-snapshot ordinal.
 				UserDefinedConversionOperatorSelection candidate;
 				candidate.function = &function;
 				candidate.declaring_type = pending_type.type;
-				candidate.member_ordinal = member_index_fits ? static_cast<uint32_t>(member_index) : kInvalidUserDefinedConversionOrdinal;
+				if (schema != nullptr) {
+					candidate.declaration_signature = makeCanonicalConversionOperatorDeclarationKey(table, *schema);
+					if (!candidate.declaration_signature) {
+						candidate.declaration_signature = schema->signature;
+					}
+				}
+				if (!candidate.declaration_signature) {
+					candidate.declaration_signature = makeCanonicalConversionOperatorDeclarationKey(table,
+						conversion_target, member_function.cv_qualifier, member_function.ref_qualifier);
+				}
 				candidate.member_cv_qualifier = member_function.cv_qualifier;
 				candidate.access = member_function.access;
 				candidates.push_back({candidate, conversion_target, pending_type.depth});
@@ -3585,6 +3682,7 @@ trySelectCanonicalUserDefinedConversionOperator(TypeId source_type_id, const Typ
 		UserDefinedConversionOperatorSelection selection = candidate.selection;
 		selection.trailing_standard_kind = trailing_plan->kind;
 		selection.trailing_standard_rank = trailing_plan->rank;
+		selection.trailing_base_target = trailing_plan->derived_base_pointer_target;
 		ranked_candidates.push_back({selection, trailing_plan->rank, direct_reference_binding});
 	}
 	const bool has_direct_reference_candidate = target_is_reference && std::any_of(
@@ -4542,7 +4640,7 @@ inline std::optional<ConversionPlan> tryBuildCanonicalConversionValueTailPlan(Ca
 			if (base_conversion == DerivedBaseConversionKind::UniquePublicNonVirtual || base_conversion == DerivedBaseConversionKind::PublicVirtual ||
 				base_conversion == DerivedBaseConversionKind::Inaccessible) {
 				// [class.access.general] applies accessibility after overload selection.
-				return ConversionPlan{ConversionRank::Conversion, StandardConversionKind::DerivedToBase, true};
+				return ConversionPlan::derivedBasePointer(target_pointee);
 			}
 			return ConversionPlan::no_match();
 		}
@@ -4580,7 +4678,7 @@ inline std::optional<ConversionPlan> tryBuildCanonicalConversionValueTailPlan(Ca
 		if (base_conversion == DerivedBaseConversionKind::UniquePublicNonVirtual || base_conversion == DerivedBaseConversionKind::PublicVirtual ||
 			base_conversion == DerivedBaseConversionKind::Inaccessible) {
 			// [class.access.general] applies accessibility after overload selection.
-			return ConversionPlan{ConversionRank::Conversion, StandardConversionKind::DerivedToBase, true};
+			return ConversionPlan::derivedBasePointer(target);
 		}
 		return ConversionPlan::no_match();
 	}

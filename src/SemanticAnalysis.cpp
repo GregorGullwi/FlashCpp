@@ -13186,6 +13186,8 @@ ArgumentConversionInfo SemanticAnalysis::buildCallArgumentConversion(const TypeS
 	selected_info.user_defined_identity = makeUserDefinedConversionFunctionIdentity(*selected);
 	if (!hasUserDefinedConversionIdentity(selected_info)) {
 		selected_info.trailing_standard_rank = ConversionRank::NoMatch;
+	} else {
+		selected_info.derived_base_pointer_target = selected->trailing_base_target;
 	}
 	if (!conversion.is_valid) {
 		return selected_info;

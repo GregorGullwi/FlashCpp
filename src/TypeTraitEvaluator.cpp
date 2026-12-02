@@ -57,13 +57,24 @@ std::optional<bool> tryHasCanonicalImplicitConvertingConstructorForArgument(cons
 		std::span<const CanonicalConstructorArgument>(&argument, 1), CanonicalConstructorSelectionPolicy::AllowUserDefinedArgumentConversion |
 			CanonicalConstructorSelectionPolicy::ExistenceOnly);
 	if (selection.status == CanonicalConstructorSelectionStatus::Selected) {
+		// The published declaration key must outlive this probe's import
+		// transaction, which would otherwise roll it back on return.
+		transaction.commit();
 		if (selected_identity != nullptr) {
-			if (selection.constructor_index >= kInvalidUserDefinedConversionOrdinal) {
-				throw InternalError("canonical constructor index does not fit the conversion identity");
-			}
-			selected_identity->kind = UserDefinedConversionIdentity::Kind::CanonicalConstructor;
 			selected_identity->owner = target_class;
-			selected_identity->ordinal = static_cast<uint32_t>(selection.constructor_index);
+			const TypeId declaration = tryMakeCanonicalConstructorDeclarationKey(table, target_class, selection.constructor_index);
+			if (declaration) {
+				selected_identity->kind = UserDefinedConversionIdentity::Kind::CanonicalConstructor;
+				selected_identity->declaration = declaration;
+			} else {
+				// No canonical parameter shape: use the same within-snapshot
+				// index the declaration bridge reports for this schema entry.
+				if (selection.constructor_index >= kInvalidUserDefinedConversionOrdinal) {
+					throw InternalError("canonical constructor index does not fit the conversion identity");
+				}
+				selected_identity->kind = UserDefinedConversionIdentity::Kind::CompatibilityConstructor;
+				selected_identity->ordinal = static_cast<uint32_t>(selection.constructor_index);
+			}
 		}
 		return true;
 	}
