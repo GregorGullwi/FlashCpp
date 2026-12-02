@@ -151,10 +151,10 @@ public:
 	const ASTNode& function_declaration() const { return function_declaration_; }
 	const std::optional<ASTNode>& requires_clause() const { return requires_clause_; }
 	bool has_requires_clause() const { return requires_clause_.has_value(); }
-	bool has_unmerged_requires_clauses() const { return has_unmerged_requires_clauses_; }
-	void mark_unmerged_requires_clauses() {
+	bool has_merged_requires_clauses() const { return has_merged_requires_clauses_; }
+	void mark_merged_requires_clauses() {
 		journalTemplateFunctionDeclarationRewrite(*this);
-		has_unmerged_requires_clauses_ = true;
+		has_merged_requires_clauses_ = true;
 	}
 
 	// Get the underlying FunctionDeclarationNode
@@ -182,7 +182,7 @@ private:
 	ASTNode function_declaration_;  // FunctionDeclarationNode
 	std::optional<ASTNode> requires_clause_;	 // Optional RequiresClauseNode
 	TemplateDeclId template_decl_id_;
-	bool has_unmerged_requires_clauses_ : 1 = false;
+	bool has_merged_requires_clauses_ : 1 = false;
 };
 
 // Helper functions to safely extract FunctionDeclarationNode from either

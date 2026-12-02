@@ -279,8 +279,10 @@ ParseResult Parser::parse_template_function_declaration_body(
 			requires_token);
 	}
 
-	// Use trailing requires clause if present, otherwise use the leading one
-	std::optional<ASTNode> final_requires_clause = trailing_requires_clause.has_value() ? trailing_requires_clause : requires_clause;
+	// [temp.constr.decl] Both clauses contribute to the associated constraints.
+	// Keep one node for the full conjunction so every consumer, including the
+	// redeclaration formula builder, compares the same constraint formula.
+	std::optional<ASTNode> final_requires_clause = mergeRequiresClauses(requires_clause, trailing_requires_clause);
 
 	func_decl.set_is_template_pattern(true);
 
@@ -330,7 +332,7 @@ ParseResult Parser::parse_template_function_declaration_body(
 		final_requires_clause);
 	if (requires_clause.has_value() && trailing_requires_clause.has_value()) {
 		// [temp.constr.decl] Both clauses contribute to the associated constraints.
-		template_func_node.as<TemplateFunctionDeclarationNode>().mark_unmerged_requires_clauses();
+		template_func_node.as<TemplateFunctionDeclarationNode>().mark_merged_requires_clauses();
 	}
 
 	out_template_node = template_func_node;
@@ -833,19 +835,8 @@ ParseResult Parser::parse_member_function_template(StructDeclarationNode& struct
 						func_ref.set_is_const_member_function(member_quals.is_const());
 						func_ref.set_is_volatile_member_function(member_quals.is_volatile());
 						func_ref.set_function_reference_qualifier(member_quals.ref_qualifier);
-						auto conversion_requires_clause = requires_clause;
-						if (const auto trailing = parse_trailing_requires_clause(RequiresClauseDiagnosticMode::Emit)) {
-							if (conversion_requires_clause.has_value()) {
-								const auto& head = conversion_requires_clause->as<RequiresClauseNode>();
-								const auto& tail = trailing->as<RequiresClauseNode>();
-								const Token conjunction(Token::Type::Operator, "&&"sv, identifier_token.line(), identifier_token.column(), identifier_token.file_index());
-								const ASTNode combined = emplace_node<ExpressionNode>(
-									BinaryOperatorNode(conjunction, head.constraint_expr(), tail.constraint_expr()));
-								conversion_requires_clause = emplace_node<RequiresClauseNode>(combined, identifier_token);
-							} else {
-								conversion_requires_clause = trailing;
-							}
-						}
+						const std::optional<ASTNode> trailing_conversion_requires = parse_trailing_requires_clause(RequiresClauseDiagnosticMode::Emit);
+						const std::optional<ASTNode> conversion_requires_clause = mergeRequiresClauses(requires_clause, trailing_conversion_requires);
 
 						// Create template function declaration node
 						func_ref.set_is_template_pattern(true);

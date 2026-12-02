@@ -13283,18 +13283,11 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			const FunctionDeclarationNode& ool_func = out_of_line_member.function_node.as<FunctionDeclarationNode>();
 			const DeclarationNode& ool_decl = ool_func.decl_node();
 			std::string_view ool_func_name = ool_decl.identifier_token().value();
-			// [temp.over.link] Match the declaration whose constraints correspond.
-			// Keep structural attachment for families with incomplete constraints.
+			// [temp.over.link] The definition's TemplateDeclId was resolved from
+			// the full associated constraints, so identity alone selects the
+			// replay target even when a declaration has both requires-clauses.
 			const bool has_constrained_redeclaration = out_of_line_member.template_decl_id &&
-				hasOutOfLineMemberFunctionFlag(out_of_line_member.flags, OutOfLineMemberFunctionFlags::HasCanonicalConstrainedSignature) &&
-				std::ranges::none_of(out_of_line_members, [&](const OutOfLineMemberFunction& other) {
-					if (!hasOutOfLineMemberFunctionFlag(other.flags, OutOfLineMemberFunctionFlags::HasUnmergedRequiresClauses) ||
-						(other.pattern_owner_struct_node != nullptr && other.pattern_owner_struct_node != &class_decl)) {
-						return false;
-					}
-					const FunctionDeclarationNode* other_function = get_function_decl_node(other.function_node);
-					return other_function != nullptr && other_function->decl_node().identifier_token().handle() == ool_decl.identifier_token().handle();
-				});
+				hasOutOfLineMemberFunctionFlag(out_of_line_member.flags, OutOfLineMemberFunctionFlags::HasCanonicalConstrainedSignature);
 			const bool match_redeclaration_id = has_redeclaration_id || has_constrained_redeclaration;
 			const bool out_of_line_ctor_stub = isOutOfLineConstructorStubName(
 				ool_func_name,
@@ -13307,6 +13300,27 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			const size_t ool_inner_template_param_count =
 				out_of_line_member.inner_template_params.size();
 			const size_t ool_function_param_count = ool_func.parameter_nodes().size();
+			// A constrained definition whose associated constraints did not
+			// identify a declaration must not collapse onto another overload by
+			// signature alone. Several same-shape declarations make the replay
+			// target ambiguous, so fail closed instead of guessing one.
+			const bool constrained_without_identity =
+				out_of_line_member.requires_clause.has_value() && !out_of_line_member.template_decl_id;
+			const size_t same_shape_declaration_count = std::ranges::count_if(effective_member_functions,
+				[&](const StructMemberFunctionDecl& member) {
+					return isMatchingMemberTemplate(member, ool_func_name, ool_inner_template_param_count, ool_function_param_count);
+				});
+			if (constrained_without_identity && same_shape_declaration_count > 1) {
+				std::string error_msg = std::string(StringBuilder()
+					.append("Could not match constrained out-of-line member template '")
+					.append(ool_func_name)
+					.append("' in instantiated class '")
+					.append(instantiated_name)
+					.append("' to exactly one declaration")
+					.commit());
+				return failTemplateInstantiationDiagnosed(
+					DiagnosticId::OutOfLineMemberNotAttached, out_of_line_member_token, force_eager, error_msg, nullptr, std::nullopt);
+			}
 			if (out_of_line_ctor_stub) {
 				OutOfLineConstructorStubResolution ctor_resolution =
 					findOutOfLineConstructorTemplateStubByIdentity(

@@ -157,27 +157,40 @@ appears rather than extended with a spelling heuristic.
 
 ## Out-of-line member function template identity has unresolved shapes
 
-The following shapes remain unmerged and fail closed: the definition keeps no
-`TemplateDeclId`, and instantiation continues to attach through the in-class
-declaration's first-use path.
+The remaining shapes fail closed: the definition keeps no `TemplateDeclId`, and
+instantiation continues to attach through the in-class declaration's first-use
+path or reports `OutOfLineMemberNotAttached` (#1031) when no unique target
+exists.
 
 - Partial-specialization class heads such as `C<T*>`, `C<T&>`, `C<const T>`,
   and `C<T::type>` decline so they cannot adopt the primary owner's declaration.
   Pack-expanded primary heads (`C<Ts...>`) adopt it in both one-head and
   two-head (`Owner<Ts...>::Box<U>::f`) positions; only a declaratively variadic
   parameter accepts a trailing `...` in the head.
-- Three-head definitions with a `requires`-clause on the member class head,
-  combined function-head and trailing `requires`-clauses, or operator
-  declarators still decline identity.
-- Two-head overload sets with both a template-head and a trailing
-  `requires`-clause on one of the declarations or definitions still use
-  structural attachment. Both clauses must be represented before their
-  associated constraints can identify a replay target.
+- A template-head and a trailing `requires`-clause are now merged into one
+  associated-constraint formula, so two-head overloads carrying both clauses
+  identify their replay target, and three-head definitions with a member-class
+  head clause, merged function clauses, or an operator declarator adopt the
+  matching declaration. A clause that is present but unparseable still declines.
+  `compareMemberTemplateConstraints` now builds formulas for named concepts
+  whose body is a simple requires-expression. It still fails closed for
+  compound and nested requirements, decorated dependent parameter types inside
+  an atomic constraint, variadic parameters, and dependent type structures the
+  canonical importer cannot reduce. Constrained redeclarations with those
+  formulas remain distinct rather than adopting a guessed declaration. An
+  overload set makes the unresolved replay target ambiguous and fails closed;
+  an owner with a single same-shape declaration still uses the existing
+  structural first-use path.
 
-Constrained redeclarations whose constraint formulas
-`compareMemberTemplateConstraints` cannot build also fail closed and remain
-distinct. Extending the formula builder is required before those shapes can
-merge.
+## Member function templates named `operator[]` and `operator+` do not call their bodies
+
+Independent of out-of-line identity: an inline `template<class V> V operator+(V)`
+member is not found by `box + value` (`OperatorOverloadNotFound` #1319), and an
+inline `template<class V> V operator[](V)` member can compile but return an
+unrelated value. Reduced non-template-library reproductions are a single class
+template with one such member template. `operator()` member templates work and
+are the operator shape covered by out-of-line regressions. The gap is in
+operator candidate lookup and call binding, not declaration identity.
 
 ## Constrained overload selection still has unresolved paths
 

@@ -1178,7 +1178,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 									if (peek() == "="_tok || peek() == "["_tok || peek() == ";"_tok || peek() == "{"_tok) {
 										restore_token_position(nested_declaration_start);
 										std::optional<bool> static_definition = try_parse_out_of_line_template_member(template_param_nodes, template_param_names, inner_template_params,
-											inner_template_param_names);
+											inner_template_param_names, std::optional<ASTNode>{});
 										discard_saved_token(nested_declaration_start);
 										if (static_definition.has_value()) {
 											cleanup_template_state();
@@ -1226,12 +1226,12 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				// redeclaration signature comparison also reads the return type, so
 				// recover the real spelling from the declaration start instead of
 				// publishing every out-of-line member as returning void. Constructors
-				// and operators have no ordinary return type before the class name and
-				// keep the void stub.
+				// have no return type before the class name and keep the void stub;
+				// operators do have one and must recover it like ordinary members.
 				SaveHandle parameter_list_start = save_token_position();
 				ASTNode return_type_node = emplace_node<TypeSpecifierNode>(TypeCategory::Void, TypeQualifier::None, 0, nested_func_name_token, CVQualifier::None);
 				const std::string_view nested_member_name = nested_func_name_token.value();
-				if (nested_member_name != nested_class_name && !nested_member_name.starts_with("operator"sv)) {
+				if (nested_member_name != nested_class_name) {
 					restore_lexer_position_only(nested_declaration_start);
 					FlashCpp::DeclarationSpecifiers nested_return_specs = parse_declaration_specifiers();
 					ParseResult nested_return_result;
@@ -1294,8 +1294,14 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					diagnoseMalformedRequiresClause(nested_trailing_requires_token, {});
 				}
 				const bool nested_has_requires_clause = function_head_has_requires_clause || nested_trailing_has_requires_clause;
-				std::optional<ASTNode> nested_requires_clause =
-					function_head_requires_clause.has_value() ? function_head_requires_clause : nested_trailing_requires_clause;
+				const bool has_unparsed_requires_clause =
+					(has_nested_head_requires && !nested_head_requires_clause.has_value()) ||
+					(function_has_own_template_head && function_head_has_requires_clause && !function_head_requires_clause.has_value()) ||
+					(has_nested_trailing_requires && !nested_trailing_requires_clause.has_value());
+				std::optional<ASTNode> nested_requires_clause = mergeRequiresClauses(function_head_requires_clause, nested_trailing_requires_clause);
+				if (has_unparsed_requires_clause) {
+					nested_requires_clause.reset();
+				}
 
 				SaveHandle initializer_list_start{};
 				bool has_initializer_list = false;
@@ -1431,28 +1437,21 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				// head supplies the member function's own parameters for redeclaration matching.
 				const bool two_head_member_template =
 					nested_class_head_names_primary_parameters && !saw_member_class_template_arguments && !function_has_own_template_head;
-				const bool three_head_member_template = names_primary_class_heads && !nested_head_has_requires_clause &&
-					!(function_head_has_requires_clause && nested_trailing_has_requires_clause) && !nested_member_name.starts_with("operator"sv);
+				// A requires-clause on the member class head constrains that class,
+				// not the function template, and an operator declarator is an
+				// ordinary member declarator. Neither changes which in-class
+				// function template this definition redeclares.
+				const bool three_head_member_template = names_primary_class_heads;
 				const bool matching_two_head_class_parameters = two_head_member_template && pattern_owner_template != nullptr &&
 					templateParameterListsHaveMatchingShape(pattern_owner_template->template_parameters(), template_param_nodes);
 				const auto parameter_name = &TemplateParameterNode::nameHandle;
 				const bool renamed_class_parameters = matching_two_head_class_parameters &&
 					!std::ranges::equal(pattern_owner_template->template_parameters(), template_param_nodes, {}, parameter_name, parameter_name);
 				const bool rebind_class_parameters = renamed_class_parameters && pattern_owner_template->has_template_decl_id();
-				const bool has_unmerged_requires_clauses = function_head_has_requires_clause && nested_trailing_has_requires_clause;
-				setOutOfLineMemberFunctionFlag(out_of_line_member.flags, OutOfLineMemberFunctionFlags::HasUnmergedRequiresClauses, has_unmerged_requires_clauses);
-				bool resolve_constrained_redeclaration = matching_two_head_class_parameters && !renamed_class_parameters &&
-					nested_requires_clause.has_value() && !has_unmerged_requires_clauses;
-				if (resolve_constrained_redeclaration) {
-					// [temp.constr.decl] A partial constraint comparison cannot distinguish
-					// overloads when any candidate has an unmerged template-head clause.
-					resolve_constrained_redeclaration = std::ranges::none_of(pattern_owner_template->class_decl_node().member_functions(),
-						[&](const StructMemberFunctionDecl& member) {
-							const auto* candidate = member.function_declaration.get_if<TemplateFunctionDeclarationNode>();
-							return candidate != nullptr && candidate->has_unmerged_requires_clauses() &&
-								candidate->function_decl_node().decl_node().identifier_token().handle() == nested_func_name_token.handle();
-						});
-				}
+				const bool has_merged_requires_clauses = function_head_has_requires_clause && nested_trailing_has_requires_clause;
+				setOutOfLineMemberFunctionFlag(out_of_line_member.flags, OutOfLineMemberFunctionFlags::HasMergedRequiresClauses, has_merged_requires_clauses);
+				const bool resolve_constrained_redeclaration = matching_two_head_class_parameters && !renamed_class_parameters &&
+					nested_requires_clause.has_value();
 				const bool require_canonical_signature = rebind_class_parameters || resolve_constrained_redeclaration;
 				bool retain_body_parameters = false;
 				if ((two_head_member_template || three_head_member_template) && !out_of_line_member.inner_template_params.empty()) {
@@ -5535,7 +5534,8 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			template_param_nodes,
 			template_param_names,
 			inner_template_param_nodes,
-			inner_template_param_names);
+			inner_template_param_names,
+			requires_clause);
 		if (out_of_line_result.has_value()) {
 			return saved_position.success();	 // Successfully parsed out-of-line definition
 		}
