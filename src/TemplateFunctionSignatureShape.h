@@ -202,6 +202,49 @@ inline bool primaryFunctionTemplatesHaveMatchingSignature(const TemplateFunction
 		functionDeclarationsHaveMatchingShape(lhs.function_decl_node(), rhs.function_decl_node(), type_mode);
 }
 
+// Canonical function-template patterns import a function-parameter pack only
+// when they also know which template parameter it expands. Report that index
+// for a single Type pack; more than one pack, a non-Type pack, or a pack mixed
+// with a non-type parameter stays unsupported so callers fail closed.
+enum class FunctionTemplatePackShape : uint8_t {
+	NoPack,
+	SingleTypePack,
+	Unsupported,
+};
+
+struct FunctionTemplatePackInfo {
+	FunctionTemplatePackShape shape = FunctionTemplatePackShape::Unsupported;
+	uint32_t type_pack_index = 0;
+};
+
+inline FunctionTemplatePackInfo functionTemplatePackInfo(const TemplateFunctionDeclarationNode& template_decl) {
+	FunctionTemplatePackInfo info;
+	bool saw_pack = false;
+	bool saw_non_type_parameter = false;
+	for (size_t index = 0; index < template_decl.template_parameters().size(); ++index) {
+		const TemplateParameterNode& parameter = template_decl.template_parameters()[index];
+		if (parameter.kind() == TemplateParameterKind::NonType) {
+			saw_non_type_parameter = true;
+		}
+		if (parameter.kind() != TemplateParameterKind::Type && parameter.kind() != TemplateParameterKind::NonType) {
+			return info;
+		}
+		if (!parameter.is_variadic()) {
+			continue;
+		}
+		if (saw_pack || parameter.kind() != TemplateParameterKind::Type) {
+			return info;
+		}
+		saw_pack = true;
+		info.type_pack_index = static_cast<uint32_t>(index);
+	}
+	if (saw_pack && saw_non_type_parameter) {
+		return info;
+	}
+	info.shape = saw_pack ? FunctionTemplatePackShape::SingleTypePack : FunctionTemplatePackShape::NoPack;
+	return info;
+}
+
 // A function template spelling is constrained when it has a trailing
 // requires-clause or any of its own template parameters carries a concept
 // constraint.

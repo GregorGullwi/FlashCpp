@@ -198,11 +198,11 @@ concrete call arguments so a value overload is not outranked by a pointer
 overload on an empty argument list. An ambiguous qualified explicit call is
 reported at the member-name token.
 
-## Variadic and non-variadic member templates can tie
+## Canonical pack-aware ordering is not shared outside member ranking
 
-With `template<class... Args> int f(Args...)` and `template<class U> int f(U)`
-visible, `h.f(1)` reports `AmbiguousMemberFunctionCall` (#1703) instead of
-selecting the non-pack overload by template partial ordering.
+`SemanticAnalysis::compareFunctionTemplatePartialOrdering` still imports patterns
+without a template-parameter-pack index, so pack templates remain `Unsupported`
+there. Compute that index and share the pack-aware comparison used by member ranking.
 
 ## Nested member function template overloads can rank the wrong class parameter
 
