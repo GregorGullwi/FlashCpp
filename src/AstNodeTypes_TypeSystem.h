@@ -1395,6 +1395,8 @@ struct StructMemberFunction {
 	bool is_override = false;		  // True if declared with 'override' keyword
 	bool is_final = false;		   // True if declared with 'final' keyword
 	int vtable_index = -1;		   // Index in primary vtable (>=0), or -1 if not virtual / overrides a secondary base
+	int secondary_vtable_index = -1; // Slot in the declaring base's vtable when the primary index is -1
+	TypeIndex secondary_vtable_owner{}; // Base subobject whose vtable contains the secondary slot
 
 	// Cv/ref qualifiers for member functions.
 	CVQualifier cv_qualifier = CVQualifier::None;

@@ -10146,10 +10146,20 @@ void SemanticAnalysis::checkMemberFunctionAddressAccessForTarget(
 	MemberFunctionPointerAddressPlan plan;
 	plan.is_virtual = best_member_function->is_virtual;
 	plan.vtable_index = best_member_function->vtable_index;
+	if (plan.is_virtual && plan.vtable_index < 0) {
+		// A virtual declared in a secondary base is dispatched through that
+		// subobject's vtable, whose layout matches the declaring class's own
+		// vtable rather than the most-derived primary vtable.
+		plan.vtable_index = best_member_function->secondary_vtable_index;
+	}
 	if (target_member_pointer_owner) {
-		const TypeInfo* declaring_class_info = member_owner->own_type_index_.has_value()
-			? tryGetTypeInfo(*member_owner->own_type_index_)
-			: nullptr;
+		TypeIndex adjustment_class_type = member_owner->own_type_index_.value_or(TypeIndex{});
+		if (plan.is_virtual && best_member_function->secondary_vtable_index >= 0 &&
+			best_member_function->secondary_vtable_owner.is_valid()) {
+			adjustment_class_type = best_member_function->secondary_vtable_owner;
+		}
+		const TypeInfo* declaring_class_info = adjustment_class_type.is_valid()
+			? tryGetTypeInfo(adjustment_class_type) : nullptr;
 		if (declaring_class_info == nullptr) {
 			plan.adjustment_resolved = false;
 		} else {
