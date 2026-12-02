@@ -2210,8 +2210,12 @@ std::optional<ASTNode> Parser::resolveDependentUnqualifiedCallAtPointOfInstantia
 		}
 	}
 	if (record.argument_dependent_lookup_included && !arg_types.empty()) {
+		// At the point of instantiation ADL also sees namespace-scope declarations
+		// that postdate the template definition. The ordinary candidates above are
+		// already cut at the definition location, so collect the full associated
+		// namespace set here rather than only hidden friends.
 		std::vector<ASTNode> adl_candidates =
-			gSymbolTable.lookup_adl_only(
+			gSymbolTable.lookup_adl(
 				StringTable::getStringView(record.callee_name),
 				adl_argument_types);
 		appendUniqueOverloads(all_overloads, adl_candidates);
