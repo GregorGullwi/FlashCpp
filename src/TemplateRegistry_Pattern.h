@@ -487,6 +487,39 @@ inline bool patternPointerDepthMatches(
 	return pattern_arg.pointer_depth == concrete_arg.pointer_depth;
 }
 
+// Resolve the published declaration identity of a member-pointer owner. The
+// ordered declarator carries the owner entity on the pattern side; a concrete
+// projection keeps the owner name, which the type registry resolves to the
+// same declaration. An unresolved name yields no identity, so no owner is
+// invented from a spelling.
+inline std::optional<EntityId> tryResolveMemberPointerOwnerEntity(const TemplateTypeArg& argument) {
+	for (const DeclaratorComponent& component : argument.ordered_declarator) {
+		if (component.kind != DeclaratorComponentKind::MemberObjectPointer && component.kind != DeclaratorComponentKind::MemberFunctionPointer) {
+			continue;
+		}
+		if (component.owner_identity_kind == DeclaratorOwnerIdentityKind::Entity) {
+			const EntityId entity = component.memberOwnerEntity();
+			if (entity) {
+				return entity;
+			}
+		}
+		break;
+	}
+	if (!argument.member_class_name.isValid()) {
+		return std::nullopt;
+	}
+	auto type_it = getTypesByNameMap().find(argument.member_class_name);
+	if (type_it == getTypesByNameMap().end() || type_it->second == nullptr) {
+		return std::nullopt;
+	}
+	const StructTypeInfo* struct_info = type_it->second->getStructInfo();
+	if (struct_info == nullptr || struct_info->declaration_node == nullptr || !struct_info->declaration_node->has_entity_id()) {
+		return std::nullopt;
+	}
+	const EntityId entity = struct_info->declaration_node->entity_id();
+	return entity ? std::optional<EntityId>(entity) : std::nullopt;
+}
+
 // Facts the out-of-line declarator scanner produces about a definition, packed
 // into one byte. = default / = delete is not duplicated here: that is general
 // function state owned by the function declaration, not an out-of-line fact.
@@ -733,6 +766,91 @@ struct TemplatePattern {
 			deduced.pointer_cv_qualifiers.resize(std::min(retained_depth, deduced.pointer_cv_qualifiers.size()));
 		}
 		return recordDeduction(name, deduced, substitutions);
+	}
+
+	// An ordered declarator carries the fixed shape of a non-projectable
+	// argument: member-pointer owners, array extents, and interleaved pointer
+	// components. The flat projection omits those extents, so a pattern whose
+	// element type is a template parameter would otherwise absorb the whole
+	// argument and let two partials differing only in an extent or an owner
+	// both match. An omitted bound keeps matching any extent; a named bound
+	// deduces its value from the concrete extent.
+	static bool orderedDeclaratorShapeMatches(
+		const TemplateTypeArg& pattern_arg,
+		const TemplateTypeArg& concrete_arg,
+		const std::unordered_set<StringHandle, StringHandleHash>& template_param_names,
+		std::unordered_map<StringHandle, TemplateTypeArg, StringHandleHash, std::equal_to<>>& param_substitutions) {
+		if (pattern_arg.ordered_declarator.empty()) {
+			return true;
+		}
+		if (pattern_arg.ordered_declarator.size() != concrete_arg.ordered_declarator.size()) {
+			return false;
+		}
+		size_t array_index = 0;
+		for (size_t index = 0; index < pattern_arg.ordered_declarator.size(); ++index) {
+			const DeclaratorComponent& pattern_component = pattern_arg.ordered_declarator[index];
+			const DeclaratorComponent& concrete_component = concrete_arg.ordered_declarator[index];
+			const bool pattern_array = pattern_component.kind == DeclaratorComponentKind::Array || pattern_component.kind == DeclaratorComponentKind::UnknownBoundArray;
+			const bool concrete_array = concrete_component.kind == DeclaratorComponentKind::Array ||
+				concrete_component.kind == DeclaratorComponentKind::UnknownBoundArray;
+			if (pattern_array != concrete_array || pattern_component.cv_qualifier != concrete_component.cv_qualifier) {
+				return false;
+			}
+			if (pattern_array) {
+				if (pattern_component.kind == DeclaratorComponentKind::Array) {
+					if (concrete_component.kind != DeclaratorComponentKind::Array || pattern_component.payload != concrete_component.payload) {
+						return false;
+					}
+				} else if (array_index < pattern_arg.array_dimension_parameter_names.size()) {
+					const StringHandle bound_name = pattern_arg.array_dimension_parameter_names[array_index];
+					if (bound_name.isValid() && template_param_names.count(bound_name) != 0) {
+						if (concrete_component.kind != DeclaratorComponentKind::Array) {
+							return false;
+						}
+						const TemplateTypeArg bound(static_cast<int64_t>(concrete_component.payload), TypeCategory::Int);
+						if (!recordDeduction(bound_name, bound, param_substitutions)) {
+							return false;
+						}
+					}
+				}
+				++array_index;
+				continue;
+			}
+			if (pattern_component.kind != concrete_component.kind) {
+				return false;
+			}
+			if (pattern_component.kind == DeclaratorComponentKind::MemberObjectPointer || pattern_component.kind == DeclaratorComponentKind::MemberFunctionPointer) {
+				const std::optional<EntityId> pattern_owner = tryResolveMemberPointerOwnerEntity(pattern_arg);
+				const std::optional<EntityId> concrete_owner = tryResolveMemberPointerOwnerEntity(concrete_arg);
+				if (pattern_owner.has_value() && concrete_owner.has_value()) {
+					if (*pattern_owner != *concrete_owner) {
+						return false;
+					}
+				} else if (!pattern_owner.has_value() && !template_param_names.count(pattern_arg.member_class_name)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	// The ordered spine belongs to the pattern, not to the deduced parameter:
+	// `T (Owner::*)[3]` deduces T from the element type after the shape check.
+	static TemplateTypeArg deduceArgFromOrderedPattern(const TemplateTypeArg& concrete_arg, const TemplateTypeArg& pattern_arg) {
+		// The shared strip helper already drops the flat array extension when
+		// its pattern argument is an array; the ordered spine is the only
+		// additional shape this path has to remove.
+		TemplateTypeArg array_pattern = pattern_arg;
+		array_pattern.is_array = true;
+		TemplateTypeArg deduced = deduceArgFromPattern(concrete_arg, array_pattern);
+		if (!pattern_arg.ordered_declarator.empty()) {
+			deduced.ordered_declarator.clear();
+			deduced.is_array = false;
+			deduced.pointee_array_declarator = false;
+			deduced.member_pointer_kind = MemberPointerKind::None;
+			deduced.member_class_name = StringHandle{};
+		}
+		return deduced;
 	}
 
 	template <typename PatternArg>
@@ -1210,9 +1328,14 @@ struct TemplatePattern {
 		// match `Invoker<F&, T&>` and preserve those reference qualifiers in the
 		// deduction.  Qualifiers written around the parameter (`T&`, `const T`,
 		// `T*`, ...) remain structural pattern requirements below.
+		// An ordered declarator is a written pattern shape even when the flat
+		// projection shows only its element type, so it cannot be absorbed into
+		// the deduced parameter or the whole argument would match every owner
+		// and array extent.
+		const bool has_ordered_spine = !pattern_arg.ordered_declarator.empty();
 		const bool direct_whole_type_deduction = is_direct_type_template_parameter && pattern_arg.ref_qualifier == ReferenceQualifier::None &&
 			pattern_arg.cv_qualifier == CVQualifier::None && pattern_arg.pointer_depth == 0 && !pattern_arg.is_array &&
-			pattern_arg.member_pointer_kind == MemberPointerKind::None && !pattern_arg.hasFunctionSignature();
+			pattern_arg.member_pointer_kind == MemberPointerKind::None && !pattern_arg.hasFunctionSignature() && !has_ordered_spine;
 		// A pattern whose base is a bare deduced type parameter and whose own
 		// cv or array shape is absent absorbs those from the concrete argument
 		// into the deduced parameter: `T&` matches `const int&` (T = const int)
@@ -1277,9 +1400,15 @@ struct TemplatePattern {
 			FLASH_LOG(Templates, Trace, "  FAILED: member pointer kind mismatch");
 			return false;
 		}
-		if (!direct_whole_type_deduction &&
+		const bool ordered_owner_identity_checked = has_ordered_spine && tryResolveMemberPointerOwnerEntity(pattern_arg).has_value() &&
+			tryResolveMemberPointerOwnerEntity(concrete_arg).has_value();
+		if (!direct_whole_type_deduction && !ordered_owner_identity_checked &&
 			!matchMemberPointerClassName( pattern_arg.member_class_name, concrete_arg.member_class_name, template_param_names, param_substitutions)) {
 			FLASH_LOG(Templates, Trace, "  FAILED: member pointer class mismatch");
+			return false;
+		}
+		if (!pattern_arg.hasFunctionSignature() && !orderedDeclaratorShapeMatches(pattern_arg, concrete_arg, template_param_names, param_substitutions)) {
+			FLASH_LOG(Templates, Trace, "  FAILED: ordered declarator shape mismatch");
 			return false;
 		}
 
@@ -1439,7 +1568,7 @@ struct TemplatePattern {
 			// Parameter already bound - compare the freshly deduced binding, not the
 			// raw concrete argument, so repeated uses like T* / T still agree on T
 			// while mismatches like T / T against int / int* are rejected.
-			TemplateTypeArg deduced_arg = deduceArgFromPattern(concrete_arg, pattern_arg);
+			TemplateTypeArg deduced_arg = deduceArgFromOrderedPattern(concrete_arg, pattern_arg);
 			if (!(it->second == deduced_arg)) {
 				FLASH_LOG(Templates, Trace, "  FAILED: Inconsistent substitution for parameter ", StringTable::getStringView(param_name));
 				return false;
@@ -1447,7 +1576,7 @@ struct TemplatePattern {
 			FLASH_LOG(Templates, Trace, "  SUCCESS: Reused parameter ", StringTable::getStringView(param_name), " - consistency check passed");
 		} else {
 			// Bind this parameter to the concrete type, stripping pattern qualifiers.
-			TemplateTypeArg deduced_arg = deduceArgFromPattern(concrete_arg, pattern_arg);
+			TemplateTypeArg deduced_arg = deduceArgFromOrderedPattern(concrete_arg, pattern_arg);
 			param_substitutions[param_name] = deduced_arg;
 			FLASH_LOG(Templates, Trace, "  SUCCESS: Bound parameter ", StringTable::getStringView(param_name), " to concrete type (qualifiers stripped)");
 		}

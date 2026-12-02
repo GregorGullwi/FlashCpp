@@ -130,21 +130,11 @@ environment-keyed record is authoritative whenever an environment exists, and a
 missing record for a published environment fails closed.
 `partial_pattern_name_fallback` counts the remaining name lookups.
 
-Member-pointer callables, ordered declarators with non-pointer components
-(nested function, array, reference, and member-pointer spines), pack and non-type
-patterns, callable signature targets, variadic alias parameter lists,
-arity-mismatched alias uses, dependent alias targets, and callable-signature
-alias targets now publish canonical environments and resolve their records
-without the name lookup. New regressions report a zero fallback count where
-those shapes previously took it.
-
 The lookup remains only for named-concept and `requires`-clause bodies whose
 constraint identity cannot be normalized, and for deferred dependent-alias forms
 that cannot be reduced. Making that path fail closed broke 27 tests; deleting it
 needs constraint normalization or boundary-8A replay work, not a spelling
-heuristic. Separately, two partials differing only in a member-pointer array
-bound or owner can select the wrong partial: environment publication and record
-keying are correct, but the legacy argument matcher mis-deduces that shape.
+heuristic.
 
 The class adapter still infers the enclosing-owner argument prefix by
 subtracting the member template-id argument count from
