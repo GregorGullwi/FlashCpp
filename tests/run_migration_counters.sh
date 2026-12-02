@@ -55,10 +55,15 @@ fi
 declare -a entry_paths=()
 declare -a entry_counters=()
 declare -a entry_baselines=()
+declare -a baseline_lines=()
+declare -a entry_line_indices=()
 declare -A unique_paths=()
-while IFS=$'\t' read -r path counter baseline || [ -n "${path:-}" ]; do
-	[ -z "${path:-}" ] && continue
-	[[ "$path" == \#* ]] && continue
+declare -A entry_index_by_line=()
+while IFS= read -r line || [ -n "${line:-}" ]; do
+	baseline_lines+=("$line")
+	[ -z "${line:-}" ] && continue
+	[[ "$line" == \#* ]] && continue
+	IFS=$'\t' read -r path counter baseline <<< "$line"
 	if ! [[ "$baseline" =~ ^[0-9]+$ ]]; then
 		printf 'ERROR: Malformed baseline line (expected path, counter, count): %s\t%s\t%s\n' "$path" "$counter" "$baseline" >&2
 		exit 1
@@ -66,6 +71,8 @@ while IFS=$'\t' read -r path counter baseline || [ -n "${path:-}" ]; do
 	entry_paths+=("$path")
 	entry_counters+=("$counter")
 	entry_baselines+=("$baseline")
+	entry_line_indices+=( $(( ${#baseline_lines[@]} - 1 )) )
+	entry_index_by_line[${entry_line_indices[-1]}]=$(( ${#entry_paths[@]} - 1 ))
 	unique_paths["$path"]=1
 done < "$baseline_path"
 
@@ -122,16 +129,37 @@ if [ "$update_baseline" -eq 1 ]; then
 		printf '  %s\n' "${unmeasurable[@]}" >&2
 		exit 1
 	fi
+	# Ratchet in place: only lower values that improved. Rewriting the whole file
+	# from measurements reorders rows, drops hand-written comments and duplicates,
+	# and produces an unreadable diff for what is usually a handful of changes.
+	declare -A updated_line_values=()
+	lowered=0
+	for i in "${!entry_paths[@]}"; do
+		key="${entry_paths[$i]}"$'\t'"${entry_counters[$i]}"
+		actual="${compiled_values[$key]-}"
+		if [ -n "$actual" ] && [ "$actual" -lt "${entry_baselines[$i]}" ]; then
+			updated_line_values[${entry_line_indices[$i]}]="$actual"
+			lowered=$((lowered + 1))
+		fi
+	done
 	{
-		printf '# FlashCpp migration counter baseline (path<TAB>counter<TAB>count).\n'
-		# Path/counter keys contain a tab, so keep word splitting out of the
-		# enumeration; the default IFS would split each key into pieces.
-		while IFS= read -r key; do
-			IFS=$'\t' read -r path counter <<< "$key"
-			printf '%s\t%s\t%s\n' "$path" "$counter" "${compiled_values[$key]}"
-		done < <(printf '%s\n' "${!compiled_values[@]}" | sort)
+		for i in "${!baseline_lines[@]}"; do
+			if [[ -v updated_line_values[$i] ]]; then
+				line_index=$i
+				entry_index=-1
+				for e in "${!entry_line_indices[@]}"; do
+					if [ "${entry_line_indices[$e]}" -eq "$line_index" ]; then
+						entry_index=$e
+						break
+					fi
+				done
+				printf '%s\t%s\t%s\n' "${entry_paths[$entry_index]}" "${entry_counters[$entry_index]}" "${updated_line_values[$i]}"
+			else
+				printf '%s\n' "${baseline_lines[$i]}"
+			fi
+		done
 	} > "$baseline_path"
-	printf 'Baseline updated: %s\n' "$baseline_path"
+	printf 'Baseline updated: %s (%s value(s) lowered)\n' "$baseline_path" "$lowered"
 	exit 0
 fi
 
