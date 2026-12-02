@@ -240,7 +240,14 @@ These seed adjacent slices; the authoritative inventory is
   owner spellings rather than numeric `TemplateDeclId` suffixes. Explicit calls
   to different member-template overloads also keep separate declaration-keyed
   instantiations, and replay of an enclosing template body preserves the
-  concrete owner identity and the substituted call-argument types.
+  concrete owner identity and the substituted call-argument types. Inline
+  class-template-owned `operator[]` member templates now participate in subscript
+  call binding: semantic analysis finds the operator template separately from
+  concrete overloads, deduces its arguments from the index, and instantiates the
+  selected body through the path already used by `operator()`. A non-const
+  template cannot bind through a const receiver and reports #1710; the remaining
+  `operator+` member-template gap is in
+  [known issues](KNOWN_ISSUES.md#member-function-templates-named-operator-do-not-call-their-bodies).
 - Member alias target materialization now keeps grouped pack bindings, so
   adjacent expansions such as `Pack<A..., B...>` preserve argument boundaries
   for empty, trailing-empty, and multi-element packs.
