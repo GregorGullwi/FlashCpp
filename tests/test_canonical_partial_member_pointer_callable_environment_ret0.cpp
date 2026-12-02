@@ -46,7 +46,8 @@ static_assert(CallableProbe<int>::value == 0);
 static_assert(sizeof(CallableProbe<short (Owner::*)(int)>::marker) == sizeof(char));
 static_assert(sizeof(CallableProbe<long (Owner::*)(long)>::marker) == sizeof(short));
 static_assert(NarrowProbe<short (Owner::*)(int)>::value == 9);
-static_assert(NarrowProbe<long (Owner::*)(int)>::value == 0);
+// long long is eight bytes on both LP64 and LLP64, unlike long.
+static_assert(NarrowProbe<long long (Owner::*)(int)>::value == 0);
 
 int main() {
 	const CallableProbe<short (Owner::*)(int)> narrow;
@@ -61,7 +62,7 @@ int main() {
 	if (primary.value != 0) {
 		return 3;
 	}
-	if (NarrowProbe<short (Owner::*)(int)>::value != 9 || NarrowProbe<long (Owner::*)(int)>::value != 0) {
+	if (NarrowProbe<short (Owner::*)(int)>::value != 9 || NarrowProbe<long long (Owner::*)(int)>::value != 0) {
 		return 4;
 	}
 	return 0;
