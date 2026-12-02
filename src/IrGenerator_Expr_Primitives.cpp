@@ -392,6 +392,11 @@ ExprResult AstToIr::generatePointerToMemberAccessIr(const PointerToMemberAccessN
 	}
 	TempVar receiver_address = [&] {
 		if (receiver_needs_address && receiver.storage != ValueStorage::ContainsAddress) {
+			// A named namespace-scope object is an lvalue designator; its address
+			// is the global storage, not a copy in a temporary.
+			if (const auto* global_name = std::get_if<StringHandle>(&receiver.value)) {
+				return emitGlobalObjectAddress(*global_name, token);
+			}
 			// A Load-context global receiver is a copy in a temporary. Applying the
 			// member offset to that copy would read or write the copy, and the copy
 			// is at most one eightbyte even for a larger object. Global lvalue
@@ -888,6 +893,17 @@ ExprResult AstToIr::generateIdentifierIr(const IdentifierNode& identifierNode,
 						return emitReferenceAccessFromAddress(emitGlobalStoredAddressLoad(effective_name, Token()), type_n, sema_.declarationDenotesArrayObject(decl_n),
 							context, Token());
 					}
+					// [expr.mptr.oper]/2 and [expr.unary.op] name the object
+					// itself; an lvalue context must not perform an
+					// lvalue-to-rvalue conversion through a scalar GlobalLoad.
+					if (context == ExpressionContext::LValueAddress) {
+						const bool is_array_object = sema_.declarationDenotesArrayObject(decl_n);
+						const int storage_size_bits = calculateIdentifierSizeBits(type_n, is_array_object, identifierNode.name());
+						const TypeIndex storage_type_index = type_n.category() == TypeCategory::Struct
+							? type_n.type_index() : nativeTypeIndex(type_n.type());
+						return makeExprResult(storage_type_index, SizeInBits{storage_size_bits},
+							IrOperand{effective_name}, PointerDepth{}, ValueStorage::ContainsData);
+					}
 					const size_t runtime_pointer_depth = type_n.runtime_pointer_depth();
 					const bool is_array_type = sema_.declarationDenotesArrayObject(decl_n);
 					bool is_ptr_or_ref = runtime_pointer_depth > 0 || type_n.is_reference() || type_n.is_function_pointer();
@@ -931,6 +947,17 @@ ExprResult AstToIr::generateIdentifierIr(const IdentifierNode& identifierNode,
 					if (type_n.is_reference()) {
 						return emitReferenceAccessFromAddress(emitGlobalStoredAddressLoad(effective_name, Token()), type_n, sema_.declarationDenotesArrayObject(decl_n),
 							context, Token());
+					}
+					// [expr.mptr.oper]/2 and [expr.unary.op] name the object
+					// itself; an lvalue context must not perform an
+					// lvalue-to-rvalue conversion through a scalar GlobalLoad.
+					if (context == ExpressionContext::LValueAddress) {
+						const bool is_array_object = sema_.declarationDenotesArrayObject(decl_n);
+						const int storage_size_bits = calculateIdentifierSizeBits(type_n, is_array_object, identifierNode.name());
+						const TypeIndex storage_type_index = type_n.category() == TypeCategory::Struct
+							? type_n.type_index() : nativeTypeIndex(type_n.type());
+						return makeExprResult(storage_type_index, SizeInBits{storage_size_bits},
+							IrOperand{effective_name}, PointerDepth{}, ValueStorage::ContainsData);
 					}
 					const bool is_array_type = sema_.declarationDenotesArrayObject(decl_n);
 					const bool wants_address = reference_binding && !is_array_type;
@@ -1721,6 +1748,14 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 				context, Token());
 		}
 		const bool is_array_type = is_array_decl || sema_.typeDenotesArrayObject(type_node) || orderedDeclaratorIsArrayObject(type_node);
+		// An lvalue context names the global object itself; no
+		// lvalue-to-rvalue conversion or aggregate copy is performed.
+		if (context == ExpressionContext::LValueAddress) {
+			const int storage_size_bits = is_array_type ? POINTER_SIZE_BITS : static_cast<int>(type_node.size_in_bits());
+			const TypeIndex storage_type_index = is_struct_type(type_node.category()) ? type_node.type_index() : nativeTypeIndex(type_node.type());
+			return makeExprResult(storage_type_index, SizeInBits{storage_size_bits},
+				IrOperand{global_name}, PointerDepth{}, ValueStorage::ContainsData);
+		}
 		// An aggregate record object is named by its address. A scalar GlobalLoad
 		// would truncate it before a member access or virtual call can use it.
 		if (!is_array_type && type_node.runtime_pointer_depth() == 0 && !type_node.has_ordered_declarator() &&

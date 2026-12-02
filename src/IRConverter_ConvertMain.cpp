@@ -7723,6 +7723,12 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 						emitLeaFromFrame(pointer_reg, src_info->offset);
 					}
 					pointer_initialized = true;
+				} else if (const auto* global_name = std::get_if<StringHandle>(&init.value)) {
+					// A namespace-scope lvalue binds to its global storage.
+					FLASH_LOG(Codegen, Debug, "Using LEA (global variable)");
+					const uint32_t reloc_offset = emitLeaRipRelative(pointer_reg);
+					pending_global_relocations_.push_back({reloc_offset, *global_name, IMAGE_REL_AMD64_REL32});
+					pointer_initialized = true;
 				}
 			} else if (std::holds_alternative<unsigned long long>(init.value) ||
 					   std::holds_alternative<double>(init.value)) {
