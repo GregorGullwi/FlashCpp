@@ -1669,6 +1669,25 @@ void Parser::skip_trailing_requires_clause_for_identity() {
 	}
 }
 
+std::optional<ASTNode> Parser::mergeRequiresClauses(const std::optional<ASTNode>& head, const std::optional<ASTNode>& trailing) {
+	if (!head.has_value()) {
+		return trailing;
+	}
+	if (!trailing.has_value()) {
+		return head;
+	}
+	if (!head->is<RequiresClauseNode>() || !trailing->is<RequiresClauseNode>()) {
+		throw InternalError("requires clause has an unexpected node kind");
+	}
+	const RequiresClauseNode& head_clause = head->as<RequiresClauseNode>();
+	const RequiresClauseNode& trailing_clause = trailing->as<RequiresClauseNode>();
+	const Token conjunction(Token::Type::Operator, "&&"sv, head_clause.requires_token().line(),
+		head_clause.requires_token().column(), head_clause.requires_token().file_index());
+	const ASTNode combined_expression = emplace_node<ExpressionNode>(
+		BinaryOperatorNode(conjunction, head_clause.constraint_expr(), trailing_clause.constraint_expr()));
+	return emplace_node<RequiresClauseNode>(combined_expression, head_clause.requires_token());
+}
+
 // Parse a trailing requires clause for out-of-line identity resolution. Presence
 // is reported separately so an unparseable clause cannot be mistaken for an
 // unconstrained definition that matches a different declaration.

@@ -4302,6 +4302,101 @@ TEST_SUITE("FrontendContext") {
 		CHECK(head_constrained->template_decl_id == declarations["head_constrained"sv]->template_decl_id());
 	}
 
+	TEST_CASE("Merged requires clauses identify out-of-line member template declarations") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+
+		const std::string code =
+			"template<class T> concept PositiveSize = sizeof(T) > 0;\n"
+			"template<class T> concept SmallType = sizeof(T) <= 4;\n"
+			"template<class T> concept WideType = sizeof(T) > 4;\n"
+			"template<class Tag> struct MergedPicker {\n"
+			"  template<class T> requires PositiveSize<T> int pick(T) requires SmallType<T>;\n"
+			"  template<class T> requires PositiveSize<T> int pick(T) requires WideType<T>;\n"
+			"};\n"
+			"template<class Tag> template<class V> requires PositiveSize<V>\n"
+			"int MergedPicker<Tag>::pick(V value) requires WideType<V> { return 1; }\n"
+			"template<class Tag> template<class V> requires PositiveSize<V>\n"
+			"int MergedPicker<Tag>::pick(V value) requires SmallType<V> { return 2; }\n"
+			"template<class U> concept BoxAllowed = sizeof(U) <= 8;\n"
+			"template<class T> struct ClassHeadOwner {\n"
+			"  template<class U> requires BoxAllowed<U> struct Box {\n"
+			"    template<class V> V convert(V);\n"
+			"  };\n"
+			"};\n"
+			"template<class T> template<class U> requires BoxAllowed<U> template<class V>\n"
+			"V ClassHeadOwner<T>::Box<U>::convert(V value) { return value; }\n"
+			"template<class V> concept FunctionHeadOk = sizeof(V) > 0;\n"
+			"template<class V> concept FunctionTailOk = sizeof(V) <= 8;\n"
+			"template<class T> struct FunctionRequiresOwner {\n"
+			"  template<class U> struct Box {\n"
+			"    template<class V> requires FunctionHeadOk<V> V convert(V) requires FunctionTailOk<V>;\n"
+			"  };\n"
+			"};\n"
+			"template<class T> template<class U> template<class V> requires FunctionHeadOk<V>\n"
+			"V FunctionRequiresOwner<T>::Box<U>::convert(V value) requires FunctionTailOk<V> { return value; }\n"
+			"template<class T> struct OperatorOwner {\n"
+			"  template<class U> struct Box { template<class V> V operator()(V); };\n"
+			"};\n"
+			"template<class T> template<class U> template<class V>\n"
+			"V OperatorOwner<T>::Box<U>::operator()(V value) { return value; }\n"
+			"template<class T> concept HasFirst = requires(T value) { value.first(); };\n"
+			"template<class T> concept HasSecond = requires(T value) { value.second(); };\n"
+			"template<class Tag> struct RequiresExpressionOwner {\n"
+			"  template<class V> requires HasFirst<V> int dispatch(V);\n"
+			"  template<class V> requires HasSecond<V> int dispatch(V);\n"
+			"};\n"
+			"template<class Tag> template<class V> requires HasFirst<V>\n"
+			"int RequiresExpressionOwner<Tag>::dispatch(V value) { return 1; }\n"
+			"template<class Tag> template<class V> requires HasSecond<V>\n"
+			"int RequiresExpressionOwner<Tag>::dispatch(V value) { return 2; }\n";
+		FrontendContext context;
+		CompileContext test_context;
+		test_context.setInputFile("merged_requires_identity_test.cpp");
+		Lexer lexer(code);
+		SemanticAnalysis sema(test_context, gSymbolTable);
+		Parser parser(lexer, test_context, sema);
+		REQUIRE(!parser.parse().is_error());
+
+		const auto owner_opt = gTemplateRegistry.lookupTemplate(StringTable::getOrInternStringHandle("MergedPicker"sv));
+		REQUIRE(owner_opt.has_value());
+		REQUIRE(owner_opt->is<TemplateClassDeclarationNode>());
+		const StructDeclarationNode& owner = owner_opt->as<TemplateClassDeclarationNode>().class_decl_node();
+		REQUIRE(owner.member_functions().size() == 2u);
+		const auto& small = owner.member_functions()[0].function_declaration.as<TemplateFunctionDeclarationNode>();
+		const auto& wide = owner.member_functions()[1].function_declaration.as<TemplateFunctionDeclarationNode>();
+		CHECK(small.has_merged_requires_clauses());
+		CHECK(wide.has_merged_requires_clauses());
+		const auto merged_definitions = gTemplateRegistry.getOutOfLineMemberFunctions("MergedPicker");
+		REQUIRE(merged_definitions.size() == 2u);
+		for (const OutOfLineMemberFunction& definition : merged_definitions) {
+			REQUIRE(static_cast<bool>(definition.template_decl_id));
+			CHECK(hasOutOfLineMemberFunctionFlag(definition.flags, OutOfLineMemberFunctionFlags::HasMergedRequiresClauses));
+			const bool matches_small = definition.template_decl_id == small.template_decl_id();
+			const bool matches_wide = definition.template_decl_id == wide.template_decl_id();
+			const bool matches_a_declaration = matches_small || matches_wide;
+			CHECK(matches_a_declaration);
+		}
+		CHECK(merged_definitions[0].template_decl_id != merged_definitions[1].template_decl_id);
+
+		for (const std::string_view owner_name : {"ClassHeadOwner::Box"sv, "FunctionRequiresOwner::Box"sv, "OperatorOwner::Box"sv}) {
+			const auto definitions = gTemplateRegistry.getOutOfLineMemberFunctions(owner_name);
+			REQUIRE(definitions.size() == 1u);
+			REQUIRE(static_cast<bool>(definitions[0].template_decl_id));
+			REQUIRE(definitions[0].pattern_owner_struct_node != nullptr);
+			const auto& declaration = definitions[0].pattern_owner_struct_node->member_functions()[0].function_declaration.as<TemplateFunctionDeclarationNode>();
+			CHECK(definitions[0].template_decl_id == declaration.template_decl_id());
+		}
+
+		const auto requires_definitions = gTemplateRegistry.getOutOfLineMemberFunctions("RequiresExpressionOwner");
+		REQUIRE(requires_definitions.size() == 2u);
+		CHECK(static_cast<bool>(requires_definitions[0].template_decl_id));
+		CHECK(static_cast<bool>(requires_definitions[1].template_decl_id));
+		CHECK(requires_definitions[0].template_decl_id != requires_definitions[1].template_decl_id);
+	}
+
 	TEST_CASE("Free function template overloads publish distinct TemplateDeclIds") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();

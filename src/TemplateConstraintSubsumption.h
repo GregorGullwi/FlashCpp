@@ -177,6 +177,9 @@ std::optional<Token> tryGetDirectSourceToken(const ASTNode& expression, std::ind
 }
 
 inline std::optional<Token> tryGetSourceToken(const ASTNode& expression) {
+	if (expression.is<RequiresExpressionNode>()) {
+		return expression.as<RequiresExpressionNode>().requires_token();
+	}
 	if (expression.is<ExpressionNode>()) {
 		return std::visit([](const auto& expression_node) {
 			return tryGetSourceToken(expression_node);
@@ -370,6 +373,10 @@ private:
 		const Scope& current_scope = scopes_[scope];
 		std::vector<uint8_t> referenced(current_scope.size, 0);
 		std::vector<ASTNode> worklist{root_expression};
+		std::vector<StringHandle> shadowed_names;
+		auto isShadowed = [&shadowed_names](StringHandle name) {
+			return name.isValid() && std::find(shadowed_names.begin(), shadowed_names.end(), name) != shadowed_names.end();
+		};
 		auto mark_scope_entry = [&](std::optional<size_t> entry) {
 			if (!entry.has_value()) {
 				return false;
@@ -394,7 +401,7 @@ private:
 						return std::nullopt;
 					}
 					std::optional<size_t> entry;
-					if (type.has_template_parameter_identity()) {
+					if (type.has_template_parameter_identity() && !isShadowed(type.template_parameter_name())) {
 						entry = lookupScopeEntry(scope, type.template_parameter_name());
 					}
 					if (!entry.has_value() && type.has_template_parameter_decl() && type.template_decl_id() == function_template_.template_decl_id()) {
@@ -419,19 +426,40 @@ private:
 					return std::nullopt;
 				}
 			} else if (expression.is<IdentifierNode>() && expression.as<IdentifierNode>().binding() == IdentifierBinding::TemplateParameter) {
-				if (!mark_scope_entry(lookupScopeEntry(scope, expression.as<IdentifierNode>().getOrInternNameHandle()))) {
+				const StringHandle name = expression.as<IdentifierNode>().getOrInternNameHandle();
+				if (!isShadowed(name) && !mark_scope_entry(lookupScopeEntry(scope, name))) {
 					return std::nullopt;
 				}
 			} else if (expression.is<TemplateParameterReferenceNode>()) {
-				if (!mark_scope_entry(lookupScopeEntry(scope, expression.as<TemplateParameterReferenceNode>().param_name()))) {
+				const StringHandle name = expression.as<TemplateParameterReferenceNode>().param_name();
+				if (!isShadowed(name) && !mark_scope_entry(lookupScopeEntry(scope, name))) {
 					return std::nullopt;
 				}
 			} else if (expression.is<RequiresExpressionNode>()) {
-				return std::nullopt;
+				// A requires-expression is one atomic constraint. Its local
+				// parameters shadow same-named template parameters; their types
+				// and the requirement expressions still reference the enclosing
+				// template parameters and must contribute to the mapping.
+				const RequiresExpressionNode& requires_expression = expression.as<RequiresExpressionNode>();
+				for (const ASTNode& parameter : requires_expression.parameter_nodes()) {
+					const DeclarationNode* declaration = get_decl_from_symbol(parameter);
+					if (declaration == nullptr) {
+						return std::nullopt;
+					}
+					const StringHandle name = declaration->identifier_token().handle();
+					if (name.isValid()) {
+						shadowed_names.push_back(name);
+					}
+					worklist.push_back(ASTNode(&declaration->type_specifier_node()));
+				}
+				for (const ASTNode& requirement : requires_expression.requirements()) {
+					worklist.push_back(requirement);
+				}
 			}
 
 			const bool is_supported_leaf =
-				expression.is<TypeSpecifierNode>() || expression.is<IdentifierNode>() || expression.is<TemplateParameterReferenceNode>();
+				expression.is<TypeSpecifierNode>() || expression.is<IdentifierNode>() ||
+				expression.is<TemplateParameterReferenceNode>() || expression.is<RequiresExpressionNode>();
 			const bool has_children = ExpressionStructure::visitExpressionChildren(
 				expression, [&worklist](ExpressionStructure::ExpressionChildRole, const ASTNode& child) {
 					worklist.push_back(child);

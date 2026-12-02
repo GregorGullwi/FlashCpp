@@ -9,7 +9,8 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 	const TemplateParameterVector& template_params,
 	const TemplateParamNameVector& template_param_names,
 	const TemplateParameterVector& inner_template_params,
-	const TemplateParamNameVector& inner_template_param_names) {
+	const TemplateParamNameVector& inner_template_param_names,
+	const std::optional<ASTNode>& head_requires_clause) {
 	auto makeQualifiedClassIdentifier = [&](std::string_view class_name) {
 		return QualifiedIdentifier::fromQualifiedName(
 			class_name,
@@ -789,12 +790,17 @@ std::optional<bool> Parser::try_parse_out_of_line_template_member(
 
 	// Parse the trailing requires clause so the definition can prove constraint
 	// equivalence with the in-class declaration before adopting its identity.
+	// [temp.constr.decl] The template-head clause also contributes; keep their
+	// conjunction so a two-head definition with both clauses can identify its
+	// replay target instead of falling back to structural attachment.
 	const Token trailing_requires_token = peek_info();
 	const bool has_trailing_requires = peek() == "requires"_tok;
-	const auto [definition_has_requires_clause, requires_clause] = parse_trailing_requires_clause_for_identity();
-	if (has_trailing_requires && !requires_clause.has_value()) {
+	const auto [definition_has_trailing_requires, trailing_requires_clause] = parse_trailing_requires_clause_for_identity();
+	if (has_trailing_requires && !trailing_requires_clause.has_value()) {
 		diagnoseMalformedRequiresClause(trailing_requires_token, {});
 	}
+	const bool definition_has_requires_clause = head_requires_clause.has_value() || definition_has_trailing_requires;
+	const std::optional<ASTNode> requires_clause = mergeRequiresClauses(head_requires_clause, trailing_requires_clause);
 
 	// Skip member initializer list (for constructors): ": member(args), ..."
 	SaveHandle initializer_list_start{};

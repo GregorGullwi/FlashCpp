@@ -4195,7 +4195,9 @@ private:
 		StringHandle qualified_struct_name,
 		const Token& name_token);
 
-	std::optional<bool> try_parse_out_of_line_template_member(const TemplateParameterVector& template_params, const TemplateParamNameVector& template_param_names, const TemplateParameterVector& inner_template_params, const TemplateParamNameVector& inner_template_param_names);	 // NEW: Parse out-of-line template member function
+	std::optional<bool> try_parse_out_of_line_template_member(const TemplateParameterVector& template_params, const TemplateParamNameVector& template_param_names,
+		const TemplateParameterVector& inner_template_params, const TemplateParamNameVector& inner_template_param_names,
+		const std::optional<ASTNode>& head_requires_clause); // NEW: Parse out-of-line template member function
 	bool try_apply_deduction_guides(TypeSpecifierNode& type_specifier, const InitializerListNode& init_list);
 	bool deduce_template_arguments_from_guide(const DeductionGuideNode& guide,
 											  std::span<const TypeSpecifierNode> argument_types,
@@ -4846,6 +4848,11 @@ private:	 // Resume private methods
 	// parse is skipped and still reported as present so callers fail closed.
 	std::pair<bool, std::optional<ASTNode>> parse_trailing_requires_clause_for_identity();
 	void skip_trailing_requires_clause_for_identity(); // Canonical token skip after a failed parse
+	// [temp.constr.decl] A template-head requires-clause and a trailing
+	// requires-clause both contribute to the associated constraints. Merge
+	// them into one node so identity comparison and evaluation see the whole
+	// conjunction rather than an arbitrarily chosen half.
+	std::optional<ASTNode> mergeRequiresClauses(const std::optional<ASTNode>& head, const std::optional<ASTNode>& trailing);
 	// Parse a noexcept or throw() specifier at the cursor and record it in
 	// out_specs. The operand is parsed in a parameter scope so it may name the
 	// function's parameters ([basic.scope.param]). Returns an error result when

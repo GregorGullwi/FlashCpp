@@ -44,8 +44,9 @@ enum class OutOfLineMemberFunctionFlags : uint8_t {
 	// Canonical signature types and equivalent constraints identify the
 	// declaration for a two-head member template. Replay also checks its signature.
 	HasCanonicalConstrainedSignature = 1 << 5,
-	// Both a template-head and a trailing requires-clause were present.
-	HasUnmergedRequiresClauses = 1 << 6,
+	// Both a template-head and a trailing requires-clause were present and
+	// were merged into the definition's single constraint formula.
+	HasMergedRequiresClauses = 1 << 6,
 };
 
 inline OutOfLineMemberFunctionFlags operator|(OutOfLineMemberFunctionFlags a,

@@ -323,12 +323,16 @@ These seed adjacent slices; the authoritative inventory is
 - **Out-of-line member function template identity:** a definition with a resolved
   class-template pattern owner or a published plain-class `EntityId` adopts the
   in-class `TemplateDeclId` when the member name, template parameter shape,
-  signature, and constraints match, including an equivalent trailing
-  `requires`-clause. Pack-expanded primary class heads, three-head, and renamed
-  two-head definitions match by declaring head and position. Two-head overloads
-  sharing a signature use equivalent constraints to select the declaration
-  and verify the replayed signature before attaching the body. See the
-  [unmerged cases](KNOWN_ISSUES.md#out-of-line-member-function-template-identity-has-unresolved-shapes).
+  signature, and constraints match. A template-head and a trailing
+  `requires`-clause are merged into one associated-constraint formula, so a
+  two-head overload carrying both clauses selects its declaration by the full
+  conjunction, and three-head definitions with a member-class head clause,
+  merged function clauses, or an operator declarator adopt identity. Constraint
+  formulas also cover named concepts with simple requires-expression bodies.
+  Pack-expanded primary heads and renamed two-head definitions still match by
+  declaring head and position. Partial-specialization heads and unmigratable
+  constraint formulas remain fail closed; see the
+  [unresolved shapes](KNOWN_ISSUES.md#out-of-line-member-function-template-identity-has-unresolved-shapes).
 - **Negative tests:** encode the exact expected diagnostic ID multiset in the
   filename (`_e1001.cpp`, `_e1003_e1051.cpp`); `_fail.cpp` is reserved for the
   immutable legacy inventory.
