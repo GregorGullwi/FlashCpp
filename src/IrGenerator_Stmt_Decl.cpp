@@ -2106,73 +2106,15 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					// This is a user-defined type (struct/class)
 				const TypeInfo& type_info = getTypeInfo(type_node.type_index());
 				const StructTypeInfo* struct_info = type_info.getStructInfo();
-				auto isStaticVptrInitEligible = [&]() {
-					if (!struct_info || !struct_info->has_vtable || struct_info->vtable_symbol.empty()) {
-						return false;
-					}
-					// A single non-virtual base at offset zero shares the object's
-					// primary vptr, so the complete-object vtable relocation still
-					// starts at offset zero. Deeper single-inheritance chains are
-					// fine; multiple or virtual bases need secondary-vtable
-					// initialization this path does not perform.
-					std::vector<const StructTypeInfo*> pending{struct_info};
-					std::vector<const StructTypeInfo*> visited;
-					while (!pending.empty()) {
-						const StructTypeInfo* current = pending.back();
-						pending.pop_back();
-						bool already_visited = false;
-						for (const StructTypeInfo* visited_info : visited) {
-							if (visited_info == current) {
-								already_visited = true;
-								break;
-							}
-						}
-						if (already_visited) {
-							return false;
-						}
-						visited.push_back(current);
-						if (current->is_union || !current->virtual_bases.empty()) {
-							return false;
-						}
-						for (const StructMember& member : current->members) {
-							if (member.default_initializer.has_value() || member.is_reference()) {
-								return false;
-							}
-							if (member.type_index.is_valid()) {
-								if (const TypeInfo* member_type_info = resolveToConcreteStructTypeInfo(member.type_index)) {
-									if (member_type_info->getStructInfo()) {
-										return false;
-									}
-								}
-							}
-						}
-						if (current->base_classes.size() > 1) {
-							return false;
-						}
-						if (current->base_classes.size() == 1) {
-							const BaseClassSpecifier& base = current->base_classes.front();
-							if (base.is_virtual || base.offset != 0) {
-								return false;
-							}
-							const TypeInfo* base_type_info = resolveToConcreteStructTypeInfo(base.type_index);
-							const StructTypeInfo* base_info = base_type_info ? base_type_info->getStructInfo() : nullptr;
-							if (base_info == nullptr) {
-								return false;
-							}
-							pending.push_back(base_info);
-						}
-					}
-					return true;
-				};
-				// A default-constructed polymorphic object still needs its vptr initialized even
-				// when it has only zero-initializable data members, at most one non-virtual base
-				// chain at offset zero, and no nested struct members/default member initializers.
-				// In that case we can materialize the object in static storage with a direct vtable
-				// relocation.
-				if (isStaticVptrInitEligible()) {
+				std::vector<DataRelocation> vptr_relocations;
+				// A default-constructed polymorphic object still needs every vptr
+				// initialized even when it has only zero-initializable data members.
+				// Materialize it in static storage with one relocation per polymorphic
+				// base subobject.
+				if (struct_info != nullptr && collectStaticVptrRelocations(*struct_info, vptr_relocations)) {
 					op.is_initialized = true;
 					fillStaticStorageZeroRepresentation(op.init_data, type_node, toSizeT(struct_info->sizeInBytes()));
-					op.reloc_target = StringTable::getOrInternStringHandle(struct_info->vtable_symbol);
+					op.data_relocations = std::move(vptr_relocations);
 				} else if (struct_info && !struct_info->members.empty()) {
 						// Check if any members have default initializers
 					bool has_default_inits = false;

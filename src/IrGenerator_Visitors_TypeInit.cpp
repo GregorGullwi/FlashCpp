@@ -2123,11 +2123,23 @@ void AstToIr::generateStaticMemberDeclarations() {
 				}
 
 				// An uninitialized static data member is zero-initialized, but a
-				// data-member-pointer leaf cannot stay in an all-zero .bss image.
+				// data-member-pointer leaf cannot stay in an all-zero .bss image,
+				// and a polymorphic object needs one vptr relocation per base.
 				if (!op.is_initialized && op.size_in_bits.is_set()) {
 					const size_t total_bytes = op.size_in_bits.value / 8;
 					const bool has_leaf = staticStorageTypeHasMemberPointerLeaf(static_member.type_index, static_member.canonical_type_id, total_bytes);
-					if (has_leaf) {
+					std::vector<DataRelocation> vptr_relocations;
+					const StructTypeInfo* member_struct_info = nullptr;
+					if (!static_member.is_reference() && !static_member.is_array && static_member.pointer_depth == 0 &&
+						static_member.type_index.is_valid()) {
+						const TypeInfo* member_type_info = resolveToConcreteStructTypeInfo(static_member.type_index);
+						member_struct_info = member_type_info ? member_type_info->getStructInfo() : nullptr;
+					}
+					if (member_struct_info != nullptr && collectStaticVptrRelocations(*member_struct_info, vptr_relocations)) {
+						fillStaticStorageZeroRepresentation(op.init_data, static_member.type_index, static_member.canonical_type_id, total_bytes);
+						op.data_relocations = std::move(vptr_relocations);
+						op.is_initialized = true;
+					} else if (has_leaf) {
 						fillStaticStorageZeroRepresentation(op.init_data, static_member.type_index, static_member.canonical_type_id, total_bytes);
 						op.is_initialized = true;
 					}

@@ -931,11 +931,9 @@ The following remain unsupported and are rejected or left unresolved:
   dispatching table lookup or a copied `{target, adjustment}` pair instead of a
   single deduplicated descriptor symbol.
 - Virtual dispatch through a member pointer whose declaring-class subobject is a
-  secondary polymorphic base inherits the missing secondary-vtable support;
-  ordinary virtual calls through such a base are equally affected because the
-  compiler does not initialize a secondary base's vptr.
-- A virtual member whose published primary-vtable index is `-1` (it appears only
-  in a secondary vtable) fails closed when the descriptor is emitted.
+  secondary polymorphic base still needs the secondary-vtable slot, so a virtual
+  member that appears only in a secondary vtable has a primary-vtable index of
+  `-1` and fails closed when the descriptor is emitted.
 - Namespace-scope aggregate initializers with a member-function-pointer member
   still zero-fill that member: constant evaluation publishes the canonical
   member identity, not a relocation origin, so no descriptor relocation is
@@ -988,14 +986,14 @@ one runtime pointer level, and its class owner rather than the
 the offset-zero value is reclassified as null. Making the flat alias shape reach
 the explicit-cast lowering as a member-object pointer is the remaining fix.
 
-## Namespace-scope polymorphic objects with multiple or virtual bases
+## Namespace-scope polymorphic objects with virtual bases
 
-A namespace-scope object of a class with a single non-virtual base at offset
-zero receives a static vptr relocation to its complete-object vtable, and direct
-as well as reference and pointer virtual calls dispatch to the derived override.
-Objects with multiple bases or virtual bases still keep an all-zero image
-because secondary-vtable initialization is not performed, so virtual calls
-through such bases remain unusable.
+A namespace-scope object of a class with non-virtual bases receives a static
+vptr relocation for its primary vtable and one for every direct polymorphic
+base, so direct as well as reference and pointer virtual calls dispatch through
+each base. Objects with virtual bases still keep an all-zero image because
+virtual-base vptr and offset-table initialization is not performed, so virtual
+calls through a virtual base remain unusable.
 
 ## Local plain pointer operands of `.*`/`->*` can escape the operand check
 

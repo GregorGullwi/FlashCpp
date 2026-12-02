@@ -1038,6 +1038,12 @@ private:
 	bool fillStaticStorageZeroRepresentation(std::vector<char>& data, TypeIndex type_index, TypeId canonical_type_id, size_t byte_count);
 	bool staticStorageTypeHasMemberPointerLeaf(TypeIndex type_index, TypeId canonical_type_id, size_t byte_count);
 
+	// Collect one relocation per polymorphic base subobject for a statically
+	// zero-initialized object. Returns false when the layout needs dynamic
+	// initialization, has virtual bases, or needs vptr sites this path cannot
+	// publish.
+	bool collectStaticVptrRelocations(const StructTypeInfo& struct_info, std::vector<DataRelocation>& relocations) const;
+
 	// Collect the byte sites of every data-member-pointer leaf in the
 	// zero-initialized representation. A null site vector is detection only.
 	bool collectStaticStorageZeroRepresentationSites(TypeIndex type_index, TypeId canonical_type_id, size_t byte_count,
