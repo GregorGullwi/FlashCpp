@@ -790,7 +790,11 @@ bool Parser::tryAppendDefaultTemplateArg(
 		FlashCpp::ScopedState guard_param_names(currentTemplateParamState());
 		FlashCpp::ScopedState guard_subs(template_param_substitutions_);
 		FlashCpp::ScopedState guard_sfinae_map(sfinae_type_map_);
-		ScopedParserInstantiationContext guard_instantiation_mode(*this, TemplateInstantiationMode::SoftProbe, StringHandle{});
+		// A dependent non-type default such as requires(Guard<sizeof(T)> g) { g.value; }
+		// needs the owner specialization materialized during the reparse. Reuse the
+		// default-argument mode selection: required instantiations stay hard and
+		// commit before a later deduction failure discards the enclosing candidate.
+		ScopedParserInstantiationContext guard_instantiation_mode(*this, selectTemplateInstantiationMode(false), StringHandle{});
 		parsing_template_depth_ = 0;
 		clearCurrentTemplateParameters();
 		template_param_substitutions_.clear();
