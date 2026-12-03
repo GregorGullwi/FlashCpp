@@ -36,12 +36,12 @@ DESC_FIELD_PATTERNS = [
 ]
 
 # DeclarationNode::array_dimensions() holds bound expressions, not the projection.
-# Exclude when the immediate receiver name matches declaration-side naming.
+# The receiver can be spelled through '.' or '->'; both are bound-expression reads.
 DECL_ARRAY_DIMENSION_RECEIVERS = re.compile(
 	r"(?<![.\w])"
 	r"(?:decl(?:_node|aration)?|var_decl|qualified_var|member_decl|param_decl|"
 	r"global_decl|field_decl|binding_decl|enumerator_decl|catch_decl)"
-	r"\s*\.\s*array_dimensions\s*\(",
+	r"\s*(?:\.|->)\s*array_dimensions\s*\(",
 )
 
 TYPE_SPEC_RECEIVERS = re.compile(
@@ -105,12 +105,13 @@ def line_in_allowlist_span(rel_path: str, line_no: int) -> bool:
 	return False
 
 
-def count_projection_reads(rel_path: str, content: str) -> int:
+def collect_projection_reads(rel_path: str, content: str) -> list[tuple[int, str, str]]:
+	"""Return (line, stripped source text, matched pattern) for every counted read."""
 	if rel_path in ALLOWLIST_FILES:
-		return 0
+		return []
 	stripped_content = strip_c_comments(content)
 	lines = stripped_content.splitlines()
-	total = 0
+	reads: list[tuple[int, str, str]] = []
 	for line_no, line in enumerate(lines, start=1):
 		if line_in_allowlist_span(rel_path, line_no):
 			continue
@@ -126,20 +127,31 @@ def count_projection_reads(rel_path: str, content: str) -> int:
 				if re.search(r"\bdecl", receiver, re.IGNORECASE):
 					continue
 		for pattern in METHOD_PATTERNS:
-			total += len(pattern.findall(line))
+			for _ in pattern.findall(line):
+				reads.append((line_no, line, pattern.pattern))
 		for pattern in DESC_FIELD_PATTERNS:
-			total += len(pattern.findall(line))
-	return total
+			for _ in pattern.findall(line):
+				reads.append((line_no, line, pattern.pattern))
+	return reads
 
 
-def scan_src() -> dict[str, int]:
-	counts: dict[str, int] = {}
-	for path in sorted(SRC.rglob("*")):
+def count_projection_reads(rel_path: str, content: str) -> int:
+	return len(collect_projection_reads(rel_path, content))
+
+
+def scan_reads(root: pathlib.Path | None = None) -> dict[str, list[tuple[int, str, str]]]:
+	source_dir = ROOT / "src" if root is None else root / "src"
+	reads: dict[str, list[tuple[int, str, str]]] = {}
+	for path in sorted(source_dir.rglob("*")):
 		if path.suffix not in {".cpp", ".h", ".hpp"}:
 			continue
-		rel = path.relative_to(ROOT).as_posix()
-		counts[rel] = count_projection_reads(rel, path.read_text(encoding="utf-8", errors="replace"))
-	return counts
+		rel = path.relative_to(root if root is not None else ROOT).as_posix()
+		reads[rel] = collect_projection_reads(rel, path.read_text(encoding="utf-8", errors="replace"))
+	return reads
+
+
+def scan_src(root: pathlib.Path | None = None) -> dict[str, int]:
+	return {rel: len(items) for rel, items in scan_reads(root).items()}
 
 
 def load_baseline() -> dict[str, int]:

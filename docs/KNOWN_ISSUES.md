@@ -527,11 +527,8 @@ pointer cv difference, or a different array extent does not.
   structural value and type-spec payloads. Needed: the boundary 12 structural
   value carriers; these are writers for consumers that still read those
   descriptors, so they move with the value model.
-- **`sizeof` over a class member** reads `DeclarationNode::array_dimensions()`,
-  which holds bound expressions rather than the type projection; the reader gate
-  counts it because the access is spelled through `->`. Nothing migrates here.
-  The eventual fix is for the gate to tell bound expressions apart from type
-  shape, not a code change in this path.
+- **`sizeof` over a class member** reads bound expressions from `DeclarationNode::array_dimensions()`;
+  the reader gate now excludes declaration receivers spelled `.` or `->`.
 
 `Parser_Templates_Function.cpp` keeps three readers that copy
 `TypeInfo::TemplateArgInfo` flat fields into a `TemplateTypeArg` for the legacy
@@ -539,7 +536,8 @@ pointer cv difference, or a different array extent does not.
 argument identity and the deletion of the flat `TemplateArgInfo`/`TemplateTypeArg`
 projection; until then these are writers for a consumer that is not shape-based.
 
-The inventory is 806 reads across 67 files.
+The inventory is 793 type-shape reads across 67 files, all compatibility reads with named
+removal targets in `tests/architecture/check_flat_reader_paths.py`; migrated canonical scopes have zero reads.
 
 ## static_cast qualification covers references and composite components, not general conversion validity
 

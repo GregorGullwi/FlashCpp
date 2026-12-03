@@ -41,7 +41,7 @@ backend global-LEA case instead of extending them.
 ## Current state
 
 Boundary **3A (canonical types)** is active and incomplete. The explicit-criteria
-rollup is **13/79 complete**; four of its six exit criteria are complete. Passing
+rollup is **14/79 complete**; five of its six exit criteria are complete. Passing
 tests or the breadth of landed code do not complete the boundary.
 
 ### Explicit exit criteria
@@ -59,20 +59,18 @@ The rollup counts these completed criteria:
   - initial declaration-merge regressions pass;
   - the legacy allocation guard rejects non-legacy semantic nodes;
   - no new semantic object enters `ChunkedAnyVector`.
-- Boundary 3A (4): pointer-to-member owner/pointee distinction, parser/member-context
+- Boundary 3A (5): pointer-to-member owner/pointee distinction, parser/member-context
   independence (static guards), parse-order and string-table-order independence
-  (mutation evidence).
+  (mutation evidence), flat fields absent from migrated semantic paths (inventory).
 
 Boundary 3A defines six criteria in the
 [plan](2026-08-24-front-end-rearchitecture-plan.md#architecture-boundary-3a-canonical-types);
-the other two remain open: interleaved pointer/array/function/member-pointer
-declarators must have one structural representation, and flat pointer-level and
-array-dimension fields must be absent from migrated semantic paths.
+the other remains open: interleaved pointer/array/function/member-pointer
+declarators must have one structural representation.
 
 "Migrated semantic paths" excludes compatibility paths gated on boundary-12 value
-carriers and boundary-6 template-argument identity; those readers have named
-removal targets and their inventory must not grow. The flat-field criterion stays
-open until the migrated set is inventoried and no new reader appears.
+carriers and boundary-6 template-argument identity. `tests/architecture/check_flat_reader_paths.py`
+checks zero migrated reads and rejects new readers; compatibility readers keep named removal targets.
 
 Canonical inheritance is published as `TypeId` class-base schemas, including the
 finalized ABI virtual-base table. Publication is transactional and rejects

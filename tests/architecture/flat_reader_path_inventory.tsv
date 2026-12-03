@@ -1,0 +1,607 @@
+src/AggregateElementCursor.h	if (element_type.is_array() && !element_type.array_dimensions().empty()) {	1	flat-projection-field-deletion
+src/AstNodeTypes.cpp	array_dimensions(other.array_dimensions),	1	flat-projection-field-deletion
+src/AstNodeTypes.cpp	array_dimensions(std::move(other.array_dimensions)),	1	flat-projection-field-deletion
+src/AstNodeTypes.cpp	if (!type.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/AstNodeTypes.cpp	spec.set_array_dimensions(type.array_dimensions);	1	flat-projection-field-deletion
+src/AstNodeTypes.cpp	spec.set_pointee_array_dimensions(type.array_dimensions);	1	flat-projection-field-deletion
+src/AstNodeTypes.cpp	std::move(member.array_dimensions), member.pointee_array_declarator, member.pointer_depth, member.bitfield_width,	1	flat-projection-field-deletion
+src/AstNodeTypes.cpp	type_spec.set_array_dimensions(member.array_dimensions);	1	flat-projection-field-deletion
+src/AstNodeTypes.cpp	type_spec.set_pointee_array_dimensions(member.array_dimensions);	1	flat-projection-field-deletion
+src/AstToIr.h	if (resolved_ctor && param_type->pointer_depth() == 0 &&	1	flat-projection-field-deletion
+src/CanonicalShapeTelemetry.h	const std::span<const size_t> dimensions = syntax.array_dimensions();	1	flat-projection-field-deletion
+src/CanonicalShapeTelemetry.h	syntax.is_array() ? 1 : 0, dimension_count, first_dimension, second_dimension, syntax.pointer_depth(),	1	flat-projection-field-deletion
+src/ConstExprEvalHelpers.cpp	!std::ranges::equal(lhs_type.array_dimensions(), rhs_type.array_dimensions())) {	2	boundary12-constexpr-value-model
+src/ConstExprEvalHelpers.cpp	for (size_t level = 0; level < lhs_type.pointer_levels().size(); ++level) {	1	boundary12-constexpr-value-model
+src/ConstExprEvalHelpers.cpp	if (const auto array_size = var_decl.declaration().array_size(); array_size.has_value()) {	1	boundary12-constexpr-value-model
+src/ConstExprEvalHelpers.cpp	if (lhs_type.pointer_levels()[level].cv_qualifier !=	1	boundary12-constexpr-value-model
+src/ConstExprEvalHelpers.cpp	lhs_type.pointer_levels().size() != rhs_type.pointer_levels().size() ||	2	boundary12-constexpr-value-model
+src/ConstExprEvalHelpers.cpp	rhs_type.pointer_levels()[level].cv_qualifier) {	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Bindings.cpp	(!operand_result.exact_type->pointer_levels().empty() &&	2	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Core.cpp	!operand_type.array_dimensions().empty();	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Core.cpp	const auto& dimensions = base_type.array_dimensions();	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Core.cpp	if (!member_info.is_array || member_info.array_dimensions.empty()) {	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Core.cpp	if (base_type.is_pointer()) {	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Core.cpp	if (object_type.pointer_levels().empty()) {	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Core.cpp	if (operand_type.pointer_levels().size() > 0) {	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Core.cpp	makeStructuralArrayValueIdentityImpl(member_result, member_info.type_index, member_info.array_dimensions,	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Core.cpp	operand_type.array_dimensions().begin(),	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Core.cpp	operand_type.array_dimensions().end());	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Core.cpp	type_spec.set_array_dimensions(member.array_dimensions);	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Core.cpp	type_spec.set_pointee_array_dimensions(member.array_dimensions);	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Materialize.cpp	array_size = resolved_trait_type.array_dimensions.front();	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Materialize.cpp	if (!resolved_trait_type.array_dimensions.empty()) {	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Materialize.cpp	member.array_dimensions.begin(),	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Materialize.cpp	member.array_dimensions.end(),	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_Materialize.cpp	std::optional<size_t> array_size = type_spec.array_size();	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_MemberAccess.cpp	exact_type.set_array_dimensions(static_member.array_dimensions);	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_MemberAccess.cpp	if (type_spec.array_dimension_count() > 0) {	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_MemberAccess.cpp	receiver_is_pointer = receiver_type.is_pointer();	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_MemberAccess.cpp	static_member.array_dimensions);	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_MemberAccess.cpp	static_member.array_dimensions,	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_MemberAccess.cpp	type_spec.array_dimensions(),	1	boundary12-constexpr-value-model
+src/ConstExprEvaluator_MemberAccess.cpp	var_decl.declaration().type_specifier_node().array_dimension_count() > 0	1	boundary12-constexpr-value-model
+src/ExpressionSubstitutor.cpp	appendArrayDimensions(target, resolved_alias.array_dimensions);	1	boundary6-template-argument-identity
+src/ExpressionSubstitutor.cpp	appendArrayDimensions(target, source.array_dimensions());	1	boundary6-template-argument-identity
+src/ExpressionSubstitutor.cpp	receiver_value_category = receiver_type->pointer_depth() > 0 || receiver_type->is_lvalue_reference() ||	1	boundary6-template-argument-identity
+src/ExpressionSubstitutor.cpp	target.array_dimensions()));	1	boundary6-template-argument-identity
+src/IRConverter_ConvertMain.cpp	!arg.pointer_depth.is_pointer() && !arg.is_reference()) {	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	!arg.pointer_depth.is_pointer() && !arg.is_reference();	4	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	!arg.pointer_depth.is_pointer() && !is_reference_arg;	2	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	!op.result.pointer_depth.is_pointer();	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	!op.value.pointer_depth.is_pointer() &&	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	!p.pointer_depth.is_pointer() && !p.is_reference()) {	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	!param.pointer_depth.is_pointer() && !param.is_reference()) {	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	!virtual_call_op->result.pointer_depth.is_pointer();	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	(arg.pointer_depth.is_pointer() && !arg.is_reference()) || ref_info.has_value();	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	(param_type_spec ? param_type_spec->pointer_depth() == 0 : !arg.pointer_depth.is_pointer()) &&	2	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	: (isIrFloatingPointType(arg.effectiveIrType()) && !arg.pointer_depth.is_pointer() && !arg.is_reference());	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	? (isIrFloatingPointType(toIrType(param_type_spec->type())) && param_type_spec->pointer_depth() == 0 && !is_reference_param)	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	bool arg_is_float = isIrFloatingPointType(arg.effectiveIrType()) && !arg.is_reference() && !arg.pointer_depth.is_pointer();	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	bool is_float_param = isIrFloatingPointType(toIrType(param.paramType())) && !param.pointer_depth.is_pointer() && !param.is_reference();	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	bool is_struct = is_struct_type(element_type) && !op.element_pointer_depth.is_pointer();	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	if (!op.is_reference() && !op.pointer_depth.is_pointer()) {	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	if (arg.pointer_depth.is_pointer()) {	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	if (op.lhs.pointer_depth.is_pointer()) {	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	if (op.pointer_depth.is_pointer() && op.type_index.isStruct() &&	2	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	if (op.returns_reference || op.return_pointer_depth.is_pointer() || op.returns_member_pointer) {	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	if (op.rhs.pointer_depth.is_pointer() && op.lhs.pointer_depth.is_pointer() &&	2	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	if (op.value.pointer_depth.is_pointer() || source_is_inline_array) {	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	if (param.pointer_depth.is_pointer()) {	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	if (var_type == TypeCategory::Struct && !op.pointer_depth.is_pointer()) {	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	op.returnType() == TypeCategory::Void && !op.returns_reference && !op.return_pointer_depth.is_pointer();	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	typed_arg.pointer_depth.is_pointer() &&	1	flat-projection-field-deletion
+src/IRConverter_ConvertMain.cpp	} else if (is_floating_point_type(var_type) && !op.pointer_depth.is_pointer()) {	1	flat-projection-field-deletion
+src/IRTypes_Core.h	constexpr bool is_pointer() const noexcept { return value > 0; }	1	flat-projection-field-deletion
+src/IRTypes_Instructions.h	if (op.operand.pointer_depth.is_pointer()) {	1	flat-projection-field-deletion
+src/IRTypes_Instructions.h	if (op.pointer.pointer_depth.is_pointer()) {	2	flat-projection-field-deletion
+src/IrGenerator.h	std::ranges::equal(stored_type.array_dimensions(), type_node.array_dimensions()) &&	2	flat-projection-field-deletion
+src/IrGenerator_Call_Direct.cpp	PointerDepth{static_cast<int>(target_desc.pointer_levels.size())},	1	flat-projection-field-deletion
+src/IrGenerator_Call_Direct.cpp	const std::span<const size_t> return_dimensions = return_type.array_dimensions();	1	flat-projection-field-deletion
+src/IrGenerator_Call_Direct.cpp	if (!resolved_alias.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/IrGenerator_Call_Direct.cpp	resolved_alias.array_dimensions.begin(),	1	flat-projection-field-deletion
+src/IrGenerator_Call_Direct.cpp	resolved_alias.array_dimensions.end());	1	flat-projection-field-deletion
+src/IrGenerator_Call_Indirect.cpp	" is_ptr=", return_type.is_pointer(),	1	flat-projection-field-deletion
+src/IrGenerator_Call_Indirect.cpp	if (ptr_type.pointer_levels().size() > 0) {	1	flat-projection-field-deletion
+src/IrGenerator_Call_Indirect.cpp	obj_result.pointer_depth.is_pointer() &&	1	flat-projection-field-deletion
+src/IrGenerator_Call_Indirect.cpp	this_arg_is_pointer_value = obj_result.pointer_depth.is_pointer() &&	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Conversions.cpp	(operand.pointer_depth.is_pointer() || address_only) &&	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Conversions.cpp	if (from_desc.pointer_levels.empty() && is_floating_point_type(from_desc.category())) {	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Conversions.cpp	if (operandIrOperands.pointer_depth.is_pointer()) {	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Conversions.cpp	if (param_type.is_pointer() && !param_type.pointer_levels().empty()) {	2	flat-projection-field-deletion
+src/IrGenerator_Expr_Conversions.cpp	if (to_desc.pointer_levels.empty()) {	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Conversions.cpp	if (type_node.pointer_depth() <= consumed_dereferences) {	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Conversions.cpp	operand.pointer_depth.is_pointer() ||	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Conversions.cpp	out = makeExprResult(type_node->type_index(), SizeInBits{static_cast<int>(type_node->size_in_bits())}, toIrOperand(resolvedVariableKey(identifier_handle)), PointerDepth{static_cast<int>(type_node->pointer_depth())}, ValueStorage::ContainsData);	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Conversions.cpp	result.pointer_depth = PointerDepth{static_cast<int>(type_node->pointer_depth())};	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Conversions.cpp	size_t remaining_pointer_depth = type_node.pointer_depth() - consumed_dereferences;	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Conversions.cpp	static_cast<int>(to_desc.pointer_levels.size())};	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Conversions.cpp	value_result.pointer_depth.is_pointer() ||	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Operators.cpp	!lhsExprResult.pointer_depth.is_pointer();	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Operators.cpp	? PointerDepth{static_cast<int>(exact_ternary_result_type->pointer_depth())}	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Operators.cpp	if (!lhs_operands.pointer_depth.is_pointer()) {	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Operators.cpp	if (lhs_operands.pointer_depth.is_pointer()) {	2	flat-projection-field-deletion
+src/IrGenerator_Expr_Operators.cpp	if (pointer_depth.is_pointer()) {	1	flat-projection-field-deletion
+src/IrGenerator_Expr_Operators.cpp	lhsExprResult.pointer_depth.is_pointer() || rhsExprResult.pointer_depth.is_pointer();	2	flat-projection-field-deletion
+src/IrGenerator_Expr_Primitives.cpp	if (dtor.is_arrow_access() && object_type.pointer_levels().size() > 0) {	1	flat-projection-field-deletion
+src/IrGenerator_Helpers.cpp	if (pointer_depth.is_pointer()) {	2	flat-projection-field-deletion
+src/IrGenerator_Lambdas.cpp	std::ranges::equal(stored.array_dimensions(), requested.array_dimensions()) &&	4	flat-projection-field-deletion
+src/IrGenerator_MemberAccess.cpp	conversion_return_type.runtime_pointer_depth() == 1 && destination_desc.pointer_levels.size() == 1 &&	1	flat-projection-field-deletion
+src/IrGenerator_MemberAccess.cpp	destination_desc.category() == TypeCategory::Struct && destination_desc.pointer_levels.empty() &&	1	flat-projection-field-deletion
+src/IrGenerator_MemberAccess.cpp	destination_desc.type_index, PointerDepth{static_cast<int>(destination_desc.pointer_levels.size())}, token);	1	flat-projection-field-deletion
+src/IrGenerator_MemberAccess.cpp	dim_sizes.reserve(decl.array_dimension_count());	1	flat-projection-field-deletion
+src/IrGenerator_MemberAccess.cpp	element_pointer_depth = static_cast<int>(element_desc.pointer_levels.size());	1	flat-projection-field-deletion
+src/IrGenerator_MemberAccess.cpp	if ((type_node && type_node->category() == TypeCategory::Struct && type_node->pointer_depth() == 0) ||	1	flat-projection-field-deletion
+src/IrGenerator_MemberAccess.cpp	if (base_type.pointer_levels().size() > 0) {	1	flat-projection-field-deletion
+src/IrGenerator_MemberAccess.cpp	if (base_uses_array_elements && decl_ptr->array_size().has_value()) {	1	flat-projection-field-deletion
+src/IrGenerator_MemberAccess.cpp	operand_pointer_depth = static_cast<int>(sema_.typeContext().get(operand_slot->type_id).pointer_levels.size());	1	flat-projection-field-deletion
+src/IrGenerator_MemberAccess.cpp	return decl.array_dimension_count();	1	flat-projection-field-deletion
+src/IrGenerator_Stmt_Control.cpp	auto array_size_node = array_decl.array_size();	1	flat-projection-field-deletion
+src/IrGenerator_Stmt_Control.cpp	if (element_type.array_dimensions().empty()) {	1	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	auto eval_result = ConstExpr::Evaluator::evaluate(*decl.array_size(), ctx);	2	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	auto size_expr = decl.array_size();	1	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	const bool initializer_is_object_pointer = type_node.is_pointer();	1	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	for (const size_t dimension : member.array_dimensions) {	1	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	if (!handled_as_reloc && type_node.is_pointer() && std::holds_alternative<StringLiteralNode>(init_expr)) {	1	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	if (decl.is_array() && decl.array_size().has_value()) {	2	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	if (param_type->is_pointer() && !param_type->pointer_levels().empty()) {	2	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	if (struct_info.is_abstract && type_node.pointer_levels().empty()) {	1	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	if (type_info->getStructInfo()->is_abstract && type_node.pointer_levels().empty()) {	1	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	init_arg.pointer_depth = PointerDepth{static_cast<int>(param_type->pointer_depth())};	1	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	op.element_count = *type_node.array_size();	1	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	runtime_pointer_depth > 0 && init_operands.pointer_depth.is_pointer() &&	1	flat-projection-field-deletion
+src/IrGenerator_Stmt_Decl.cpp	} else if (type_node.array_size().has_value()) {	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_Decl.cpp	const size_t arr_count = member.array_dimensions[0];	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_Decl.cpp	const size_t declared_count = member.array_dimensions[0];	2	flat-projection-field-deletion
+src/IrGenerator_Visitors_Decl.cpp	for (size_t dimension : member.array_dimensions) {	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_Decl.cpp	if (member.is_array && !member.array_dimensions.empty()) {	3	flat-projection-field-deletion
+src/IrGenerator_Visitors_Namespace.cpp	!sema_.typeContext().get(cast_info.source_type_id).pointer_levels.empty() &&	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_Namespace.cpp	!sema_.typeContext().get(cast_info.target_type_id).pointer_levels.empty()) {	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_Namespace.cpp	sema_.typeContext().get(cast_info.target_type_id).pointer_levels.size();	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	array_type.set_array_dimensions(static_member.array_dimensions);	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	const size_t current_dim = static_member.array_dimensions[dim_index];	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	const size_t first_dimension_limit = member.array_dimensions[0];	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	const size_t subarray_limit = member.array_dimensions.size() > 1	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	for (size_t dim : member.array_dimensions) {	4	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	for (size_t dim = dimension_index + 1; dim < member.array_dimensions.size(); ++dim) {	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	for (size_t dim_size : static_member.array_dimensions) {	3	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	for (size_t dimension : member.array_dimensions) {	2	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	for (size_t dimension = current.dimension_index + 1; dimension < member.array_dimensions.size(); ++dimension) {	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	for (size_t next_dim = dim_index + 1; next_dim < static_member.array_dimensions.size(); ++next_dim) {	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	if (!member.is_array || member.array_dimensions.empty()) {	2	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	if (current.dimension_index + 1 == member.array_dimensions.size()) {	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	if (dim_index + 1 == static_member.array_dimensions.size()) {	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	if (dimension_index + 1 == member.array_dimensions.size()) {	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	if (frame.depth + 1 >= member.array_dimensions.size()) {	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	if (member.array_dimensions.size() > 1 &&	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	if (static_member.is_array && !static_member.array_dimensions.empty() && static_struct_info) {	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	subarray_element_count *= member.array_dimensions[dim];	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	subarray_element_count *= member.array_dimensions[dimension];	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	subarray_elements *= static_member.array_dimensions[next_dim];	1	flat-projection-field-deletion
+src/IrGenerator_Visitors_TypeInit.cpp	} else if (static_member.is_array && !static_member.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/NameMangling.h	!normalized.legacy_declarator_pointer_wrappers().empty());	1	flat-projection-field-deletion
+src/NameMangling.h	const auto pointer_wrappers = normalized.legacy_declarator_pointer_wrappers();	1	flat-projection-field-deletion
+src/NameMangling.h	const auto ptr_levels = normalized.legacy_declarator_pointer_wrappers();	1	flat-projection-field-deletion
+src/NameMangling.h	normalized.without_innermost_legacy_pointer_wrapper();	1	flat-projection-field-deletion
+src/OverloadResolution.h	!resolved_param_spec.is_pointer() &&	1	flat-projection-field-deletion
+src/OverloadResolution.h	!std::ranges::equal(lhs.array_dimensions(), rhs.array_dimensions()) ||	2	flat-projection-field-deletion
+src/OverloadResolution.h	!syntax.pointer_levels().empty() || syntax.is_array() ||	1	flat-projection-field-deletion
+src/OverloadResolution.h	!to.is_array() && to.is_pointer()) {	1	flat-projection-field-deletion
+src/OverloadResolution.h	(from.is_array() || from.is_pointer() || from.is_function_pointer())) {	1	flat-projection-field-deletion
+src/OverloadResolution.h	(to.is_pointer() || to.is_function_pointer() ||	2	flat-projection-field-deletion
+src/OverloadResolution.h	: (is_builtin_type(effectiveCategory(to)) || effectiveCategory(to) == TypeCategory::Enum || to.is_pointer() || to.is_function_pointer() ||	1	flat-projection-field-deletion
+src/OverloadResolution.h	arg.array_sizes.assign(spec.array_dimensions().begin(), spec.array_dimensions().end());	2	flat-projection-field-deletion
+src/OverloadResolution.h	argument_type.pointer_depth() != lhs_param.pointer_depth()) {	2	flat-projection-field-deletion
+src/OverloadResolution.h	const bool from_pointer = from.is_pointer();	1	flat-projection-field-deletion
+src/OverloadResolution.h	const bool source_is_pointer_like = effective_source_type.is_pointer() ||	1	flat-projection-field-deletion
+src/OverloadResolution.h	const bool to_pointer = to.is_pointer();	1	flat-projection-field-deletion
+src/OverloadResolution.h	const size_t shared_pointer_depth = std::min(from.pointer_levels().size(), to.pointer_levels().size());	2	flat-projection-field-deletion
+src/OverloadResolution.h	const std::span<const size_t> source_dims = spec.array_dimensions();	1	flat-projection-field-deletion
+src/OverloadResolution.h	for (size_t i = 0; i + 1 < lhs.pointer_levels().size(); ++i) {	1	flat-projection-field-deletion
+src/OverloadResolution.h	if (!arg_spec.is_pointer() &&	1	flat-projection-field-deletion
+src/OverloadResolution.h	if (!argument_type.is_pointer()) {	1	flat-projection-field-deletion
+src/OverloadResolution.h	if (!member.array_dimensions.empty()) {	2	flat-projection-field-deletion
+src/OverloadResolution.h	if (from.is_pointer() && to.is_pointer()) {	2	flat-projection-field-deletion
+src/OverloadResolution.h	if (from.pointer_depth() != to.pointer_depth()) {	4	flat-projection-field-deletion
+src/OverloadResolution.h	if (from.pointer_levels()[index].cv_qualifier != to.pointer_levels()[index].cv_qualifier) {	2	flat-projection-field-deletion
+src/OverloadResolution.h	if (lhs.pointer_levels()[i].cv_qualifier != rhs.pointer_levels()[i].cv_qualifier) {	2	flat-projection-field-deletion
+src/OverloadResolution.h	if (lhs_param.pointer_depth() == 0 ||	1	flat-projection-field-deletion
+src/OverloadResolution.h	if (param_spec.is_pointer() || param_spec.is_function_pointer() ||	1	flat-projection-field-deletion
+src/OverloadResolution.h	if (param_type.is_reference() || !param_type.is_pointer()) {	1	flat-projection-field-deletion
+src/OverloadResolution.h	lhs.pointer_depth() != rhs.pointer_depth() ||	2	flat-projection-field-deletion
+src/OverloadResolution.h	lhs.pointer_levels().size() != rhs.pointer_levels().size() ||	2	flat-projection-field-deletion
+src/OverloadResolution.h	lhs_param.pointer_depth() != rhs_param.pointer_depth() ||	2	flat-projection-field-deletion
+src/OverloadResolution.h	member_type.set_array_dimensions(member.array_dimensions);	1	flat-projection-field-deletion
+src/OverloadResolution.h	member_type.set_pointee_array_dimensions(member.array_dimensions);	1	flat-projection-field-deletion
+src/OverloadResolution.h	return !spec.is_pointer() && !spec.is_function_pointer() && !spec.is_member_function_pointer() && !spec.is_member_object_pointer() &&	1	flat-projection-field-deletion
+src/OverloadResolution.h	return parameter_type.is_pointer() ||	1	flat-projection-field-deletion
+src/OverloadResolution.h	return pointerToArrayExtentsCompatible(from.array_dimensions(), to.array_dimensions());	2	flat-projection-field-deletion
+src/OverloadResolution.h	return type.is_pointer() && !type.is_array();	1	flat-projection-field-deletion
+src/OverloadResolution.h	size_t total_pointer_depth = spec.pointer_depth();	1	flat-projection-field-deletion
+src/OverloadResolution.h	to.array_dimensions().empty()) {	1	flat-projection-field-deletion
+src/ParserTemplateClassShared.h	array_dimensions.reserve(type_dimensions.size() + resolved_alias.array_dimensions.size());	1	boundary6-template-argument-identity
+src/ParserTemplateClassShared.h	const std::span<const size_t> type_dimensions = type_spec.array_dimensions();	1	boundary6-template-argument-identity
+src/ParserTemplateClassShared.h	for (const auto& ptr_level : original_type_spec.pointer_levels()) {	1	boundary6-template-argument-identity
+src/ParserTemplateClassShared.h	for (size_t dimension : resolved_alias.array_dimensions) {	1	boundary6-template-argument-identity
+src/ParserTemplateClassShared.h	if (!resolved_alias.array_dimensions.empty()) {	1	boundary6-template-argument-identity
+src/ParserTemplateClassShared.h	if (type_spec.pointer_depth() != 0 || type_spec.is_array()) {	1	boundary6-template-argument-identity
+src/ParserTemplateClassShared.h	if constexpr (requires(decltype(*arg) a) { a.array_size(); }) {	1	boundary6-template-argument-identity
+src/ParserTemplateHelpers.h	effective.pointer_level_cv_qualifiers.reserve(type_spec.pointer_levels().size());	1	boundary6-template-argument-identity
+src/ParserTemplateHelpers.h	for (const PointerLevel& level : type_spec.pointer_levels()) {	1	boundary6-template-argument-identity
+src/ParserTemplateHelpers.h	for (const auto& pl : param_type_spec.pointer_levels()) {	1	boundary6-template-argument-identity
+src/ParserTemplateHelpers.h	for (const auto& pointer_level : param_type_spec.pointer_levels()) {	1	boundary6-template-argument-identity
+src/ParserTemplateHelpers.h	for (const auto& ptr_level : substituted_return_type.pointer_levels()) {	1	boundary6-template-argument-identity
+src/ParserTemplateHelpers.h	for (size_t i = 0; i < instantiated_arg.array_dimensions.size(); ++i) {	1	boundary6-template-argument-identity
+src/ParserTemplateHelpers.h	if (instantiated_arg.array_dimensions[i] != out_of_line_arg.array_dimensions[i]) {	2	boundary6-template-argument-identity
+src/ParserTemplateHelpers.h	instantiated_arg.array_dimensions.size() != out_of_line_arg.array_dimensions.size()) {	2	boundary6-template-argument-identity
+src/ParserTemplateHelpers.h	substituted_type.limit_pointer_depth(pattern_type.pointer_depth());	1	boundary6-template-argument-identity
+src/ParserTemplateHelpers.h	substituted_type.pointer_depth() <= pattern_type.pointer_depth()) {	2	boundary6-template-argument-identity
+src/Parser_Core.cpp	!candidate.array_dimensions().empty()) {	1	flat-projection-field-deletion
+src/Parser_Core.cpp	if (current.array_dimensions().empty() &&	1	flat-projection-field-deletion
+src/Parser_Core.cpp	if (type_spec.is_pointer() || type_spec.is_reference() || type_spec.is_function_pointer()) {	1	flat-projection-field-deletion
+src/Parser_Core.cpp	if (type_spec.is_pointer() || type_spec.is_reference() || type_spec.is_rvalue_reference() ||	1	flat-projection-field-deletion
+src/Parser_Decl_DeclaratorCore.cpp	!spec.array_dimensions().empty() &&	1	flat-projection-field-deletion
+src/Parser_Decl_DeclaratorCore.cpp	: base_type.pointer_levels().front().cv_qualifier)	1	flat-projection-field-deletion
+src/Parser_Decl_DeclaratorCore.cpp	: base_type.pointer_levels().front().cv_qualifier));	1	flat-projection-field-deletion
+src/Parser_Decl_DeclaratorCore.cpp	base_type.pointer_levels().empty()	2	flat-projection-field-deletion
+src/Parser_Decl_DeclaratorCore.cpp	const auto inner_dimensions = type_spec.array_dimensions();	1	flat-projection-field-deletion
+src/Parser_Decl_DeclaratorCore.cpp	const size_t denoted_prefix_count = base_type.has_member_class() ? 1u : base_type.pointer_levels().size();	1	flat-projection-field-deletion
+src/Parser_Decl_DeclaratorCore.cpp	for (const PointerLevel &pointer : base_type.pointer_levels()) {	1	flat-projection-field-deletion
+src/Parser_Decl_DeclaratorCore.cpp	for (const size_t extent : base_type.array_dimensions()) {	1	flat-projection-field-deletion
+src/Parser_Decl_DeclaratorCore.cpp	for (const size_t extent : spec.array_dimensions()) {	2	flat-projection-field-deletion
+src/Parser_Decl_DeclaratorCore.cpp	if (base_type.array_dimensions().empty()) {	1	flat-projection-field-deletion
+src/Parser_Decl_DeclaratorCore.cpp	if (type_spec.has_ordered_declarator() || type_spec.has_pointee_array_declarator() || (is_alias_template && !type_spec.array_dimensions().empty())) {	1	flat-projection-field-deletion
+src/Parser_Decl_StructEnum.cpp	!substituted_return_type.is_pointer() &&	1	flat-projection-field-deletion
+src/Parser_Decl_StructEnum.cpp	for (size_t dim_size : type_spec.array_dimensions()) {	1	flat-projection-field-deletion
+src/Parser_Decl_StructEnum.cpp	if (!anon_member_type_spec.is_pointer() && !anon_member_type_spec.is_reference() && !anon_member_type_spec.is_rvalue_reference()) {	1	flat-projection-field-deletion
+src/Parser_Decl_StructEnum.cpp	if (!type_spec.array_dimensions().empty()) {	3	flat-projection-field-deletion
+src/Parser_Decl_StructEnum.cpp	if (!type_spec.is_pointer() && !type_spec.is_reference() && !type_spec.is_rvalue_reference()) {	1	flat-projection-field-deletion
+src/Parser_Decl_StructEnum.cpp	type_node.set_array_dimensions(targ.array_dimensions);	1	flat-projection-field-deletion
+src/Parser_Decl_StructEnum.cpp	type_spec.array_dimensions().begin(),	3	flat-projection-field-deletion
+src/Parser_Decl_StructEnum.cpp	type_spec.array_dimensions().end());	3	flat-projection-field-deletion
+src/Parser_Decl_StructEnum.cpp	type_spec.is_pointer() ||	1	flat-projection-field-deletion
+src/Parser_Decl_StructEnum.cpp	union_member.array_dimensions,	1	flat-projection-field-deletion
+src/Parser_Decl_TypedefUsing.cpp	if (!member_type_spec.array_dimensions().empty()) {	2	flat-projection-field-deletion
+src/Parser_Decl_TypedefUsing.cpp	if (!member_type_spec.is_pointer() && !member_type_spec.is_reference() && !member_type_spec.is_rvalue_reference()) {	1	flat-projection-field-deletion
+src/Parser_Decl_TypedefUsing.cpp	if (member_pointee_array_declarator && !member_type_spec.array_dimensions().empty()) {	1	flat-projection-field-deletion
+src/Parser_Decl_TypedefUsing.cpp	member_array_dimensions.assign(member_type_spec.array_dimensions().begin(), member_type_spec.array_dimensions().end());	4	flat-projection-field-deletion
+src/Parser_Decl_TypedefUsing.cpp	member_type_spec.array_dimensions().begin(),	1	flat-projection-field-deletion
+src/Parser_Decl_TypedefUsing.cpp	member_type_spec.array_dimensions().end());	1	flat-projection-field-deletion
+src/Parser_Expr_BinaryPrecedence.cpp	for (size_t dim_size : type_spec.array_dimensions()) {	1	flat-projection-field-deletion
+src/Parser_Expr_ControlFlowStmt.cpp	std::vector<size_t>(var_type.array_dimensions().begin(), var_type.array_dimensions().end()),	2	flat-projection-field-deletion
+src/Parser_Expr_ControlFlowStmt.cpp	var_type.array_dimensions());	1	flat-projection-field-deletion
+src/Parser_Expr_PrimaryExpr.cpp	CVQualifier level_cv = pointer_argument.pointer_levels()[i].cv_qualifier;	1	flat-projection-field-deletion
+src/Parser_Expr_PrimaryExpr.cpp	FLASH_LOG(Parser, Debug, " Arg[", i, "]: type=", (int)arg.type(), ", is_ref=", arg.is_reference(), ", is_rvalue_ref=", arg.is_rvalue_reference(), ", is_lvalue_ref=", arg.is_lvalue_reference(), ", is_ptr=", arg.is_pointer(), ", ptr_depth=", arg.runtime_pointer_depth());	1	flat-projection-field-deletion
+src/Parser_Expr_PrimaryExpr.cpp	const size_t depth = pointer_argument.pointer_depth();	1	flat-projection-field-deletion
+src/Parser_Expr_PrimaryExpr.cpp	if (arg_types.empty() || !arg_types.front().is_pointer()) {	1	flat-projection-field-deletion
+src/Parser_Expr_PrimaryExpr.cpp	if (pattern_return_type.pointer_depth() >	1	flat-projection-field-deletion
+src/Parser_Expr_PrimaryExpr.cpp	parsed_arg.array_size() == concrete_arg->array_size();	2	flat-projection-field-deletion
+src/Parser_Expr_PrimaryExpr.cpp	pattern_return_type.pointer_depth();	1	flat-projection-field-deletion
+src/Parser_Expr_PrimaryExpr.cpp	target_return_type.pointer_depth()) {	1	flat-projection-field-deletion
+src/Parser_Expr_PrimaryUnary.cpp	for (size_t extent : type_spec.array_dimensions()) {	1	flat-projection-field-deletion
+src/Parser_Expr_QualLookup.cpp	!candidate.array_dimensions().empty()) {	1	flat-projection-field-deletion
+src/Parser_Expr_QualLookup.cpp	for (size_t level = 1; level < member_pointer_type.pointer_depth(); ++level) {	1	flat-projection-field-deletion
+src/Parser_Expr_QualLookup.cpp	if (!member_pointer_type.has_member_class() || member_pointer_type.pointer_depth() == 0 || member_pointer_type.is_member_function_pointer() ||	1	flat-projection-field-deletion
+src/Parser_Expr_QualLookup.cpp	if (!return_alias_info.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/Parser_Expr_QualLookup.cpp	if (current.array_dimensions().empty() &&	1	flat-projection-field-deletion
+src/Parser_Expr_QualLookup.cpp	if (result.array_dimensions().size() > 1) {	1	flat-projection-field-deletion
+src/Parser_Expr_QualLookup.cpp	if (result.pointer_levels().empty() &&	1	flat-projection-field-deletion
+src/Parser_Expr_QualLookup.cpp	result.add_pointer_level(member_pointer_type.pointer_levels()[level].cv_qualifier);	1	flat-projection-field-deletion
+src/Parser_Expr_QualLookup.cpp	result.set_array_dimensions(member_pointer_type.array_dimensions());	1	flat-projection-field-deletion
+src/Parser_Expr_QualLookup.cpp	result.set_pointee_array_dimensions(member_pointer_type.array_dimensions());	1	flat-projection-field-deletion
+src/Parser_Expr_QualLookup.cpp	type.set_array_dimensions(return_alias_info.array_dimensions);	1	flat-projection-field-deletion
+src/Parser_FunctionBodies.cpp	decl_type->pointer_depth() != def_type->pointer_depth() ||	2	flat-projection-field-deletion
+src/Parser_FunctionHeaders.cpp	const auto dimensions = orig_type.array_dimensions();	1	flat-projection-field-deletion
+src/Parser_FunctionHeaders.cpp	} else if ((decl.array_size().has_value() || alias_array_parameter) &&	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	auto eval_result = ConstExpr::Evaluator::evaluate(*decl_node.array_size(), eval_ctx);	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	const auto& arg_level = argument_type.pointer_levels().back();	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	const auto& lhs_levels = lhs.pointer_levels();	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	const auto& param_level = param_type.pointer_levels().back();	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	const auto& rhs_levels = rhs.pointer_levels();	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	const std::span<const size_t> trailing_dims = type_specifier.array_dimensions();	2	flat-projection-field-deletion
+src/Parser_Statements.cpp	context.array_size = spec.array_size();	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	element_type.set_array(true, element_arg.array_size());	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	if (!has_unsized_outer_dimension && spec.array_dimension_count() > 1 && context.array_size.has_value()) {	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	if (argument_type.pointer_depth() == 0) {	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	if (decl_node.array_size().has_value()) {	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	if (lhs.pointer_depth() != rhs.pointer_depth())	2	flat-projection-field-deletion
+src/Parser_Statements.cpp	if (type_specifier.category() == TypeCategory::Struct && !type_specifier.is_pointer() &&	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	member_type_spec.set_array_dimensions(member.array_dimensions);	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	member_type_spec.set_array_dimensions(target_member.array_dimensions);	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	type_specifier.array_dimension_count() > 0) {	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	while (param_type.pointer_depth() > 0) {	1	flat-projection-field-deletion
+src/Parser_Statements.cpp	} else if (spec.array_dimension_count() > 1) {	1	flat-projection-field-deletion
+src/Parser_Templates_Class.cpp	auto pre_pointer_depth = param_type.pointer_depth();	1	boundary6-template-argument-identity
+src/Parser_Templates_Class.cpp	for (size_t dim_size : type_spec.array_dimensions()) {	2	boundary6-template-argument-identity
+src/Parser_Templates_Class.cpp	if (!type_spec.is_pointer() && !type_spec.is_reference() && !type_spec.is_rvalue_reference()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Class.cpp	if (arg.array_size().has_value()) {	2	boundary6-template-argument-identity
+src/Parser_Templates_Class.cpp	if (member_pointee_array_declarator && !type_spec.array_dimensions().empty()) {	2	boundary6-template-argument-identity
+src/Parser_Templates_Class.cpp	pattern_name.append("["sv).append(static_cast<int64_t>(*arg.array_size())).append("]"sv);	1	boundary6-template-argument-identity
+src/Parser_Templates_Class.cpp	pattern_name_builder.append("[").append(static_cast<int64_t>(*arg.array_size())).append("]");	1	boundary6-template-argument-identity
+src/Parser_Templates_Class.cpp	type_spec.array_dimensions().begin(),	2	boundary6-template-argument-identity
+src/Parser_Templates_Class.cpp	type_spec.array_dimensions().end());	2	boundary6-template-argument-identity
+src/Parser_Templates_Function.cpp	arg.array_dimensions.assign(arg_info.array_dimensions.begin(), arg_info.array_dimensions.end());	3	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	", array_dimensions.size()=", type_alias.array_dimensions.size(),	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	? source.pointer_levels()[pointer_index].cv_qualifier	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	ASTNode array_size_node = *decl.array_size();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	const auto dimensions = substituted_type_spec.array_dimensions();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	const auto substituted_dimensions = substituted_type_spec.array_dimensions();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	const size_t existing_pointer_depth = target.pointer_depth();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	for (const auto& dim_expr : type_alias.array_dimensions) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	for (const auto& pl : param_type_spec.pointer_levels())	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	for (const auto& pl : return_type_spec.pointer_levels())	2	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	for (const auto& ptr_level : param_type_spec.pointer_levels()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	for (const auto& ptr_level : type_spec.pointer_levels()) {	2	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	for (size_t dim_size : static_member.array_dimensions) {	5	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	for (size_t dim_size : type_spec.array_dimensions()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	for (size_t pointer_index = existing_pointer_depth; pointer_index < source.pointer_depth(); ++pointer_index) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	for (size_t pointer_index = target.pointer_depth();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	if (!(type_spec.is_pointer() || type_spec.is_function_pointer() ||	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	if (!substituted_type_spec.is_pointer() && !substituted_type_spec.is_reference() && !substituted_type_spec.is_rvalue_reference() && member_type_index.category() == TypeCategory::Struct) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	if (!target.is_array() && !source.array_dimensions.empty()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	if (decl.array_size().has_value()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	if (substituted_type_spec.is_pointer() || substituted_type_spec.is_reference() || substituted_type_spec.is_rvalue_reference()) {	2	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	if (type_alias.array_dimensions.empty()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	if (type_spec.is_pointer() || type_spec.is_function_pointer() ||	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	if (type_spec.is_pointer() || type_spec.is_reference() || type_spec.is_rvalue_reference()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	original_type_spec->array_dimensions());	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	pointer_index < source.pointer_levels().size()	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	published.pointee_array_declarator, published.array_dimensions) != published.canonical_type_id) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	size_t ptr_depth = substituted_member_type_spec.pointer_depth();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	static_member.array_dimensions,	8	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	stored_member.array_dimensions = resolved_array_dimensions;	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	substituted_array_size = decl.array_size();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	target.set_array_dimensions(source.array_dimensions());	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	target.set_array_dimensions(source.array_dimensions);	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	const auto& concrete_dims = ca_type.array_dimensions();	2	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	const auto& orig_levels = orig_param_type.pointer_levels();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	const auto& pattern_dims = func_param_decl.array_dimensions();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	const size_t concrete_dim_count = ca_type.array_dimension_count();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	const size_t pattern_dim_count = func_param_decl.array_dimension_count();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	for (const auto& pointer_level : alias_type_spec->pointer_levels()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	for (const auto& pointer_level : use_site_spec.pointer_levels()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	for (const auto& ptr_level : arg_type.pointer_levels()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	for (const auto& ptr_level : deduced_arg_type.pointer_levels()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	for (const auto& ptr_level : orig_return_type.pointer_levels()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	for (size_t pl = deduced_arg_type.pointer_depth(); pl < orig_param_type.pointer_depth(); ++pl) {	2	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	fp_type.pointer_depth(),	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	if (!type_spec.has_pointee_array_declarator() || !type_spec.array_dimensions().empty()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	if (ca_type.pointer_depth() < fp_type.pointer_depth()) {	2	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	if (orig_param_type.pointer_depth() > deduced_arg_type.pointer_depth()) {	2	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	if (param_decl.array_dimension_count() <= 1) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	if (type_spec.array_dimensions().empty()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	resolved_dims.reserve(param_decl.array_dimension_count());	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	resolved_spec.set_array_dimensions(alias_type_spec->array_dimensions());	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	resolved_spec.set_array_dimensions(use_site_spec.array_dimensions());	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	static_cast<uint8_t>(new_arg.pointer_depth - fp_type.pointer_depth());	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Deduction.cpp	while (element_spec.pointer_depth() > 0) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	const size_t arg_ptr = call_arg_types[pi].pointer_depth();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	const size_t param_ptr = pts.pointer_depth();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	const std::span<const size_t> target_dimensions = target.array_dimensions();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	for (const auto& ptr_level : alias_type_spec.pointer_levels()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	for (const auto& ptr_level : original_param_type.pointer_levels()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	for (const auto& ptr_level : original_type_spec.pointer_levels()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	for (size_t dimension : alias_type_spec.array_dimensions()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	if (fp_ptr_depth > 0 && ca_type.pointer_depth() >= fp_ptr_depth) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	if (fp_type.pointer_depth() > ca_type.pointer_depth()) {	2	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	lhs_type->pointer_depth() != rhs_type->pointer_depth() ||	2	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	lhs_type->pointer_depth() == rhs_type->pointer_depth() &&	2	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	stripped.limit_pointer_depth(ca_type.pointer_depth() - fp_ptr_depth);	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	target_dimensions.size() + alias_type_spec.array_dimensions().size());	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	tparam_fp_pointer_depth[base_name] = fp_type.pointer_depth();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Substitution.cpp	concrete_arg.array_dimensions = std::move(resolved_alias_arg.array_dimensions);	2	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Substitution.cpp	if (!resolved_alias.array_dimensions.empty()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Substitution.cpp	if (arg.is_array && !arg.array_dimensions.empty()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Substitution.cpp	if (type_spec.has_pointee_array_declarator() && !type_spec.array_dimensions().empty()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Substitution.cpp	new_type.set_array_dimensions(arg.array_dimensions);	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Substitution.cpp	new_type.set_array_dimensions(resolved_alias.array_dimensions);	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Substitution.cpp	size_t ptr_depth = type_spec.pointer_depth();	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Substitution.cpp	static_cast<int>(type_spec.pointer_depth()),	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Substitution.cpp	static_member.array_dimensions,	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Substitution.cpp	type_spec.array_dimensions().begin(),	1	boundary6-template-argument-identity
+src/Parser_Templates_Inst_Substitution.cpp	type_spec.array_dimensions().end());	1	boundary6-template-argument-identity
+src/Parser_Templates_Lazy.cpp	for (const auto& pl : param_type_spec.pointer_levels())	1	boundary6-template-argument-identity
+src/Parser_Templates_Lazy.cpp	for (const auto& ptr_level : param_type_spec.pointer_levels()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Lazy.cpp	for (size_t dim_size : lazy_info.array_dimensions) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Lazy.cpp	lazy_info.array_dimensions,	1	boundary6-template-argument-identity
+src/Parser_Templates_Lazy.cpp	std::span<const size_t>(outer_arg_info.array_dimensions.data(), outer_arg_info.array_dimensions.size()));	2	boundary6-template-argument-identity
+src/Parser_Templates_Params.cpp	!param.type_specifier_node().array_dimensions().empty()))) {	2	boundary6-template-argument-identity
+src/Parser_Templates_Params.cpp	const size_t member_saved_pointer_levels = type_node.pointer_levels().size();	1	boundary6-template-argument-identity
+src/Parser_Templates_Params.cpp	for (const PointerLevel& level : type_node.pointer_levels()) {	2	boundary6-template-argument-identity
+src/Parser_Templates_Params.cpp	return type_spec.is_reference_to_array() && !type_spec.array_dimensions().empty();	1	boundary6-template-argument-identity
+src/Parser_Templates_Params.cpp	target_type.array_dimensions().empty() ||	1	boundary6-template-argument-identity
+src/Parser_Templates_Substitution.cpp	for (const PointerLevel& pointer_level : type_spec.pointer_levels()) {	1	boundary6-template-argument-identity
+src/Parser_Templates_Substitution.cpp	substituted_spec.array_dimensions().begin(),	1	boundary6-template-argument-identity
+src/Parser_Templates_Substitution.cpp	substituted_spec.array_dimensions().end());	1	boundary6-template-argument-identity
+src/Parser_Templates_Substitution.cpp	type_spec.array_dimensions().begin(),	1	boundary6-template-argument-identity
+src/Parser_Templates_Substitution.cpp	type_spec.array_dimensions().end());	1	boundary6-template-argument-identity
+src/Parser_TypeSpecifiers.cpp	alias_spec->pointer_depth());	1	boundary6-template-argument-identity
+src/Parser_TypeSpecifiers.cpp	alias_target_type_spec.array_dimensions().begin(),	1	boundary6-template-argument-identity
+src/Parser_TypeSpecifiers.cpp	alias_target_type_spec.array_dimensions().end());	1	boundary6-template-argument-identity
+src/Parser_TypeSpecifiers.cpp	if (instantiated_type.pointer_depth() == 0 &&	1	boundary6-template-argument-identity
+src/Parser_TypeSpecifiers.cpp	instantiated_type.array_dimensions().begin(),	1	boundary6-template-argument-identity
+src/Parser_TypeSpecifiers.cpp	instantiated_type.array_dimensions().end());	1	boundary6-template-argument-identity
+src/Parser_TypeSpecifiers.cpp	resolved_alias.array_dimensions);	4	boundary6-template-argument-identity
+src/Parser_TypeSpecifiers.cpp	resolved_alias_target_type_spec.array_dimensions().begin(),	1	boundary6-template-argument-identity
+src/Parser_TypeSpecifiers.cpp	resolved_alias_target_type_spec.array_dimensions().end());	1	boundary6-template-argument-identity
+src/Parser_TypeSpecifiers.cpp	type_spec.set_array_dimensions(resolved_alias.array_dimensions);	1	boundary6-template-argument-identity
+src/Parser_TypeSpecifiers.cpp	type_spec.set_pointee_array_dimensions(resolved_alias.array_dimensions);	1	boundary6-template-argument-identity
+src/SemanticAnalysis.cpp	!arg_desc.array_dimensions.empty() ||	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!array_desc.array_dimensions.empty() || !array_desc.pointer_levels.empty();	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!from_desc.array_dimensions.empty() &&	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!from_desc.array_dimensions.empty() ||	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!from_desc.pointer_levels.empty() &&	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!from_desc.pointer_levels.empty() ||	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!object_desc.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!object_desc.pointer_levels.empty() ||	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!operand.pointer_levels.empty() || !operand.array_dimensions.empty()) {	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!operand_desc.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!operand_desc.pointer_levels.empty() ||	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!receiver_type.pointer_levels.empty() &&	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!std::ranges::equal(lhs.array_dimensions(), rhs.array_dimensions())) {	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!target_desc.pointer_levels.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	!to_desc.pointer_levels.empty() &&	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	(!to_desc.pointer_levels.empty() ||	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	(arg_desc.array_dimensions.empty() ||	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	TypeSpecifierNode element_type = materializeTypeSpecifierWithMaxPointerDepth(return_desc, return_desc.pointer_levels.size() - 1);	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	allocated.pointer_levels.push_back(PointerLevel{CVQualifier::None});	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	const bool arg_is_array = arg_type_id && !type_context_.get(arg_type_id).array_dimensions.empty();	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	const bool boolean_target = to_desc.category() == TypeCategory::Bool && to_desc.pointer_levels.empty() && to_desc.array_dimensions.empty();	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	const bool is_pointer = !from_desc.pointer_levels.empty() ||	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	const bool target_has_indirection = !to_desc.pointer_levels.empty() || !to_desc.array_dimensions.empty();	8	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.array_dimensions.clear();	3	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.array_dimensions.empty() &&	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.array_dimensions.empty() && !alias_info.array_dimensions.empty()) {	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.array_dimensions.push_back(dim);	3	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.array_dimensions.push_back(dimension);	3	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.array_dimensions.push_back(extent);	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.array_dimensions.push_back(n);	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.pointer_levels.back().cv_qualifier = member_cv;	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.pointer_levels.back().cv_qualifier |= receiver_cv;	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.pointer_levels.clear();	3	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.pointer_levels.empty() &&	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.pointer_levels.push_back(PointerLevel{CVQualifier::None});	3	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.pointer_levels.push_back(PointerLevel{level_cv});	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.pointer_levels.push_back(PointerLevel{});	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.pointer_levels.push_back(level);	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.pointer_levels.push_back(pl);	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	desc.pointer_levels.push_back(pointer);	3	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	for (auto dim : type.array_dimensions()) {	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	for (const PointerLevel& level : projected.pointer_levels()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	for (const PointerLevel& pointer : materialized.pointer_levels()) {	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	for (const PointerLevel& pointer : resolved_syntax.pointer_levels()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	for (const auto& pl : type.pointer_levels()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	for (const auto& pointer_level : desc.pointer_levels) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	for (const size_t dimension : materialized.array_dimensions()) {	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	for (const size_t dimension : projected.array_dimensions()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	for (const size_t extent : resolved_syntax.array_dimensions()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	for (size_t dim : arg.array_dimensions) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	for (size_t dimension : member.array_dimensions) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	from_desc.array_dimensions.begin() + 1,	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	from_desc.array_dimensions.empty() &&	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	from_desc.array_dimensions.end(),	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	from_desc.array_dimensions.size() == to_desc.array_dimensions.size() + 1 &&	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	from_desc.pointer_levels.empty() &&	3	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	from_desc.pointer_levels.empty() && from_desc.array_dimensions.empty() &&	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	from_desc.pointer_levels.size() == 1 &&	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!annotated_conversion && source_desc.category() == TypeCategory::Struct && source_desc.pointer_levels.empty() &&	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!array_desc.array_dimensions.empty() || !array_desc.pointer_levels.empty() || array_desc.pointee_array_declarator) {	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!desc.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!desc.pointer_levels.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!from_desc.array_dimensions.empty() && !to_desc.pointer_levels.empty() && (direct_array_decay || decay_followed_by_void_pointer_conversion)) {	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!from_desc.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!from_desc.pointer_levels.empty() || !to_desc.pointer_levels.empty())	4	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!lhs_desc.array_dimensions.empty() || !rhs_desc.array_dimensions.empty())	6	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!lhs_desc.pointer_levels.empty() || !lhs_desc.array_dimensions.empty())	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!lhs_desc.pointer_levels.empty() || !rhs_desc.pointer_levels.empty())	6	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!lhs_desc.pointer_levels.empty() || lhs_desc.category() == TypeCategory::Struct ||	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!object_desc.pointer_levels.empty() || !object_desc.array_dimensions.empty())	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!operand.pointer_levels.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!operand_desc.array_dimensions.empty())	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!operand_desc.pointer_levels.empty() || !operand_desc.array_dimensions.empty()) {	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!operand_desc.pointer_levels.empty())	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!operand_type && result_desc.pointer_levels.empty() && descriptorHasProjectablePointerOrArray(result_desc)) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!t_desc.pointer_levels.empty() || !f_desc.pointer_levels.empty())	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!to_desc.array_dimensions.empty())	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!true_desc.pointer_levels.empty() || !false_desc.pointer_levels.empty())	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!type.pointer_levels.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!type_spec.array_dimensions().empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (arg.is_array && !arg.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (array_desc.category() == TypeCategory::Struct && array_desc.pointer_levels.empty() && array_desc.array_dimensions.empty() &&	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (array_dimensions != other.array_dimensions)	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (deduced_type->pointer_depth() > 0) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (desc.pointee_array_declarator || !desc.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (desc.pointer_levels.empty() && desc.array_dimensions.empty() && !desc.pointee_array_declarator &&	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (desc.pointer_levels.empty()) {	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (from_desc.category() == TypeCategory::Struct && from_desc.pointer_levels.empty() && from_desc.array_dimensions.empty() &&	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (operand.pointer_levels.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (pointer_levels.size() != other.pointer_levels.size())	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (pointer_levels[i].cv_qualifier != other.pointer_levels[i].cv_qualifier)	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (to_desc.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	operand.pointer_levels.pop_back();	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	pointee_dimensions.reserve(decl.array_dimension_count());	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	resolved_dimensions.reserve(decl.array_dimension_count());	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	result_desc.pointer_levels.pop_back();	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	result_desc.pointer_levels.push_back(PointerLevel{});	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	return !desc.pointer_levels.empty() && desc.array_dimensions.empty();	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	return !desc.pointer_levels.empty() || !desc.array_dimensions.empty() || desc.pointee_array_declarator ||	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	return !desc.pointer_levels.empty();	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	source_desc.array_dimensions.empty() && target_desc.pointer_levels.empty() && target_desc.array_dimensions.empty()) {	3	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	to_desc.array_dimensions.begin(),	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	to_desc.array_dimensions.empty() &&	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	to_desc.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	to_desc.array_dimensions.end());	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	to_desc.pointer_levels.empty() &&	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	to_desc.pointer_levels.empty() && to_desc.array_dimensions.empty() &&	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	to_desc.pointer_levels.empty()) &&	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	to_desc.pointer_levels.size() == 1 &&	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	to_desc.pointer_levels.size() == 1;	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	to_desc.pointer_levels.size() == from_desc.pointer_levels.size() + 1 &&	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	type.pointer_levels.back().cv_qualifier,	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	type_node.set_array_dimensions(desc.array_dimensions);	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	type_node.set_pointee_array_dimensions(desc.array_dimensions);	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	} else if (!desc.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	} else if (!pointee.pointer_levels().empty()) {	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	} else if (!result.object_desc.pointer_levels.empty() || !result.object_desc.array_dimensions.empty() ||	2	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	} else if (!result_desc.pointer_levels.empty()) {	1	flat-projection-field-deletion
+src/SemanticTypes.h	for (const auto& pl : d.pointer_levels)	1	flat-projection-field-deletion
+src/SemanticTypes.h	for (size_t dim : d.array_dimensions)	1	flat-projection-field-deletion
+src/SemanticTypes.h	h = combine(h, d.array_dimensions.size());	1	flat-projection-field-deletion
+src/SemanticTypes.h	h = combine(h, d.pointer_levels.size());	1	flat-projection-field-deletion
+src/SymbolTable.h	: first.array_dimensions()[index - (first_unknown_outer_bound ? 1 : 0)];	1	flat-projection-field-deletion
+src/SymbolTable.h	: second.array_dimensions()[index - (second_unknown_outer_bound ? 1 : 0)];	1	flat-projection-field-deletion
+src/SymbolTable.h	const auto first_pointers = first.pointer_levels();	1	flat-projection-field-deletion
+src/SymbolTable.h	const auto second_pointers = second.pointer_levels();	1	flat-projection-field-deletion
+src/SymbolTable.h	const size_t first_dimension_count = first.array_dimension_count() +	1	flat-projection-field-deletion
+src/SymbolTable.h	const size_t second_dimension_count = second.array_dimension_count() +	1	flat-projection-field-deletion
+src/SymbolTable.h	existing_declaration.array_dimensions().begin(),	1	flat-projection-field-deletion
+src/SymbolTable.h	existing_declaration.array_dimensions().end()));	1	flat-projection-field-deletion
+src/SymbolTable.h	new_type.set_array_dimensions(existing_type.array_dimensions());	1	flat-projection-field-deletion
+src/TargetABI.h	for (size_t dimension : member.array_dimensions) {	1	flat-projection-field-deletion
+src/TemplateArgumentMaterialization.h	for (const PointerLevel& pointer_level : type.pointer_levels()) {	1	boundary6-template-argument-identity
+src/TemplateArgumentMaterialization.h	for (size_t dim : type.array_dimensions()) {	1	boundary6-template-argument-identity
+src/TemplateConstraintSubsumption.h	return !type.is_pointer() && !type.is_reference() && !type.is_array() &&	1	boundary6-template-argument-identity
+src/TemplateEnvironment.cpp	info.array_dimensions.assign(arg.array_dimensions.begin(), arg.array_dimensions.end());	3	boundary6-template-argument-identity
+src/TemplateEnvironment.cpp	ta.array_dimensions.assign(arg.array_dimensions.begin(), arg.array_dimensions.end());	3	boundary6-template-argument-identity
+src/TemplateFunctionSignatureShape.h	if (!std::ranges::equal(lhs.array_dimensions(), rhs.array_dimensions())) {	2	boundary6-template-argument-identity
+src/TemplateRegistry_Lazy.h	for (const PointerLevel& pointer_level : type_spec.pointer_levels()) {	1	boundary6-template-argument-identity
+src/TemplateRegistry_Lazy.h	for (size_t dim : concrete_arg.array_dimensions) {	1	boundary6-template-argument-identity
+src/TemplateRegistry_Lazy.h	for (size_t dim : type_spec.array_dimensions()) {	1	boundary6-template-argument-identity
+src/TemplateRegistry_Lazy.h	if (auto single_dim = type_spec.array_size(); single_dim.has_value()) {	1	boundary6-template-argument-identity
+src/TemplateRegistry_Lazy.h	if (concrete_arg.array_dimensions.empty()) {	1	boundary6-template-argument-identity
+src/TemplateRegistry_Lazy.h	if (type_spec.array_dimensions().empty()) {	1	boundary6-template-argument-identity
+src/TemplateRegistry_Pattern.h	TemplateTypeArg dimension_arg( static_cast<int64_t>(*concrete_arg.array_size()), dimension_type);	1	boundary6-template-argument-identity
+src/TemplateRegistry_Pattern.h	c.array_dimensions.begin(),	1	boundary6-template-argument-identity
+src/TemplateRegistry_Pattern.h	c.array_dimensions.end());	1	boundary6-template-argument-identity
+src/TemplateRegistry_Pattern.h	deduced.array_dimensions.assign(	1	boundary6-template-argument-identity
+src/TemplateRegistry_Pattern.h	if (!concrete_arg.array_size().has_value()) {	1	boundary6-template-argument-identity
+src/TemplateRegistry_Pattern.h	if (*pattern_arg.array_size() != SIZE_MAX && *pattern_arg.array_size() != *concrete_arg.array_size()) {	3	boundary6-template-argument-identity
+src/TemplateRegistry_Pattern.h	if (*pattern_arg.array_size() == SIZE_MAX && !pattern_arg.array_dimension_parameter_names.empty() &&	1	boundary6-template-argument-identity
+src/TemplateRegistry_Pattern.h	if (arg.array_size().has_value()) {	1	boundary6-template-argument-identity
+src/TemplateRegistry_Pattern.h	if (pattern_arg.is_array && pattern_arg.array_size().has_value() && concrete_arg.array_size().has_value()) {	2	boundary6-template-argument-identity
+src/TemplateRegistry_Pattern.h	} else if (pattern_arg.is_array && pattern_arg.array_size().has_value() && *pattern_arg.array_size() == SIZE_MAX) {	2	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	: type_index(TypeIndex{0, category}), ref_qualifier(ReferenceQualifier::None), pointer_depth(0), pointer_cv_qualifiers(), cv_qualifier(CVQualifier::None), is_array(false), array_dimensions(), member_pointer_kind(MemberPointerKind::None), member_class_name(), injected_class_declaration(nullptr), is_value(true), value(val), has_typed_value_identity(false), typed_value_identity_handle(), is_pack(false), is_dependent(false), is_template_template_arg(false), template_name_handle() {}	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	: type_index(TypeIndex{}), ref_qualifier(ReferenceQualifier::None), pointer_depth(0), pointer_cv_qualifiers(), cv_qualifier(CVQualifier::None), is_array(false), array_dimensions(), member_pointer_kind(MemberPointerKind::None), member_class_name(), injected_class_declaration(nullptr), is_value(false), value(0), has_typed_value_identity(false), typed_value_identity_handle(), is_pack(false), is_dependent(false), dependent_name(), is_template_template_arg(false), template_name_handle() {}	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	: type_index(nativeTypeIndex(TypeCategory::Int)), ref_qualifier(ReferenceQualifier::None), pointer_depth(0), pointer_cv_qualifiers(), cv_qualifier(CVQualifier::None), is_array(false), array_dimensions(), member_pointer_kind(MemberPointerKind::None), member_class_name(), injected_class_declaration(nullptr), is_value(true), value(val), has_typed_value_identity(false), typed_value_identity_handle(), is_pack(false), is_dependent(false), is_template_template_arg(false), template_name_handle() {}	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	array_dimensions == other.array_dimensions &&	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	array_dimensions(type_spec.array_dimensions().begin(), type_spec.array_dimensions().end()), member_pointer_kind(MemberPointerKind::None),	2	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	const bool no_recorded_bound = arg.array_dimensions.empty();	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	deduced.array_dimensions.clear();	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	dependent_pattern.array_dimensions.begin(),	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	dependent_pattern.array_dimensions.end());	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	for (const auto& level : type_spec.pointer_levels()) {	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	if (arg.array_dimensions.empty()) {	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	if (arg_info.array_dimensions.empty() || arg_info.array_dimensions[0] == 0) {	2	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	materialized.array_dimensions.assign(arg_info.array_dimensions.begin(), arg_info.array_dimensions.end());	3	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	pattern_arg.array_dimensions.assign(	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	resolved_alias.member_class_name.has_value() || !resolved_alias.array_dimensions.empty() || resolved_alias.has_unsized_outer_array_dimension;	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	result.array_sizes.assign(arg.array_dimensions.begin(), arg.array_dimensions.end());	2	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	std::optional<size_t> array_size() const {	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	substituted_spec.set_array_dimensions(arg.array_dimensions);	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	substituted_spec.set_array_dimensions(arg_info.array_dimensions);	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	substituted_spec.set_pointee_array_dimensions(arg.array_dimensions);	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	substituted_spec.set_pointee_array_dimensions(arg_info.array_dimensions);	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	type_spec.set_array_dimensions(arg.array_dimensions);	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	type_spec.set_pointee_array_dimensions(arg.array_dimensions);	1	boundary6-template-argument-identity
+src/TemplateTypes.h	combineFunctionTypeIdentityHash(hash, std::hash<size_t>{}(type.array_dimensions.size()));	1	boundary6-template-argument-identity
+src/TemplateTypes.h	for (size_t dimension : type.array_dimensions) {	1	boundary6-template-argument-identity
+src/TemplateTypes.h	lhs.array_dimensions != rhs.array_dimensions || lhs.pointee_array_declarator != rhs.pointee_array_declarator ||	2	boundary6-template-argument-identity
+src/TypeSizeQuery.h	alias_info.array_dimensions.begin(),	1	flat-projection-field-deletion
+src/TypeSizeQuery.h	alias_info.array_dimensions.end());	1	flat-projection-field-deletion
+src/TypeSizeQuery.h	const std::span<const size_t> target_dimensions = target.array_dimensions();	1	flat-projection-field-deletion
+src/TypeSizeQuery.h	element_arg.array_dimensions.clear();	1	flat-projection-field-deletion
+src/TypeSizeQuery.h	for (size_t extent : arg_info.array_dimensions) {	1	flat-projection-field-deletion
+src/TypeSizeQuery.h	if (!alias_info.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/TypeSizeQuery.h	if (element_size_bits <= 0 || arg_info.array_dimensions.empty()) {	1	flat-projection-field-deletion
+src/TypeSizeQuery.h	member_type.set_array_dimensions(member.array_dimensions);	1	flat-projection-field-deletion
+src/TypeTraitEvaluator.cpp	for (const PointerLevel& pointer_level : type_spec.pointer_levels()) {	1	flat-projection-field-deletion
+src/TypeTraitEvaluator.cpp	for (size_t i = 0; i < normalized_lhs.pointer_levels().size(); ++i) {	1	flat-projection-field-deletion
+src/TypeTraitEvaluator.cpp	if (normalized_lhs.pointer_levels()[i].cv_qualifier !=	1	flat-projection-field-deletion
+src/TypeTraitEvaluator.cpp	normalized_lhs.array_dimensions(),	1	flat-projection-field-deletion
+src/TypeTraitEvaluator.cpp	normalized_lhs.pointer_levels().size() != normalized_rhs.pointer_levels().size() ||	2	flat-projection-field-deletion
+src/TypeTraitEvaluator.cpp	normalized_rhs.array_dimensions()) ||	1	flat-projection-field-deletion
+src/TypeTraitEvaluator.cpp	normalized_rhs.pointer_levels()[i].cv_qualifier) {	1	flat-projection-field-deletion
+src/TypeTraitEvaluator.cpp	resolved_alias.array_dimensions.begin(),	1	flat-projection-field-deletion
+src/TypeTraitEvaluator.cpp	resolved_alias.array_dimensions.end());	1	flat-projection-field-deletion
+src/TypeTraitEvaluator.cpp	type_spec.array_dimensions().begin(),	1	flat-projection-field-deletion
+src/TypeTraitEvaluator.cpp	type_spec.array_dimensions().end());	1	flat-projection-field-deletion
+src/TypeTraitEvaluator.cpp	type_spec.array_size(),	1	flat-projection-field-deletion
