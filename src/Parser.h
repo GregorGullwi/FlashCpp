@@ -4156,18 +4156,21 @@ private:
 	// parseMemberPointerOwnerAfterName + applyMemberPointerOwner.
 	void bindMemberPointerOwner(TypeSpecifierNode& type_spec, Token class_name_token);
 
-	// [dcl.mptr]: consume one `nested-name-specifier * cv-qualifier-seq(opt)`
-	// ptr-operator and apply its owner to the type specifier. `already_consumed_head`
-	// is the first nested-name-specifier component when the caller consumed it;
-	// `failure_position` must be saved before that component. Restores
-	// `failure_position` and returns nullopt when the tokens are not a member
-	// pointer. Returns the member-pointer cv-qualifier on success; the caller
-	// decides whether it becomes a flat pointer level or an ordered component.
-	std::optional<CVQualifier> tryConsumeMemberPointerPtrOperator(TypeSpecifierNode& type_spec, std::optional<Token> already_consumed_head,
-		SaveHandle failure_position);
+	struct MemberPointerPtrOperator {
+		MemberPointerOwnerParse owner;
+		CVQualifier cv;
+	};
 
-	// [dcl.mptr]: consume one member-pointer ptr-operator and add its pointer
-	// level to the type specifier. Restores the token position and returns false
+	// [dcl.mptr]: consume one `nested-name-specifier * cv-qualifier-seq(opt)`
+	// ptr-operator. `already_consumed_head` is the first nested-name-specifier
+	// component when the caller consumed it. Save `failure_position` before that component. Restores
+	// `failure_position` and returns nullopt when the tokens are not a member
+	// pointer. The caller applies the owner after capturing any existing pointee shape.
+	std::optional<MemberPointerPtrOperator> tryConsumeMemberPointerPtrOperator(std::optional<Token> already_consumed_head, SaveHandle failure_position);
+	void applyMemberObjectPointerPtrOperator(TypeSpecifierNode& type_spec, const MemberPointerPtrOperator& member_pointer, bool ordered);
+
+	// [dcl.mptr]: consume one member-pointer ptr-operator and extend the type
+	// specifier's declarator. Restores the token position and returns false
 	// when the next tokens are not one.
 	bool tryConsumeMemberPointerDeclarator(TypeSpecifierNode& type_spec);
 
@@ -4881,6 +4884,7 @@ private:	 // Resume private methods
 	ParseResult parseArrayDeclaratorSuffix(TypeSpecifierNode& type_spec, std::vector<ASTNode>* array_bound_expressions,
 		ArrayDeclaratorContext declarator_context);
 	void addConstantArrayDimensionsToTypeSpec(TypeSpecifierNode& type_spec, std::span<const ASTNode> dimension_exprs); // Constant-fold parsed "[expr]" bounds and apply all of them to the type-spec when every bound resolves
+	void consume_type_id_ptr_operators(TypeSpecifierNode& type_spec);
 	void consume_type_id_abstract_declarators(TypeSpecifierNode& type_spec); // Consume abstract-declarators on a type-id
 	void consume_type_id_abstract_declarators(
 		TypeSpecifierNode& type_spec,

@@ -57,13 +57,16 @@ int resolvedAliasElementSizeBits(const TypeInfo& type_info, const ResolvedAliasT
 // flat innermost-first order. Callers materialize references and arrays separately.
 void addAliasPointerLevels(const ResolvedAliasTypeInfo& resolved_alias, TypeSpecifierNode& type_spec) {
 	const std::vector<DeclaratorComponent>& components = resolved_alias.declarator_components;
-	const size_t pointer_count = static_cast<size_t>(std::ranges::count(components, DeclaratorComponentKind::Pointer, &DeclaratorComponent::kind));
+	const auto projectsPointerLevel = [](const DeclaratorComponent& component) {
+		return component.kind == DeclaratorComponentKind::Pointer || component.kind == DeclaratorComponentKind::MemberObjectPointer;
+	};
+	const size_t pointer_count = static_cast<size_t>(std::ranges::count_if(components, projectsPointerLevel));
 	if (pointer_count != resolved_alias.pointer_depth) {
 		type_spec.add_pointer_levels(static_cast<int>(resolved_alias.pointer_depth));
 		return;
 	}
 	for (size_t index = components.size(); index-- > 0;) {
-		if (components[index].kind == DeclaratorComponentKind::Pointer) {
+		if (projectsPointerLevel(components[index])) {
 			type_spec.add_pointer_level(components[index].cv_qualifier);
 		}
 	}

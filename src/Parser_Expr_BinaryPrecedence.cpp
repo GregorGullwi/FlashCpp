@@ -1773,7 +1773,12 @@ void Parser::consume_pointer_ref_modifiers(TypeSpecifierNode& type_spec) {
 	skip_noop_gnu_qualifiers(); // Skip __restrict / __restrict__ before reference qualifiers
 	ReferenceQualifier ref = parse_reference_qualifier();
 	if (ref != ReferenceQualifier::None) {
-		type_spec.set_reference_qualifier(ref);
+		if (type_spec.has_member_class() && type_spec.has_ordered_declarator() && !type_spec.is_reference()) {
+			type_spec.prepend_ordered_declarator_component(
+				ref == ReferenceQualifier::RValueReference ? DeclaratorComponent::rvalueReference() : DeclaratorComponent::lvalueReference());
+		} else {
+			type_spec.set_reference_qualifier(ref);
+		}
 	}
 }
 
@@ -1831,6 +1836,14 @@ bool Parser::consume_cast_type_id_paren_declarator(TypeSpecifierNode& type_spec)
 	return false;
 }
 
+void Parser::consume_type_id_ptr_operators(TypeSpecifierNode& type_spec) {
+	// [dcl.decl]: ordinary and member-pointer ptr-operators form one chain.
+	consume_pointer_ref_modifiers(type_spec);
+	while (tryConsumeMemberPointerDeclarator(type_spec)) {
+		consume_pointer_ref_modifiers(type_spec);
+	}
+}
+
 void Parser::consume_type_id_abstract_declarators(TypeSpecifierNode& type_spec) {
 	consume_type_id_abstract_declarators(type_spec, nullptr);
 }
@@ -1865,12 +1878,7 @@ void Parser::consume_type_id_abstract_declarators(
 		}
 		restore_token_position(group_start);
 	}
-	// [dcl.decl]: plain pointer and member-pointer ptr-operators form one chain,
-	// so a type-id may be spelled `int S::*`, `int* S::*` or `int S::**`.
-	consume_pointer_ref_modifiers(type_spec);
-	while (tryConsumeMemberPointerDeclarator(type_spec)) {
-		consume_pointer_ref_modifiers(type_spec);
-	}
+	consume_type_id_ptr_operators(type_spec);
 	if (typeSpecCanHaveArrayAbstractDeclarator(type_spec)) {
 		if (ParseResult array_result = parseArrayDeclaratorSuffix(type_spec, array_bound_expressions, ArrayDeclaratorContext::Ordinary);
 			array_result.is_error()) {

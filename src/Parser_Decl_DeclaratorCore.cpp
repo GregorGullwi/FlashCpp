@@ -550,8 +550,8 @@ Parser::MemberPointerOwnerParse Parser::resolveMemberPointerOwner(const NestedNa
 	return owner;
 }
 
-std::optional<CVQualifier> Parser::tryConsumeMemberPointerPtrOperator(TypeSpecifierNode& type_spec,
-	std::optional<Token> already_consumed_head, SaveHandle failure_position) {
+std::optional<Parser::MemberPointerPtrOperator> Parser::tryConsumeMemberPointerPtrOperator(std::optional<Token> already_consumed_head,
+	SaveHandle failure_position) {
 	// [dcl.mptr] / [expr.prim.id.qual]: the owner is one nested-name-specifier -
 	// an optional leading `::`, a decltype-specifier component, and any number of
 	// identifier or template-id components - followed by `*`. The shared parser
@@ -562,14 +562,27 @@ std::optional<CVQualifier> Parser::tryConsumeMemberPointerPtrOperator(TypeSpecif
 		restore_token_position(failure_position);
 		return std::nullopt;
 	}
-	const MemberPointerOwnerParse owner = resolveMemberPointerOwner(specifier);
+	MemberPointerOwnerParse owner = resolveMemberPointerOwner(specifier);
 	advance(); // consume '*'
-	applyMemberPointerOwner(type_spec, owner);
 	CVQualifier member_pointer_cv = parse_cv_qualifiers();
 	skip_noop_gnu_qualifiers();
 	member_pointer_cv |= parse_cv_qualifiers();
 	FLASH_LOG(Parser, Debug, "Consumed pointer-to-member declarator: ", owner.spelling.view(), "::*");
-	return member_pointer_cv;
+	return MemberPointerPtrOperator{std::move(owner), member_pointer_cv};
+}
+
+void Parser::applyMemberObjectPointerPtrOperator(TypeSpecifierNode& type_spec, const MemberPointerPtrOperator& member_pointer, bool ordered) {
+	// Capture the pointee before binding the owner. The flat sequence for
+	// `T C::**` would also describe `T* C::*`.
+	if (ordered) {
+		promoteDeclaratorShapeToOrdered(type_spec);
+	}
+	applyMemberPointerOwner(type_spec, member_pointer.owner);
+	if (ordered) {
+		type_spec.prepend_ordered_declarator_component(type_spec.memberPointerDeclaratorComponent(false, member_pointer.cv));
+	} else {
+		type_spec.add_pointer_level(member_pointer.cv);
+	}
 }
 
 bool Parser::tryConsumeMemberPointerDeclarator(TypeSpecifierNode& type_spec) {
@@ -580,12 +593,13 @@ bool Parser::tryConsumeMemberPointerDeclarator(TypeSpecifierNode& type_spec) {
 		return false;
 	}
 	SaveHandle failure_position = save_token_position();
-	const std::optional<CVQualifier> member_pointer_cv = tryConsumeMemberPointerPtrOperator(type_spec, std::nullopt, failure_position);
+	const auto member_pointer = tryConsumeMemberPointerPtrOperator(std::nullopt, failure_position);
 	discard_saved_token(failure_position);
-	if (!member_pointer_cv.has_value()) {
+	if (!member_pointer.has_value()) {
 		return false;
 	}
-	type_spec.add_pointer_level(*member_pointer_cv);
+	const bool ordered = peek() == "*"_tok || type_spec.has_ordered_declarator() || type_spec.runtime_pointer_depth() != 0 || type_spec.is_array();
+	applyMemberObjectPointerPtrOperator(type_spec, *member_pointer, ordered);
 	return true;
 }
 
@@ -845,12 +859,12 @@ ParseResult Parser::parse_type_and_name(CVQualifier leading_cv_qualifier) {
 	// out-of-line declarator-id and leading-global paths below.
 	auto tryConsumeMemberPointerWithGroup = [&]() -> bool {
 		SaveHandle owner_start = save_token_position();
-		const std::optional<CVQualifier> member_pointer_cv = tryConsumeMemberPointerPtrOperator(type_spec, std::nullopt, owner_start);
+		const auto member_pointer = tryConsumeMemberPointerPtrOperator(std::nullopt, owner_start);
 		discard_saved_token(owner_start);
-		if (!member_pointer_cv.has_value()) {
+		if (!member_pointer.has_value()) {
 			return false;
 		}
-		type_spec.add_pointer_level(*member_pointer_cv);
+		applyMemberObjectPointerPtrOperator(type_spec, *member_pointer, peek() == "*"_tok);
 		consume_pointer_ref_modifiers(type_spec);
 		return true;
 	};
@@ -1013,12 +1027,12 @@ ParseResult Parser::parse_type_and_name(CVQualifier leading_cv_qualifier) {
 			break;
 		}
 		SaveHandle owner_start = save_token_position();
-		const std::optional<CVQualifier> member_pointer_cv = tryConsumeMemberPointerPtrOperator(type_spec, identifier_token, owner_start);
+		const auto member_pointer = tryConsumeMemberPointerPtrOperator(identifier_token, owner_start);
 		discard_saved_token(owner_start);
-		if (!member_pointer_cv.has_value()) {
+		if (!member_pointer.has_value()) {
 			break;
 		}
-		type_spec.add_pointer_level(*member_pointer_cv);
+		applyMemberObjectPointerPtrOperator(type_spec, *member_pointer, peek() == "*"_tok);
 		consume_pointer_ref_modifiers(type_spec);
 		if (std::optional<ParseResult> parenthesized = parseParenthesizedDeclarator()) {
 			return std::move(*parenthesized);
@@ -1613,25 +1627,15 @@ ParseResult Parser::parse_declarator(
 				frames.push_back({});
 				// Pointers of the denoted type are trailing prefixes. Captured
 				// here, before this declarator can add its own member pointer.
-				const size_t denoted_prefix_count = base_type.has_member_class() ? 1u : base_type.pointer_levels().size();
+				const auto denoted_pointer_levels = base_type.pointer_levels();
+				const size_t denoted_prefix_count = base_type.has_member_class() ? 1u : denoted_pointer_levels.size();
 				if (base_type.has_member_class()) {
 					const bool base_member_pointer_is_function = base_type.category() == TypeCategory::MemberFunctionPointer;
-					frames.front().prefixes.push_back(
-						base_type.has_member_class_type_id()
-							? DeclaratorComponent::memberPointer(
-								base_type.member_class_type_id(), base_member_pointer_is_function,
-								base_type.pointer_levels().empty()
-									? CVQualifier::None
-									: base_type.pointer_levels().front().cv_qualifier)
-							: DeclaratorComponent::memberPointer(
-								base_type.member_class_entity(), base_member_pointer_is_function,
-								base_type.pointer_levels().empty()
-									? CVQualifier::None
-									: base_type.pointer_levels().front().cv_qualifier));
+					const CVQualifier cv = denoted_pointer_levels.empty() ? CVQualifier::None : denoted_pointer_levels.front().cv_qualifier;
+					frames.front().prefixes.push_back(base_type.memberPointerDeclaratorComponent(base_member_pointer_is_function, cv));
 				} else {
-					for (const PointerLevel &pointer : base_type.pointer_levels()) {
-						frames.front().prefixes.push_back(
-							DeclaratorComponent::pointer(pointer.cv_qualifier));
+					for (const PointerLevel& pointer : denoted_pointer_levels) {
+						frames.front().prefixes.push_back(DeclaratorComponent::pointer(pointer.cv_qualifier));
 					}
 				}
 				Token identifier;
@@ -1706,17 +1710,11 @@ ParseResult Parser::parse_declarator(
 						// restores the tokens for the declarator-id path below.
 						if (peek().is_identifier() || peek() == "::"_tok || startsDecltypeSpecifier()) {
 							SaveHandle member_pointer_start = save_token_position();
-							const std::optional<CVQualifier> member_cv = tryConsumeMemberPointerPtrOperator(base_type, std::nullopt, member_pointer_start);
+							const auto member_pointer = tryConsumeMemberPointerPtrOperator(std::nullopt, member_pointer_start);
 							discard_saved_token(member_pointer_start);
-							if (member_cv.has_value()) {
-								frame.prefixes.push_back(
-									base_type.has_member_class_type_id()
-										? DeclaratorComponent::memberPointer(
-											base_type.member_class_type_id(), false,
-											*member_cv)
-										: DeclaratorComponent::memberPointer(
-											base_type.member_class_entity(), false,
-											*member_cv));
+							if (member_pointer.has_value()) {
+								applyMemberPointerOwner(base_type, member_pointer->owner);
+								frame.prefixes.push_back(base_type.memberPointerDeclaratorComponent(false, member_pointer->cv));
 								member_function_calling_convention =
 									frame.calling_convention;
 								has_member_pointer = true;
