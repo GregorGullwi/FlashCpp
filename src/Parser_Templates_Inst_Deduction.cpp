@@ -4377,6 +4377,73 @@ std::optional<ASTNode> Parser::try_instantiate_template_explicit(std::string_vie
 				continue;  // SFINAE: this overload's return type failed, try next
 			}
 			reparsed_trailing_return_type = return_type_result.node()->as<TypeSpecifierNode>();
+
+			// A complex pack expansion in a call operand is reduced to its
+			// pattern type before overload resolution, so a missing member in a
+			// later pack element never reaches the trailing-return reparse.
+			// Inspect the decltype operand AST once more, then restore the lexer.
+			const SaveHandle operand_validation_pos = save_token_position();
+			restore_lexer_position_only(func_decl.trailing_return_type_position());
+			advance();  // consume '->'
+			bool immediate_pack_failure = false;
+			const bool has_pack_binding = std::ranges::any_of(
+				template_param_substitutions_,
+				[](const TemplateParamSubstitution& substitution) { return substitution.is_pack; });
+			if (has_pack_binding && peek() == "decltype"_tok) {
+				advance();
+				if (consume("("_tok)) {
+					try {
+						ParseResult operand = parse_expression(DEFAULT_PRECEDENCE, ExpressionContext::Decltype);
+						if (operand.node().has_value()) {
+							AstTraversal::visitAST(*operand.node(), [&](const ASTNode& node) {
+								if (immediate_pack_failure || !node.is<TypeSpecifierNode>()) {
+									return;
+								}
+								const TypeIndex dependent_index = node.as<TypeSpecifierNode>().type_index();
+								if (!dependent_index.is_valid()) {
+									return;
+								}
+								const TypeInfo* dependent_info = tryGetTypeInfo(dependent_index);
+								if (dependent_info == nullptr || !dependent_info->isDependentMemberType() ||
+									!dependent_info->hasDependentQualifiedName()) {
+									return;
+								}
+								const StringHandle owner_name = dependent_info->dependentQualifiedName()->owner_name;
+								for (const TemplateParamSubstitution& substitution : template_param_substitutions_) {
+									if (!substitution.is_pack || substitution.param_name != owner_name) {
+										continue;
+									}
+									const Token param_token(Token::Type::Identifier, StringTable::getStringView(owner_name), 0, 0, 0);
+									for (const TemplateTypeArg& bound_arg : substitution.pack_args) {
+										if (bound_arg.is_value || bound_arg.is_template_template_arg || bound_arg.is_dependent) {
+											continue;
+										}
+										TemplateParameterVector probe_params;
+										TemplateArgumentVector probe_args;
+										probe_params.emplace_back(owner_name, param_token);
+										probe_args.push_back(bound_arg);
+										const bool resolved = resolveDependentMemberTypeSemantic(
+											*dependent_info, probe_params, probe_args, StringHandle{}) != nullptr;
+										if (!resolved) {
+											immediate_pack_failure = true;
+											break;
+										}
+									}
+									break;
+								}
+							});
+						}
+					} catch (const CompileError&) {
+						// The authoritative trailing-return reparse already classified the failure.
+					}
+				}
+			}
+			restore_lexer_position_only(operand_validation_pos);
+			discard_saved_token(operand_validation_pos);
+			if (immediate_pack_failure) {
+				FLASH_LOG_FORMAT(Templates, Trace, "SFINAE: immediate call pack member substitution failed for '{}'", template_name);
+				continue;
+			}
 		}
 
 		StringHandle key_name_handle = StringTable::getOrInternStringHandle(template_name);

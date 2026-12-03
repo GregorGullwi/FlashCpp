@@ -1166,22 +1166,14 @@ slice; until then a constrained-overload regression must stay within the
 prose-verified probe count and pair each constrained overload with an
 unconstrained fallback rather than with a second constrained overload.
 
-## Immediate-context function-pack substitution still accepts a missing member
+## Required-instantiation observability remains unobservable
 
-A trailing return containing
-`consume<T...>(static_cast<typename T::member>(0)...)` can retain a function
-candidate when a later `T` has no `member`. With a variadic fallback overload,
-`decltype(detect<Good, Bad>(0))` selects the invalid candidate instead of the
-fallback. The reduced input is accepted by Clang C++20 as a valid SFINAE probe.
-Audit function call-argument pack replay and immediate-context failure
-classification separately from candidate expression-ID publication.
-
-A separate required-instantiation observability probe using
-`typename Writer<sizeof(T)>::type` as a default template argument is rejected
-while parsing the template argument list. A reduced friend/ADL form reaches an
-incorrect constructor diagnostic. These parser/lookup gaps prevent a source-level
-friend-effect regression here; native tests retain a successfully instantiated
-`Check<Good>` after a later class-body error without rolling back its cache entry.
+A probe using `typename Writer<sizeof(T)>::type` as a default template argument is
+rejected while parsing the template argument list. A reduced friend/ADL form
+reaches an incorrect constructor diagnostic. These parser/lookup gaps prevent a
+source-level friend-effect regression; native tests retain a successfully
+instantiated `Check<Good>` after a later class-body error without rolling back its
+cache entry.
 
 ## Namespace-scope pointer-to-array initializers need a materialized row
 
