@@ -421,11 +421,14 @@ shape in the flat order. Other flat readers still fail closed for non-projectabl
 shapes; remove this entry when those consumers migrate and the projection fields
 are deleted.
 
-## Pointer-to-member-pointer aliases import with member-pointer shape
+## Directly spelled pointer-to-member-pointer spines lose the outer pointer
 
-`__is_pointer(MemberAlias*)` and `__is_pointer(decltype(&S::m)*)` answer false:
-the imported shape is member-pointer rather than pointer-to-member-pointer. Fix
-canonical import/type-specifier construction for `*` applied to those operands.
+Applying `*` to a member-pointer alias or `decltype(&S::m)` now imports as one
+object Pointer over a member pointer. A directly spelled `int S::**` still imports
+with member-pointer shape because its flat spine is indistinguishable from
+`int* S::*`; stamp ptr-operator order during type-specifier construction and read
+it in the canonical adapter. Separately, `__is_same(char S::* const, MCP)` is false
+for `using MCP = char S::* const`.
 
 ## Opaque type-identity terminals still fall back to `TypeIndex`
 
