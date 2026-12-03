@@ -1152,19 +1152,6 @@ slice; until then a constrained-overload regression must stay within the
 prose-verified probe count and pair each constrained overload with an
 unconstrained fallback rather than with a second constrained overload.
 
-## Namespace-scope pointer-to-array initializers need a materialized row
-
-A pointer-to-array global initialized from a row of an array with no initializer
-(`static int cells[512][3]; static int (*row)[3] = &cells[400];`) is rejected as
-a non-constant initializer, while the `= {}` form initializes the same row
-correctly. An array of such pointers (`static int (*rows[2])[3] = {&cells[0],
-&cells[1]};`) also records no data relocations, so both elements stay null. The
-canonical pointee stride applies once the initializer evaluates; what remains is
-constant-evaluating `&array[index]` for an unmaterialized static array and
-collecting one relocation per pointer leaf of an array whose element is a
-pointer-to-array. Record-row pointers at namespace scope reach the same
-non-constant path.
-
 ## Windows FH3 unwinding still skips function-scope destructors in some try layouts
 
 Windows cleaner emission registers function-scope destructors as FH3 unwind-map

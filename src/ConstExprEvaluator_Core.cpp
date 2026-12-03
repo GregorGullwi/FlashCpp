@@ -1951,7 +1951,13 @@ EvalResult Evaluator::evaluate_unary_operator(const ASTNode& operand_node, std::
 					}
 
 					const TypeSpecifierNode& type = declaration->type_specifier_node();
-					if (type.is_array_object()) {
+					// An array declaration without an explicit initializer keeps its
+					// extents on the declaration; only a brace initializer materializes
+					// them into the type specifier. Ask the declaration whether it
+					// denotes array storage so an unmaterialized static row is still a
+					// constant address, while a pointer-to-array declarator stays
+					// non-constant because its current value is needed.
+					if (declaration->denotes_array_object()) {
 						const VariableDeclarationNode* variable = symbol->is<VariableDeclarationNode>() ? &symbol->as<VariableDeclarationNode>() : nullptr;
 						return makePointerWithSourceDeclaration(StringTable::getOrInternStringHandle(base_identifier->name()), index_result.as_int(), variable);
 					}

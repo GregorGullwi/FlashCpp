@@ -1294,6 +1294,16 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 			}
 			return ctx;
 		};
+		// An aggregate clause can name a subobject of a static array. Bare names
+		// and function targets use the legacy symbol lookup; a subscripted row
+		// needs the canonical stride from the static-storage address resolver.
+		auto resolveGlobalElementAddress = [&](const ASTNode& element) -> std::optional<StaticStorageAddress> {
+			if (const std::optional<StringHandle> direct = resolveGlobalElementReloc(element); direct.has_value()) {
+				return StaticStorageAddress{*direct, 0, false};
+			}
+			ConstExpr::EvaluationContext ctx = makeStaticStorageEvalContext();
+			return resolveStaticStorageAddress(element, ctx);
+		};
 		auto shouldRejectStaticStorageEvalFailure = [&](ConstExpr::EvalErrorType error_type) {
 			return node.is_constinit() ||
 				   (node.is_constexpr() && error_type == ConstExpr::EvalErrorType::NotConstantExpression);
@@ -1477,8 +1487,9 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					const TypeCategory ordered_element_value_type =
 						ordered_element_is_member_object_pointer ? TypeCategory::MemberObjectPointer : TypeCategory::UnsignedLongLong;
 					for (size_t elem_i = 0; elem_i < initializers.size(); ++elem_i) {
-						if (const std::optional<StringHandle> target = resolveGlobalElementReloc(initializers[elem_i]); target.has_value()) {
-							element_relocations.push_back(DataRelocation{static_cast<uint32_t>(elem_i * element_bytes), *target, 0});
+						if (const std::optional<StaticStorageAddress> address = resolveGlobalElementAddress(initializers[elem_i]); address.has_value()) {
+							writeRawValueAtOffset(op.init_data, elem_i * element_bytes, element_bytes, static_cast<unsigned long long>(address->byte_addend));
+							element_relocations.push_back(DataRelocation{static_cast<uint32_t>(elem_i * element_bytes), address->symbol, address->byte_addend});
 							continue;
 						}
 						const unsigned long long value = evalToValue(initializers[elem_i], ordered_element_value_type);
@@ -1555,9 +1566,9 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 							std::vector<DataRelocation> element_relocations;
 							StaticArrayInitializerWalker(extents).walk(initializers, [&](const ASTNode& expression, size_t element_index) {
 								const size_t offset = element_index * element_size;
-								const std::optional<StringHandle> target = resolveGlobalElementReloc(expression);
-								if (target.has_value()) {
-									element_relocations.push_back(DataRelocation{static_cast<uint32_t>(offset), *target, 0});
+								if (const std::optional<StaticStorageAddress> address = resolveGlobalElementAddress(expression); address.has_value()) {
+									writeRawValueAtOffset(op.init_data, offset, element_size, static_cast<unsigned long long>(address->byte_addend));
+									element_relocations.push_back(DataRelocation{static_cast<uint32_t>(offset), address->symbol, address->byte_addend});
 									return;
 								}
 								writeRawValueAtOffset(op.init_data, offset, element_size, evalToValue(expression, element_value_type));
