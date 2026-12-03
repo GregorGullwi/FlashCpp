@@ -24,7 +24,6 @@ src/IrGenerator_Stmt_Control.cpp	2
 src/IrGenerator_Stmt_Decl.cpp	16
 src/IrGenerator_Visitors_Decl.cpp	7
 src/IrGenerator_Visitors_Namespace.cpp	3
-src/IrGenerator_Visitors_TypeInit.cpp	28
 src/NameMangling.h	4
 src/OverloadResolution.h	52
 src/ParserTemplateClassShared.h	7
