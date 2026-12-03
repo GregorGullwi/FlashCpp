@@ -482,44 +482,7 @@ ParseResult Parser::parse_member_type_alias(std::string_view keyword, StructDecl
 		type_spec.addCvToDenotedType(parse_cv_qualifiers());
 		promoteAliasTargetDeclaratorShape(type_spec);
 
-		// Check for pointer-to-member type syntax: Type Class::* or Type Class<Args>::*
-		// This is used in <type_traits> for result_of patterns
-		// Pattern: using _MemPtr = _Res _Class::*;
-		if (peek().is_identifier()) {
-			// Look ahead to see if this is Class::* pattern
-			auto saved_pos = save_token_position();
-			Token class_token = peek_info();
-			advance(); // consume potential class name
-			const MemberPointerOwnerParse owner = parseMemberPointerOwnerAfterName(class_token);
-
-			if (peek() == "::"_tok) {
-				advance(); // consume '::'
-				if (peek() == "*"_tok) {
-					advance(); // consume '*'
-					// This is a pointer-to-member type: Type Class::*
-					// Mark the type as a pointer-to-member
-					type_spec.add_pointer_level(CVQualifier::None); // Add pointer level
-					applyMemberPointerOwner(type_spec, owner);
-					FLASH_LOG(Parser, Debug, "Parsed pointer-to-member type: ", type_spec.token().value(), " ", class_token.value(), "::*");
-					discard_saved_token(saved_pos);
-				} else {
-					// Not a pointer-to-member, restore position
-					restore_token_position(saved_pos);
-				}
-			} else {
-				// Not a pointer-to-member, restore position
-				restore_token_position(saved_pos);
-			}
-		}
-
-		// Parse pointer declarators: * [const] [volatile] *...
-		while (peek() == "*"_tok) {
-			advance(); // consume '*'
-
-			// Parse cv-qualifiers after pointer
-			CVQualifier ptr_cv = parse_cv_qualifiers();
-			type_spec.add_pointer_to_denoted_type(ptr_cv);
-		}
+		consume_type_id_ptr_operators(type_spec);
 
 		std::vector<ASTNode> alias_array_dimensions;
 

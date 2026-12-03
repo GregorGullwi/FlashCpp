@@ -1336,9 +1336,9 @@ std::optional<CanonicalTypeImport> importCanonicalMemberPointerWithObjectPointer
 	// A member-pointer category keeps the member-pointer level in the category,
 	// so every flat level is an outer pointer. A primitive base with a member
 	// owner has one member-pointer level; only a registered alias origin is
-	// unambiguous about which level it is. A direct `int* S::*` spelling has the
-	// same flat depth as `int S::**` and keeps its existing importer so the
-	// member pointer to a pointer does not turn into a pointer to a member.
+	// unambiguous about which level it is. A flat spelling without alias
+	// provenance could be a member pointer to a pointer. Direct interleaved
+	// type-ids carry an ordered declarator and bypass this bridge.
 	const bool alias_origin = syntax.type_index().is_valid() && syntax.type_index().index() != 0;
 	if (!member_pointer_category && !alias_origin) {
 		return std::nullopt;

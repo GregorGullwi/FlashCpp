@@ -137,27 +137,6 @@ src/IrGenerator_Visitors_Decl.cpp	if (member.is_array && !member.array_dimension
 src/IrGenerator_Visitors_Namespace.cpp	!sema_.typeContext().get(cast_info.source_type_id).pointer_levels.empty() &&	1	flat-projection-field-deletion
 src/IrGenerator_Visitors_Namespace.cpp	!sema_.typeContext().get(cast_info.target_type_id).pointer_levels.empty()) {	1	flat-projection-field-deletion
 src/IrGenerator_Visitors_Namespace.cpp	sema_.typeContext().get(cast_info.target_type_id).pointer_levels.size();	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	array_type.set_array_dimensions(static_member.array_dimensions);	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	const size_t current_dim = static_member.array_dimensions[dim_index];	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	const size_t first_dimension_limit = member.array_dimensions[0];	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	const size_t subarray_limit = member.array_dimensions.size() > 1	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	for (size_t dim : member.array_dimensions) {	4	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	for (size_t dim = dimension_index + 1; dim < member.array_dimensions.size(); ++dim) {	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	for (size_t dim_size : static_member.array_dimensions) {	3	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	for (size_t dimension : member.array_dimensions) {	2	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	for (size_t dimension = current.dimension_index + 1; dimension < member.array_dimensions.size(); ++dimension) {	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	for (size_t next_dim = dim_index + 1; next_dim < static_member.array_dimensions.size(); ++next_dim) {	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	if (!member.is_array || member.array_dimensions.empty()) {	2	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	if (current.dimension_index + 1 == member.array_dimensions.size()) {	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	if (dim_index + 1 == static_member.array_dimensions.size()) {	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	if (dimension_index + 1 == member.array_dimensions.size()) {	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	if (frame.depth + 1 >= member.array_dimensions.size()) {	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	if (member.array_dimensions.size() > 1 &&	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	if (static_member.is_array && !static_member.array_dimensions.empty() && static_struct_info) {	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	subarray_element_count *= member.array_dimensions[dim];	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	subarray_element_count *= member.array_dimensions[dimension];	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	subarray_elements *= static_member.array_dimensions[next_dim];	1	flat-projection-field-deletion
-src/IrGenerator_Visitors_TypeInit.cpp	} else if (static_member.is_array && !static_member.array_dimensions.empty()) {	1	flat-projection-field-deletion
 src/NameMangling.h	!normalized.legacy_declarator_pointer_wrappers().empty());	1	flat-projection-field-deletion
 src/NameMangling.h	const auto pointer_wrappers = normalized.legacy_declarator_pointer_wrappers();	1	flat-projection-field-deletion
 src/NameMangling.h	const auto ptr_levels = normalized.legacy_declarator_pointer_wrappers();	1	flat-projection-field-deletion
@@ -220,12 +199,8 @@ src/Parser_Core.cpp	if (current.array_dimensions().empty() &&	1	flat-projection-
 src/Parser_Core.cpp	if (type_spec.is_pointer() || type_spec.is_reference() || type_spec.is_function_pointer()) {	1	flat-projection-field-deletion
 src/Parser_Core.cpp	if (type_spec.is_pointer() || type_spec.is_reference() || type_spec.is_rvalue_reference() ||	1	flat-projection-field-deletion
 src/Parser_Decl_DeclaratorCore.cpp	!spec.array_dimensions().empty() &&	1	flat-projection-field-deletion
-src/Parser_Decl_DeclaratorCore.cpp	: base_type.pointer_levels().front().cv_qualifier)	1	flat-projection-field-deletion
-src/Parser_Decl_DeclaratorCore.cpp	: base_type.pointer_levels().front().cv_qualifier));	1	flat-projection-field-deletion
-src/Parser_Decl_DeclaratorCore.cpp	base_type.pointer_levels().empty()	2	flat-projection-field-deletion
+src/Parser_Decl_DeclaratorCore.cpp	const auto denoted_pointer_levels = base_type.pointer_levels();	1	flat-projection-field-deletion
 src/Parser_Decl_DeclaratorCore.cpp	const auto inner_dimensions = type_spec.array_dimensions();	1	flat-projection-field-deletion
-src/Parser_Decl_DeclaratorCore.cpp	const size_t denoted_prefix_count = base_type.has_member_class() ? 1u : base_type.pointer_levels().size();	1	flat-projection-field-deletion
-src/Parser_Decl_DeclaratorCore.cpp	for (const PointerLevel &pointer : base_type.pointer_levels()) {	1	flat-projection-field-deletion
 src/Parser_Decl_DeclaratorCore.cpp	for (const size_t extent : base_type.array_dimensions()) {	1	flat-projection-field-deletion
 src/Parser_Decl_DeclaratorCore.cpp	for (const size_t extent : spec.array_dimensions()) {	2	flat-projection-field-deletion
 src/Parser_Decl_DeclaratorCore.cpp	if (base_type.array_dimensions().empty()) {	1	flat-projection-field-deletion

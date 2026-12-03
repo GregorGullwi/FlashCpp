@@ -407,7 +407,9 @@ depth is not a substitute for the query:
 - A member pointer is canonical depth 0 with `member_pointer` set and no
   object-pointer presence, while the flat declarator still stores one pointer
   level plus the member owner. A pointer to a member pointer is canonical depth
-  1 with `member_pointer` set.
+  1 with `member_pointer` set. A directly spelled `T C::**` declarator records its
+  member-pointer and ordinary pointer operators in the ordered declarator. Trait
+  import still recovers outer pointers from flat alias and `decltype` projections.
 
 Measured over the source suite at the sampled import sites: 22,746 Supported
 imports, 153 whose canonical depth differs from `runtime_pointer_depth()` (72
@@ -419,15 +421,6 @@ classification now does too. The compatibility projection is written from that
 shape in the flat order. Other flat readers still fail closed for non-projectable
 shapes; remove this entry when those consumers migrate and the projection fields
 are deleted.
-
-## Directly spelled pointer-to-member-pointer spines lose the outer pointer
-
-Applying `*` to a member-pointer alias or `decltype(&S::m)` now imports as one
-object Pointer over a member pointer. A directly spelled `int S::**` still imports
-with member-pointer shape because its flat spine is indistinguishable from
-`int* S::*`; stamp ptr-operator order during type-specifier construction and read
-it in the canonical adapter. Separately, `__is_same(char S::* const, MCP)` is false
-for `using MCP = char S::* const`.
 
 ## Opaque type-identity terminals still fall back to `TypeIndex`
 

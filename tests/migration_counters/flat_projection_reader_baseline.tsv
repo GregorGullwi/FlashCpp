@@ -29,7 +29,7 @@ src/OverloadResolution.h	52
 src/ParserTemplateClassShared.h	7
 src/ParserTemplateHelpers.h	13
 src/Parser_Core.cpp	4
-src/Parser_Decl_DeclaratorCore.cpp	13
+src/Parser_Decl_DeclaratorCore.cpp	8
 src/Parser_Decl_StructEnum.cpp	16
 src/Parser_Decl_TypedefUsing.cpp	10
 src/Parser_Expr_BinaryPrecedence.cpp	1

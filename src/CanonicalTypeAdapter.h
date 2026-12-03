@@ -1037,54 +1037,30 @@ inline CanonicalTypeImport importCanonicalMemberPointer(CanonicalTypeTable& tabl
 				syntax,
 				CanonicalTypeImportContext::Exact);
 		}
-		const DeclaratorComponent& innermost = components.back();
-		if (innermost.kind != DeclaratorComponentKind::MemberObjectPointer) {
-			// A member object pointer can own an array pointee: `int (Owner::*p)[N]`
-			// keeps the member pointer before the array component in the spine.
-			// Import the declarator base and let the complete spine place the
-			// extents inside the member pointer.
-			size_t member_object_pointer_index = components.size();
-			for (size_t index = 0; index < components.size(); ++index) {
-				if (components[index].kind == DeclaratorComponentKind::MemberObjectPointer) {
-					member_object_pointer_index = index;
-					break;
-				}
-			}
-			if (member_object_pointer_index == components.size()) {
-				return {{}, CanonicalTypeImportStatus::Invalid};
-			}
-			TypeSpecifierNode base = syntax;
+		if (std::ranges::none_of(components, [](const DeclaratorComponent& component) {
+			return component.kind == DeclaratorComponentKind::MemberObjectPointer;
+		})) {
+			return {{}, CanonicalTypeImportStatus::Invalid};
+		}
+		const bool has_explicit_pointee = syntax.category() == TypeCategory::MemberObjectPointer;
+		if (has_explicit_pointee && !syntax.has_member_object_pointee()) {
+			return {{}, CanonicalTypeImportStatus::UnmigratedCallable};
+		}
+		TypeSpecifierNode base = has_explicit_pointee ? syntax.member_object_pointee() : syntax;
+		// The enclosing reference and every other wrapper are applied from the
+		// spine. A flat reference on syntax must not qualify this base as well.
+		if (!has_explicit_pointee) {
 			base.clear_declarator_shape();
 			base.clear_member_class_identity();
 			base.clear_injected_class_declaration();
 			base.clear_function_signature();
-			const CanonicalTypeImport imported_base = importCanonicalTypeImpl(table, base, CanonicalTypeImportContext::Exact);
-			if (imported_base.status != CanonicalTypeImportStatus::Supported) {
-				return imported_base;
-			}
-			return applyCanonicalOrderedDeclarator(table, imported_base.type, syntax, CanonicalTypeImportContext::Exact);
 		}
-		if (syntax.category() == TypeCategory::MemberObjectPointer &&
-			!syntax.has_member_object_pointee()) {
-			return {{}, CanonicalTypeImportStatus::UnmigratedCallable};
+		tryBindPublishedTypeEntity(base);
+		const CanonicalTypeImport imported_base = importCanonicalTypeImpl(table, base, CanonicalTypeImportContext::Exact);
+		if (imported_base.status != CanonicalTypeImportStatus::Supported) {
+			return imported_base;
 		}
-		TypeSpecifierNode pointee = syntax.category() == TypeCategory::MemberObjectPointer
-			? syntax.member_object_pointee()
-			: syntax;
-		pointee.clear_member_class_identity();
-		pointee.clear_injected_class_declaration();
-		pointee.clear_ordered_declarator();
-		if (!syntax.has_member_object_pointee()) {
-			pointee.remove_pointer_level();
-		}
-		tryBindPublishedTypeEntity(pointee);
-		const CanonicalTypeImport imported_pointee = importCanonicalTypeImpl(
-			table, pointee, CanonicalTypeImportContext::Exact);
-		if (imported_pointee.status != CanonicalTypeImportStatus::Supported) {
-			return imported_pointee;
-		}
-		return applyCanonicalOrderedDeclarator(table, imported_pointee.type, syntax,
-			CanonicalTypeImportContext::Exact);
+		return applyCanonicalOrderedDeclarator(table, imported_base.type, syntax, CanonicalTypeImportContext::Exact);
 	}
 	// An array of member pointers stores the member pointer as its element. The
 	// flat projection carries the bounds on the same specifier, so import the

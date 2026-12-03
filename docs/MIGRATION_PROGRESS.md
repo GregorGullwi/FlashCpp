@@ -203,9 +203,12 @@ registries and facade lookups remain boundary 6.
    parser/context stacks, parse order, and string-table insertion order; cover
    the remaining pointer-to-member, function, dependent, and template families;
    and remove the flat pointer-level and array-dimension fields from migrated
-   semantic paths. Array-member initialization now reads canonical extents;
-   remaining flat consumers are constexpr value-model peels and template-argument
-   projections. Remaining identity coverage is tracked in
+   semantic paths. Array-member initialization now reads canonical extents.
+   Direct pointer-to-member-pointer declarators retain ptr-operator order, owner
+   identity, and per-level cv for canonical import. Plain member-pointer aliases
+   still materialize through the flat projection, including the member-pointer cv.
+   Remaining flat consumers include constexpr value-model peels and
+   template-argument projections. Remaining identity coverage is tracked in
    [known issues](KNOWN_ISSUES.md).
 
 Before declaring 3A complete, check every exit criterion in the plan and read its

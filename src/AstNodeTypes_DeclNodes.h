@@ -1980,15 +1980,19 @@ public:
 		journalTypeSpecifierRewrite(*this);
 		cv_qualifier_ = static_cast<CVQualifier>(static_cast<uint8_t>(cv_qualifier_) | static_cast<uint8_t>(cv));
 	}
-	// [dcl.typedef]: cv on a type name that denotes an object pointer qualifies the
-	// pointer itself. Keep the ordered declarator and its flat projection in sync.
+	// [dcl.typedef]: cv on a type name that denotes a pointer or member pointer
+	// qualifies that object. Keep the ordered declarator and its projection in sync.
 	void addCvToDenotedType(CVQualifier cv) {
 		if (cv == CVQualifier::None) {
 			return;
 		}
-		const bool is_pointer_object = has_ordered_declarator() ? declarator_components_.front().kind == DeclaratorComponentKind::Pointer
-			: !pointer_levels_.empty() && !is_array_object();
-		if (!is_pointer_object || is_reference() || has_function_signature() || has_member_class()) {
+		const bool ordered = has_ordered_declarator();
+		const bool is_pointer_object = ordered
+			? declarator_components_.front().kind == DeclaratorComponentKind::Pointer ||
+				declarator_components_.front().kind == DeclaratorComponentKind::MemberObjectPointer ||
+				declarator_components_.front().kind == DeclaratorComponentKind::MemberFunctionPointer
+			: !pointer_levels_.empty() && !is_array_object() && !has_function_signature();
+		if (!is_pointer_object || is_reference()) {
 			add_cv_qualifier(cv);
 			return;
 		}
@@ -2040,6 +2044,10 @@ public:
 			set_pointee_array_declarator(true);
 		}
 		add_pointer_level(cv);
+	}
+	DeclaratorComponent memberPointerDeclaratorComponent(bool is_function, CVQualifier cv) const {
+		return has_member_class_type_id() ? DeclaratorComponent::memberPointer(member_class_type_id(), is_function, cv)
+			: DeclaratorComponent::memberPointer(member_class_entity(), is_function, cv);
 	}
 	void add_pointer_levels(int pointer_depth) {
 		journalTypeSpecifierRewrite(*this);
