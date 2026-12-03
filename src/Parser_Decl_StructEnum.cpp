@@ -3573,27 +3573,18 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 	// root so the whole cluster is laid out at one offset and keeps one activity set,
 	// while the nested group identity remains available on its members.
 	const size_t kNoCluster = std::numeric_limits<size_t>::max();
-	std::vector<size_t> union_group_roots(anon_unions.size(), 0);
-	std::vector<size_t> union_group_cluster_start(anon_unions.size(), kNoCluster);
-	std::vector<size_t> union_group_first_variant(anon_unions.size(), 0);
-	std::vector<size_t> group_order(anon_unions.size(), 0);
+	const std::vector<size_t> union_group_roots = resolveAnonymousUnionGroupRoots(anon_unions);
+	std::vector<size_t> union_cluster_starts(anon_unions.size(), kNoCluster);
+	std::vector<size_t> group_order;
+	group_order.reserve(anon_unions.size());
 	std::unordered_set<size_t> anonymous_union_member_indices;
 	for (size_t group_index = 0; group_index < anon_unions.size(); ++group_index) {
 		const AnonymousUnionInfo& group = anon_unions[group_index];
-		size_t root = group_index;
-		while (anon_unions[root].parent_group_index.has_value()) {
-			const size_t parent = *anon_unions[root].parent_group_index;
-			if (parent >= root) {
-				throw InternalError("Invalid nested anonymous union parent group");
-			}
-			root = parent;
-		}
-		union_group_roots[group_index] = root;
-		group_order[group_index] = group_index;
-		union_group_first_variant[group_index] = kNoCluster;
+		size_t& cluster_start = union_cluster_starts[union_group_roots[group_index]];
+		cluster_start = std::min(cluster_start, std::min(group.member_index_in_ast, group.firstVariantIndex()));
+		group_order.push_back(group_index);
 		for (const auto& union_member : group.union_members) {
 			anonymous_union_member_indices.insert(union_member.member_index_in_ast);
-			union_group_first_variant[group_index] = std::min(union_group_first_variant[group_index], union_member.member_index_in_ast);
 		}
 	}
 	// A nested group declared ahead of the enclosing group's direct variants owns
@@ -3601,24 +3592,10 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 	// a nested group shares its root's marker position; the declaration index of
 	// each group's first variant is the published order [dcl.init.aggr] uses.
 	std::stable_sort(group_order.begin(), group_order.end(), [&](size_t left, size_t right) {
-		return union_group_first_variant[left] < union_group_first_variant[right];
+		return anon_unions[left].firstVariantIndex() < anon_unions[right].firstVariantIndex();
 	});
-	for (size_t group_index = 0; group_index < anon_unions.size(); ++group_index) {
-		const size_t root = union_group_roots[group_index];
-		size_t cluster_start = anon_unions[group_index].member_index_in_ast;
-		for (size_t other = 0; other < anon_unions.size(); ++other) {
-			if (union_group_roots[other] != root) {
-				continue;
-			}
-			cluster_start = std::min(cluster_start, anon_unions[other].member_index_in_ast);
-			for (const auto& union_member : anon_unions[other].union_members) {
-				cluster_start = std::min(cluster_start, union_member.member_index_in_ast);
-			}
-		}
-		union_group_cluster_start[group_index] = cluster_start;
-	}
 	auto groupStartsAt = [&](size_t group_index, size_t member_index) {
-		return union_group_cluster_start[group_index] == member_index;
+		return union_cluster_starts[union_group_roots[group_index]] == member_index;
 	};
 
 	size_t member_index = 0;
