@@ -883,7 +883,18 @@ bool Parser::tryAppendDefaultTemplateArg(
 			FlashCpp::ScopedState guard_param_names(currentTemplateParamState());
 			FlashCpp::ScopedState guard_subs(template_param_substitutions_);
 			FlashCpp::ScopedState guard_sfinae_map(sfinae_type_map_);
-			ScopedParserInstantiationContext guard_instantiation_mode(*this, TemplateInstantiationMode::SoftProbe, StringHandle{});
+			// A dependent nested-name default such as typename Writer<sizeof(T)>::type
+			// requires the owner specialization to be materialized before the nested
+			// name resolves, so it uses the committed hard-use path. A decltype
+			// default is an immediate-context SFINAE probe and must stay soft: a
+			// deleted or otherwise invalid call there rejects the candidate.
+			SaveHandle default_arg_mode_pos = save_token_position();
+			restore_lexer_position_only(param.default_value_position());
+			const bool requires_hard_use = peek() == "typename"_tok;
+			restore_lexer_position_only(default_arg_mode_pos);
+			discard_saved_token(default_arg_mode_pos);
+			ScopedParserInstantiationContext guard_instantiation_mode(*this,
+				requires_hard_use ? TemplateInstantiationMode::HardUse : TemplateInstantiationMode::SoftProbe, StringHandle{});
 			parsing_template_depth_ = 0;
 			clearCurrentTemplateParameters();
 			template_param_substitutions_.clear();
