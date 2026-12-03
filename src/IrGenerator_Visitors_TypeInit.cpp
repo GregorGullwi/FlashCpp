@@ -3700,6 +3700,17 @@ void AstToIr::generateNestedMemberStores(
 		}
 		const size_t member_index = frame.member_index;
 		const StructMember& member = info.members[member_index];
+		// Only one variant of a union storage cluster may be initialized. An
+		// inactive variant must not emit stores at all: zero-initializing an
+		// inactive struct member would overwrite the active variant's bytes.
+		const auto union_cluster = AggregateInitialization::unionStorageCluster(info, member_index);
+		if (union_cluster.has_value()) {
+			const size_t active_index = AggregateInitialization::selectUnionActiveVariant(info, *union_cluster, frame.partition.member_elements);
+			if (member_index != active_index) {
+				frame.member_index = member_index + 1;
+				return false;
+			}
+		}
 		const StringHandle member_name = member.getName();
 		const AggregateInitialization::ElementAssignment& member_assignment = frame.partition.member_elements[member_index];
 		const std::span<const ASTNode> aggregate_elements = frame.init_list->initializers();
