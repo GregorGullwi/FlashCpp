@@ -123,6 +123,18 @@ inline std::optional<TypeId> canonicalPointee(const CanonicalTypeTable& table, T
 	return node.child;
 }
 
+// A pointer-to-member is pointer-like for storage but is not a canonical
+// Pointer. Its designated member type is the node child; the owner is the
+// separate id packed into array_extent. Consumers that derive a member-access
+// result must read that child instead of peeling flat pointer levels.
+inline std::optional<TypeId> canonicalMemberPointerPointee(const CanonicalTypeTable& table, TypeId type) {
+	const CanonicalTypeNode node = table.node(shapeAfterTopCvAndReference(table, type));
+	if (node.kind != CanonicalTypeKind::MemberObjectPointer && node.kind != CanonicalTypeKind::MemberFunctionPointer) {
+		return std::nullopt;
+	}
+	return node.child;
+}
+
 // Complete object size of a canonical type, including array extents, record
 // layout, and one pointer width. This is the single size read for consumers
 // that must turn a canonical element (or pointee) into a byte stride; it is

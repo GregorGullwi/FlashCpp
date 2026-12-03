@@ -5,6 +5,7 @@
 #include "InlineVector.h"
 #include "CanonicalArrayDecay.h"
 #include "AggregateInitialization.h"
+#include "CanonicalShapeTelemetry.h"
 
 // Forward-declare to avoid pulling SemanticAnalysis.h into every TU that includes AstToIr.h
 class SemanticAnalysis;
@@ -21,6 +22,49 @@ inline std::string formatTokenLocationSuffix(const Token& token) {
 		return {};
 	}
 	return " at " + std::to_string(token.line()) + ":" + std::to_string(token.column());
+}
+
+// A published canonical shape is the authority for a compatibility reader's
+// pointee. Bind a declaration entity when the syntax has not been stamped yet:
+// that is published declaration identity, not a spelling lookup. Only nominal
+// and callable shapes whose import never published a type keep the flat peel,
+// which goes away with the flat projection fields. Every other status fails
+// closed rather than guessing a pointee from stale projection fields.
+inline std::optional<TypeId> tryImportCanonicalPointeeShape(const TypeSpecifierNode& syntax) {
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	TypeSpecifierNode bound = syntax;
+	tryBindPublishedTypeEntity(bound);
+	CanonicalTypeTransaction transaction(table);
+	const CanonicalTypeImport imported = importCanonicalType(table, bound);
+	if (imported.status == CanonicalTypeImportStatus::UnmigratedNominal ||
+		imported.status == CanonicalTypeImportStatus::UnmigratedCallable) {
+		return std::nullopt;
+	}
+	if (imported.status != CanonicalTypeImportStatus::Supported) {
+		throw InternalError(std::string(StringBuilder()
+			.append("canonical pointee import status: ")
+			.append(canonicalTypeImportStatusName(imported.status))
+			.commit()));
+	}
+	transaction.commit();
+	return imported.type;
+}
+
+inline bool projectCanonicalPointee(TypeSpecifierNode& result, const TypeSpecifierNode& syntax) {
+	const std::optional<TypeId> shape = tryImportCanonicalPointeeShape(syntax);
+	if (!shape.has_value()) {
+		return false;
+	}
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	const std::optional<TypeId> pointee = canonicalPointee(table, *shape);
+	if (!pointee.has_value()) {
+		throw InternalError("canonical pointer pointee is missing");
+	}
+	if (&result != &syntax) {
+		result = syntax;
+	}
+	projectCanonicalDerivedShape(result, table, *pointee, DerivedArrayRankZero::ClearArray);
+	return true;
 }
 
 class AstToIr {

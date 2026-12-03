@@ -3207,9 +3207,13 @@ bool AstToIr::resolveMemberAccessType(const MemberAccessNode& member_access,
 	TypeSpecifierNode base_type = *base_type_opt;
 	base_type.set_reference_qualifier(ReferenceQualifier::None);
 
-	// If the base type is a pointer, dereference it
-	if (base_type.pointer_levels().size() > 0) {
-		base_type.remove_pointer_level();
+	// If the base type is a pointer, dereference it through its published shape
+	if (!projectCanonicalPointee(base_type, base_type)) {
+		// Missing canonical shape: UnmigratedNominal or UnmigratedCallable base.
+		// The flat peel remains until flat-projection-field-deletion.
+		if (base_type.pointer_levels().size() > 0) {
+			base_type.remove_pointer_level();
+		}
 	}
 
 	// The base type should now be a struct type

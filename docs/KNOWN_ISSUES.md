@@ -454,31 +454,14 @@ unresolved names and placeholders cannot silently merge. A member pointer with
 no published owner likewise uses its class name or fails closed, and a callable
 terminal without any signature is a hard error.
 
-## Derived pointee and element readers are only partly canonical
+## Derived pointee readers keep a flat fallback for unimportable types
 
-Suite measurement of readers that peel `pointer_levels()` or `array_dimensions()`
-to a pointee, element, subscript result, or dereference result:
-
-- `arrayElementType`'s flat array peel: 51 calls, all Supported, and the
-  canonical element matched the flat peel. That peel now uses
-  `requireCanonicalShape` and projects the canonical element back. The
-  flat-reader count in that file went from 4 to 1; one `array_dimensions()`
-  emptiness check remains.
-- Range-for over an array: 12 calls, all Supported, and the canonical element
-  matched. That peel projects the canonical element and keeps `is_array` set
-  when the last bound is dropped, which is what `remove_outermost_array_dimension`
-  did. It still reads `array_dimensions()` to choose the empty-bound branch.
-  `test_derived_array_row_ret100.cpp` depends on the remaining row bound.
-- Indirect-call dereference: 4 calls, 1 Supported match and 3 `UnmigratedNominal`
-  struct pointers at flat depth 1. It stays on the flat pointer level.
-- Arrow pseudo-destructor: the suite sample was Supported, but a struct pointer
-  that main accepts imports as `UnmigratedNominal`, and requiring the canonical
-  pointee throws. It stays on the flat pointer level.
-- Member-access dereference and the flat member-pointer pointee fallback had no
-  suite hits, so they stay on the flat peel.
-- QualLookup's member-pointer result: 65 calls, 61 Supported with no canonical
-  pointee because a member pointer is not a canonical Pointer, and 4
-  `UnmigratedCallable`. It stays on the flat levels.
+Indirect-call dereferences, arrow pseudo-destructors, member-access dereferences,
+and QualLookup member-pointer results now project published canonical pointee or
+member-pointer shapes. The flat peel remains only for `UnmigratedNominal` and
+`UnmigratedCallable` imports, with `flat-projection-field-deletion` as its removal
+target; other import statuses fail closed. `arrayElementType` and range-for still
+have one flat emptiness/row-bound check each.
 
 ## Flat pointer and array fields are still required
 
