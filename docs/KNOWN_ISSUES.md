@@ -37,14 +37,13 @@ follow-up entry below records the remaining paths.
 
 ## Remaining structural NTTP shapes need canonical value import
 
-Nested anonymous-union-in-anonymous-union hierarchy still needs an explicit
-representation; flat contiguous layout groups alone cannot distinguish an
+Nested anonymous unions now retain explicit parser groups and layout offsets.
+Canonical import still models the cluster as one flat union; publish the nested
+group and its distinct active variant so structural values can distinguish an
 inactive outer union from an active outer variant containing an inactive inner
-union. The parser currently flattens the inner group into the outer record and
-can drop or duplicate members: `union { union { int first; int second; };
-int direct; }` reports members `direct, second, direct`, so `Outer{}.first` is
-reported as not found. Replace the flattening with an explicit nested union group
-before adding any canonical representation.
+union. Two structs with identical nested-union shapes but different default
+member initializers can also share one canonical shape and lose the second
+initializer; flat unions are unaffected.
 
 Long double structural values are explicitly deferred until the backend gains
 real long-double support. Do not extend structural identity carriers for a type

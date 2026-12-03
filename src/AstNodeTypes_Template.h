@@ -1272,6 +1272,7 @@ private:
 // Anonymous union member information - stored during parsing, processed during layout
 struct AnonymousUnionMemberInfo {
 	StringHandle member_name;			  // Name of the union member
+	size_t member_index_in_ast;			  // Index of the injected member in StructDeclarationNode::members()
 	TypeIndex type_index;				  // Compatibility base/category/layout handle
 	TypeId canonical_type_id{};		  // Complete declared type when canonical import supports it
 	size_t member_size;					// Size in bytes (including array size if applicable)
@@ -1292,10 +1293,10 @@ struct AnonymousUnionMemberInfo {
 	bool is_reference() const { return reference_qualifier != ReferenceQualifier::None; }
 	bool is_rvalue_reference() const { return reference_qualifier == ReferenceQualifier::RValueReference; }
 
-	AnonymousUnionMemberInfo(StringHandle name, TypeIndex tidx, size_t size, size_t align, TypeId canonical_id, std::optional<size_t> bitfield_w,
+	AnonymousUnionMemberInfo(StringHandle name, size_t ast_index, TypeIndex tidx, size_t size, size_t align, TypeId canonical_id, std::optional<size_t> bitfield_w,
 		std::optional<ASTNode> initializer, size_t ref_size_bits, ReferenceQualifier ref_qual, bool is_arr, bool member_pointee_array_declarator,
 		int ptr_depth, std::vector<size_t> arr_dims, CVQualifier member_cv)
-		: member_name(name), type_index(tidx), canonical_type_id(canonical_id), member_size(size),
+		: member_name(name), member_index_in_ast(ast_index), type_index(tidx), canonical_type_id(canonical_id), member_size(size),
 		  member_alignment(align), bitfield_width(bitfield_w), default_initializer(std::move(initializer)),
 		  referenced_size_bits(ref_size_bits), reference_qualifier(ref_qual),
 		  is_array(is_arr), array_dimensions(std::move(arr_dims)), member_cv_qualifier(member_cv),
@@ -1308,6 +1309,7 @@ struct AnonymousUnionInfo {
 	size_t member_index_in_ast;	// Index in members_ vector where this union appears
 	std::vector<AnonymousUnionMemberInfo> union_members;
 	bool is_union;  // true for union (anonymous struct would be false, but not yet implemented)
+	std::optional<size_t> parent_group_index; // Enclosing union group when this one is nested
 
 	AnonymousUnionInfo(size_t index, bool is_u) : member_index_in_ast(index), is_union(is_u) {}
 };
@@ -1892,31 +1894,38 @@ public:
 	}
 
 	// Anonymous union support
-	void add_anonymous_union_marker(size_t member_index, bool is_union) {
+	size_t add_anonymous_union_marker(size_t member_index, bool is_union) {
 		journalStructDeclarationRewrite(*this);
 		anonymous_unions_.emplace_back(member_index, is_union);
+		return anonymous_unions_.size() - 1;
 	}
 
-	// Add a member to the most recently created anonymous union
-	// Must be called after add_anonymous_union_marker()
-	void add_anonymous_union_member(StringHandle member_name, TypeIndex type_index, size_t member_size, size_t member_alignment,
-		std::optional<size_t> bitfield_width, TypeId canonical_type_id, std::optional<ASTNode> default_initializer, size_t referenced_size_bits,
-		ReferenceQualifier reference_qualifier, bool is_array, bool pointee_array_declarator, int pointer_depth, std::vector<size_t> array_dimensions,
-		CVQualifier member_cv_qualifier) {
+	// Add a member to an explicitly identified anonymous union group.
+	void add_anonymous_union_member(size_t group_index, size_t member_index_in_ast, StringHandle member_name, TypeIndex type_index,
+		size_t member_size, size_t member_alignment, std::optional<size_t> bitfield_width, TypeId canonical_type_id,
+		std::optional<ASTNode> default_initializer, size_t referenced_size_bits, ReferenceQualifier reference_qualifier, bool is_array,
+		bool pointee_array_declarator, int pointer_depth, std::vector<size_t> array_dimensions, CVQualifier member_cv_qualifier) {
 		journalStructDeclarationRewrite(*this);
-		// Add to the last anonymous union that was created
-		if (!anonymous_unions_.empty()) {
-			anonymous_unions_.back().union_members.emplace_back(
-				member_name, type_index, member_size, member_alignment,
-				canonical_type_id,
-				bitfield_width, std::move(default_initializer), referenced_size_bits, reference_qualifier, is_array,
-				pointee_array_declarator,
-				pointer_depth,
-				std::move(array_dimensions),
-				member_cv_qualifier);
+		if (group_index >= anonymous_unions_.size()) {
+			throw InternalError("Anonymous union member added before its group marker");
 		}
-		// Note: If anonymous_unions_ is empty, this is a programming error in the parser
-		// The parser should always call add_anonymous_union_marker() before adding members
+		anonymous_unions_[group_index].union_members.emplace_back(
+			member_name, member_index_in_ast, type_index, member_size, member_alignment,
+			canonical_type_id,
+			bitfield_width, std::move(default_initializer), referenced_size_bits, reference_qualifier, is_array,
+			pointee_array_declarator,
+			pointer_depth,
+			std::move(array_dimensions),
+			member_cv_qualifier);
+	}
+
+	void set_anonymous_union_parent_group(size_t group_index, size_t parent_group_index) {
+		journalStructDeclarationRewrite(*this);
+		if (group_index >= anonymous_unions_.size() || parent_group_index >= anonymous_unions_.size() ||
+			group_index == parent_group_index) {
+			throw InternalError("Invalid anonymous union parent group");
+		}
+		anonymous_unions_[group_index].parent_group_index = parent_group_index;
 	}
 
 	std::span<const AnonymousUnionInfo> anonymous_unions() const {
