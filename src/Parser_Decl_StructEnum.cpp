@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <limits>
 #include <unordered_set>
 
@@ -3574,6 +3575,8 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 	const size_t kNoCluster = std::numeric_limits<size_t>::max();
 	std::vector<size_t> union_group_roots(anon_unions.size(), 0);
 	std::vector<size_t> union_group_cluster_start(anon_unions.size(), kNoCluster);
+	std::vector<size_t> union_group_first_variant(anon_unions.size(), 0);
+	std::vector<size_t> group_order(anon_unions.size(), 0);
 	std::unordered_set<size_t> anonymous_union_member_indices;
 	for (size_t group_index = 0; group_index < anon_unions.size(); ++group_index) {
 		const AnonymousUnionInfo& group = anon_unions[group_index];
@@ -3586,10 +3589,20 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 			root = parent;
 		}
 		union_group_roots[group_index] = root;
+		group_order[group_index] = group_index;
+		union_group_first_variant[group_index] = kNoCluster;
 		for (const auto& union_member : group.union_members) {
 			anonymous_union_member_indices.insert(union_member.member_index_in_ast);
+			union_group_first_variant[group_index] = std::min(union_group_first_variant[group_index], union_member.member_index_in_ast);
 		}
 	}
+	// A nested group declared ahead of the enclosing group's direct variants owns
+	// the cluster's first element. Group markers cannot order those groups because
+	// a nested group shares its root's marker position; the declaration index of
+	// each group's first variant is the published order [dcl.init.aggr] uses.
+	std::stable_sort(group_order.begin(), group_order.end(), [&](size_t left, size_t right) {
+		return union_group_first_variant[left] < union_group_first_variant[right];
+	});
 	for (size_t group_index = 0; group_index < anon_unions.size(); ++group_index) {
 		const size_t root = union_group_roots[group_index];
 		size_t cluster_start = anon_unions[group_index].member_index_in_ast;
@@ -3627,7 +3640,7 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 			size_t union_start_offset = toSizeT(struct_info->total_size);
 			size_t union_max_size = 0;
 			size_t union_max_alignment = 1;
-			for (size_t group_index = 0; group_index < anon_unions.size(); ++group_index) {
+			for (const size_t group_index : group_order) {
 				if (!groupStartsAt(group_index, member_index)) {
 					continue;
 				}
@@ -3643,7 +3656,7 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 			const size_t aligned_union_start = ((union_start_offset + union_max_alignment - 1) & ~(union_max_alignment - 1));
 			const bool cluster_is_union = anon_unions[root_group_index].is_union;
 
-			for (size_t group_index = 0; group_index < anon_unions.size(); ++group_index) {
+			for (const size_t group_index : group_order) {
 				if (!groupStartsAt(group_index, member_index)) {
 					continue;
 				}
