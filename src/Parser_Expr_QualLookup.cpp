@@ -4698,18 +4698,47 @@ std::optional<TypeSpecifierNode> Parser::get_expression_type(const ASTNode& expr
 			apply_member_access_value_category(result, *object_type_opt, pointer_to_member_access.is_arrow(), CVQualifier::None, true, object_value_category);
 			return result;
 		}
-		// Missing canonical shape: UnmigratedCallable and Unresolved operands, and
-		// Supported member pointers whose canonical kind is not Pointer so the
-		// canonical level count is below this flat depth.
 		if (!member_pointer_type.has_member_class() || member_pointer_type.pointer_depth() == 0 || member_pointer_type.is_member_function_pointer() ||
 			member_pointer_type.has_function_signature()) {
 			return std::nullopt;
 		}
 
-		// [expr.mptr.oper]: the result is the designated member. A dependent
-		// member-pointer operand has no published pointee until instantiation,
-		// so this parser-side result still peels the flat member-pointer levels;
-		// sema resolves the canonical pointee for the typed paths.
+		// [expr.mptr.oper]: the result is the designated member. A member pointer
+		// is not a canonical Pointer, so read the published member-pointer shape
+		// rather than peeling the flat pointer levels.
+		CanonicalTypeTable& canonical_table = requireFrontendContext().canonicalTypes();
+		CanonicalTypeTransaction canonical_transaction(canonical_table);
+		const CanonicalTypeImport imported = importCanonicalType(canonical_table, member_pointer_type);
+		if (imported.status != CanonicalTypeImportStatus::Supported &&
+			imported.status != CanonicalTypeImportStatus::UnmigratedNominal &&
+			imported.status != CanonicalTypeImportStatus::UnmigratedCallable) {
+			throw InternalError(std::string(StringBuilder()
+				.append("canonical member-pointer import status: ")
+				.append(canonicalTypeImportStatusName(imported.status))
+				.commit()));
+		}
+		if (imported.status == CanonicalTypeImportStatus::Supported) {
+			const std::optional<TypeId> pointee = canonicalMemberPointerPointee(canonical_table, imported.type);
+			if (!pointee.has_value()) {
+				throw InternalError("canonical member-pointer pointee is missing");
+			}
+			TypeSpecifierNode result(
+				member_pointer_type.type_index(),
+				member_pointer_type.qualifier(),
+				member_pointer_type.sizeBits(),
+				member_pointer_type.token(),
+				member_pointer_type.cv_qualifier());
+			projectCanonicalDerivedShape(result, canonical_table, *pointee, DerivedArrayRankZero::ClearArray);
+			canonical_transaction.commit();
+			const ReferenceQualifier object_value_category = pointer_to_member_access.is_arrow() ? ReferenceQualifier::LValueReference :
+				expressionValueCategoryQualifier(pointer_to_member_access.object());
+			apply_member_access_value_category(result, *object_type_opt, pointer_to_member_access.is_arrow(), CVQualifier::None, true,
+				object_value_category);
+			return result;
+		}
+		canonical_transaction.rollback();
+		// Missing canonical shape: UnmigratedCallable or UnmigratedNominal member
+		// pointer. The flat peel remains until flat-projection-field-deletion.
 		TypeSpecifierNode result(
 			member_pointer_type.type_index(),
 			member_pointer_type.qualifier(),
