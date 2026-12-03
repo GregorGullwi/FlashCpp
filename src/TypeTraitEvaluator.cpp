@@ -3693,6 +3693,66 @@ TypeTraitResult evaluateTypeTrait(
 		struct_info);
 }
 
+namespace {
+
+// Canonical facts behind the scalar/record split of the constructible and
+// assignable families. The flat projection cannot supply them: a callable
+// pointer is one canonical Pointer level with no flat level, and a member
+// pointer has canonical depth zero with a member-pointer pointee even though
+// the flat declarator stores one pointer level.
+enum class CanonicalTraitOperandStatus : uint8_t {
+	Unsupported,
+	Invalid,
+	Supported,
+};
+
+struct CanonicalTraitOperandFacts {
+	CanonicalTraitOperandStatus status = CanonicalTraitOperandStatus::Unsupported;
+	bool isScalar = false;
+	bool isObjectPointer = false;
+	bool isMemberPointer = false;
+};
+
+CanonicalTraitOperandFacts canonicalTraitOperandFacts(const TypeSpecifierNode& syntax) {
+	CanonicalTraitOperandFacts facts;
+	FrontendContext* context = FrontendContext::active();
+	if (context == nullptr) {
+		return facts;
+	}
+	CanonicalTypeTable& table = context->canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	const CanonicalTypeImport imported = importCanonicalTraitOperand(table, syntax);
+	if (imported.status == CanonicalTypeImportStatus::Invalid) {
+		facts.status = CanonicalTraitOperandStatus::Invalid;
+		return facts;
+	}
+	if (imported.status != CanonicalTypeImportStatus::Supported) {
+		return facts;
+	}
+	const CanonicalPointerShape shape = canonicalPointerShape(table, imported.type);
+	const std::optional<bool> is_scalar = canonicalNodeSatisfies(CanonicalTraitProperty::IsScalar, table, shapeWithoutReference(table, imported.type));
+	if (!is_scalar.has_value()) {
+		throw InternalError("canonical trait operand has no scalar classification");
+	}
+	facts.status = CanonicalTraitOperandStatus::Supported;
+	facts.isScalar = *is_scalar;
+	facts.isObjectPointer = shape.isPointer();
+	facts.isMemberPointer = shape.pointee == CanonicalPointeeKind::MemberPointer;
+	return facts;
+}
+
+bool isScalarTraitOperand(const CanonicalTraitOperandFacts& facts, const TypeSpecifierNode& syntax) {
+	if (facts.status == CanonicalTraitOperandStatus::Supported) {
+		return facts.isScalar;
+	}
+	// Missing canonical shape: UnmigratedNominal, UnmigratedCallable, and
+	// Unresolved operands keep the flat compatibility projection until
+	// flat-projection-field-deletion removes it.
+	return TypeTraitEval::isScalarType(syntax.category(), syntax.is_reference(), syntax.runtime_pointer_depth());
+}
+
+} // namespace
+
 static TypeTraitResult evaluateAssignableTrait(
 	TypeTraitKind kind,
 	const TypeSpecifierNode& target_type,
@@ -3703,12 +3763,13 @@ static TypeTraitResult evaluateAssignableTrait(
 
 	TypeSpecifierNode assigned_type = target_type;
 	assigned_type.set_reference_qualifier(ReferenceQualifier::None);
+	const CanonicalTraitOperandFacts assigned_facts = canonicalTraitOperandFacts(assigned_type);
+	if (assigned_facts.status == CanonicalTraitOperandStatus::Invalid) {
+		return TypeTraitResult::failure();
+	}
 	const bool scalar_assignment =
 		target_type.is_lvalue_reference() &&
-		TypeTraitEval::isScalarType(
-			assigned_type.category(),
-			false,
-			assigned_type.runtime_pointer_depth()) &&
+		isScalarTraitOperand(assigned_facts, assigned_type) &&
 		(areSameTypeTraitOperands(assigned_type, source_type) ||
 		 can_convert_type(source_type, assigned_type).is_valid);
 	if (scalar_assignment) {
@@ -3720,9 +3781,12 @@ static TypeTraitResult evaluateAssignableTrait(
 	source_object_type.set_cv_qualifier(CVQualifier::None);
 	const StructTypeInfo* assigned_struct =
 		structInfoFromTypeIndex(assigned_type.type_index());
+	const bool pointer_shaped_assignment = assigned_facts.status == CanonicalTraitOperandStatus::Supported
+		? assigned_facts.isObjectPointer || assigned_facts.isMemberPointer
+		: assigned_type.runtime_pointer_depth() != 0;
 	if (!assigned_struct ||
 		assigned_struct->is_union ||
-		assigned_type.runtime_pointer_depth() != 0 ||
+		pointer_shaped_assignment ||
 		!areSameTypeTraitOperands(assigned_type, source_object_type)) {
 		return TypeTraitResult::success_false();
 	}
@@ -3878,7 +3942,9 @@ bool isRecordPropertyTraitOwnedBySharedEvaluator(TypeTraitKind kind) {
 
 // Whether a single already-resolved argument type can initialize a scalar,
 // reference, or pointer target. Shared by the folded and lazy constructibility
-// queries.
+// queries. Reached only when the canonical conversion plan cannot decide;
+// its flat depth is the named flat-projection-field-deletion compatibility
+// path, not a source of canonical pointer presence.
 bool constructibleFromArgument(
 	const TypeSpecifierNode& target,
 	const TypeSpecifierNode& arg) {
@@ -4189,7 +4255,7 @@ static std::optional<TypeTraitResult> tryEvaluateCanonicalRecordConstructibleFro
 }
 
 static std::optional<TypeTraitResult> tryEvaluateCanonicalConstructibleFromArgs(TypeTraitKind kind, const TypeSpecifierNode& target,
-	std::span<const TypeSpecifierNode> arguments) {
+	std::span<const TypeSpecifierNode> arguments, const CanonicalTraitOperandFacts& target_facts) {
 	if (arguments.empty()) {
 		return std::nullopt;  // the zero-argument query owns this case
 	}
@@ -4198,7 +4264,7 @@ static std::optional<TypeTraitResult> tryEvaluateCanonicalConstructibleFromArgs(
 	}
 	// A reference or scalar target accepts at most one source type and uses the
 	// implicit conversion rules rather than constructor overload resolution.
-	if (target.is_reference() || TypeTraitEval::isScalarType(target.category(), target.is_reference(), target.runtime_pointer_depth())) {
+	if (target.is_reference() || isScalarTraitOperand(target_facts, target)) {
 		if (arguments.size() != 1) {
 			return TypeTraitResult::success_false();
 		}
@@ -4225,11 +4291,12 @@ static std::optional<TypeTraitResult> tryEvaluateCanonicalConstructibleFromArgs(
 static std::optional<TypeTraitResult> tryEvaluateCanonicalConstructibility(
 	TypeTraitKind kind,
 	const TypeSpecifierNode& target,
-	std::span<const TypeSpecifierNode> arguments) {
+	std::span<const TypeSpecifierNode> arguments,
+	const CanonicalTraitOperandFacts& target_facts) {
 	if (arguments.empty()) {
 		return tryEvaluateCanonicalDefaultConstructionTrait(kind, target);
 	}
-	return tryEvaluateCanonicalConstructibleFromArgs(kind, target, arguments);
+	return tryEvaluateCanonicalConstructibleFromArgs(kind, target, arguments, target_facts);
 }
 
 static bool isDeferredSensitiveRecordTrait(TypeTraitKind kind) {
@@ -4264,18 +4331,24 @@ std::optional<TypeTraitResult> evaluateConstructibility(
 	std::span<const TypeSpecifierNode> arguments,
 	ConstructibilityFallback fallback) {
 	const bool is_reference_target = target.is_reference();
-	const bool is_scalar_target = TypeTraitEval::isScalarType(
-		target.category(), target.is_reference(), target.runtime_pointer_depth());
+	const CanonicalTraitOperandFacts target_facts = canonicalTraitOperandFacts(target);
+	if (target_facts.status == CanonicalTraitOperandStatus::Invalid) {
+		return TypeTraitResult::failure();
+	}
+	const bool is_scalar_target = isScalarTraitOperand(target_facts, target);
+	const bool is_pointer_shaped_target = target_facts.status == CanonicalTraitOperandStatus::Supported
+		? target_facts.isObjectPointer || target_facts.isMemberPointer
+		: target.runtime_pointer_depth() != 0;
 	const StructTypeInfo* struct_info = structInfoFromTypeIndex(target.type_index());
 	// The compatibility path rejects a union or pointer-shaped record before a
 	// published fact can answer; the canonical-only path does not apply it.
 	if (fallback == ConstructibilityFallback::Sema &&
 		!is_reference_target && !is_scalar_target &&
-		(!struct_info || struct_info->is_union || target.runtime_pointer_depth() != 0)) {
+		(!struct_info || struct_info->is_union || is_pointer_shaped_target)) {
 		return TypeTraitResult::success_false();
 	}
 	if (const std::optional<TypeTraitResult> canonical =
-			tryEvaluateCanonicalConstructibility(kind, target, arguments);
+			tryEvaluateCanonicalConstructibility(kind, target, arguments, target_facts);
 		canonical.has_value()) {
 		return canonical;
 	}
