@@ -1579,6 +1579,8 @@ void CanonicalTypeTable::publishRecordFieldSchema(TypeId owner, std::span<const 
 	}
 	bool in_union = false;
 	uint32_t union_offset = 0;
+	bool in_nested_union = false;
+	uint32_t nested_union_offset = 0;
 	for (const CanonicalRecordMember& member : members) {
 		validateRecordMemberUnlocked(member);
 		const bool variant = hasCanonicalRecordMemberFlag(member.flags, CanonicalRecordMemberFlags::UnionVariant);
@@ -1593,8 +1595,24 @@ void CanonicalTypeTable::publishRecordFieldSchema(TypeId owner, std::span<const 
 			throw InternalError("canonical type: inconsistent union variant group");
 		}
 		if (ends) in_union = false;
+		const bool nested_variant = hasCanonicalRecordMemberFlag(member.flags, CanonicalRecordMemberFlags::NestedUnionVariant);
+		const bool nested_starts = hasCanonicalRecordMemberFlag(member.flags, CanonicalRecordMemberFlags::NestedUnionGroupStart);
+		const bool nested_ends = hasCanonicalRecordMemberFlag(member.flags, CanonicalRecordMemberFlags::NestedUnionGroupEnd);
+		if (nested_starts) {
+			if (in_nested_union || !nested_variant || !variant) {
+				throw InternalError("canonical type: invalid nested union group start");
+			}
+			in_nested_union = true;
+			nested_union_offset = member.offset_bytes;
+		}
+		if ((nested_variant != in_nested_union) || (nested_ends && !in_nested_union) ||
+			(nested_variant && member.offset_bytes != nested_union_offset)) {
+			throw InternalError("canonical type: inconsistent nested union variant group");
+		}
+		if (nested_ends) in_nested_union = false;
 	}
 	if (in_union) throw InternalError("canonical type: unterminated union variant group");
+	if (in_nested_union) throw InternalError("canonical type: unterminated nested union variant group");
 	for (const CanonicalRecordBase& base : bases) {
 		validateRecordBaseUnlocked(base);
 	}
