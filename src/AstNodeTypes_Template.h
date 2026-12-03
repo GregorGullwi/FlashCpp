@@ -1,6 +1,7 @@
 #pragma once
 struct TemplateEnvironmentSnapshotNode;
 #include <algorithm>
+#include <limits>
 #include <ranges>
 #include <span>
 #include <type_traits>
@@ -1312,7 +1313,25 @@ struct AnonymousUnionInfo {
 	std::optional<size_t> parent_group_index; // Enclosing union group when this one is nested
 
 	AnonymousUnionInfo(size_t index, bool is_u) : member_index_in_ast(index), is_union(is_u) {}
+
+	size_t firstVariantIndex() const {
+		return union_members.empty() ? std::numeric_limits<size_t>::max() : union_members.front().member_index_in_ast;
+	}
 };
+
+// Group markers are registered before their children, so one pass finds each storage root.
+inline std::vector<size_t> resolveAnonymousUnionGroupRoots(std::span<const AnonymousUnionInfo> groups) {
+	std::vector<size_t> roots;
+	roots.reserve(groups.size());
+	for (size_t group_index = 0; group_index < groups.size(); ++group_index) {
+		const auto parent = groups[group_index].parent_group_index;
+		if (parent.has_value() && *parent >= group_index) {
+			throw InternalError("Invalid nested anonymous union parent group");
+		}
+		roots.push_back(parent.has_value() ? roots[*parent] : group_index);
+	}
+	return roots;
+}
 
 // Struct member with access specifier
 struct StructMemberDecl {

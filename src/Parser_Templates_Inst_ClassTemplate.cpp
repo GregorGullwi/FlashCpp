@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <functional>
@@ -56,19 +57,53 @@ std::optional<TemplateTypeArg> resolveDependentMemberBaseArg(Parser& parser, std
 	return std::nullopt;
 }
 
-// Copy declaration group identity after member substitution; layout uses the substituted sizes.
+// Copy group identity and order after substitution; layout uses the substituted sizes.
 static void preserveInstantiatedUnionGroups(StructTypeInfo& instance, const StructDeclarationNode& pattern) {
 	const auto groups = pattern.anonymous_unions();
+	if (groups.empty()) {
+		return;
+	}
+	const std::vector<size_t> roots = resolveAnonymousUnionGroupRoots(groups);
 	for (size_t group_index = 0; group_index < groups.size(); ++group_index) {
 		const auto& group = groups[group_index];
-		if (!group.is_union) throw InternalError("Unsupported anonymous struct declaration group");
+		if (!group.is_union) {
+			throw InternalError("Unsupported anonymous struct declaration group");
+		}
+		const size_t root = roots[group_index];
 		for (const auto& declaration : group.union_members) {
 			auto member = std::find_if(instance.members.begin(), instance.members.end(), [&](const StructMember& candidate) {
 				return candidate.name == declaration.member_name;
 			});
-			if (member == instance.members.end()) throw InternalError("Instantiated anonymous union member is missing");
-			member->anonymous_union_group_index = group_index;
+			if (member == instance.members.end()) {
+				throw InternalError("Instantiated anonymous union member is missing");
+			}
+			member->anonymous_union_group_index = root;
+			member->anonymous_union_nested_group_index = group_index == root ? std::nullopt : std::optional{group_index};
 		}
+	}
+
+	// Each storage cluster stays in place. Within it, gather each declared group's
+	// variants together in the same order used for non-template record layout.
+	const auto firstVariantIndex = [&](const StructMember& member) {
+		const size_t group_index = member.anonymous_union_nested_group_index.value_or(*member.anonymous_union_group_index);
+		return groups[group_index].firstVariantIndex();
+	};
+	const auto precedes = [&](const StructMember& left, const StructMember& right) {
+		return firstVariantIndex(left) < firstVariantIndex(right);
+	};
+	for (auto first = instance.members.begin(); first != instance.members.end();) {
+		const auto root = first->anonymous_union_group_index;
+		if (!root.has_value()) {
+			++first;
+			continue;
+		}
+		const auto last = std::find_if(first + 1, instance.members.end(), [&](const StructMember& member) {
+			return member.anonymous_union_group_index != root;
+		});
+		if (!std::is_sorted(first, last, precedes)) {
+			std::stable_sort(first, last, precedes);
+		}
+		first = last;
 	}
 }
 
@@ -86,14 +121,18 @@ static bool hasStoredTemplatePackExpansion(const TypeInfo* type_info) {
 
 static std::optional<ASTNode> copyResolvedMemberPackDeclaration(const ASTNode& pattern, size_t member_index,
 	std::span<const std::pair<size_t, ASTNode>> resolved_types, size_t& next_resolved, const StructTypeInfo& layout) {
-	if (next_resolved >= resolved_types.size() || resolved_types[next_resolved].first != member_index) return std::nullopt;
-	if (member_index >= layout.members.size()) throw InternalError("Missing instantiated member pack layout");
+	if (next_resolved >= resolved_types.size() || resolved_types[next_resolved].first != member_index) {
+		return std::nullopt;
+	}
+	const StructMember* published = layout.findMember(pattern.as<DeclarationNode>().identifier_token().handle());
+	if (published == nullptr) {
+		throw InternalError("Missing instantiated member pack layout");
+	}
 	ASTNode declaration = ASTNode::emplace_node<DeclarationNode>(pattern.as<DeclarationNode>());
 	const TypeSpecifierNode& concrete = resolved_types[next_resolved++].second.as<TypeSpecifierNode>();
 	declaration.as<DeclarationNode>().set_type_node(concrete);
-	const StructMember& published = layout.members[member_index];
-	if (importCanonicalStructMemberType(requireFrontendContext().canonicalTypes(), concrete, published.is_array,
-		published.pointee_array_declarator, published.array_dimensions) != published.canonical_type_id) {
+	if (importCanonicalStructMemberType(requireFrontendContext().canonicalTypes(), concrete, published->is_array,
+		published->pointee_array_declarator, published->array_dimensions) != published->canonical_type_id) {
 		throw InternalError("Instantiated member pack syntax does not match its published canonical type");
 	}
 	return declaration;

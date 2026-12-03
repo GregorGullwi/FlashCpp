@@ -37,11 +37,11 @@ follow-up entry below records the remaining paths.
 
 ## Remaining structural NTTP shapes need canonical value import
 
-Nested anonymous unions retain explicit parser groups and distinct canonical
-union-group keys. Structural values now compose outer/nested active-variant
-identity for scalar and struct variants, and runtime/constexpr clause partitioning
-reserves one active variant per union cluster; nested union variants are laid out
-in declaration order for brace elision.
+Constant evaluation can reject a read of the second field of a brace-elided
+struct variant in a nested anonymous union. It can also reject explicit braces
+around the nested union as too many initializers for a scalar. Preserve clause
+assignments and union boundaries during constexpr member access and aggregate
+initialization.
 
 Long double structural values are explicitly deferred until the backend gains
 real long-double support. Do not extend structural identity carriers for a type
@@ -92,8 +92,7 @@ at link time. The equivalent unqualified function-pointer member is covered by
 `test_structural_function_pointer_member_identity_ret0.cpp`.
 
 Missing field-layout and dependent base facts still fail closed. The
-partial-specialization parser gap above and nested anonymous-union hierarchy
-remain separate.
+partial-specialization parser gap above remains separate.
 
 Non-type-parameter and alias partial patterns still need substitutable canonical
 environments before dependent fields can import concretely. Targets with an
