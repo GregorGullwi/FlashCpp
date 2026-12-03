@@ -2010,6 +2010,17 @@ std::optional<EvalResult> Evaluator::resolve_constexpr_member_source_from_initia
 				continue;
 			}
 			const AggregateInitialization::ElementAssignment& assignment = partition.member_elements[member_index];
+			if (assignment.form == AggregateInitialization::InitializationForm::BraceElided) {
+				const StructMember& member = struct_info->members[member_index];
+				const auto clauses = init_list.initializers().subspan(assignment.range.begin, assignment.range.end - assignment.range.begin);
+				EvalResult value = materialize_brace_elided_member(member, clauses, context, enclosing_bindings);
+				if (!value.success()) {
+					return value;
+				}
+				resolved_member.member_info = &member;
+				resolved_member.value = std::move(value);
+				return std::nullopt;
+			}
 			if (!assignment.range.empty()) {
 				return resolve_explicit_member(struct_info, &init_list.initializers()[assignment.range.begin]);
 			}

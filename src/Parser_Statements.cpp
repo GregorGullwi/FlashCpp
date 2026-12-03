@@ -2063,7 +2063,7 @@ ParseResult Parser::try_parse_simple_struct_brace_chain(const StructTypeInfo& st
 			return nullptr;
 		}
 		const StructMember& member = info.members.front();
-		if (member.is_array || member.is_reference() || member.isUnnamedOrZeroWidthBitfield()) {
+		if (member.is_array || member.is_reference() || member.isUnnamedOrZeroWidthBitfield() || member.anonymous_union_group_index.has_value()) {
 			return nullptr;
 		}
 		return &member;
@@ -2183,6 +2183,37 @@ ParseResult Parser::try_parse_simple_struct_brace_chain(const StructTypeInfo& st
 
 	handled = true;
 	return ParseResult::success(ASTNode(&init_list));
+}
+
+static size_t anonymousUnionBraceDepth(AggregateElements::ClauseCursor& cursor) {
+	const auto [owner, member] = cursor.currentMember();
+	if (member == nullptr || !member->anonymous_union_group_index.has_value()) {
+		return 0;
+	}
+	const StructDeclarationNode* declaration = owner->declaration_node;
+	while (declaration != nullptr && declaration->anonymous_unions().empty()) {
+		declaration = declaration->injected_class_pattern_declaration();
+	}
+	if (declaration == nullptr) {
+		throw InternalError("Missing declaration for anonymous union initializer");
+	}
+	const auto groups = declaration->anonymous_unions();
+	size_t group = member->anonymous_union_nested_group_index.value_or(*member->anonymous_union_group_index);
+	size_t depth = 1;
+	for (;;) {
+		if (group >= groups.size()) {
+			throw InternalError("Invalid declaration group for anonymous union initializer");
+		}
+		const auto parent = groups[group].parent_group_index;
+		if (!parent.has_value()) {
+			return depth;
+		}
+		if (*parent >= group) {
+			throw InternalError("Invalid parent group for anonymous union initializer");
+		}
+		group = *parent;
+		++depth;
+	}
 }
 
 ParseResult Parser::parse_brace_initializer(const TypeSpecifierNode& type_specifier) {
@@ -2525,13 +2556,37 @@ ParseResult Parser::parse_brace_initializer(const TypeSpecifierNode& type_specif
 		return parse_brace_initializer(member_type_spec);
 	};
 
-	auto parse_element_brace_initializer = [&](const AggregateElements::Element& element) -> ParseResult {
-		return parse_brace_initializer(AggregateElements::makeTypeSpecifier(element));
-	};
-
 	auto element_accepts_whole_expression = [&](const AggregateElements::Element& element, const ASTNode& expression) {
 		const std::optional<TypeSpecifierNode> expression_type = get_expression_type(expression);
 		return expression_type.has_value() && AggregateInitialization::acceptsWholeExpression(element, *expression_type, expression);
+	};
+	auto parse_element_brace_initializer = [&](const AggregateElements::Element& element, AggregateElements::ClauseCursor& cursor) -> ParseResult {
+		const size_t union_depth = anonymousUnionBraceDepth(cursor);
+		size_t wrappers = 0;
+		// The innermost remaining list initializes the selected variant. Any
+		// explicitly braced enclosing unions each contain that one initializer.
+		while (wrappers < union_depth && peek(1) == "{"_tok) {
+			advance();
+			++wrappers;
+		}
+		ParseResult result = parse_brace_initializer(AggregateElements::makeTypeSpecifier(element));
+		if (result.is_error()) {
+			return result;
+		}
+		for (size_t wrapper = 0; wrapper < wrappers; ++wrapper) {
+			consume(","_tok);
+			if (!consume("}"_tok)) {
+				return error(DiagnosticId::TooManyInitializers, current_token_, "Too many initializers for anonymous union");
+			}
+		}
+		if (wrappers < union_depth && result.node().has_value() && result.node()->is<InitializerListNode>()) {
+			const InitializerListNode& list = result.node()->as<InitializerListNode>();
+			if (list.size() == 1 && !list.is_designated(0) && !list.initializers().front().is<InitializerListNode>() &&
+				element_accepts_whole_expression(element, list.initializers().front())) {
+				return ParseResult::success(list.initializers().front());
+			}
+		}
+		return result;
 	};
 
 	bool fast_path_handled = false;
@@ -2676,7 +2731,7 @@ ParseResult Parser::parse_brace_initializer(const TypeSpecifierNode& type_specif
 
 						const bool clause_is_braced = peek() == "{"_tok;
 						ParseResult clause_result = clause_is_braced
-							? parse_element_brace_initializer(*array_element)
+							? parse_element_brace_initializer(*array_element, array_cursor)
 							: parse_expression(2, ExpressionContext::Normal);
 						if (clause_result.is_error()) {
 							return clause_result;
@@ -2710,7 +2765,7 @@ ParseResult Parser::parse_brace_initializer(const TypeSpecifierNode& type_specif
 
 				ParseResult init_expr_result;
 				if (is_braced) {
-					init_expr_result = parse_element_brace_initializer(*element);
+					init_expr_result = parse_element_brace_initializer(*element, aggregate_cursor);
 				} else {
 					init_expr_result = parse_expression(2, ExpressionContext::Normal);
 				}

@@ -39,53 +39,7 @@ struct BasePartition {
 	std::optional<size_t> excess_clause;
 };
 
-// All variants that share one union storage form a single activity cluster.
-// Nested anonymous unions are separate groups for canonical identity, but their
-// variants still overlap the enclosing group's storage, so aggregate
-// initialization may activate at most one member across the whole cluster.
-inline std::optional<std::pair<size_t, size_t>> unionStorageCluster(const StructTypeInfo& struct_info, size_t member_index) {
-	if (member_index >= struct_info.members.size()) {
-		return std::nullopt;
-	}
-	const StructMember& anchor = struct_info.members[member_index];
-	if (!struct_info.is_union && !anchor.anonymous_union_group_index.has_value()) {
-		return std::nullopt;
-	}
-	const auto shares_storage = [&](size_t index) {
-		const StructMember& member = struct_info.members[index];
-		if (struct_info.is_union) {
-			return true;
-		}
-		return member.anonymous_union_group_index.has_value() && *member.anonymous_union_group_index == *anchor.anonymous_union_group_index;
-	};
-	if (!shares_storage(member_index)) {
-		return std::nullopt;
-	}
-	size_t first = member_index;
-	while (first > 0 && shares_storage(first - 1)) {
-		--first;
-	}
-	size_t last = member_index;
-	while (last + 1 < struct_info.members.size() && shares_storage(last + 1)) {
-		++last;
-	}
-	return std::pair<size_t, size_t>{first, last};
-}
-
-// Skip a variant that cannot be activated because another member of its storage
-// cluster already owns an explicit clause. Descending leaves carry the root
-// member identity, so consuming until that identity changes leaves the cursor
-// on the element after the whole cluster.
-inline void skipUnionVariant(AggregateElements::ClauseCursor& cursor, size_t member_index) {
-	for (;;) {
-		const std::optional<AggregateElements::Element> element = cursor.current();
-		if (!element.has_value() || !element->root_element.has_value() || element->root_element->kind != AggregateElements::RootElementKind::Member ||
-			element->root_element->index != member_index) {
-			return;
-		}
-		cursor.consumeCurrent();
-	}
-}
+using AggregateElements::unionStorageCluster;
 
 inline size_t selectUnionActiveVariant(const StructTypeInfo& struct_info, std::pair<size_t, size_t> cluster, const std::vector<ElementAssignment>& assigned) {
 	for (size_t index = cluster.first; index <= cluster.second; ++index) {
@@ -180,11 +134,6 @@ BasePartition partitionBases(
 	partition.member_elements.resize(root_struct_info.members.size());
 	AggregateElements::ClauseCursor cursor(root_struct_info);
 	bool member_seen = false;
-	// One cluster owns exactly one active variant. A sentinel equal to the member
-	// count cannot collide with a real index, so no extra per-cluster storage is
-	// needed: every variant of a chosen cluster records the same owner index.
-	const size_t no_active_variant = root_struct_info.members.size();
-	std::vector<size_t> active_variant(root_struct_info.members.size(), no_active_variant);
 
 	for (size_t clause_index = 0; clause_index < init_list.size(); ++clause_index) {
 		if (init_list.is_designated(clause_index)) {
@@ -212,31 +161,10 @@ BasePartition partitionBases(
 		auto clause_appertains = [&](const AggregateElements::Element& element) {
 			return appertains_whole(element, clause);
 		};
-		ClauseSettlement settlement;
-		for (;;) {
-			settlement = settleClause(cursor, is_braced, clause_appertains);
-			if (!settlement.element.has_value()) {
-				partition.excess_clause = clause_index;
-				return partition;
-			}
-			const std::optional<AggregateElements::RootElementIdentity>& root = settlement.element->root_element;
-			if (root.has_value() && root->kind == AggregateElements::RootElementKind::Member) {
-				const auto cluster = unionStorageCluster(root_struct_info, root->index);
-				if (cluster.has_value()) {
-					const size_t owner = active_variant[root->index];
-					if (owner != no_active_variant) {
-						if (owner != root->index) {
-							skipUnionVariant(cursor, root->index);
-							continue;
-						}
-					} else {
-						for (size_t index = cluster->first; index <= cluster->second; ++index) {
-							active_variant[index] = root->index;
-						}
-					}
-				}
-			}
-			break;
+		const ClauseSettlement settlement = settleClause(cursor, is_braced, clause_appertains);
+		if (!settlement.element.has_value()) {
+			partition.excess_clause = clause_index;
+			return partition;
 		}
 		if (settlement.empty_element_requires_braces) {
 			partition.empty_element_clause = clause_index;

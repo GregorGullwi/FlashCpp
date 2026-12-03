@@ -183,8 +183,11 @@ registries and facade lookups remain boundary 6.
    distinguishes specialization arguments (boundary 6 registry work), so do not
    substitute spelling for it. Nested anonymous unions in ordinary structs and
    class-template instances share one storage cluster and retain distinct
-   declared groups for canonical identity. Remaining constant-evaluation gaps
-   are tracked in [KNOWN_ISSUES](KNOWN_ISSUES.md#remaining-structural-nttp-shapes-need-canonical-value-import).
+   declared groups for canonical identity. Constant evaluation preserves the
+   clauses assigned to a brace-elided aggregate member. Positional braces around
+   nested anonymous unions are parsed before initializing the selected variant.
+   The remaining empty-list case is tracked in
+   [KNOWN_ISSUES](KNOWN_ISSUES.md#remaining-structural-nttp-shapes-need-canonical-value-import).
    Non-null pointer payloads stay fail-closed until their carriers can represent
    them.
    Long double structural values stay out of scope until the backend has real
