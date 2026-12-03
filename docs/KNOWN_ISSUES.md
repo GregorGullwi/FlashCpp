@@ -41,11 +41,9 @@ Nested anonymous unions retain explicit parser groups and now carry distinct
 canonical union-group keys and per-group default-initializer activity. A composed
 outer/nested active-variant carrier is still needed to distinguish an inactive
 outer union from an active outer variant containing an inactive inner union.
-Runtime clause partitioning now reserves one active variant per union cluster.
-Explicit positional clauses in constexpr/global aggregate materialization still
-advance one member per clause and can shift later members. Brace elision into a
-nested struct variant can also select the wrong variant because nested variants
-are injected outer-direct-first.
+Runtime and constexpr clause partitioning now reserve one active variant per
+union cluster. Brace elision into a nested struct variant can still select the
+wrong variant because nested variants are injected outer-direct-first.
 
 Long double structural values are explicitly deferred until the backend gains
 real long-double support. Do not extend structural identity carriers for a type

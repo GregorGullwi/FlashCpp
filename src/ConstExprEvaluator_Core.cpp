@@ -5222,8 +5222,9 @@ EvalResult Evaluator::evaluate_callable_object(
 
 		// Build member bindings from the InitializerListNode (aggregate initialization).
 		const InitializerListNode& init_list = initializer->as<InitializerListNode>();
+		const AggregateInitialization::BasePartition partition = partitionConstexprAggregateBases(*struct_info, init_list, context);
 		std::unordered_map<std::string_view, EvalResult> evaluation_bindings;
-		auto member_bind_result = bind_members_from_initializer_list(struct_info, init_list, evaluation_bindings, context);
+		auto member_bind_result = bind_members_from_initializer_list(struct_info, init_list, evaluation_bindings, context, nullptr, partition);
 		if (!member_bind_result.success())
 			return member_bind_result;
 
@@ -7116,12 +7117,14 @@ EvalResult Evaluator::evaluate_statement_with_bindings(
 				result.object_type_index = return_type_index;
 				// Use bind_members_from_initializer_list so that nested InitializerListNodes
 				// (e.g., return {{1,2,3,4}} for an array member) are handled correctly.
+				const AggregateInitialization::BasePartition partition = partitionConstexprAggregateBases(*si, init_list, context);
 				auto bind_result = bind_members_from_initializer_list(
 					si,
 					init_list,
 					result.object_member_bindings,
 					context,
-					&bindings);
+					&bindings,
+					partition);
 				if (!bind_result.success()) {
 					return bind_result;
 				}

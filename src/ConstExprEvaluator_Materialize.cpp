@@ -269,17 +269,8 @@ EvalResult Evaluator::materialize_aggregate_object_value(
 		object_result.object_base_values.push_back(std::move(base_result));
 	}
 
-	InitializerListNode direct_init_list(init_list.is_paren_init()
-		? InitializerListNode::InitializationStyle::Paren
-		: InitializerListNode::InitializationStyle::Brace);
-	for (size_t init_index = partition.member_begin; init_index < init_list.size(); ++init_index) {
-		if (init_list.is_designated(init_index)) {
-			direct_init_list.add_designated_initializer(init_list.member_name(init_index), init_list.initializers()[init_index]);
-		} else {
-			direct_init_list.add_initializer(init_list.initializers()[init_index]);
-		}
-	}
-	auto bind_members_result = bind_members_from_initializer_list(struct_info, direct_init_list, object_result.object_member_bindings, context, outer_bindings);
+	auto bind_members_result = bind_members_from_initializer_list(struct_info, init_list, object_result.object_member_bindings, context,
+		outer_bindings, partition);
 	if (!bind_members_result.success()) {
 		return bind_members_result;
 	}
@@ -692,129 +683,142 @@ EvalResult Evaluator::bind_members_from_initializer_list(
 	const InitializerListNode& init_list,
 	std::unordered_map<std::string_view, EvalResult>& bindings,
 	EvaluationContext& context,
-	const std::unordered_map<std::string_view, EvalResult>* evaluation_bindings) {
+	const std::unordered_map<std::string_view, EvalResult>* evaluation_bindings,
+	const AggregateInitialization::BasePartition& partition) {
 	clearUnionSelections(struct_info, bindings);
-	// Bind members covered by the initializer list. Unnamed and zero-width
-	// bit-fields are padding, not aggregate elements, so positional clauses
-	// advance over them without consuming a value.
-	size_t member_cursor = 0;
-	for (size_t clause = 0; clause < init_list.size(); ++clause) {
-		std::string_view mname;
-		const StructMember* member_info = nullptr;
-		if (init_list.is_designated(clause)) {
-			// Designated initializer: use the member name from the designator
-			mname = StringTable::getStringView(init_list.member_name(clause));
-			member_info = struct_info->findMember(mname);
-			if (member_info != nullptr) {
-				member_cursor = static_cast<size_t>(member_info - struct_info->members.data()) + 1;
-			}
-		} else {
-			while (member_cursor < struct_info->members.size() && struct_info->members[member_cursor].isUnnamedOrZeroWidthBitfield()) {
-				++member_cursor;
-			}
-			if (member_cursor >= struct_info->members.size()) {
-				return EvalResult::error(
-					"Excess or unrecognized initializer in aggregate initialization "
-					"(no matching member for positional initializer)");
-			}
-			member_info = &struct_info->members[member_cursor];
-			mname = StringTable::getStringView(member_info->getName());
-			++member_cursor;
-		}
-
-		const ASTNode& initializer = init_list.initializers()[clause];
-		if (member_info) {
-			EvalResult val;
-			const TypeInfo* member_type_info = tryGetTypeInfo(member_info->type_index);
-			const bool is_struct_brace_init =
-				!member_info->is_array &&
-				initializer.is<InitializerListNode>() &&
-				(is_struct_type(member_info->type_index.category())) &&
-				member_type_info != nullptr;
-			if (member_info->is_array && initializer.is<InitializerListNode>()) {
-				// Nested InitializerListNode for array member (e.g., `return {{1,2,3}}`)
-				const InitializerListNode& member_init_list = initializer.as<InitializerListNode>();
-				val = Evaluator::materialize_array_value_with_spec(
-					typeSpecifierFromStructMemberProjection(*member_info),
-					member_init_list,
-					context,
-					evaluation_bindings);
-			} else if (is_struct_brace_init) {
-				// Nested InitializerListNode for a struct member — use aggregate materializer
-				// so that nested struct init (e.g. Outer{{40}}) works with or without bindings.
-				const InitializerListNode& member_init_list = initializer.as<InitializerListNode>();
-				if (const StructTypeInfo* member_struct_info = member_type_info->getStructInfo()) {
-					ChunkedVector<ASTNode> ctor_args;
-					for (const auto& arg : member_init_list.initializers()) {
-						ctor_args.push_back(arg);
-					}
-					if (auto ctor_result = Evaluator::try_materialize_struct_from_ctor_args(
-							member_struct_info,
-							member_info->type_index,
-							ctor_args,
-							context,
-							false,
-							evaluation_bindings,
-							nullptr,
-							false)) {
-						val = std::move(*ctor_result);
-					} else {
-						val = Evaluator::materialize_aggregate_object_value(
-							member_struct_info,
-							member_info->type_index,
-							member_init_list,
-							context,
-							evaluation_bindings);
-					}
-				} else {
-					val = EvalResult::error("Member struct type not found for nested brace-init");
-				}
-			} else if (evaluation_bindings) {
-				val = Evaluator::evaluate_expression_with_bindings_const(
-					initializer,
-					*evaluation_bindings,
-					context);
-				if (val.success()) {
-					val = applyAggregateMemberScalarInitialization(
-						*member_info,
-						std::move(val),
-						init_list.is_brace_init());
-				}
-			} else {
-				val = materialize_member_initializer_value(
-					*member_info,
-					initializer,
-					context,
-					nullptr,
-					init_list.is_brace_init());
-			}
-			if (!val.success())
-				return val;
-			bindings[mname] = std::move(val);
-			selectUnionMember(struct_info, bindings, mname);
-			continue;
-		}
-
-		auto val = evaluation_bindings
-					   ? Evaluator::evaluate_expression_with_bindings_const(initializer, *evaluation_bindings, context)
-					   : evaluate(initializer, context);
-		if (!val.success())
-			return val;
-		// member_info is always null here: the `if (member_info) { ... continue; }`
-		// block above handles all cases where the member was found.  Reaching this
-		// point means the initializer has no matching struct member.
-		return EvalResult::error(
-			"Excess or unrecognized initializer in aggregate initialization "
-			"(no matching member for positional initializer)");
+	if (partition.empty_element_clause.has_value()) {
+		return EvalResult::error("Initializer for aggregate with no elements requires explicit braces", EvalErrorType::NotConstantExpression,
+			DiagnosticId::AggregateInitializerForEmptyElementRequiresBraces);
 	}
-	// Omitted aggregate elements use their default member initializer or empty-list initialization.
-	for (size_t mi = 0; mi < struct_info->members.size(); ++mi) {
-		const auto& member = struct_info->members[mi];
+	if (partition.excess_clause.has_value()) {
+		return EvalResult::error("Excess or unrecognized initializer in aggregate initialization (no matching aggregate element for clause)");
+	}
+	// A member can own several brace-elided clauses (e.g. a struct union variant).
+	// Reserve enough storage so ASTNodes pointing into these lists stay stable.
+	std::vector<InitializerListNode> synthesized_lists;
+	for (size_t member_index = 0; member_index < struct_info->members.size(); ++member_index) {
+		const StructMember& member = struct_info->members[member_index];
 		if (member.isUnnamedOrZeroWidthBitfield()) {
 			continue;
 		}
-		std::string_view mname = StringTable::getStringView(member.getName());
-		if (bindings.find(mname) == bindings.end() && member.default_initializer.has_value()) {
+		const auto cluster = AggregateInitialization::unionStorageCluster(*struct_info, member_index);
+		if (cluster.has_value()) {
+			bool has_explicit_variant = false;
+			for (size_t index = cluster->first; index <= cluster->second; ++index) {
+				if (!partition.member_elements[index].range.empty()) {
+					has_explicit_variant = true;
+					break;
+				}
+			}
+			// Only an explicit clause resolves the cluster's active variant here.
+			// Default-initializer activity keeps the per-group rules applied at
+			// the end of binding, including nested anonymous-union groups.
+			if (has_explicit_variant) {
+				const size_t active_index = AggregateInitialization::selectUnionActiveVariant(*struct_info, *cluster, partition.member_elements);
+				if (member_index != active_index) {
+					continue;
+				}
+			}
+		}
+		const std::string_view mname = StringTable::getStringView(member.getName());
+		const AggregateInitialization::ElementAssignment& assignment = partition.member_elements[member_index];
+		if (assignment.range.empty()) {
+			continue;
+		}
+		const ASTNode& first_clause = init_list.initializers()[assignment.range.begin];
+		const ASTNode* initializer = &first_clause;
+		ASTNode synthesized_node;
+		if (assignment.form == AggregateInitialization::InitializationForm::BraceElided && assignment.range.begin + 1 < assignment.range.end) {
+			if (synthesized_lists.empty()) {
+				synthesized_lists.reserve(init_list.size());
+			}
+			InitializerListNode synthesized;
+			for (size_t clause_index = assignment.range.begin; clause_index < assignment.range.end; ++clause_index) {
+				synthesized.add_initializer(init_list.initializers()[clause_index]);
+			}
+			synthesized_lists.push_back(std::move(synthesized));
+			synthesized_node = ASTNode(&synthesized_lists.back());
+			initializer = &synthesized_node;
+		}
+		EvalResult val;
+		const TypeInfo* member_type_info = tryGetTypeInfo(member.type_index);
+		const bool is_struct_brace_init =
+			!member.is_array &&
+			initializer->is<InitializerListNode>() &&
+			is_struct_type(member.type_index.category()) &&
+			member_type_info != nullptr;
+		if (member.is_array && initializer->is<InitializerListNode>()) {
+			const InitializerListNode& member_init_list = initializer->as<InitializerListNode>();
+			val = Evaluator::materialize_array_value_with_spec(
+				typeSpecifierFromStructMemberProjection(member),
+				member_init_list,
+				context,
+				evaluation_bindings);
+		} else if (is_struct_brace_init) {
+			const InitializerListNode& member_init_list = initializer->as<InitializerListNode>();
+			if (const StructTypeInfo* member_struct_info = member_type_info->getStructInfo()) {
+				ChunkedVector<ASTNode> ctor_args;
+				for (const auto& arg : member_init_list.initializers()) {
+					ctor_args.push_back(arg);
+				}
+				if (auto ctor_result = Evaluator::try_materialize_struct_from_ctor_args(
+						member_struct_info,
+						member.type_index,
+						ctor_args,
+						context,
+						false,
+						evaluation_bindings,
+						nullptr,
+						false)) {
+					val = std::move(*ctor_result);
+				} else {
+					val = Evaluator::materialize_aggregate_object_value(
+						member_struct_info,
+						member.type_index,
+						member_init_list,
+						context,
+						evaluation_bindings);
+				}
+			} else {
+				val = EvalResult::error("Member struct type not found for nested brace-init");
+			}
+		} else if (evaluation_bindings) {
+			val = Evaluator::evaluate_expression_with_bindings_const(*initializer, *evaluation_bindings, context);
+			if (val.success()) {
+				val = applyAggregateMemberScalarInitialization(member, std::move(val), init_list.is_brace_init());
+			}
+		} else {
+			val = materialize_member_initializer_value(member, *initializer, context, nullptr, init_list.is_brace_init());
+		}
+		if (!val.success()) {
+			return val;
+		}
+		bindings[mname] = std::move(val);
+		selectUnionMember(struct_info, bindings, mname);
+	}
+	// Omitted aggregate elements use their default member initializer or empty-list initialization.
+	for (size_t mi = 0; mi < struct_info->members.size(); ++mi) {
+		const StructMember& member = struct_info->members[mi];
+		if (member.isUnnamedOrZeroWidthBitfield()) {
+			continue;
+		}
+		const std::string_view mname = StringTable::getStringView(member.getName());
+		if (bindings.find(mname) != bindings.end()) {
+			continue;
+		}
+		bool inactive_explicit_variant = false;
+		const auto cluster = AggregateInitialization::unionStorageCluster(*struct_info, mi);
+		if (cluster.has_value()) {
+			for (size_t index = cluster->first; index <= cluster->second; ++index) {
+				if (!partition.member_elements[index].range.empty()) {
+					inactive_explicit_variant = true;
+					break;
+				}
+			}
+		}
+		// An inactive variant still needs a value slot so a later member write can
+		// activate it, but it must not apply its default initializer or activity.
+		if (!inactive_explicit_variant && member.default_initializer.has_value()) {
 			EvalResult default_result;
 			const ASTNode& default_initializer = member.default_initializer.value();
 			std::unordered_map<std::string_view, EvalResult> default_bindings;
@@ -825,28 +829,18 @@ EvalResult Evaluator::bind_members_from_initializer_list(
 				default_bindings[name] = value;
 			}
 			if (default_initializer.is<InitializerListNode>()) {
-				default_result = materialize_member_initializer_value(
-					member,
-					default_initializer,
-					context,
-					&default_bindings,
-					false);
+				default_result = materialize_member_initializer_value(member, default_initializer, context, &default_bindings, false);
 			} else {
-				default_result = Evaluator::evaluate_expression_with_bindings_const(
-					default_initializer,
-					default_bindings,
-					context);
+				default_result = Evaluator::evaluate_expression_with_bindings_const(default_initializer, default_bindings, context);
 			}
 			if (default_result.success() && !default_initializer.is<InitializerListNode>()) {
-				default_result = applyAggregateMemberScalarInitialization(
-					member,
-					std::move(default_result),
-					false);
+				default_result = applyAggregateMemberScalarInitialization(member, std::move(default_result), false);
 			}
-			if (!default_result.success())
+			if (!default_result.success()) {
 				return default_result;
+			}
 			bindings[mname] = default_result;
-		} else if (bindings.find(mname) == bindings.end()) {
+		} else {
 			InitializerListNode empty_initializer;
 			EvalResult value = materialize_member_initializer_value(member, ASTNode(&empty_initializer), context, evaluation_bindings, true);
 			if (!value.success()) {
@@ -856,6 +850,31 @@ EvalResult Evaluator::bind_members_from_initializer_list(
 		}
 	}
 	applyDefaultUnionSelections(struct_info, bindings, true);
+	// A cluster resolved by an explicit clause owns the whole storage: default
+	// activity from a sibling group (e.g. an enclosing union variant) must not
+	// become a second active variant of the same bytes.
+	std::vector<char> resolved_clusters;
+	for (size_t member_index = 0; member_index < struct_info->members.size(); ++member_index) {
+		if (partition.member_elements[member_index].range.empty()) {
+			continue;
+		}
+		const auto cluster = AggregateInitialization::unionStorageCluster(*struct_info, member_index);
+		if (!cluster.has_value() || (!resolved_clusters.empty() && resolved_clusters[cluster->first])) {
+			continue;
+		}
+		if (resolved_clusters.empty()) {
+			resolved_clusters.assign(struct_info->members.size(), 0);
+		}
+		resolved_clusters[cluster->first] = 1;
+		for (size_t index = cluster->first; index <= cluster->second; ++index) {
+			const auto group = declaredUnionGroup(struct_info, index);
+			if (group.has_value()) {
+				clearGroupActivity(*struct_info, *group, bindings);
+			}
+		}
+		const size_t active_index = AggregateInitialization::selectUnionActiveVariant(*struct_info, *cluster, partition.member_elements);
+		selectUnionMember(struct_info, bindings, StringTable::getStringView(struct_info->members[active_index].getName()));
+	}
 	return EvalResult::from_bool(true);
 }
 
@@ -1452,7 +1471,8 @@ EvalResult Evaluator::extract_object_members(
 		if (!agg_struct_info)
 			return EvalResult::error("Brace-initialized object is not a struct");
 		const InitializerListNode& init_list = (*initializer)->as<InitializerListNode>();
-		return bind_members_from_initializer_list(agg_struct_info, init_list, member_bindings, context);
+		const AggregateInitialization::BasePartition partition = partitionConstexprAggregateBases(*agg_struct_info, init_list, context);
+		return bind_members_from_initializer_list(agg_struct_info, init_list, member_bindings, context, nullptr, partition);
 	}
 
 	const ConstructorCallNode* ctor_call_ptr = extract_constructor_call(*initializer);
