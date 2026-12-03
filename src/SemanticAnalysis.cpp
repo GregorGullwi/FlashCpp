@@ -9496,25 +9496,11 @@ CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
 CanonicalTemplatePartialOrdering SemanticAnalysis::compareFunctionTemplatePartialOrdering(
 	const TemplateFunctionDeclarationNode& first,
 	const TemplateFunctionDeclarationNode& second) {
-	if (!first.template_decl_id() || !second.template_decl_id()) {
-		return CanonicalTemplatePartialOrdering::Unsupported;
-	}
-	const std::optional<CanonicalFunctionTemplateTypePattern> first_pattern =
-		importCanonicalFunctionTemplateTypePattern(
-			first.function_decl_node(), first, first.template_decl_id(), std::nullopt);
-	const std::optional<CanonicalFunctionTemplateTypePattern> second_pattern =
-		importCanonicalFunctionTemplateTypePattern(
-			second.function_decl_node(), second, second.template_decl_id(), std::nullopt);
-	if (!first_pattern.has_value() || !second_pattern.has_value()) {
-		return CanonicalTemplatePartialOrdering::Unsupported;
-	}
-	CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
-	return compareCanonicalFunctionTemplateTypes(
-		canonical_types,
-		*first_pattern,
-		first.template_decl_id(),
-		*second_pattern,
-		second.template_decl_id());
+	// Ordinary function-template overload resolution and member ranking use the
+	// same partial-ordering rule. The shared helper derives the pack index from
+	// each declaration before importing its canonical pattern, so a function
+	// parameter pack is not reported as Unsupported here either.
+	return compareMemberFunctionTemplatePartialOrdering(first, second);
 }
 
 static bool functionTemplateHasAssociatedConstraints(const TemplateFunctionDeclarationNode& function_template) {

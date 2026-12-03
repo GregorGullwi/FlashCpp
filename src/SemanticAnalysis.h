@@ -289,6 +289,7 @@ public:
 	bool declarationDenotesArrayObject(const DeclarationNode& decl);
 
 	// C++20 [temp.deduct.partial] ordering between two function templates.
+	// Shares the member-ranking comparison, including canonical pack import.
 	CanonicalTemplatePartialOrdering compareFunctionTemplatePartialOrdering(
 		const TemplateFunctionDeclarationNode& first,
 		const TemplateFunctionDeclarationNode& second);

@@ -197,12 +197,6 @@ concrete call arguments so a value overload is not outranked by a pointer
 overload on an empty argument list. An ambiguous qualified explicit call is
 reported at the member-name token.
 
-## Canonical pack-aware ordering is not shared outside member ranking
-
-`SemanticAnalysis::compareFunctionTemplatePartialOrdering` still imports patterns
-without a template-parameter-pack index, so pack templates remain `Unsupported`
-there. Compute that index and share the pack-aware comparison used by member ranking.
-
 ## Legacy owner-relative member template key remains
 
 Namespace-qualified bridge keys now preserve the enclosing namespace for member
