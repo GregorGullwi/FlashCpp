@@ -913,6 +913,22 @@ const StructTypeInfo* structuralClassStructInfo(TypeIndex type_index) {
 	return type_info ? type_info->getStructInfo() : nullptr;
 }
 
+// A struct variant of a union group can be activated by writing one of its own
+// members (`holder.variant.field = value`) without an assignment to the enclosing
+// union member. The nested object then holds initialized members while the
+// group's direct activity still names its default variant. Compose the two
+// carriers here: an initialized nested object owns the outer group's active
+// variant. Indeterminate bindings carry no value, so a default-selected struct
+// variant cannot claim activity from stored bits or from a spelling.
+bool hasInitializedObjectMember(const EvalResult& object) {
+	for (const auto& entry : object.object_member_bindings) {
+		if (!entry.second.is_indeterminate) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // C++20 [class.bit]: a bit-field value keeps only its declared width, and a
 // signed field is interpreted in two's complement. Store the converted value so
 // structural equality and canonical import agree even when the enclosing list
@@ -1177,18 +1193,30 @@ std::optional<FlashCpp::NonTypeValueIdentity> makeStructuralClassValueIdentityIm
 				return std::nullopt;
 			}
 			size_t active = struct_info->members.size();
+			size_t initialized_object = struct_info->members.size();
 			for (size_t index = group->first; index <= group->second; ++index) {
 				if (!struct_info->members[index].getName().isValid()) {
 					continue;
 				}
 				auto binding = result.object_member_bindings.find(StringTable::getStringView(struct_info->members[index].getName()));
-				if (binding == result.object_member_bindings.end() || !binding->second.is_active_union_member) {
+				if (binding == result.object_member_bindings.end()) {
 					continue;
 				}
-				if (active != struct_info->members.size()) {
-					return std::nullopt;
+				if (binding->second.is_active_union_member) {
+					if (active != struct_info->members.size()) {
+						return std::nullopt;
+					}
+					active = index;
 				}
-				active = index;
+				if (binding->second.object_type_index.is_valid() && hasInitializedObjectMember(binding->second)) {
+					if (initialized_object != struct_info->members.size()) {
+						return std::nullopt;
+					}
+					initialized_object = index;
+				}
+			}
+			if (initialized_object != struct_info->members.size()) {
+				active = initialized_object;
 			}
 			structural_value.union_selections.push_back({
 				.first_variant = static_cast<uint16_t>(group->first),
