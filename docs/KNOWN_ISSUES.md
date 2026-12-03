@@ -1167,14 +1167,15 @@ slice; until then a constrained-overload regression must stay within the
 prose-verified probe count and pair each constrained overload with an
 unconstrained fallback rather than with a second constrained overload.
 
-## Required-instantiation observability remains unobservable
+## Non-type default arguments and friend return types still swallow errors
 
-A probe using `typename Writer<sizeof(T)>::type` as a default template argument is
-rejected while parsing the template argument list. A reduced friend/ADL form
-reaches an incorrect constructor diagnostic. These parser/lookup gaps prevent a
-source-level friend-effect regression; native tests retain a successfully
-instantiated `Check<Good>` after a later class-body error without rolling back its
-cache entry.
+Dependent nested-name type defaults use the hard-use path, so class-body errors
+stay hard and required instantiations commit before later deduction failures;
+decltype defaults remain soft immediate-context SFINAE probes.
+A hidden friend returning a built-in type still reaches an incorrect
+`NoMatchingConstructor` diagnostic from hidden-friend return-type materialization
+in `Parser_Decl_StructEnum.cpp`, and non-type default arguments still need the
+hard-use path.
 
 ## Namespace-scope pointer-to-array initializers need a materialized row
 
