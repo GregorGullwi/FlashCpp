@@ -1,5 +1,6 @@
 #include "Parser.h"
 #include "AggregateInitialization.h"
+#include "CanonicalShapeQueries.h"
 #include "IrGenerator.h"
 #include "MigrationStats.h"
 #include "CallNodeHelpers.h"
@@ -16,6 +17,27 @@
 		SourceLocation(),
 		message,
 		{});
+}
+
+// A published canonical type is the authority for array extents. The flat
+// descriptor is read only when canonical import never published a type; that
+// compatibility reader is removed with the flat projection fields.
+static std::span<const size_t> memberArrayExtents(const StructMember& member, CanonicalArrayExtents& storage) {
+	const CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	if (member.canonical_type_id && canonicalArrayExtentCount(table, member.canonical_type_id) != 0) {
+		storage = requireCanonicalArrayExtents(table, member.canonical_type_id);
+		return storage.view();
+	}
+	return member.array_dimensions;
+}
+
+static std::span<const size_t> staticMemberArrayExtents(const StructStaticMember& member, CanonicalArrayExtents& storage) {
+	const CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	if (member.canonical_type_id && canonicalArrayExtentCount(table, member.canonical_type_id) != 0) {
+		storage = requireCanonicalArrayExtents(table, member.canonical_type_id);
+		return storage.view();
+	}
+	return member.array_dimensions;
 }
 
 [[noreturn]] void AstToIr::throwReferenceMemberBindsTemporary() {
@@ -44,12 +66,14 @@ static bool isFullyNestedArrayInitializer(const StructMember& member, const Init
 		const InitializerListNode* list;
 		size_t depth;
 	};
+	CanonicalArrayExtents storage;
+	const std::span<const size_t> dimensions = memberArrayExtents(member, storage);
 	FlashCpp::InlineVector<ShapeFrame, FlashCpp::InlineVectorSpillFamily::AggregateInitialization, 4> frames;
 	frames.push_back(ShapeFrame{&init_list, 0});
 	while (!frames.empty()) {
 		const ShapeFrame frame = frames.back();
 		frames.pop_back();
-		if (frame.depth + 1 >= member.array_dimensions.size()) {
+		if (frame.depth + 1 >= dimensions.size()) {
 			continue;
 		}
 		for (const ASTNode& node : frame.list->initializers()) {
@@ -586,8 +610,9 @@ void AstToIr::generateStaticMemberDeclarations() {
 			}
 			const size_t abs_offset = base_offset + member.offset;
 			if (member.is_array && member_result.is_array) {
+				CanonicalArrayExtents storage;
 				size_t total_elements = 1;
-				for (size_t dim : member.array_dimensions) {
+				for (size_t dim : memberArrayExtents(member, storage)) {
 					total_elements *= dim;
 				}
 				if (total_elements == 0) {
@@ -1294,6 +1319,8 @@ void AstToIr::generateStaticMemberDeclarations() {
 				emitted_static_members_.insert(name_handle);
 
 				GlobalVariableDeclOp op;
+				CanonicalArrayExtents storage;
+				const std::span<const size_t> dimensions = staticMemberArrayExtents(static_member, storage);
 				bool allowNormalizedWriteBack = true;
 				op.type_index = static_member.type_index;
 				op.size_in_bits = SizeInBits{static_cast<int>(static_member.size * 8)};
@@ -1310,7 +1337,7 @@ void AstToIr::generateStaticMemberDeclarations() {
 					if (const StructTypeInfo* member_si = tryGetStructTypeInfo(static_member.type_index)) {
 						size_t total_size = toSizeT(member_si->sizeInBytes());
 						if (static_member.is_array) {
-							for (size_t dim_size : static_member.array_dimensions) {
+							for (size_t dim_size : dimensions) {
 								total_size *= dim_size;
 							}
 						}
@@ -1408,10 +1435,10 @@ void AstToIr::generateStaticMemberDeclarations() {
 				} else if (op.is_initialized) {
 					if (static_member.initializer->is<InitializerListNode>()) {
 						const StructTypeInfo* static_struct_info = tryGetStructTypeInfo(static_member.type_index);
-						if (static_member.is_array && !static_member.array_dimensions.empty() && static_struct_info) {
+						if (static_member.is_array && !dimensions.empty() && static_struct_info) {
 							const auto& init_list = static_member.initializer->as<InitializerListNode>();
 							size_t total_elements = 1;
-							for (size_t dim_size : static_member.array_dimensions) {
+							for (size_t dim_size : dimensions) {
 								total_elements *= dim_size;
 							}
 							size_t element_size = toSizeT(static_struct_info->sizeInBytes());
@@ -1420,8 +1447,8 @@ void AstToIr::generateStaticMemberDeclarations() {
 
 							auto pack_struct_array_level =
 								[&](const auto& self, const InitializerListNode& current_list, size_t dim_index, size_t base_offset) -> void {
-								const size_t current_dim = static_member.array_dimensions[dim_index];
-								if (dim_index + 1 == static_member.array_dimensions.size()) {
+								const size_t current_dim = dimensions[dim_index];
+								if (dim_index + 1 == dimensions.size()) {
 									size_t element_index = 0;
 									for (const ASTNode& node : current_list.initializers()) {
 										if (element_index >= current_dim) {
@@ -1494,8 +1521,8 @@ void AstToIr::generateStaticMemberDeclarations() {
 								}
 
 								size_t subarray_elements = 1;
-								for (size_t next_dim = dim_index + 1; next_dim < static_member.array_dimensions.size(); ++next_dim) {
-									subarray_elements *= static_member.array_dimensions[next_dim];
+								for (size_t next_dim = dim_index + 1; next_dim < dimensions.size(); ++next_dim) {
+									subarray_elements *= dimensions[next_dim];
 								}
 								size_t subarray_size = subarray_elements * element_size;
 								size_t subarray_index = 0;
@@ -1551,7 +1578,7 @@ void AstToIr::generateStaticMemberDeclarations() {
 							}
 							FLASH_LOG(Codegen, Debug, "Packed aggregate initializer for static member '", qualified_name, "' (", op.init_data.size(), " bytes)");
 							write_back_constant_bytes();
-						} else if (static_member.is_array && !static_member.array_dimensions.empty()) {
+						} else if (static_member.is_array && !dimensions.empty()) {
 							ConstExpr::EvaluationContext eval_ctx = makeEvalContext(*global_symbol_table_);
 							eval_ctx.storage_duration = ConstExpr::StorageDuration::Static;
 							eval_ctx.struct_info = struct_info;
@@ -1563,7 +1590,7 @@ void AstToIr::generateStaticMemberDeclarations() {
 
 							TypeSpecifierNode array_type(static_member.type_index, TypeQualifier::None, op.size_in_bits, Token(), CVQualifier::None);
 							array_type.add_pointer_levels(static_member.pointer_depth);
-							array_type.set_array_dimensions(static_member.array_dimensions);
+							array_type.set_array_dimensions(dimensions);
 
 							ConstExpr::EvalResult array_result = ConstExpr::Evaluator::materialize_array_value_with_spec(
 								array_type,
@@ -1578,7 +1605,7 @@ void AstToIr::generateStaticMemberDeclarations() {
 								zero_initialize();
 							} else {
 								size_t total_elements = 1;
-								for (size_t dim_size : static_member.array_dimensions) {
+								for (size_t dim_size : dimensions) {
 									total_elements *= dim_size;
 								}
 								size_t element_size = total_elements == 0 ? 0 : static_member.size / total_elements;
@@ -2818,8 +2845,9 @@ void AstToIr::emitRecursiveZeroFill(
 		}
 		const StructMember& member = info.members[frame.member_index++];
 		if (member.is_array) {
+			CanonicalArrayExtents storage;
 			size_t element_count = 1;
-			for (size_t dim : member.array_dimensions) {
+			for (size_t dim : memberArrayExtents(member, storage)) {
 				element_count *= dim;
 			}
 			if (element_count == 0) {
@@ -2883,8 +2911,9 @@ void AstToIr::emitZeroInitializedMember(
 	bool base_object_is_pointer,
 	const Token& token) {
 	if (member.is_array) {
+		CanonicalArrayExtents storage;
 		size_t element_count = 1;
-		for (size_t dim : member.array_dimensions) {
+		for (size_t dim : memberArrayExtents(member, storage)) {
 			element_count *= dim;
 		}
 		if (element_count == 0) {
@@ -3020,12 +3049,14 @@ bool AstToIr::tryEmitArrayMemberStores(
 	int base_offset,
 	bool base_object_is_pointer,
 	const Token& token) {
-	if (!member.is_array || member.array_dimensions.empty()) {
+	CanonicalArrayExtents storage;
+	const std::span<const size_t> dimensions = memberArrayExtents(member, storage);
+	if (!member.is_array || dimensions.empty()) {
 		return false;
 	}
 
 	size_t element_count = 1;
-	for (size_t dim : member.array_dimensions) {
+	for (size_t dim : dimensions) {
 		element_count *= dim;
 	}
 	if (element_count == 0) {
@@ -3081,7 +3112,7 @@ bool AstToIr::tryEmitArrayMemberStores(
 			const ASTNode& element = elements[element_index];
 			const size_t flat_index = base_element_index + element_index;
 
-			if (dimension_index + 1 == member.array_dimensions.size()) {
+			if (dimension_index + 1 == dimensions.size()) {
 				const int element_offset = base_offset + static_cast<int>(member.offset) +
 										   static_cast<int>(flat_index * struct_element_size_bytes);
 				if (element.is<InitializerListNode>()) {
@@ -3110,8 +3141,8 @@ bool AstToIr::tryEmitArrayMemberStores(
 
 			if (element.is<InitializerListNode>()) {
 				size_t subarray_element_count = 1;
-				for (size_t dim = dimension_index + 1; dim < member.array_dimensions.size(); ++dim) {
-					subarray_element_count *= member.array_dimensions[dim];
+				for (size_t dim = dimension_index + 1; dim < dimensions.size(); ++dim) {
+					subarray_element_count *= dimensions[dim];
 				}
 				frames.push_back(Frame{
 					dimension_index + 1,
@@ -3141,9 +3172,9 @@ bool AstToIr::tryEmitArrayMemberStores(
 		return count;
 	};
 
-	const size_t first_dimension_limit = member.array_dimensions[0];
+	const size_t first_dimension_limit = dimensions[0];
 	size_t nested_subarray_count = 0;
-	const size_t subarray_limit = member.array_dimensions.size() > 1
+	const size_t subarray_limit = dimensions.size() > 1
 									  ? (element_count / first_dimension_limit)
 									  : element_count;
 	for (const ASTNode& node : init_list.initializers()) {
@@ -3152,7 +3183,7 @@ bool AstToIr::tryEmitArrayMemberStores(
 			if (nested_subarray_count > first_dimension_limit) {
 				throwTooManyInitializers(*context_, "Too many initializers for array");
 			}
-			if (member.array_dimensions.size() > 1 &&
+			if (dimensions.size() > 1 &&
 				count_expressions(node.as<InitializerListNode>()) > subarray_limit) {
 				throwTooManyInitializers(*context_, "Too many initializers for array subobject");
 			}
@@ -3395,7 +3426,9 @@ void AstToIr::generateNestedMemberStores(
 
 	auto try_start_struct_array_worklist = [&](Frame& frame, const StructMember& member,
 											   size_t member_index, const InitializerListNode& list) -> bool {
-		if (!member.is_array || member.array_dimensions.empty()) {
+		CanonicalArrayExtents storage;
+		const std::span<const size_t> dimensions = memberArrayExtents(member, storage);
+		if (!member.is_array || dimensions.empty()) {
 			return false;
 		}
 		const StructTypeInfo* element_info = tryGetStructTypeInfo(member.type_index);
@@ -3403,7 +3436,7 @@ void AstToIr::generateNestedMemberStores(
 			return false;
 		}
 		size_t element_count = 1;
-		for (size_t dimension : member.array_dimensions) {
+		for (size_t dimension : dimensions) {
 			element_count *= dimension;
 		}
 		if (element_count == 0) {
@@ -3432,6 +3465,8 @@ void AstToIr::generateNestedMemberStores(
 
 	auto process_struct_array = [&](Frame& frame) -> bool {
 		const StructMember& member = frame.struct_info->members[frame.array_member_index];
+		CanonicalArrayExtents storage;
+		const std::span<const size_t> dimensions = memberArrayExtents(member, storage);
 		if (array_frames.size() == frame.array_stack_base) {
 			frame.member_index = frame.array_member_index + 1;
 			frame.stage = Frame::Stage::Members;
@@ -3450,7 +3485,7 @@ void AstToIr::generateNestedMemberStores(
 		const size_t element_index = current.next_index++;
 		const ASTNode& element = elements[element_index];
 		const size_t flat_index = current.base_element_index + element_index;
-		if (current.dimension_index + 1 == member.array_dimensions.size()) {
+		if (current.dimension_index + 1 == dimensions.size()) {
 			const int element_offset = frame.base_offset + static_cast<int>(member.offset) +
 				static_cast<int>(flat_index * static_cast<size_t>(frame.array_element_size_bits / 8));
 			if (element.is<InitializerListNode>()) {
@@ -3475,8 +3510,8 @@ void AstToIr::generateNestedMemberStores(
 		}
 		if (element.is<InitializerListNode>()) {
 			size_t subarray_element_count = 1;
-			for (size_t dimension = current.dimension_index + 1; dimension < member.array_dimensions.size(); ++dimension) {
-				subarray_element_count *= member.array_dimensions[dimension];
+			for (size_t dimension = current.dimension_index + 1; dimension < dimensions.size(); ++dimension) {
+				subarray_element_count *= dimensions[dimension];
 			}
 			array_frames.push_back(ArrayDimensionFrame{
 				current.dimension_index + 1,
@@ -3736,9 +3771,10 @@ void AstToIr::generateNestedMemberStores(
 		if (member_initializer == nullptr) {
 			if (!member.default_initializer.has_value()) {
 				if (tryGetStructTypeInfo(member.type_index) != nullptr) {
+					CanonicalArrayExtents storage;
 					size_t element_count = 1;
 					if (member.is_array) {
-						for (size_t dimension : member.array_dimensions) {
+						for (size_t dimension : memberArrayExtents(member, storage)) {
 							element_count *= dimension;
 						}
 					}

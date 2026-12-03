@@ -520,8 +520,11 @@ pointer cv difference, or a different array extent does not.
 argument identity and the deletion of the flat `TemplateArgInfo`/`TemplateTypeArg`
 projection; until then these are writers for a consumer that is not shape-based.
 
-The inventory is 793 type-shape reads across 67 files, all compatibility reads with named
-removal targets in `tests/architecture/check_flat_reader_paths.py`; migrated canonical scopes have zero reads.
+The inventory is 765 type-shape reads across 66 files, all compatibility reads with named
+removal targets in `tests/architecture/check_flat_reader_paths.py`; migrated canonical scopes
+have zero reads. Member array extents in aggregate and static-member initialization now come
+from published canonical member `TypeId`s; the flat descriptor remains only when no type was
+published.
 
 ## static_cast qualification covers references and composite components, not general conversion validity
 

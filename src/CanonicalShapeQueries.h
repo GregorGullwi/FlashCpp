@@ -189,6 +189,49 @@ inline std::optional<size_t> canonicalArrayElementCount(const CanonicalTypeTable
 	return static_cast<size_t>(node.array_extent);
 }
 
+// A bounded projection of the canonical array spine for consumers that still
+// iterate a dimension list. An unknown bound stays zero, matching the flat
+// descriptor, but every extent comes from the canonical array node rather than
+// a second structural store. Non-array and over-deep spines fail closed.
+inline constexpr size_t kCanonicalExtentCapacity = 8;
+
+struct CanonicalArrayExtents {
+	size_t values[kCanonicalExtentCapacity] = {};
+	size_t count = 0;
+
+	std::span<const size_t> view() const {
+		return {values, count};
+	}
+};
+
+inline CanonicalArrayExtents requireCanonicalArrayExtents(const CanonicalTypeTable& table, TypeId type) {
+	CanonicalArrayExtents result;
+	type = shapeAfterTopCvAndReference(table, type);
+	for (;;) {
+		const CanonicalTypeNode node = table.node(type);
+		if (node.kind != CanonicalTypeKind::Array) {
+			break;
+		}
+		if (result.count == kCanonicalExtentCapacity) {
+			throw InternalError("canonical array extent list exceeds its capacity");
+		}
+		result.values[result.count] = hasCanonicalTypeNodeFlag(node.flags, CanonicalTypeNodeFlags::KnownArrayBound)
+			? static_cast<size_t>(node.array_extent) : 0;
+		++result.count;
+		if (!node.child) {
+			break;
+		}
+		type = node.child;
+		while (table.node(type).kind == CanonicalTypeKind::Qualified && table.node(type).child) {
+			type = table.node(type).child;
+		}
+	}
+	if (result.count == 0) {
+		throw InternalError("canonical array extents requested for a non-array type");
+	}
+	return result;
+}
+
 inline size_t canonicalPointerLevelCount(const CanonicalTypeTable& table, TypeId type) {
 	return canonicalPointerShape(table, type).depth;
 }
