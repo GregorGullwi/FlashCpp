@@ -1160,6 +1160,7 @@ $failureReasons = @()
 # it out of local validation lets a source change pass here and fail there. Focused
 # runs skip it so a single-file iteration is not blocked by unrelated source state.
 $flatProjectionGate = "skipped"
+$flatReaderPathGate = "skipped"
 if ($requestedTestNames.Count -eq 0) {
 	$pythonCommand = Get-Command python -ErrorAction SilentlyContinue
 	if (-not $pythonCommand) {
@@ -1176,6 +1177,15 @@ if ($requestedTestNames.Count -eq 0) {
 	} else {
 		$flatProjectionGate = "no-python"
 		Write-Host "WARNING: python not found; flat projection reader gate skipped." -ForegroundColor Yellow
+	}
+	if ($pythonCommand) {
+		Write-Host "Flat reader path classification gate..."
+		& $pythonCommand.Source (Join-Path $RepoRoot "tests/architecture/check_flat_reader_paths.py")
+		if ($LASTEXITCODE -ne 0) {
+			$flatReaderPathGate = "failed"
+		} else {
+			$flatReaderPathGate = "ok"
+		}
 	}
 }
 
@@ -1202,6 +1212,9 @@ if ($nonWaivableFailures.Count -gt 0) {
 }
 if ($flatProjectionGate -eq "failed") {
 	$failureReasons += "Flat projection reader gate failed"
+}
+if ($flatReaderPathGate -eq "failed") {
+	$failureReasons += "Flat reader path classification gate failed"
 }
 
 if ($failureReasons.Count -gt 0) {

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Static flat-projection reader inventory under src/.
 #
-# Per-file counts may only ratchet downward.
+# Per-file counts may only ratchet downward. Every read must also stay in a
+# compatibility path with a named removal target.
 #
 # Usage:
 #   bash tests/run_flat_projection_reader.sh
@@ -27,4 +28,5 @@ args=(tests/architecture/run_flat_projection_reader.py)
 if [[ "${1:-}" == "--update-baseline" ]]; then
 	args+=(--update-baseline)
 fi
-exec "$python_bin" "${args[@]}"
+"$python_bin" "${args[@]}"
+"$python_bin" tests/architecture/check_flat_reader_paths.py
