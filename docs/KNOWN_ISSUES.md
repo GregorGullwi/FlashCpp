@@ -40,9 +40,8 @@ follow-up entry below records the remaining paths.
 Nested anonymous unions retain explicit parser groups and distinct canonical
 union-group keys. Structural values now compose outer/nested active-variant
 identity for scalar and struct variants, and runtime/constexpr clause partitioning
-reserves one active variant per union cluster. Brace elision into a nested struct
-variant can still select the wrong variant because nested variants are injected
-outer-direct-first.
+reserves one active variant per union cluster; nested union variants are laid out
+in declaration order for brace elision.
 
 Long double structural values are explicitly deferred until the backend gains
 real long-double support. Do not extend structural identity carriers for a type
