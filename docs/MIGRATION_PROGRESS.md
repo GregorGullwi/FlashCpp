@@ -181,9 +181,10 @@ registries and facade lookups remain boundary 6.
    Class-template instance static members and data-member addresses still need
    declaration identity in constexpr payloads; instance entities need a key that
    distinguishes specialization arguments (boundary 6 registry work), so do not
-   substitute spelling for it. Nested anonymous unions need the parser to stop
-   flattening inner groups before any canonical representation is added. Non-null
-   pointer payloads stay fail-closed until their carriers can represent them.
+   substitute spelling for it. Nested anonymous unions retain explicit parser
+   groups; canonical import still needs the nested group and its distinct active
+   variant. Non-null pointer payloads stay fail-closed until their carriers can
+   represent them.
    Long double structural values stay out of scope until the backend has real
    long-double support.
 4. **Finish keying partial-pattern artifacts by canonical identity.** Callable

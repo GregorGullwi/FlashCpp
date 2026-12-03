@@ -1,6 +1,8 @@
 #include <limits>
+#include <unordered_set>
 
 #include "Parser.h"
+#include "InlineVector.h"
 #include "CallNodeHelpers.h"
 #include "CanonicalTypeAdapter.h"
 #include "ConstExprEvaluator.h"
@@ -692,157 +694,57 @@ ParseResult Parser::parse_anonymous_union_member_body(
 	StructDeclarationNode& struct_ref,
 	bool is_union_keyword,
 	AccessSpecifier current_access) {
-	// True anonymous union/struct: struct { ... };
-	// Store the union info for processing during layout phase
+	(void)current_access; // Anonymous union variants are injected as public semantic members.
+	// Measured corpus: anonymous-union nesting never exceeds two levels; the
+	// inline capacity keeps the common path allocation-free and still spills
+	// safely for deeper source-language nesting.
+	FlashCpp::InlineVector<size_t, FlashCpp::InlineVectorSpillFamily::ClassLayout, 4> union_stack;
+	const size_t root_group_index = struct_ref.add_anonymous_union_marker(struct_ref.members().size(), is_union_keyword);
+	union_stack.push_back(root_group_index);
 
-	// Mark the position where this anonymous union appears in the member list
-	size_t union_marker_index = struct_ref.members().size();
-	struct_ref.add_anonymous_union_marker(union_marker_index, is_union_keyword);
-
-	// Parse all members of the anonymous union and store their info
-	while (!peek().is_eof() && peek() != "}"_tok) {
-		// Check for nested anonymous union
-		if (peek().is_keyword() && (peek() == "union"_tok || peek() == "struct"_tok)) {
-			SaveHandle nested_saved_pos = save_token_position();
-			advance(); // consume 'union' or 'struct'
-
-			if (peek() == "{"_tok) {
-				// Nested anonymous union - parse recursively
-				advance(); // consume '{'
-
-				// Parse nested anonymous union members
-				while (!peek().is_eof() && peek() != "}"_tok) {
-					// Parse member type
-					auto nested_member_type_result = parse_type_specifier();
-					if (nested_member_type_result.is_error()) {
-						return nested_member_type_result;
-					}
-
-					if (!nested_member_type_result.node().has_value()) {
-						return ParseResult::error("Expected type specifier in nested anonymous union", current_token_);
-					}
-
-					// Handle pointer declarators
-					TypeSpecifierNode& nested_member_type_spec = nested_member_type_result.node()->as<TypeSpecifierNode>();
-					while (peek() == "*"_tok) {
-						advance(); // consume '*'
-						CVQualifier ptr_cv = parse_cv_qualifiers();
-						nested_member_type_spec.add_pointer_to_denoted_type(ptr_cv);
-					}
-
-					// Parse member name
-					auto nested_member_name_token = peek_info();
-					if (!nested_member_name_token.kind().is_identifier()) {
-						return ParseResult::error("Expected member name in nested anonymous union", nested_member_name_token);
-					}
-					advance(); // consume the member name
-
-					// Check for array declarator
-					std::vector<ASTNode> nested_array_dimensions;
-					while (peek() == "["_tok) {
-						advance(); // consume '['
-
-						// Parse the array size expression
-						ParseResult size_result = parse_expression(DEFAULT_PRECEDENCE, ExpressionContext::Normal);
-						if (size_result.is_error()) {
-							return size_result;
-						}
-						nested_array_dimensions.push_back(*size_result.node());
-
-						// Expect closing ']'
-						if (peek().is_eof() || peek_info().type() != Token::Type::Punctuator || peek() != "]"_tok) {
-							return ParseResult::error("Expected ']' after array size", current_token_);
-						}
-						advance(); // consume ']'
-					}
-
-					// Create member declaration for nested union member
-					ASTNode nested_member_decl_node;
-					if (!nested_array_dimensions.empty()) {
-						nested_member_decl_node = emplace_node<DeclarationNode>(
-							*nested_member_type_result.node(), nested_member_name_token, std::move(nested_array_dimensions));
-					} else {
-						nested_member_decl_node = emplace_node<DeclarationNode>(*nested_member_type_result.node(), nested_member_name_token);
-					}
-					// Flatten nested union members into outer union/struct
-					struct_ref.add_member(nested_member_decl_node, current_access, std::nullopt);
-
-					// Expect semicolon
-					if (!consume(";"_tok)) {
-						return ParseResult::error("Expected ';' after nested anonymous union member", current_token_);
-					}
-				}
-
-				// Expect closing brace for nested union
-				if (!consume("}"_tok)) {
-					return ParseResult::error("Expected '}' after nested anonymous union members", peek_info());
-				}
-
-				// Expect semicolon after nested anonymous union
-				if (!consume(";"_tok)) {
-					return ParseResult::error("Expected ';' after nested anonymous union", current_token_);
-				}
-
-				discard_saved_token(nested_saved_pos);
-				continue; // Continue with next member of outer union
-			} else {
-				// Named union/struct - restore position and parse normally
-				restore_token_position(nested_saved_pos);
-			}
+	auto parse_union_member = [&](size_t group_index) -> ParseResult {
+		auto member_type_result = parse_type_specifier();
+		if (member_type_result.is_error()) {
+			return member_type_result;
 		}
-
-		// Parse member type
-		auto anon_member_type_result = parse_type_specifier();
-		if (anon_member_type_result.is_error()) {
-			return anon_member_type_result;
-		}
-
-		if (!anon_member_type_result.node().has_value()) {
+		if (!member_type_result.node().has_value()) {
 			return ParseResult::error("Expected type specifier in anonymous union", current_token_);
 		}
 
-		// Handle pointer declarators
-		TypeSpecifierNode& anon_member_type_spec = anon_member_type_result.node()->as<TypeSpecifierNode>();
+		TypeSpecifierNode& member_type_spec = member_type_result.node()->as<TypeSpecifierNode>();
 		while (peek() == "*"_tok) {
-			advance(); // consume '*'
-			CVQualifier ptr_cv = parse_cv_qualifiers();
-			anon_member_type_spec.add_pointer_to_denoted_type(ptr_cv);
+			advance();
+			const CVQualifier ptr_cv = parse_cv_qualifiers();
+			member_type_spec.add_pointer_to_denoted_type(ptr_cv);
 		}
 
-		// Parse member name (allow unnamed bitfields: int : 0;)
-		auto anon_member_name_token = peek_info();
-		if (anon_member_name_token.kind().is_identifier()) {
-			advance(); // consume the member name
+		auto member_name_token = peek_info();
+		if (member_name_token.kind().is_identifier()) {
+			advance();
 		} else if (peek() == ":"_tok) {
-			anon_member_name_token = Token(Token::Type::Identifier, ""sv, current_token_.line(), current_token_.column(), current_token_.file_index());
+			member_name_token = Token(Token::Type::Identifier, ""sv, current_token_.line(), current_token_.column(), current_token_.file_index());
 		} else {
-			return ParseResult::error("Expected member name in anonymous union", anon_member_name_token);
+			return ParseResult::error("Expected member name in anonymous union", member_name_token);
 		}
 
-		// Check for array declarator
-		std::vector<ASTNode> anon_array_dimensions;
+		std::vector<ASTNode> array_dimension_exprs;
 		while (peek() == "["_tok) {
-			advance(); // consume '['
-
-			// Parse the array size expression
+			advance();
 			ParseResult size_result = parse_expression(DEFAULT_PRECEDENCE, ExpressionContext::Normal);
 			if (size_result.is_error()) {
 				return size_result;
 			}
-			anon_array_dimensions.push_back(*size_result.node());
-
-			// Expect closing ']'
-			if (peek().is_eof() || peek_info().type() != Token::Type::Punctuator ||
-				peek() != "]"_tok) {
+			array_dimension_exprs.push_back(*size_result.node());
+			if (peek().is_eof() || peek_info().type() != Token::Type::Punctuator || peek() != "]"_tok) {
 				return ParseResult::error("Expected ']' after array size", current_token_);
 			}
-			advance(); // consume ']'
+			advance();
 		}
 
 		std::optional<size_t> bitfield_width;
 		if (peek() == ":"_tok) {
-			advance(); // consume ':'
-			auto width_result = parse_expression(4, ExpressionContext::Normal); // Precedence 4: stop before assignment (=) for default member initializers
+			advance();
+			auto width_result = parse_expression(4, ExpressionContext::Normal);
 			if (width_result.is_error()) {
 				return width_result;
 			}
@@ -854,49 +756,43 @@ ParseResult Parser::parse_anonymous_union_member_body(
 				}
 				bitfield_width = static_cast<size_t>(eval_result.as_int());
 			}
-			ParseResult bitfield_result = validate_bitfield_declaration(anon_member_type_spec,
-				anon_member_name_token.value(), bitfield_width, anon_member_name_token);
+			ParseResult bitfield_result = validate_bitfield_declaration(member_type_spec, member_name_token.value(), bitfield_width, member_name_token);
 			if (bitfield_result.is_error()) {
 				return bitfield_result;
 			}
 		}
 
-		// Calculate member size and alignment
-		auto [member_size, member_alignment] = calculateResolvedMemberSizeAndAlignment(anon_member_type_spec, anon_member_type_spec.type_index());
-		size_t referenced_size_bits = anon_member_type_spec.size_in_bits();
+		auto [member_size, member_alignment] = calculateResolvedMemberSizeAndAlignment(member_type_spec, member_type_spec.type_index());
+		size_t referenced_size_bits = member_type_spec.size_in_bits();
 		if (bitfield_width.has_value() && *bitfield_width == 0) {
-			// Zero-width bitfields in anonymous unions are layout directives:
-			// they don't contribute storage and should not raise union alignment.
+			// Zero-width bitfields are layout directives: they own no storage.
 			member_size = 0;
 			member_alignment = 1;
 		}
-
-		// For struct types, get size and alignment from the struct type info
-		if (!anon_member_type_spec.is_pointer() && !anon_member_type_spec.is_reference() && !anon_member_type_spec.is_rvalue_reference()) {
-			if (const StructTypeInfo* member_struct_info = tryGetStructTypeInfo(anon_member_type_spec.type_index())) {
+		if (!member_type_spec.is_pointer() && !member_type_spec.is_reference() && !member_type_spec.is_rvalue_reference()) {
+			if (const StructTypeInfo* member_struct_info = tryGetStructTypeInfo(member_type_spec.type_index())) {
 				member_size = toSizeT(member_struct_info->sizeInBytes());
 				referenced_size_bits = member_struct_info->sizeInBits().value;
 				member_alignment = member_struct_info->alignment;
 			}
 		}
 
-		// For array members, multiply element size by array count and collect dimensions
 		bool is_array = false;
-		std::vector<size_t> array_dimensions;
-		// C++20 [dcl.ptr]/1: a pointer-to-array member keeps its
-		// bounds on the pointee without scaling storage.
 		bool pointee_array_declarator = false;
-		if (!anon_array_dimensions.empty()) {
-			if (anon_member_type_spec.has_pointee_array_declarator()) {
+		std::vector<size_t> array_dimensions;
+		if (!array_dimension_exprs.empty()) {
+			// C++20 [dcl.ptr]/1: bounds on a pointer-to-array declarator belong
+			// to the pointee and do not scale the member's own storage.
+			if (member_type_spec.has_pointee_array_declarator()) {
 				pointee_array_declarator = true;
 			} else {
 				is_array = true;
 			}
-			for (const auto& dim_expr : anon_array_dimensions) {
+			for (const auto& dim_expr : array_dimension_exprs) {
 				ConstExpr::EvaluationContext ctx(gSymbolTable, *this);
 				auto eval_result = ConstExpr::Evaluator::evaluate(dim_expr, ctx);
 				if (eval_result.success() && eval_result.as_int() > 0) {
-					size_t dim_size = static_cast<size_t>(eval_result.as_int());
+					const size_t dim_size = static_cast<size_t>(eval_result.as_int());
 					array_dimensions.push_back(dim_size);
 					if (!pointee_array_declarator) {
 						member_size *= dim_size;
@@ -906,71 +802,95 @@ ParseResult Parser::parse_anonymous_union_member_body(
 			}
 		}
 
-		// Store the anonymous union member info for later processing during layout
-		ReferenceQualifier ref_qual = anon_member_type_spec.reference_qualifier();
+		const ReferenceQualifier ref_qual = member_type_spec.reference_qualifier();
 		if (ref_qual != ReferenceQualifier::None) {
-			referenced_size_bits = referenced_size_bits ? referenced_size_bits : (anon_member_type_spec.size_in_bits());
+			referenced_size_bits = referenced_size_bits ? referenced_size_bits : member_type_spec.size_in_bits();
 		}
 
-		// Add DeclarationNode to struct_ref for symbol table and AST purposes
-		// During layout phase, these will be skipped (already processed as union members)
-		std::optional<ASTNode> anon_default_initializer;
+		std::optional<ASTNode> default_initializer;
 		const bool has_brace_initializer = peek() == "{"_tok;
 		if (has_brace_initializer || consume("="_tok)) {
 			ParseResult init_result = has_brace_initializer
-				? parse_brace_initializer(anon_member_type_spec)
+				? parse_brace_initializer(member_type_spec)
 				: parse_expression(DEFAULT_PRECEDENCE, ExpressionContext::Normal);
 			if (init_result.is_error()) {
 				return init_result;
 			}
 			if (init_result.node().has_value()) {
-				anon_default_initializer = *init_result.node();
+				default_initializer = *init_result.node();
 			}
 		}
 
-		StringHandle member_name_handle = anon_member_name_token.handle();
-		const TypeId canonical_union_member_type_id = importCanonicalStructMemberType(
-			requireFrontendContext().canonicalTypes(), anon_member_type_spec, is_array, pointee_array_declarator, array_dimensions);
+		const StringHandle member_name_handle = member_name_token.handle();
+		const TypeId canonical_member_type_id = importCanonicalStructMemberType(
+			requireFrontendContext().canonicalTypes(), member_type_spec, is_array, pointee_array_declarator, array_dimensions);
+		const size_t member_index_in_ast = struct_ref.members().size();
 		struct_ref.add_anonymous_union_member(
+			group_index,
+			member_index_in_ast,
 			member_name_handle,
-			anon_member_type_spec.type_index().withCategory(anon_member_type_spec.type()),
+			member_type_spec.type_index().withCategory(member_type_spec.type()),
 			member_size,
 			member_alignment,
 			bitfield_width,
-			canonical_union_member_type_id,
-			anon_default_initializer,
+			canonical_member_type_id,
+			default_initializer,
 			referenced_size_bits,
 			ref_qual,
 			is_array,
 			pointee_array_declarator,
-			static_cast<int>(anon_member_type_spec.runtime_pointer_depth()),
+			static_cast<int>(member_type_spec.runtime_pointer_depth()),
 			std::move(array_dimensions),
-			anon_member_type_spec.top_level_cv_qualifier());
+			member_type_spec.top_level_cv_qualifier());
 
-		ASTNode anon_member_decl_node;
-		if (!anon_array_dimensions.empty()) {
-			anon_member_decl_node = emplace_node<DeclarationNode>(*anon_member_type_result.node(), anon_member_name_token, std::move(anon_array_dimensions));
+		ASTNode member_decl_node;
+		if (!array_dimension_exprs.empty()) {
+			member_decl_node = emplace_node<DeclarationNode>(*member_type_result.node(), member_name_token, std::move(array_dimension_exprs));
 		} else {
-			anon_member_decl_node = emplace_node<DeclarationNode>(*anon_member_type_result.node(), anon_member_name_token);
+			member_decl_node = emplace_node<DeclarationNode>(*member_type_result.node(), member_name_token);
 		}
-		struct_ref.add_member(anon_member_decl_node, AccessSpecifier::Public, anon_default_initializer, bitfield_width);
+		struct_ref.add_member(member_decl_node, AccessSpecifier::Public, default_initializer, bitfield_width);
 
-		// Expect semicolon
 		if (!consume(";"_tok)) {
 			return ParseResult::error("Expected ';' after anonymous union member", current_token_);
 		}
-	}
+		return ParseResult::success();
+	};
 
-	// Expect closing brace
-	if (!consume("}"_tok)) {
-		return ParseResult::error("Expected '}' after anonymous union members", peek_info());
+	for (;;) {
+		if (peek().is_eof()) {
+			return ParseResult::error("Expected '}' after anonymous union members", current_token_);
+		}
+		if (peek() == "}"_tok) {
+			advance();
+			if (!consume(";"_tok)) {
+				return ParseResult::error("Expected ';' after anonymous union", current_token_);
+			}
+			union_stack.pop_back();
+			if (union_stack.empty()) {
+				return ParseResult{};
+			}
+			continue;
+		}
+		if (peek().is_keyword() && (peek() == "union"_tok || peek() == "struct"_tok)) {
+			SaveHandle nested_saved_pos = save_token_position();
+			const bool nested_is_union = peek() == "union"_tok;
+			advance();
+			if (peek() == "{"_tok) {
+				advance();
+				const size_t nested_group_index = struct_ref.add_anonymous_union_marker(struct_ref.members().size(), nested_is_union);
+				struct_ref.set_anonymous_union_parent_group(nested_group_index, union_stack.back());
+				union_stack.push_back(nested_group_index);
+				discard_saved_token(nested_saved_pos);
+				continue;
+			}
+			restore_token_position(nested_saved_pos);
+		}
+		ParseResult member_result = parse_union_member(union_stack.back());
+		if (member_result.is_error()) {
+			return member_result;
+		}
 	}
-
-	// Expect semicolon after true anonymous union
-	if (!consume(";"_tok)) {
-		return ParseResult::error("Expected ';' after anonymous union", current_token_);
-	}
-	return ParseResult{};
 }
 
 ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, bool pre_is_inline) {
@@ -3647,83 +3567,123 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 	// struct_info was created early (before parsing base classes and members)
 	// Now process data members and calculate layout
 
-	// Build a set of member indices that are part of anonymous unions (to skip during normal processing)
+	std::span<const AnonymousUnionInfo> anon_unions = struct_ref.anonymous_unions();
+	// Nested groups share the outermost group's storage. Resolve each group to its
+	// root so the whole cluster is laid out at one offset and keeps one activity set,
+	// while the nested group identity remains available on its members.
+	const size_t kNoCluster = std::numeric_limits<size_t>::max();
+	std::vector<size_t> union_group_roots(anon_unions.size(), 0);
+	std::vector<size_t> union_group_cluster_start(anon_unions.size(), kNoCluster);
 	std::unordered_set<size_t> anonymous_union_member_indices;
-	for (const auto& anon_union : struct_ref.anonymous_unions()) {
-		// Mark all member indices that are union members (they're already in the anon_union.union_members list)
-		for (size_t i = 0; i < anon_union.union_members.size(); ++i) {
-			anonymous_union_member_indices.insert(anon_union.member_index_in_ast + i);
+	for (size_t group_index = 0; group_index < anon_unions.size(); ++group_index) {
+		const AnonymousUnionInfo& group = anon_unions[group_index];
+		size_t root = group_index;
+		while (anon_unions[root].parent_group_index.has_value()) {
+			const size_t parent = *anon_unions[root].parent_group_index;
+			if (parent >= root) {
+				throw InternalError("Invalid nested anonymous union parent group");
+			}
+			root = parent;
+		}
+		union_group_roots[group_index] = root;
+		for (const auto& union_member : group.union_members) {
+			anonymous_union_member_indices.insert(union_member.member_index_in_ast);
 		}
 	}
+	for (size_t group_index = 0; group_index < anon_unions.size(); ++group_index) {
+		const size_t root = union_group_roots[group_index];
+		size_t cluster_start = anon_unions[group_index].member_index_in_ast;
+		for (size_t other = 0; other < anon_unions.size(); ++other) {
+			if (union_group_roots[other] != root) {
+				continue;
+			}
+			cluster_start = std::min(cluster_start, anon_unions[other].member_index_in_ast);
+			for (const auto& union_member : anon_unions[other].union_members) {
+				cluster_start = std::min(cluster_start, union_member.member_index_in_ast);
+			}
+		}
+		union_group_cluster_start[group_index] = cluster_start;
+	}
+	auto groupStartsAt = [&](size_t group_index, size_t member_index) {
+		return union_group_cluster_start[group_index] == member_index;
+	};
 
 	size_t member_index = 0;
-	size_t next_union_idx = 0;
-	std::span<const AnonymousUnionInfo> anon_unions = struct_ref.anonymous_unions();
 
 	for (const auto& member_decl : struct_ref.members()) {
-		// Check if we should process an anonymous union before this member
-		while (next_union_idx < anon_unions.size() && anon_unions[next_union_idx].member_index_in_ast == member_index) {
-			const AnonymousUnionInfo& union_info = anon_unions[next_union_idx];
-
-			// Process all anonymous union members at the same offset
+		size_t root_group_index = 0;
+		bool has_cluster = false;
+		for (size_t group_index = 0; group_index < anon_unions.size(); ++group_index) {
+			if (!groupStartsAt(group_index, member_index)) {
+				continue;
+			}
+			if (has_cluster && union_group_roots[group_index] != root_group_index) {
+				throw InternalError("Overlapping anonymous union groups at one layout position");
+			}
+			root_group_index = union_group_roots[group_index];
+			has_cluster = true;
+		}
+		if (has_cluster) {
 			size_t union_start_offset = toSizeT(struct_info->total_size);
 			size_t union_max_size = 0;
 			size_t union_max_alignment = 1;
-
-			// First pass: determine union alignment and size
-			for (const auto& union_member : union_info.union_members) {
-				size_t effective_alignment = union_member.member_alignment;
-				if (struct_info->pack_alignment > 0 && struct_info->pack_alignment < union_member.member_alignment) {
-					effective_alignment = struct_info->pack_alignment;
+			for (size_t group_index = 0; group_index < anon_unions.size(); ++group_index) {
+				if (!groupStartsAt(group_index, member_index)) {
+					continue;
 				}
-				union_max_size = std::max(union_max_size, union_member.member_size);
-				union_max_alignment = std::max(union_max_alignment, effective_alignment);
+				for (const auto& union_member : anon_unions[group_index].union_members) {
+					size_t effective_alignment = union_member.member_alignment;
+					if (struct_info->pack_alignment > 0 && struct_info->pack_alignment < union_member.member_alignment) {
+						effective_alignment = struct_info->pack_alignment;
+					}
+					union_max_size = std::max(union_max_size, union_member.member_size);
+					union_max_alignment = std::max(union_max_alignment, effective_alignment);
+				}
+			}
+			const size_t aligned_union_start = ((union_start_offset + union_max_alignment - 1) & ~(union_max_alignment - 1));
+			const bool cluster_is_union = anon_unions[root_group_index].is_union;
+
+			for (size_t group_index = 0; group_index < anon_unions.size(); ++group_index) {
+				if (!groupStartsAt(group_index, member_index)) {
+					continue;
+				}
+				for (const auto& union_member : anon_unions[group_index].union_members) {
+					size_t effective_alignment = union_member.member_alignment;
+					if (struct_info->pack_alignment > 0 && struct_info->pack_alignment < union_member.member_alignment) {
+						effective_alignment = struct_info->pack_alignment;
+					}
+					StructMember& semantic_member = struct_info->members.emplace_back(
+						union_member.member_name,
+						union_member.type_index,
+						union_member.canonical_type_id,
+						aligned_union_start,
+						union_member.member_size,
+						effective_alignment,
+						AccessSpecifier::Public,
+						union_member.default_initializer,
+						union_member.reference_qualifier,
+						union_member.referenced_size_bits,
+						union_member.is_array,
+						union_member.array_dimensions,
+						union_member.pointee_array_declarator,
+						union_member.pointer_depth,
+						union_member.bitfield_width,
+						union_member.member_cv_qualifier);
+					if (cluster_is_union) {
+						semantic_member.anonymous_union_group_index = root_group_index;
+						if (group_index != root_group_index) {
+							semantic_member.anonymous_union_nested_group_index = group_index;
+						}
+					}
+					struct_info->alignment = std::max(struct_info->alignment, effective_alignment);
+				}
 			}
 
-			// Align the union start offset
-			size_t aligned_union_start = ((union_start_offset + union_max_alignment - 1) & ~(union_max_alignment - 1));
-
-			// Second pass: add all union members at the same aligned offset
-			for (const auto& union_member : union_info.union_members) {
-				size_t effective_alignment = union_member.member_alignment;
-				if (struct_info->pack_alignment > 0 && struct_info->pack_alignment < union_member.member_alignment) {
-					effective_alignment = struct_info->pack_alignment;
-				}
-
-			// Manually add member to struct_info at the aligned offset
-			StructMember& semantic_member = struct_info->members.emplace_back(
-				union_member.member_name,
-				union_member.type_index,
-				union_member.canonical_type_id,
-				aligned_union_start, // Same offset for all union members
-				union_member.member_size,
-				effective_alignment,
-				AccessSpecifier::Public, // Anonymous union members are always public
-				union_member.default_initializer,
-				union_member.reference_qualifier,
-				union_member.referenced_size_bits,
-				union_member.is_array,
-				union_member.array_dimensions,
-				union_member.pointee_array_declarator,
-				union_member.pointer_depth,
-				union_member.bitfield_width,
-				union_member.member_cv_qualifier);
-				if (union_info.is_union) {
-					semantic_member.anonymous_union_group_index = next_union_idx;
-				}
-
-				// Update struct alignment
-				struct_info->alignment = std::max(struct_info->alignment, effective_alignment);
-			}
-
-			// Update the in-progress layout to account for the union (largest member)
 			struct_info->advanceLayoutSize(aligned_union_start + union_max_size, aligned_union_start + union_max_size, union_max_alignment);
 			struct_info->active_bitfield_unit_size = 0;
 			struct_info->active_bitfield_bits_used = 0;
 			struct_info->active_bitfield_unit_alignment = 0;
 			struct_info->active_bitfield_type = TypeCategory::Invalid;
-
-			next_union_idx++;
 		}
 
 		// Skip individual anonymous union member nodes (they're already processed above)

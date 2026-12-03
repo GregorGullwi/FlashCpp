@@ -1346,8 +1346,11 @@ struct StructMember {
 	int pointer_depth;	   // Pointer indirection level (e.g., int* = 1, int** = 2)
 	std::optional<FunctionSignature> function_signature;	 // For FunctionPointer members: stores return type and parameter types
 	bool is_no_unique_address = false;
-	// Identifies variants flattened from the same anonymous union; absent for non-variant members.
+	// Identifies variants sharing the same anonymous union storage; absent for non-variant members.
 	std::optional<size_t> anonymous_union_group_index;
+	// Identifies the nested union group when this variant is injected through one; the
+	// enclosing group above keeps the contiguous layout cluster and union activity.
+	std::optional<size_t> anonymous_union_nested_group_index;
 	CVQualifier member_cv_qualifier = CVQualifier::None;
 
 	// Convenience helpers for common checks
