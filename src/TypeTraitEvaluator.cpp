@@ -1316,7 +1316,96 @@ std::optional<bool> canonicalNodeSatisfies(CanonicalTraitProperty property, cons
 	throw InternalError("canonical trait: unclassified structural property");
 }
 
+// The flat projection of a member pointer can carry `*` ptr-operators outside
+// the member-pointer level. The generic member-pointer importer reads that spine
+// as one member pointer and drops the outer levels, so a pointer to a member
+// pointer would import with canonical depth zero. Import the member-pointer base
+// with only its member-pointer level and add one canonical Pointer for every
+// outer level. The per-level cv comes from one canonical shape of the same flat
+// spine with the member owner removed, so the adapter keeps ownership of the
+// flat reads. Ordered declarators and arrays keep their existing importer.
+std::optional<CanonicalTypeImport> importCanonicalMemberPointerWithObjectPointers(CanonicalTypeTable& table, const TypeSpecifierNode& syntax) {
+	if (syntax.has_ordered_declarator() || syntax.is_array() || syntax.has_pointee_array_declarator() || syntax.has_unsized_outer_array_dimension()) {
+		return std::nullopt;
+	}
+	const size_t flat_depth = syntax.runtime_pointer_depth();
+	if (flat_depth == 0 || !syntax.has_member_class()) {
+		return std::nullopt;
+	}
+	const bool member_pointer_category = syntax.category() == TypeCategory::MemberObjectPointer || syntax.category() == TypeCategory::MemberFunctionPointer;
+	// A member-pointer category keeps the member-pointer level in the category,
+	// so every flat level is an outer pointer. A primitive base with a member
+	// owner has one member-pointer level; only a registered alias origin is
+	// unambiguous about which level it is. A direct `int* S::*` spelling has the
+	// same flat depth as `int S::**` and keeps its existing importer so the
+	// member pointer to a pointer does not turn into a pointer to a member.
+	const bool alias_origin = syntax.type_index().is_valid() && syntax.type_index().index() != 0;
+	if (!member_pointer_category && !alias_origin) {
+		return std::nullopt;
+	}
+	const size_t member_pointer_levels = member_pointer_category ? 0 : 1;
+	if (flat_depth <= member_pointer_levels) {
+		return std::nullopt;
+	}
+	const CanonicalTypeImport as_imported = importCanonicalStructuralTraitOperand(table, syntax);
+	if (as_imported.status != CanonicalTypeImportStatus::Supported) {
+		return as_imported;
+	}
+	const CanonicalPointerShape shape = canonicalPointerShape(table, as_imported.type);
+	if (shape.isPointer() || shape.pointee != CanonicalPointeeKind::MemberPointer) {
+		return std::nullopt;
+	}
+	// One specifier copy is reshaped in place: the member-pointer base is
+	// imported first, then the same object becomes the owner-free cv spine.
+	TypeSpecifierNode view = syntax;
+	view.limit_pointer_depth(member_pointer_levels);
+	view.set_reference_qualifier(ReferenceQualifier::None);
+	const CanonicalTypeImport imported_base = importCanonicalStructuralTraitOperand(table, view);
+	if (imported_base.status != CanonicalTypeImportStatus::Supported) {
+		return imported_base;
+	}
+	const CanonicalPointerShape base_shape = canonicalPointerShape(table, imported_base.type);
+	if (base_shape.isPointer() || base_shape.pointee != CanonicalPointeeKind::MemberPointer) {
+		return std::nullopt;
+	}
+	view.copy_pointer_levels_from(syntax);
+	view.clear_member_class_identity();
+	view.clear_injected_class_declaration();
+	view.clear_function_signature();
+	view.set_category(TypeCategory::Char);
+	const CanonicalTypeImport imported_spine = importCanonicalType(table, view);
+	if (imported_spine.status != CanonicalTypeImportStatus::Supported) {
+		return imported_spine;
+	}
+	const CanonicalPointerShape spine_shape = canonicalPointerShape(table, imported_spine.type);
+	if (spine_shape.depth != flat_depth) {
+		return std::nullopt;
+	}
+	const ReferenceQualifier reference = syntax.reference_qualifier();
+	if (reference != ReferenceQualifier::None && reference != ReferenceQualifier::LValueReference && reference != ReferenceQualifier::RValueReference) {
+		return CanonicalTypeImport{{}, CanonicalTypeImportStatus::Invalid};
+	}
+	const size_t outer_count = flat_depth - member_pointer_levels;
+	CanonicalTypeTransaction transaction(table);
+	TypeId id = imported_base.type;
+	for (size_t index = 0; index < outer_count; ++index) {
+		const CVQualifier cv = spine_shape.levels[outer_count - 1 - index];
+		if (!isValidCVQualifier(cv)) {
+			return CanonicalTypeImport{{}, CanonicalTypeImportStatus::Invalid};
+		}
+		id = table.qualify(table.pointer(id), cv);
+	}
+	if (reference != ReferenceQualifier::None) {
+		id = table.reference(id, reference);
+	}
+	transaction.commit();
+	return CanonicalTypeImport{id, CanonicalTypeImportStatus::Supported};
+}
+
 CanonicalTypeImport importCanonicalTraitOperand(CanonicalTypeTable& table, const TypeSpecifierNode& syntax) {
+	if (const std::optional<CanonicalTypeImport> reshaped = importCanonicalMemberPointerWithObjectPointers(table, syntax); reshaped.has_value()) {
+		return *reshaped;
+	}
 	const CanonicalTypeImport imported = importCanonicalStructuralTraitOperand(table, syntax);
 	const bool has_injected_class_entity = syntax.has_injected_class_declaration() && syntax.injected_class_declaration()->has_entity_id();
 	const bool has_syntax_entity = syntax.has_type_entity() || has_injected_class_entity;
