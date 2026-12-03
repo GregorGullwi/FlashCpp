@@ -1214,6 +1214,26 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 			}
 		};
 
+	// Conversion sequences of the instantiated shapes decide before template
+	// ordering. The specificity score is only a tie-breaker: it scores the
+	// uninstantiated spelling and can rank two outer class parameters of the
+	// same nested owner differently, which must not suppress an exact match.
+	auto buildShapeConversionInfos = [&](const ASTNode& shape_overload) {
+		ArgumentConversionInfoVector infos;
+		const FunctionDeclarationNode& shape_function = shape_overload.as<FunctionDeclarationNode>();
+		const size_t params_to_check = std::min(shape_function.parameter_nodes().size(), arg_types.size());
+		for (size_t i = 0; i < params_to_check; ++i) {
+			const TypeSpecifierNode& param_type = shape_function.parameter_nodes()[i].as<DeclarationNode>().type_specifier_node();
+			infos.push_back(buildArgumentConversionInfo(arg_types[i], param_type, nullptr));
+		}
+		if (shape_function.is_variadic()) {
+			for (size_t i = params_to_check; i < arg_types.size(); ++i) {
+				infos.push_back(ArgumentConversionInfo::ellipsis_match_variadic());
+			}
+		}
+		return infos;
+	};
+
 	if (viable.size() > 1) {
 		TemplateAstNodeVector shape_overloads;
 		TemplateVector<size_t, 4> shape_candidate_indices;
@@ -1273,13 +1293,26 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 				!resolution.is_ambiguous &&
 				resolution.selected_overload != nullptr) {
 				for (size_t i = 0; i < shape_overloads.size(); ++i) {
-					if (resolution.selected_overload == &shape_overloads[i]) {
-						size_t selected_idx = shape_candidate_indices[i];
-						if (viable[selected_idx].specificity >= best_specificity) {
-							best_idx = selected_idx;
+					if (resolution.selected_overload != &shape_overloads[i]) {
+						continue;
+					}
+					const size_t selected_idx = shape_candidate_indices[i];
+					bool prefer_selected = true;
+					for (size_t j = 0; j < shape_overloads.size(); ++j) {
+						if (shape_candidate_indices[j] != best_idx) {
+							continue;
 						}
+						const ArgumentConversionInfoVector selected_infos = buildShapeConversionInfos(shape_overloads[i]);
+						const ArgumentConversionInfoVector best_infos = buildShapeConversionInfos(shape_overloads[j]);
+						const ConversionInfoComparison comparison = compareConversionInfoLists(arg_types, selected_infos, best_infos);
+						const bool conversion_tie = !comparison.lhs_is_better && !comparison.lhs_is_worse;
+						prefer_selected = (comparison.lhs_is_better && !comparison.lhs_is_worse) || (conversion_tie && viable[selected_idx].specificity >= best_specificity);
 						break;
 					}
+					if (prefer_selected) {
+						best_idx = selected_idx;
+					}
+					break;
 				}
 			} else if (resolution.is_ambiguous) {
 				bool constrained_ambiguous = false;

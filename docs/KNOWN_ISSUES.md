@@ -204,21 +204,6 @@ reported at the member-name token.
 without a template-parameter-pack index, so pack templates remain `Unsupported`
 there. Compute that index and share the pack-aware comparison used by member ranking.
 
-## Nested member function template overloads can rank the wrong class parameter
-
-Given these inline declarations, `box.select(static_cast<short>(7), 1)` with a
-`R<char>::S<short> box` selects the overload whose first parameter is `char`
-and returns 42. The exact `short` match should return 24.
-
-```cpp
-template<class T> struct R {
-	template<class U> struct S {
-		template<class V> V select(T, V v) { return v + 41; }
-		template<class V> V select(U, V v) { return v + 23; }
-	};
-};
-```
-
 ## Legacy owner-relative member template key remains
 
 Namespace-qualified bridge keys now preserve the enclosing namespace for member
