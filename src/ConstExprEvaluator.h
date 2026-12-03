@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AstNodeTypes.h"
+#include "AggregateInitialization.h"
 #include "Diagnostics.h"
 #include "TemplateRegistry.h"  // For gTemplateRegistry
 #include "TemplateEnvironment.h"
@@ -792,7 +793,8 @@ public:
 		const InitializerListNode& init_list,
 		std::unordered_map<std::string_view, EvalResult>& bindings,
 		EvaluationContext& context,
-		const std::unordered_map<std::string_view, EvalResult>* evaluation_bindings = nullptr);
+		const std::unordered_map<std::string_view, EvalResult>* evaluation_bindings,
+		const AggregateInitialization::BasePartition& partition);
 	// Union activity is explicit object state: the selected member is marked on
 	// its binding and every other variant in the same group is cleared.
 	static void selectUnionMember(const StructTypeInfo* struct_info,
