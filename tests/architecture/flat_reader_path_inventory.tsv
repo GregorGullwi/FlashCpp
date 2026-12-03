@@ -232,7 +232,7 @@ src/Parser_Decl_DeclaratorCore.cpp	if (base_type.array_dimensions().empty()) {	1
 src/Parser_Decl_DeclaratorCore.cpp	if (type_spec.has_ordered_declarator() || type_spec.has_pointee_array_declarator() || (is_alias_template && !type_spec.array_dimensions().empty())) {	1	flat-projection-field-deletion
 src/Parser_Decl_StructEnum.cpp	!substituted_return_type.is_pointer() &&	1	flat-projection-field-deletion
 src/Parser_Decl_StructEnum.cpp	for (size_t dim_size : type_spec.array_dimensions()) {	1	flat-projection-field-deletion
-src/Parser_Decl_StructEnum.cpp	if (!anon_member_type_spec.is_pointer() && !anon_member_type_spec.is_reference() && !anon_member_type_spec.is_rvalue_reference()) {	1	flat-projection-field-deletion
+src/Parser_Decl_StructEnum.cpp	if (!member_type_spec.is_pointer() && !member_type_spec.is_reference() && !member_type_spec.is_rvalue_reference()) {	1	flat-projection-field-deletion
 src/Parser_Decl_StructEnum.cpp	if (!type_spec.array_dimensions().empty()) {	3	flat-projection-field-deletion
 src/Parser_Decl_StructEnum.cpp	if (!type_spec.is_pointer() && !type_spec.is_reference() && !type_spec.is_rvalue_reference()) {	1	flat-projection-field-deletion
 src/Parser_Decl_StructEnum.cpp	type_node.set_array_dimensions(targ.array_dimensions);	1	flat-projection-field-deletion
