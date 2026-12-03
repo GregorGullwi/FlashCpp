@@ -39,6 +39,54 @@ struct BasePartition {
 	std::optional<size_t> excess_clause;
 };
 
+// All variants that share one union storage form a single activity cluster.
+// Nested anonymous unions are separate groups for canonical identity, but their
+// variants still overlap the enclosing group's storage, so aggregate
+// initialization may activate at most one member across the whole cluster.
+inline std::optional<std::pair<size_t, size_t>> unionStorageCluster(const StructTypeInfo& struct_info, size_t member_index) {
+	if (member_index >= struct_info.members.size()) {
+		return std::nullopt;
+	}
+	const StructMember& anchor = struct_info.members[member_index];
+	if (!struct_info.is_union && !anchor.anonymous_union_group_index.has_value()) {
+		return std::nullopt;
+	}
+	const auto shares_storage = [&](size_t index) {
+		const StructMember& member = struct_info.members[index];
+		if (struct_info.is_union) {
+			return true;
+		}
+		return member.anonymous_union_group_index.has_value() && *member.anonymous_union_group_index == *anchor.anonymous_union_group_index;
+	};
+	if (!shares_storage(member_index)) {
+		return std::nullopt;
+	}
+	size_t first = member_index;
+	while (first > 0 && shares_storage(first - 1)) {
+		--first;
+	}
+	size_t last = member_index;
+	while (last + 1 < struct_info.members.size() && shares_storage(last + 1)) {
+		++last;
+	}
+	return std::pair<size_t, size_t>{first, last};
+}
+
+inline size_t selectUnionActiveVariant(const StructTypeInfo& struct_info, std::pair<size_t, size_t> cluster, const std::vector<ElementAssignment>& assigned) {
+	for (size_t index = cluster.first; index <= cluster.second; ++index) {
+		if (!assigned[index].range.empty()) {
+			return index;
+		}
+	}
+	for (size_t index = cluster.first; index <= cluster.second; ++index) {
+		if (struct_info.members[index].default_initializer.has_value()) {
+			return index;
+		}
+	}
+	// An empty-list initializer value-initializes the first union variant.
+	return cluster.first;
+}
+
 inline bool acceptsWholeExpression(
 	const AggregateElements::Element& element,
 	const TypeSpecifierNode& source_type,
