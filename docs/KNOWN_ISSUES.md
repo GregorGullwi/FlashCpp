@@ -415,10 +415,17 @@ imports, 153 whose canonical depth differs from `runtime_pointer_depth()` (72
 spell a callable with the function-pointer category, 64 are member pointers,
 and 17 are other shapes whose flat runtime depth and canonical chain differ),
 and 0 per-level cv differences where the depth matched. Consumers that need
-presence, depth, or cv read `canonicalPointerShape` directly; the compatibility
-projection is written from that shape in the flat order. Other flat readers
-still fail closed for non-projectable shapes; remove this entry when those
-consumers migrate and the compatibility projection fields are deleted.
+presence, depth, or cv read `canonicalPointerShape` directly; trait operand
+classification now does too. The compatibility projection is written from that
+shape in the flat order. Other flat readers still fail closed for non-projectable
+shapes; remove this entry when those consumers migrate and the projection fields
+are deleted.
+
+## Pointer-to-member-pointer aliases import with member-pointer shape
+
+`__is_pointer(MemberAlias*)` and `__is_pointer(decltype(&S::m)*)` answer false:
+the imported shape is member-pointer rather than pointer-to-member-pointer. Fix
+canonical import/type-specifier construction for `*` applied to those operands.
 
 ## Opaque type-identity terminals still fall back to `TypeIndex`
 
@@ -500,7 +507,7 @@ The inventory is 765 type-shape reads across 66 files, all compatibility reads w
 removal targets in `tests/architecture/check_flat_reader_paths.py`; migrated canonical scopes
 have zero reads. Member array extents in aggregate and static-member initialization now come
 from published canonical member `TypeId`s; the flat descriptor remains only when no type was
-published.
+published. `TypeTraitEvaluator.cpp` keeps flat reads only for unimportable operands.
 
 ## static_cast qualification covers references and composite components, not general conversion validity
 
