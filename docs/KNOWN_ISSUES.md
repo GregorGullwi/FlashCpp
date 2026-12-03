@@ -1167,15 +1167,14 @@ slice; until then a constrained-overload regression must stay within the
 prose-verified probe count and pair each constrained overload with an
 unconstrained fallback rather than with a second constrained overload.
 
-## Non-type default arguments and friend return types still swallow errors
+## Hidden friend built-in return types are misdiagnosed
 
-Dependent nested-name type defaults use the hard-use path, so class-body errors
-stay hard and required instantiations commit before later deduction failures;
-decltype defaults remain soft immediate-context SFINAE probes.
+Dependent nested-name type and non-type defaults use the hard-use path, so
+class-body errors stay hard and required instantiations commit before later
+deduction failures; decltype defaults remain soft immediate-context probes.
 A hidden friend returning a built-in type still reaches an incorrect
-`NoMatchingConstructor` diagnostic from hidden-friend return-type materialization
-in `Parser_Decl_StructEnum.cpp`, and non-type default arguments still need the
-hard-use path.
+`NoMatchingConstructor` diagnostic from return-type materialization in
+`Parser_Decl_StructEnum.cpp`.
 
 ## Namespace-scope pointer-to-array initializers need a materialized row
 
