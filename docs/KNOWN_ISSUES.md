@@ -37,13 +37,12 @@ follow-up entry below records the remaining paths.
 
 ## Remaining structural NTTP shapes need canonical value import
 
-Nested anonymous unions now retain explicit parser groups and layout offsets.
-Canonical import still models the cluster as one flat union; publish the nested
-group and its distinct active variant so structural values can distinguish an
-inactive outer union from an active outer variant containing an inactive inner
-union. Two structs with identical nested-union shapes but different default
-member initializers can also share one canonical shape and lose the second
-initializer; flat unions are unaffected.
+Nested anonymous unions retain explicit parser groups and now carry distinct
+canonical union-group keys and per-group default-initializer activity. A composed
+outer/nested active-variant carrier is still needed to distinguish an inactive
+outer union from an active outer variant containing an inactive inner union.
+Separately, inactive struct variants inside nested unions are zero-initialized
+in `generateNestedMemberStores`; that lowering bug is not addressed here.
 
 Long double structural values are explicitly deferred until the backend gains
 real long-double support. Do not extend structural identity carriers for a type

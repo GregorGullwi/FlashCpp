@@ -441,6 +441,13 @@ enum class CanonicalRecordMemberFlags : uint8_t {
 	UnionVariant = 1 << 2,
 	UnionGroupStart = 1 << 3,
 	UnionGroupEnd = 1 << 4,
+	// A variant injected through a nested anonymous union. The enclosing
+	// UnionVariant group keeps the contiguous cluster and its storage identity;
+	// these bits key the nested group separately so its active variant and
+	// default initializer cannot collapse into an outer sibling's identity.
+	NestedUnionVariant = 1 << 5,
+	NestedUnionGroupStart = 1 << 6,
+	NestedUnionGroupEnd = 1 << 7,
 };
 
 enum class CanonicalRecordBaseFlags : uint8_t {

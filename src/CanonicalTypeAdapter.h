@@ -3465,6 +3465,22 @@ inline bool tryPublishCanonicalRecordFieldSchema(CanonicalTypeTable& table, Type
 	} else {
 		return false;
 	}
+	// A nested anonymous union is its own union group for canonical keying. Its
+	// members share the enclosing group's storage, but the nested group identity
+	// must stay in the schema: flattening the two groups would give two distinct
+	// records with identical outer shapes the same canonical union value and
+	// lose the second record's default initializer. The ordinal is a declaration
+	// index, so it is structural identity rather than a spelling or location.
+	const auto groupKey = [&struct_info](size_t index) -> std::optional<size_t> {
+		const StructMember& member = struct_info.members[index];
+		if (member.anonymous_union_nested_group_index.has_value()) {
+			return *member.anonymous_union_nested_group_index;
+		}
+		return member.anonymous_union_group_index;
+	};
+	const auto isNestedVariant = [&struct_info](size_t index) {
+		return struct_info.members[index].anonymous_union_nested_group_index.has_value();
+	};
 	std::vector<CanonicalRecordMember> members;
 	members.reserve(struct_info.members.size());
 	for (size_t index = 0; index < struct_info.members.size(); ++index) {
@@ -3473,14 +3489,24 @@ inline bool tryPublishCanonicalRecordFieldSchema(CanonicalTypeTable& table, Type
 			return false;
 		}
 		CanonicalRecordMemberFlags flags = CanonicalRecordMemberFlags::None;
-		if (member.anonymous_union_group_index.has_value() || struct_info.is_union) {
-			const auto group = member.anonymous_union_group_index;
-			const bool starts = index == 0 || (!struct_info.is_union && struct_info.members[index - 1].anonymous_union_group_index != group);
+		if (groupKey(index).has_value() || struct_info.is_union) {
+			const auto group = groupKey(index);
+			const bool starts = index == 0 || (!struct_info.is_union && groupKey(index - 1) != group);
 			const bool ends = index + 1 == struct_info.members.size() ||
-				(!struct_info.is_union && struct_info.members[index + 1].anonymous_union_group_index != group);
+				(!struct_info.is_union && groupKey(index + 1) != group);
 			flags = flags | CanonicalRecordMemberFlags::UnionVariant;
 			if (starts) flags = flags | CanonicalRecordMemberFlags::UnionGroupStart;
 			if (ends) flags = flags | CanonicalRecordMemberFlags::UnionGroupEnd;
+			if (isNestedVariant(index)) {
+				const auto nested_group = member.anonymous_union_nested_group_index;
+				const bool nested_starts = index == 0 || !isNestedVariant(index - 1) ||
+					struct_info.members[index - 1].anonymous_union_nested_group_index != nested_group;
+				const bool nested_ends = index + 1 == struct_info.members.size() || !isNestedVariant(index + 1) ||
+					struct_info.members[index + 1].anonymous_union_nested_group_index != nested_group;
+				flags = flags | CanonicalRecordMemberFlags::NestedUnionVariant;
+				if (nested_starts) flags = flags | CanonicalRecordMemberFlags::NestedUnionGroupStart;
+				if (nested_ends) flags = flags | CanonicalRecordMemberFlags::NestedUnionGroupEnd;
+			}
 		}
 		uint8_t bit_width = 0;
 		uint8_t bit_offset = 0;

@@ -31,17 +31,33 @@ std::optional<DeclaredUnionGroup> declaredUnionGroup(const StructTypeInfo* struc
 	if (struct_info->is_union) {
 		return DeclaredUnionGroup{0, struct_info->members.size() - 1};
 	}
-	const std::optional<size_t> group = struct_info->members[member_index].anonymous_union_group_index;
-	if (!group.has_value()) {
+	const StructMember& anchor = struct_info->members[member_index];
+	if (!anchor.anonymous_union_group_index.has_value()) {
+		return std::nullopt;
+	}
+	// A nested anonymous union is a distinct union for activity purposes. Its
+	// variants share the enclosing cluster's storage but carry their own group
+	// identity; the enclosing group keys only its direct variants. Keeping the
+	// two groups separate preserves each group's default initializer instead of
+	// collapsing them into one active variant.
+	const std::optional<size_t> nested = anchor.anonymous_union_nested_group_index;
+	const auto in_group = [&](size_t index) {
+		const StructMember& member = struct_info->members[index];
+		if (nested.has_value()) {
+			return member.anonymous_union_nested_group_index == nested;
+		}
+		return member.anonymous_union_group_index == anchor.anonymous_union_group_index &&
+			!member.anonymous_union_nested_group_index.has_value();
+	};
+	if (!in_group(member_index)) {
 		return std::nullopt;
 	}
 	size_t first = member_index;
-	while (first > 0 && struct_info->members[first - 1].anonymous_union_group_index == group) {
+	while (first > 0 && in_group(first - 1)) {
 		--first;
 	}
 	size_t last = member_index;
-	while (last + 1 < struct_info->members.size() &&
-		struct_info->members[last + 1].anonymous_union_group_index == group) {
+	while (last + 1 < struct_info->members.size() && in_group(last + 1)) {
 		++last;
 	}
 	return DeclaredUnionGroup{first, last};
