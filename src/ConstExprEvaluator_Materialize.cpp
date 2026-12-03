@@ -678,6 +678,23 @@ EvalResult Evaluator::materialize_array_value_with_spec(
 	return result;
 }
 
+EvalResult Evaluator::materialize_brace_elided_member(const StructMember& member, std::span<const ASTNode> clauses, EvaluationContext& context,
+	const std::unordered_map<std::string_view, EvalResult>* bindings) {
+	InitializerListNode initializer;
+	for (const ASTNode& clause : clauses) {
+		initializer.add_initializer(clause);
+	}
+	const TypeSpecifierNode type_spec = typeSpecifierFromStructMemberProjection(member);
+	if (AggregateElements::isArrayObjectType(type_spec)) {
+		return materialize_array_value_with_spec(type_spec, initializer, context, bindings);
+	}
+	const StructTypeInfo* struct_info = tryGetStructTypeInfo(member.type_index);
+	if (struct_info == nullptr || !struct_info->isAggregate()) {
+		throw InternalError("Brace-elided initializer for non-aggregate member");
+	}
+	return materialize_aggregate_object_value(struct_info, member.type_index, initializer, context, bindings);
+}
+
 EvalResult Evaluator::bind_members_from_initializer_list(
 	const StructTypeInfo* struct_info,
 	const InitializerListNode& init_list,
@@ -693,9 +710,6 @@ EvalResult Evaluator::bind_members_from_initializer_list(
 	if (partition.excess_clause.has_value()) {
 		return EvalResult::error("Excess or unrecognized initializer in aggregate initialization (no matching aggregate element for clause)");
 	}
-	// A member can own several brace-elided clauses (e.g. a struct union variant).
-	// Reserve enough storage so ASTNodes pointing into these lists stay stable.
-	std::vector<InitializerListNode> synthesized_lists;
 	for (size_t member_index = 0; member_index < struct_info->members.size(); ++member_index) {
 		const StructMember& member = struct_info->members[member_index];
 		if (member.isUnnamedOrZeroWidthBitfield()) {
@@ -725,37 +739,26 @@ EvalResult Evaluator::bind_members_from_initializer_list(
 		if (assignment.range.empty()) {
 			continue;
 		}
-		const ASTNode& first_clause = init_list.initializers()[assignment.range.begin];
-		const ASTNode* initializer = &first_clause;
-		ASTNode synthesized_node;
-		if (assignment.form == AggregateInitialization::InitializationForm::BraceElided && assignment.range.begin + 1 < assignment.range.end) {
-			if (synthesized_lists.empty()) {
-				synthesized_lists.reserve(init_list.size());
-			}
-			InitializerListNode synthesized;
-			for (size_t clause_index = assignment.range.begin; clause_index < assignment.range.end; ++clause_index) {
-				synthesized.add_initializer(init_list.initializers()[clause_index]);
-			}
-			synthesized_lists.push_back(std::move(synthesized));
-			synthesized_node = ASTNode(&synthesized_lists.back());
-			initializer = &synthesized_node;
-		}
+		const ASTNode& initializer = init_list.initializers()[assignment.range.begin];
 		EvalResult val;
 		const TypeInfo* member_type_info = tryGetTypeInfo(member.type_index);
 		const bool is_struct_brace_init =
 			!member.is_array &&
-			initializer->is<InitializerListNode>() &&
+			initializer.is<InitializerListNode>() &&
 			is_struct_type(member.type_index.category()) &&
 			member_type_info != nullptr;
-		if (member.is_array && initializer->is<InitializerListNode>()) {
-			const InitializerListNode& member_init_list = initializer->as<InitializerListNode>();
+		if (assignment.form == AggregateInitialization::InitializationForm::BraceElided) {
+			const auto clauses = init_list.initializers().subspan(assignment.range.begin, assignment.range.end - assignment.range.begin);
+			val = materialize_brace_elided_member(member, clauses, context, evaluation_bindings);
+		} else if (member.is_array && initializer.is<InitializerListNode>()) {
+			const InitializerListNode& member_init_list = initializer.as<InitializerListNode>();
 			val = Evaluator::materialize_array_value_with_spec(
 				typeSpecifierFromStructMemberProjection(member),
 				member_init_list,
 				context,
 				evaluation_bindings);
 		} else if (is_struct_brace_init) {
-			const InitializerListNode& member_init_list = initializer->as<InitializerListNode>();
+			const InitializerListNode& member_init_list = initializer.as<InitializerListNode>();
 			if (const StructTypeInfo* member_struct_info = member_type_info->getStructInfo()) {
 				ChunkedVector<ASTNode> ctor_args;
 				for (const auto& arg : member_init_list.initializers()) {
@@ -783,12 +786,12 @@ EvalResult Evaluator::bind_members_from_initializer_list(
 				val = EvalResult::error("Member struct type not found for nested brace-init");
 			}
 		} else if (evaluation_bindings) {
-			val = Evaluator::evaluate_expression_with_bindings_const(*initializer, *evaluation_bindings, context);
+			val = Evaluator::evaluate_expression_with_bindings_const(initializer, *evaluation_bindings, context);
 			if (val.success()) {
 				val = applyAggregateMemberScalarInitialization(member, std::move(val), init_list.is_brace_init());
 			}
 		} else {
-			val = materialize_member_initializer_value(member, *initializer, context, nullptr, init_list.is_brace_init());
+			val = materialize_member_initializer_value(member, initializer, context, nullptr, init_list.is_brace_init());
 		}
 		if (!val.success()) {
 			return val;

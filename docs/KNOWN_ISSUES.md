@@ -37,11 +37,9 @@ follow-up entry below records the remaining paths.
 
 ## Remaining structural NTTP shapes need canonical value import
 
-Constant evaluation can reject a read of the second field of a brace-elided
-struct variant in a nested anonymous union. It can also reject explicit braces
-around the nested union as too many initializers for a scalar. Preserve clause
-assignments and union boundaries during constexpr member access and aggregate
-initialization.
+An explicitly empty list for a nested anonymous union can initialize its first
+variant even when a later variant has a default member initializer. Apply the
+default-member selection rule at the union boundary represented by the empty list.
 
 Long double structural values are explicitly deferred until the backend gains
 real long-double support. Do not extend structural identity carriers for a type

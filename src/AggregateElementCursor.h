@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "AstNodeTypes_DeclNodes.h"
@@ -35,6 +36,29 @@ struct Element {
 
 inline bool isAggregateElement(const StructMember& member) {
 	return !member.isUnnamedOrZeroWidthBitfield();
+}
+
+// Variants in one contiguous storage cluster overlap, even when they belong to distinct declared groups.
+inline std::optional<std::pair<size_t, size_t>> unionStorageCluster(const StructTypeInfo& struct_info, size_t member_index) {
+	if (member_index >= struct_info.members.size()) {
+		return std::nullopt;
+	}
+	const auto group = struct_info.members[member_index].anonymous_union_group_index;
+	if (struct_info.is_union) {
+		return std::pair<size_t, size_t>{0, struct_info.members.size() - 1};
+	}
+	if (!group.has_value()) {
+		return std::nullopt;
+	}
+	size_t first = member_index;
+	while (first > 0 && struct_info.members[first - 1].anonymous_union_group_index == group) {
+		--first;
+	}
+	size_t last = member_index;
+	while (last + 1 < struct_info.members.size() && struct_info.members[last + 1].anonymous_union_group_index == group) {
+		++last;
+	}
+	return std::pair<size_t, size_t>{first, last};
 }
 
 inline bool hasAggregateElements(const StructTypeInfo& struct_info) {
@@ -114,8 +138,21 @@ public:
 	void consumeCurrent() {
 		normalize();
 		if (!frames_.empty()) {
-			++frames_.back().next_index;
+			advanceElement(frames_.back());
 		}
+	}
+
+	std::pair<const StructTypeInfo*, const StructMember*> currentMember() {
+		normalize();
+		if (frames_.empty() || frames_.back().kind != FrameKind::Struct) {
+			return {};
+		}
+		const Frame& frame = frames_.back();
+		const size_t base_count = frame.struct_info->base_classes.size();
+		if (frame.next_index < base_count) {
+			return {};
+		}
+		return {frame.struct_info, &frame.struct_info->members[frame.next_index - base_count]};
 	}
 
 	void descendCurrent() {
@@ -162,6 +199,19 @@ private:
 		FrameKind kind;
 	};
 
+	static void advanceElement(Frame& frame) {
+		if (frame.kind == FrameKind::Struct) {
+			const size_t base_count = frame.struct_info->base_classes.size();
+			if (frame.next_index >= base_count) {
+				if (const auto cluster = unionStorageCluster(*frame.struct_info, frame.next_index - base_count)) {
+					frame.next_index = base_count + cluster->second + 1;
+					return;
+				}
+			}
+		}
+		++frame.next_index;
+	}
+
 	void normalize() {
 		while (!frames_.empty()) {
 			Frame& frame = frames_.back();
@@ -182,7 +232,7 @@ private:
 			const bool advances_parent = frame.advances_parent;
 			frames_.pop_back();
 			if (advances_parent && !frames_.empty()) {
-				++frames_.back().next_index;
+				advanceElement(frames_.back());
 			}
 		}
 	}

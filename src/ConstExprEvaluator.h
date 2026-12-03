@@ -788,6 +788,8 @@ public:
 		const TypeSpecifierNode& target_type,
 		const EvalResult& expr_result,
 		const char* invalidTypeErrorStr);
+	static EvalResult materialize_brace_elided_member(const StructMember& member, std::span<const ASTNode> clauses, EvaluationContext& context,
+		const std::unordered_map<std::string_view, EvalResult>* bindings);
 	static EvalResult bind_members_from_initializer_list(
 		const StructTypeInfo* struct_info,
 		const InitializerListNode& init_list,
