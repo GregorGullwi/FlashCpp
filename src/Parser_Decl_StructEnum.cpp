@@ -6559,11 +6559,9 @@ void Parser::materializeHiddenFriendsForClassTemplateInstantiation(
 		TypeIndex return_type_override{};
 		if (concrete_owner_type_index.is_valid()) {
 			TypeIndex pattern_return_index = pattern_return_type.type_index();
-			if ((pattern_type_index.is_valid() &&
-				 (!pattern_return_index.is_valid() ||
-				  pattern_return_index == pattern_type_index)) ||
-				pattern_return_type.injected_class_declaration() ==
-					&pattern_struct) {
+			if (!is_builtin_type(pattern_return_type.category()) &&
+				((pattern_type_index.is_valid() && (!pattern_return_index.is_valid() || pattern_return_index == pattern_type_index)) ||
+				 pattern_return_type.injected_class_declaration() == &pattern_struct)) {
 				return_type_override = concrete_owner_type_index;
 			}
 		}
