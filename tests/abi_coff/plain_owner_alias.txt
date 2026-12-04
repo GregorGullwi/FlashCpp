@@ -1,0 +1,11 @@
+?global_control@@YAXU?$Inner@H@Plain@plain_alias@@U?$Inner@F@?$Owner@H@3@@Z
+?owner_control@plain_alias@@YAXU?$Inner@F@?$Owner@H@1@@Z
+?owner_deep@plain_alias@@YAXU?$Deep@D@?$Inner@F@?$Owner@H@1@@Z
+?plain_deep@plain_alias@@YAXU?$Deep@_K@?$Inner@G@Plain@1@@Z
+?plain_ptr@plain_alias@@YAXP8?$Inner@F@Plain@1@EAAHU?$Inner@_J@31@@Z@Z
+?plain_repeated@plain_alias@@YAXU?$Inner@F@Plain@1@0@Z
+?plain_value@plain_alias@@YAXU?$Inner@F@Plain@1@@Z
+?plain_wide@plain_alias@@YAXU?$Inner@_J@Plain@1@U?$Inner@D@31@@Z
+?via_deep_alias@plain_alias@@YAXU?$Deep@D@?$Inner@F@?$Owner@_J@1@@Z
+?via_member_alias@plain_alias@@YAXU?$Inner@G@?$Owner@H@1@@Z
+?via_plain_alias@plain_alias@@YAXU?$Inner@G@Plain@1@@Z

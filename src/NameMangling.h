@@ -2120,7 +2120,7 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 // alias declaration and recompose the canonical specialization, so no
 // instantiation-name spelling is used as ABI identity. Shapes outside this
 // published record stay unresolved and keep their existing unmigrated path.
-inline std::optional<TypeId> tryResolveItaniumAliasedMemberSpecialization(CanonicalTypeTable& table, const TypeSpecifierNode& syntax,
+inline std::optional<TypeId> tryResolveAliasedMemberSpecialization(CanonicalTypeTable& table, const TypeSpecifierNode& syntax,
 	const TypeInfo& type_info) {
 	if (syntax.token().value().empty()) {
 		return std::nullopt;
@@ -2216,7 +2216,7 @@ inline std::optional<TypeId> tryResolveItaniumAliasedMemberSpecialization(Canoni
 // is not a template-owned owner. Recompose it from the published declaring
 // class EntityId and the member's canonical TemplateDeclId and arguments, so
 // the owner is never inferred from a qualified spelling or source position.
-inline std::optional<TypeId> tryResolveItaniumPlainOwnerMemberSpecialization(CanonicalTypeTable& table, TypeId materialized) {
+inline std::optional<TypeId> tryResolvePlainOwnerMemberSpecialization(CanonicalTypeTable& table, TypeId materialized) {
 	std::vector<TypeId> chain;
 	TypeId link = materialized;
 	while (table.node(link).kind == CanonicalTypeKind::TemplateSpecialization) {
@@ -2959,7 +2959,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 				// A deferred alias target is recovered from its published declaration
 				// before importing the substituted TypeInfo, which may not own a
 				// canonical row of its own.
-				const std::optional<TypeId> aliased = tryResolveItaniumAliasedMemberSpecialization(table, type_node, type_info);
+				const std::optional<TypeId> aliased = tryResolveAliasedMemberSpecialization(table, type_node, type_info);
 				if (aliased.has_value() && isMigratableItaniumSpecialization(table, *aliased)) {
 					transaction.commit();
 					appendCanonicalItaniumTemplateSpecializationName<OutputType, true>(output, table, *aliased);
@@ -2968,7 +2968,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 				const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, type_info);
 				if (imported.status == CanonicalTypeImportStatus::Supported) {
 					TypeId specialization = table.resolveAliasTemplateSpecializations(imported.type);
-					if (const std::optional<TypeId> plain_owner = tryResolveItaniumPlainOwnerMemberSpecialization(table, imported.type); plain_owner.has_value()) {
+					if (const std::optional<TypeId> plain_owner = tryResolvePlainOwnerMemberSpecialization(table, imported.type); plain_owner.has_value()) {
 						specialization = *plain_owner;
 					}
 					if (isMigratableItaniumSpecialization(table, specialization)) {
@@ -3008,7 +3008,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 			if (normalized.has_member_class_type_id()) {
 				CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
 				TypeId owner = normalized.member_class_type_id();
-				if (const std::optional<TypeId> plain_owner = tryResolveItaniumPlainOwnerMemberSpecialization(table, owner); plain_owner.has_value()) {
+				if (const std::optional<TypeId> plain_owner = tryResolvePlainOwnerMemberSpecialization(table, owner); plain_owner.has_value()) {
 					owner = *plain_owner;
 				}
 				if (isMigratableItaniumSpecialization(table, owner)) {
@@ -3694,6 +3694,13 @@ class MsvcManglingCtx {
 public:
 	MsvcManglingCtx(StringBuilder& output, CanonicalTypeTable& table) : output_(output), table_(table) {}
 
+	~MsvcManglingCtx() {
+		while (!template_scopes_.empty()) {
+			template_scopes_.back().builder.reset();
+			template_scopes_.pop_back();
+		}
+	}
+
 	void appendFunctionHead(std::string_view name, std::string_view owner, std::span<const std::string_view> namespaces,
 		bool is_const, ReferenceQualifier ref, bool is_static) {
 		out() += '?';
@@ -3720,6 +3727,7 @@ public:
 		TypeSpecifierNode normalized = normalizeTypeSpecifierForMangling(syntax);
 		tryBindPublishedTypeEntity(normalized);
 		std::optional<TypeId> type;
+		plain_owner_types_.clear();
 		{
 			CanonicalTypeTransaction transaction(table_);
 			type = importSyntaxType(normalized);
@@ -3808,18 +3816,27 @@ private:
 
 	std::optional<TypeId> importSyntaxType(const TypeSpecifierNode& syntax) {
 		const TypeInfo* const info = is_struct_type(syntax.category()) ? tryGetTypeInfo(syntax.type_index()) : nullptr;
-		if (info != nullptr && info->isTemplateInstantiation() && !info->isDependentPlaceholder()) {
+		if (info == nullptr || !info->isTemplateInstantiation() || info->isDependentPlaceholder()) {
+			return tryImportSupportedCanonicalWithClassFallback(table_, syntax, CanonicalTypeImportContext::Exact);
+		}
+		std::optional<TypeId> specialization = tryResolveAliasedMemberSpecialization(table_, syntax, *info);
+		if (!specialization) {
 			const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table_, *info);
-			if (imported.status == CanonicalTypeImportStatus::Supported) {
-				const TypeId specialization = table_.resolveAliasTemplateSpecializations(imported.type);
-				const auto shaped = importCanonicalShapedBase(table_, syntax, CanonicalTypeImportContext::Exact, specialization);
-				if (shaped.status == CanonicalTypeImportStatus::Supported) {
-					return shaped.type;
-				}
+			if (imported.status != CanonicalTypeImportStatus::Supported) {
+				return std::nullopt;
 			}
+			specialization = table_.resolveAliasTemplateSpecializations(imported.type);
+		}
+		const auto shaped = importCanonicalShapedBase(table_, syntax, CanonicalTypeImportContext::Exact, *specialization);
+		if (shaped.status != CanonicalTypeImportStatus::Supported) {
 			return std::nullopt;
 		}
-		return tryImportSupportedCanonicalWithClassFallback(table_, syntax, CanonicalTypeImportContext::Exact);
+		return shaped.type;
+	}
+
+	TypeId withPublishedPlainOwner(TypeId type) {
+		const auto found = plain_owner_types_.find(type);
+		return found == plain_owner_types_.end() ? type : found->second;
 	}
 
 	bool canEncode(TypeId type) {
@@ -3869,6 +3886,11 @@ private:
 				break;
 			}
 			case CanonicalTypeKind::TemplateSpecialization: {
+				if (const auto plain_owner = tryResolvePlainOwnerMemberSpecialization(table_, current)) {
+					plain_owner_types_.try_emplace(current, *plain_owner);
+					pending.push_back(*plain_owner);
+					break;
+				}
 				const TypeId owner = table_.templateSpecializationOwner(current);
 				if (tryGetCanonicalTemplatePrimaryName(table_, current).empty()) {
 					return false;
@@ -3928,6 +3950,7 @@ private:
 	}
 
 	void appendNominal(std::vector<Work>& pending, TypeId type, bool include_tag) {
+		type = withPublishedPlainOwner(type);
 		const auto kind = table_.node(type).kind;
 		if (include_tag) {
 			if (kind == CanonicalTypeKind::Enum) {
@@ -3945,6 +3968,7 @@ private:
 			out() += '@';
 			return;
 		}
+		type = withPublishedPlainOwner(type);
 		const auto kind = table_.node(type).kind;
 		if (kind != CanonicalTypeKind::TemplateSpecialization) {
 			const TypeInfo& info = *findNominalType(type, kind);
@@ -4174,6 +4198,8 @@ private:
 	BackReferences symbol_references_;
 	std::deque<TemplateScope> template_scopes_;
 	std::unordered_map<TypeId, std::string> template_components_;
+	// Repairs belong to one syntax import; a rolled-back TypeId can be reused.
+	std::unordered_map<TypeId, TypeId> plain_owner_types_;
 };
 
 // Generate MSVC mangled name for a function
