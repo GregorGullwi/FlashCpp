@@ -42,7 +42,7 @@ src/Parser_FunctionHeaders.cpp	2
 src/Parser_Statements.cpp	20
 src/Parser_Templates_Class.cpp	14
 src/Parser_Templates_Function.cpp	3
-src/Parser_Templates_Inst_ClassTemplate.cpp	46
+src/Parser_Templates_Inst_ClassTemplate.cpp	45
 src/Parser_Templates_Inst_Deduction.cpp	26
 src/Parser_Templates_Inst_MemberFunc.cpp	17
 src/Parser_Templates_Inst_Substitution.cpp	12
