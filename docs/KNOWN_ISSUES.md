@@ -327,10 +327,8 @@ pointer-to-array element instead of the flat base type. Pointer arithmetic
 decays array operands to their ordered element type and scales offsets by the
 canonical pointee size. Identifier and qualified-global array detection now
 consults the sema canonical declaration/type predicates instead of the flat or
-ordered projection. Other remaining flat readers still fail closed for
-non-projectable shapes;
-remove this entry when those consumers migrate and the compatibility projection
-fields are deleted.
+ordered projection. Remaining flat readers are compatibility projections for
+non-projectable shapes, with named removal targets and a ratcheted inventory.
 
 ## Ordered-declarator size fails closed when the canonical import is unmigrated
 
@@ -457,10 +455,9 @@ have one flat emptiness/row-bound check each.
 
 ## Flat pointer and array fields are still required
 
-The flat pointer-level and array-dimension fields cannot be removed yet. Each
-remaining reader exists for one of the reasons below, and the entries say what
-would remove it and when that work is due. Until an entry's condition is met the
-fields stay, and the per-file reader inventory must keep ratcheting down.
+The flat pointer-level and array-dimension fields remain only as compatibility
+projections. Each reader has a named removal target below; migrated canonical
+paths have zero flat reads, and the per-file inventory must keep ratcheting down.
 
 `ConstExprEvaluator.h` has no reader left: same-type constexpr object reuse now
 decides from `canonicalTypeSpecifierIdentityEqual` over the two object types, so

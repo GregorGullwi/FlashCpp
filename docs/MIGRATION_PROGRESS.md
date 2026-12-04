@@ -7,16 +7,14 @@ the current boundary state and validation contract; completed implementation
 history belongs in git and the regression suite. Unresolved gaps are documented
 only in [KNOWN_ISSUES](KNOWN_ISSUES.md); link there instead of restating them.
 
-## Next 3A action
+## Next boundary: 3B (ABI-conforming mangling)
 
-**Finish conversion declaration identity** (Remaining 3A work item 1). Conversion
-operators, constructors, and conversion function templates are keyed by canonical
-structural facts rather than schema positions; remaining gaps are tracked in
-[known issues](KNOWN_ISSUES.md#user-defined-conversion-identity-gaps). Publishing
-durable member-function/constructor declaration entities is boundary-6 registry
-work. Callable-pattern gaps and the flat-consumer migration in item 2 stay
-independent. Type-pack materialization stays deferred to boundary 8A until 3A
-closes.
+Boundary 3A is complete on its exit criteria, so Gate 1's identity half is met.
+Next is Itanium `<template-args>`/substitution compression and MSVC template-name
+encoding/back references, constructor/destructor variants, and mangling from
+`EntityId`, canonical types, and target ABI only. Mangled names must match clang
+or MSVC byte-for-byte on a fixed corpus, be parse-order independent, and never
+use the proprietary `$hash` form or `find('$')` recovery sites.
 
 The consolidated lvalue-marker guard in the projectable conversion planner is a
 temporary 3A bridge. Value category still rides on `TypeSpecifierNode` for
@@ -40,9 +38,10 @@ backend global-LEA case instead of extending them.
 
 ## Current state
 
-Boundary **3A (canonical types)** is active and incomplete. The explicit-criteria
-rollup is **14/79 complete**; five of its six exit criteria are complete. Passing
-tests or the breadth of landed code do not complete the boundary.
+Boundary **3A (canonical types)** is complete on its exit criteria. The
+explicit-criteria rollup is **15/79 complete**. Completion means the exit criteria
+are evidenced, not that compatibility projections have been deleted; those
+readers keep named removal targets and are ratcheted down.
 
 ### Explicit exit criteria
 
@@ -59,18 +58,15 @@ The rollup counts these completed criteria:
   - initial declaration-merge regressions pass;
   - the legacy allocation guard rejects non-legacy semantic nodes;
   - no new semantic object enters `ChunkedAnyVector`.
-- Boundary 3A (5): pointer-to-member owner/pointee distinction, parser/member-context
+- Boundary 3A (6): pointer-to-member owner/pointee distinction, parser/member-context
   independence (static guards), parse-order and string-table-order independence
-  (mutation evidence), flat fields absent from migrated semantic paths (inventory).
-
-Boundary 3A defines six criteria in the
-[plan](2026-08-24-front-end-rearchitecture-plan.md#architecture-boundary-3a-canonical-types);
-the other remains open: interleaved pointer/array/function/member-pointer
-declarators must have one structural representation.
+  (mutation evidence), flat fields absent from migrated semantic paths (inventory),
+  and one structural representation for interleaved declarators.
 
 "Migrated semantic paths" excludes compatibility paths gated on boundary-12 value
 carriers and boundary-6 template-argument identity. `tests/architecture/check_flat_reader_paths.py`
-checks zero migrated reads and rejects new readers; compatibility readers keep named removal targets.
+checks zero migrated reads and rejects new readers; the 759 remaining compatibility
+reads keep named removal targets and only decrease.
 
 Canonical inheritance is published as `TypeId` class-base schemas, including the
 finalized ABI virtual-base table. Publication is transactional and rejects
