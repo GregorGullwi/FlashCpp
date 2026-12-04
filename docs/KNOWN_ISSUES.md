@@ -764,8 +764,9 @@ canonical through any remaining flat-consumer migration.
 
 ## Production speculative parsing is not yet integrated with frontend scratch transactions
 
-Production parsing does not yet route tentative declaration work through
-`FrontendScratchTransaction`. A live `Parser` binds one append-only root
+The `decltype` default-template-argument reparse now commits or rolls back
+through `FrontendScratchTransaction`. Other speculative paths and probes reached
+from semantic analysis's pending-root pass remain outside it. A live `Parser` binds one append-only root
 publication journal to its `FrontendContext`: transactions restore lexer/token
 state, top-level roots and instantiated tags, pending-root additions, and
 discarded-root handles before global AST storage truncates. Front insertion,

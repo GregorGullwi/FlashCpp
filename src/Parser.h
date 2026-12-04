@@ -722,14 +722,17 @@ public:
 		}
 		return n;
 	}
+	bool semanticRootDrainStarted() const { return semantic_root_drain_started_; }
 	std::vector<ASTNode> takePendingSemanticRoots() {
 		requireNoOpenFrontendPublicationTransaction("drain pending semantic roots");
+		semantic_root_drain_started_ = true;
 		std::vector<ASTNode> pending_roots = std::move(pending_semantic_roots_);
 		pending_semantic_root_keys_.clear();
 		return pending_roots;
 	}
 	void clearPendingSemanticRoots() {
 		requireNoOpenFrontendPublicationTransaction("clear pending semantic roots");
+		semantic_root_drain_started_ = true;
 		pending_semantic_roots_.clear();
 		pending_semantic_root_keys_.clear();
 	}
@@ -806,6 +809,9 @@ private:
 	std::unordered_set<const void*> instantiated_node_keys_;
 	std::vector<ASTNode> pending_semantic_roots_;
 	std::unordered_set<const void*> pending_semantic_root_keys_;
+	// Once semantic analysis starts draining pending roots it can re-enter the
+	// parser from inside its pass, where publication journals are not allowed.
+	bool semantic_root_drain_started_ = false;
 	SemanticAnalysis& semantic_analysis_;
 	FrontendContext* publication_journal_context_ = nullptr;
 	TemplateEngine* templateEngine_ = nullptr;
@@ -1498,6 +1504,44 @@ private:
 		TemplateInstantiationMode prev_mode_;
 		bool pushed_engine_frame_;
 		ParserInstantiationContext ctx_;
+	};
+
+	// Defers the parser-local token checkpoint guard while a frontend
+	// publication journal opens and closes. Enclosing token saves stay live in
+	// saved_tokens_; only their guard counter is hidden so the journal can save
+	// and validate its own cursor. Token saves opened inside the transaction
+	// still increment and decrement the counter normally.
+	class ScopedParserCheckpointDeferral {
+	public:
+		explicit ScopedParserCheckpointDeferral(Parser& parser)
+			: parser_(parser), checkpoint_count_(parser.active_parser_local_checkpoint_count_) {
+			parser_.active_parser_local_checkpoint_count_ = 0;
+		}
+		~ScopedParserCheckpointDeferral() {
+			parser_.active_parser_local_checkpoint_count_ = checkpoint_count_;
+		}
+		ScopedParserCheckpointDeferral(const ScopedParserCheckpointDeferral&) = delete;
+		ScopedParserCheckpointDeferral& operator=(const ScopedParserCheckpointDeferral&) = delete;
+	private:
+		Parser& parser_;
+		size_t checkpoint_count_;
+	};
+
+	// Declared inside the deferred region so the guard stays hidden until the
+	// publication journal has committed or rolled back. The reparse can leave
+	// token saves belonging to its own speculative branches; those are not
+	// publication checkpoints and must not block journal validation.
+	class ScopedParserCheckpointSuppression {
+	public:
+		explicit ScopedParserCheckpointSuppression(Parser& parser) : parser_(parser) {
+			suppress();
+		}
+		~ScopedParserCheckpointSuppression() { suppress(); }
+		ScopedParserCheckpointSuppression(const ScopedParserCheckpointSuppression&) = delete;
+		ScopedParserCheckpointSuppression& operator=(const ScopedParserCheckpointSuppression&) = delete;
+		void suppress() { parser_.active_parser_local_checkpoint_count_ = 0; }
+	private:
+		Parser& parser_;
 	};
 
 	// C++20 [temp.local]: while instantiating a member template, the injected-
