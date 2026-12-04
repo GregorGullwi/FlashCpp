@@ -714,7 +714,10 @@ inline void appendItaniumVendorExtendedTypeCode(
 	OutputType& output,
 	std::string_view prefix,
 	size_t hash_value) {
-	const std::string encoded_name = std::string(prefix) + std::to_string(hash_value);
+	StringBuilder builder(gTemporaryChunkedStringAllocator);
+	builder.append(prefix).append(static_cast<uint64_t>(hash_value));
+	const std::string encoded_name(builder.preview());
+	builder.reset();
 	output += 'u';
 	output += std::to_string(encoded_name.size());
 	output += encoded_name;
@@ -1675,9 +1678,14 @@ inline void appendItaniumTemplateIdName(OutputType& output, std::string_view qua
 				output += "St";
 				accumulated += "St";
 			} else {
-				const std::string encoded_component = component.empty()
-					? std::string("12_GLOBAL__N_1")
-					: std::to_string(component.size()) + std::string(component);
+				StringBuilder component_builder(gTemporaryChunkedStringAllocator);
+				if (component.empty()) {
+					component_builder.append("12_GLOBAL__N_1");
+				} else {
+					component_builder.append(static_cast<uint64_t>(component.size())).append(component);
+				}
+				const std::string encoded_component(component_builder.preview());
+				component_builder.reset();
 				accumulated += encoded_component;
 				if (end != qualified_name.size() && output.tryEmitSubstitution(accumulated)) {
 					start = end + 2;
@@ -1742,9 +1750,14 @@ inline void appendItaniumTypeNameWithSubstitution(
 				continue;
 			}
 
-			const std::string encoded_component = component.empty()
-				? std::string("12_GLOBAL__N_1")
-				: std::to_string(component.size()) + std::string(component);
+			StringBuilder component_builder(gTemporaryChunkedStringAllocator);
+			if (component.empty()) {
+				component_builder.append("12_GLOBAL__N_1");
+			} else {
+				component_builder.append(static_cast<uint64_t>(component.size())).append(component);
+			}
+			const std::string encoded_component(component_builder.preview());
+			component_builder.reset();
 			accumulated += encoded_component;
 			if (index + 1 < components.size() &&
 				output.tryEmitSubstitution(accumulated)) {
@@ -2122,9 +2135,16 @@ inline void appendCanonicalItaniumMemberTemplateSpecializationName(OutputType& o
 		segments.push_back({accumulated_key, std::move(literal), {}, false, !is_std});
 	};
 	for (const std::string_view component : buildNamespacePathFromHandle(ns)) {
-		const std::string literal = component == "std"
-			? std::string("St")
-			: (component.empty() ? std::string("12_GLOBAL__N_1") : std::to_string(component.size()) + std::string(component));
+		StringBuilder literal_builder(gTemporaryChunkedStringAllocator);
+		if (component == "std") {
+			literal_builder.append("St");
+		} else if (component.empty()) {
+			literal_builder.append("12_GLOBAL__N_1");
+		} else {
+			literal_builder.append(static_cast<uint64_t>(component.size())).append(component);
+		}
+		const std::string literal(literal_builder.preview());
+		literal_builder.reset();
 		append_literal_segment(literal, component == "std");
 	}
 	for (const TypeId member : chain) {
@@ -2132,7 +2152,11 @@ inline void appendCanonicalItaniumMemberTemplateSpecializationName(OutputType& o
 		if (primary.empty()) {
 			throw InternalError("Itanium name mangling: member template has no published primary name");
 		}
-		append_literal_segment(std::to_string(primary.size()) + std::string(primary), false);
+		StringBuilder literal_builder(gTemporaryChunkedStringAllocator);
+		literal_builder.append(static_cast<uint64_t>(primary.size())).append(primary);
+		const std::string primary_literal(literal_builder.preview());
+		literal_builder.reset();
+		append_literal_segment(std::move(primary_literal), false);
 		StringBuilder args_builder;
 		appendCanonicalItaniumTemplateArgs<StringBuilder, false>(args_builder, table, member);
 		const std::string args(args_builder.commit());
