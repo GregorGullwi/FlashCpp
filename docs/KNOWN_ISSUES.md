@@ -1148,3 +1148,14 @@ destructor on Windows even though the ELF path runs it from
 transitions around construction and teardown, or a writer-level function-cleanup
 tail that a synthesized landing state can chain to, rather than the current
 IP-range map alone.
+
+## Migration-era semantic tables still keyed by raw pointers
+
+`selected_initializer_constructors_` and `access_checked_template_pattern_bodies_`
+in `src/SemanticAnalysis.h` and `nrvo_candidate_declarations_` in `src/AstToIr.h`
+key semantic facts by declaration or body addresses. They were added after the
+boundary-1 no-new-pointer-key criterion and must move to `DeclId`/`EntityId` and
+`TemplateDeclId` keys before that criterion can close. Legacy pointer-keyed sema,
+parser, and codegen state predates the plan and is tracked separately.
+`tests/architecture/check_const_void_key_tables.py` inventories every site and
+fails on growth or uncategorized tables.

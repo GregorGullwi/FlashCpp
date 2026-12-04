@@ -39,7 +39,7 @@ backend global-LEA case instead of extending them.
 ## Current state
 
 Boundary **3A (canonical types)** is complete on its exit criteria. The
-explicit-criteria rollup is **16/79 complete**. Completion means the exit criteria
+explicit-criteria rollup is **17/79 complete**. Completion means the exit criteria
 are evidenced, not that compatibility projections have been deleted; those
 readers keep named removal targets and are ratcheted down.
 
@@ -51,10 +51,12 @@ The rollup counts these completed criteria:
   - outside-engine diagnostics have a baseline and a boundary-11 removal target;
   - structured diagnostics are test-assertable;
   - fixed-corpus counters and static inventories are visible in CI.
-- Boundary 1 (7):
+- Boundary 1 (8):
   - IDs cannot be constructed from pointers;
   - discarded scratch bytes are bounded and measured;
   - leaving scope preserves lookup information;
+  - a failed `decltype` default-argument reparse rolls back through a frontend
+    scratch transaction without changing committed registries;
   - initial declaration-merge regressions pass;
   - the legacy allocation guard rejects non-legacy semantic nodes;
   - no new semantic object enters `ChunkedAnyVector`;
@@ -322,6 +324,10 @@ These seed adjacent slices; the authoritative inventory is
 - **Compiler bugs and bounded unsupported cases:** consult
   [known issues](KNOWN_ISSUES.md) before selecting adjacent work; add newly found
   bugs there.
+- **Raw-pointer-keyed semantic tables:** three migration-era tables in
+  `SemanticAnalysis.h` and `AstToIr.h` still key semantic facts by declaration or
+  body addresses. The `const void*` inventory ratchets them and rejects new sites;
+  they must move to stable IDs before the boundary-1 no-new-pointer-key criterion closes.
 - **Template-instantiation stack safety:** class-base preflight schedules plain
   nested-class member-type chains ending in a class-template-specialization alias
   (`tests/test_deep_nested_member_type_base_chain_ret0.cpp`); member-template

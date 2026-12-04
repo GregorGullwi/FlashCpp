@@ -1161,6 +1161,7 @@ $failureReasons = @()
 # runs skip it so a single-file iteration is not blocked by unrelated source state.
 $flatProjectionGate = "skipped"
 $flatReaderPathGate = "skipped"
+$constVoidKeyGate = "skipped"
 if ($requestedTestNames.Count -eq 0) {
 	$pythonCommand = Get-Command python -ErrorAction SilentlyContinue
 	if (-not $pythonCommand) {
@@ -1185,6 +1186,15 @@ if ($requestedTestNames.Count -eq 0) {
 			$flatReaderPathGate = "failed"
 		} else {
 			$flatReaderPathGate = "ok"
+		}
+	}
+	if ($pythonCommand) {
+		Write-Host "Const void* key table gate..."
+		& $pythonCommand.Source (Join-Path $RepoRoot "tests/architecture/check_const_void_key_tables.py")
+		if ($LASTEXITCODE -ne 0) {
+			$constVoidKeyGate = "failed"
+		} else {
+			$constVoidKeyGate = "ok"
 		}
 	}
 }
@@ -1215,6 +1225,9 @@ if ($flatProjectionGate -eq "failed") {
 }
 if ($flatReaderPathGate -eq "failed") {
 	$failureReasons += "Flat reader path classification gate failed"
+}
+if ($constVoidKeyGate -eq "failed") {
+	$failureReasons += "Const void* key table gate failed"
 }
 
 if ($failureReasons.Count -gt 0) {
