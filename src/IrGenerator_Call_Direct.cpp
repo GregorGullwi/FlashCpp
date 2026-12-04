@@ -404,8 +404,6 @@ ExprResult AstToIr::generateFunctionCallIr(const CallExprNode& callExprNode, Exp
 	const auto& decl_node = callExprNode.callee().declaration();
 	StringHandle func_name = decl_node.identifier_token().handle();
 	std::string_view func_name_view = func_name.view();
-	const bool has_synthesized_template_suffix =
-		func_name_view.find('$') != std::string_view::npos;
 	auto sema_services = sema_.parserSemanticServices();
 	const FunctionDeclarationNode* const parser_resolved_direct_target =
 		getParserStoredDirectCallTarget(callExprNode);
@@ -1214,16 +1212,15 @@ ExprResult AstToIr::generateFunctionCallIr(const CallExprNode& callExprNode, Exp
 
 	// Template substitution can preserve stale member-call descriptors from the
 	// template pattern. Still trust pre-resolved free/static callees and concrete
-	// instantiated members; only gate pattern-owned member descriptors.
+	// instantiated members; only gate descriptors whose owner is a registered
+	// pattern. Owner identity comes from the registry, never from a synthesized
+	// callee spelling.
 	if (!matched_func_decl) {
-		const FunctionDeclarationNode* callee_resolved_target =
-			parser_resolved_direct_target;
+		const FunctionDeclarationNode* callee_resolved_target = parser_resolved_direct_target;
 		if (callee_resolved_target) {
-			const bool is_pattern_member_target =
-				!callee_resolved_target->parent_struct_name().empty() &&
-				gTemplateRegistry.isPatternStructName(
-					StringTable::getOrInternStringHandle(callee_resolved_target->parent_struct_name()));
-			if (!has_synthesized_template_suffix || !is_pattern_member_target) {
+			const bool is_pattern_member_target = !callee_resolved_target->parent_struct_name().empty() &&
+				gTemplateRegistry.isPatternStructName(StringTable::getOrInternStringHandle(callee_resolved_target->parent_struct_name()));
+			if (!is_pattern_member_target) {
 				consumeResolvedDirectCallTarget(callee_resolved_target, "callee-resolved");
 			}
 		}
