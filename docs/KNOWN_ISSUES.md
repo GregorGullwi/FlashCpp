@@ -22,12 +22,11 @@ Hiding sets for forms that a requires-expression evaluates before class rebindin
 remain unsupported; forcing that evaluation ordering overlaps Boundary 8A
 class-template instantiation.
 
-## A same-class by-value argument can skip a user-defined move constructor
+## Local copy-initialization from an xvalue skips user-defined move constructors
 
-On ELF, `read(static_cast<Payload&&>(source))` for `read(Payload)` can skip
-`Payload(Payload&&)`, losing the constructor's changes to both objects. Select
-and record the parameter's copy-initialization constructor under `[dcl.init]`
-and carry the constructed parameter through the platform's C++ call ABI.
+`T t = static_cast<T&&>(s);` still bypasses a user-defined move constructor:
+`IrGenerator_Stmt_Decl.cpp` lowers the local initializer as a raw struct copy.
+Route local initializer lowering through the published same-type constructor selection.
 
 ## Remaining dependent member-template field forms need concrete TypeInfo
 
