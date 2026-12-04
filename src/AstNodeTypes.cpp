@@ -26,6 +26,10 @@
 #include "TemplateEnvironment.h"
 #include "Log.h"
 
+CanonicalTypeImport importCanonicalClassTypeInfo(CanonicalTypeTable& table, const TypeInfo& type_info) {
+	return importCanonicalClassSource(table, &type_info, nullptr);
+}
+
 // Helper class for cycle detection in recursive member lookup
 // Uses RAII to manage the resolution stack
 class RecursionGuard {

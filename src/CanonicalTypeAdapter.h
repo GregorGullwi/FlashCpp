@@ -174,9 +174,8 @@ inline CanonicalTypeImport importCanonicalClassDeclaration(
 	CanonicalTypeTable& table,
 	const StructDeclarationNode& declaration);
 
-inline CanonicalTypeImport importCanonicalClassTypeInfo(
-	CanonicalTypeTable& table,
-	const TypeInfo& type_info);
+// Registry-backed import stays with the production TypeInfo storage.
+CanonicalTypeImport importCanonicalClassTypeInfo(CanonicalTypeTable& table, const TypeInfo& type_info);
 
 inline CanonicalTypeImport importCanonicalMemberPointerFunctionSignature(
 	CanonicalTypeTable& table,
@@ -552,10 +551,6 @@ inline TypeSpecifierNode typeSpecifierFromFunctionType(const FunctionType& type)
 
 inline CanonicalTypeImport importCanonicalTypeImpl(CanonicalTypeTable& table,
 	const TypeSpecifierNode& syntax, CanonicalTypeImportContext context);
-
-inline CanonicalTypeImport importCanonicalClassTypeInfo(
-	CanonicalTypeTable& table,
-	const TypeInfo& type_info);
 
 inline CanonicalTypeImport importCanonicalShapedBase(CanonicalTypeTable& table,
 	const TypeSpecifierNode& syntax, CanonicalTypeImportContext context, TypeId id);
@@ -3095,12 +3090,6 @@ inline CanonicalTypeImport importCanonicalClassDeclaration(
 	CanonicalTypeTable& table,
 	const StructDeclarationNode& declaration) {
 	return importCanonicalClassSource(table, nullptr, &declaration);
-}
-
-inline CanonicalTypeImport importCanonicalClassTypeInfo(
-	CanonicalTypeTable& table,
-	const TypeInfo& type_info) {
-	return importCanonicalClassSource(table, &type_info, nullptr);
 }
 
 // Resolve a derived-to-virtual-base adjustment through the published class

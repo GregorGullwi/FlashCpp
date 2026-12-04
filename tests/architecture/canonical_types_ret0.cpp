@@ -121,6 +121,11 @@ TypeIndex publishHarnessAliasType(const TypeSpecifierNode& underlying) {
 
 } // namespace CanonicalTypeTests
 
+// The stand-alone registry contains aliases but no materialized class templates.
+CanonicalTypeImport importCanonicalClassTypeInfo(CanonicalTypeTable&, const TypeInfo&) {
+	return {{}, CanonicalTypeImportStatus::UnmigratedNominal};
+}
+
 // Arrays exercised here already carry an EntityId. The type-index and
 // class-template array import lives in the compiler translation unit.
 CanonicalTypeImport importCanonicalNominalArrayWithoutDirectEntity(CanonicalTypeTable&,
