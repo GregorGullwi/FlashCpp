@@ -1132,7 +1132,7 @@ void appendTypeCode(OutputType& output, const TypeSpecifierNode& type_node) {
 			// TypeAlias mangles the same as UserDefined (resolved struct/class reference)
 			// Get the type name from the global type registry
 		if (normalized.type_index().index() >= getTypeInfoCount()) {
-			throw CompileError("MSVC name mangling: unknown struct/enum type index — cannot generate valid symbol");
+			throw InternalError("MSVC name mangling: unknown struct/enum type index — cannot generate valid symbol");
 		}
 		const TypeInfo& type_info = getTypeInfo(normalized.type_index());
 		if (normalized.category() == TypeCategory::Enum) {
@@ -1220,7 +1220,7 @@ void appendTypeCode(OutputType& output, const TypeSpecifierNode& type_node) {
 	case TypeCategory::DeclTypeAuto:
 		throw CompileError("MSVC name mangling: unresolved 'auto' type reached mangling");
 	default:
-		throw CompileError("MSVC name mangling: unknown type — cannot generate valid symbol");
+		throw InternalError("MSVC name mangling: unknown type — cannot generate valid symbol");
 	}
 }
 
@@ -2953,7 +2953,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 			//        "std::type_info" -> "St9type_info"  (std shorthand, no N...E)
 			//        "MyClass"        -> "7MyClass"
 		if (normalized.type_index().index() >= getTypeInfoCount()) {
-			throw CompileError("Itanium name mangling: unknown struct/enum type index — cannot generate valid symbol");
+			throw InternalError("Itanium name mangling: unknown struct/enum type index — cannot generate valid symbol");
 		}
 		const TypeInfo& type_info = getTypeInfo(normalized.type_index());
 		if constexpr (ItaniumSubsAware<OutputType>) {
@@ -3043,7 +3043,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 	case TypeCategory::DeclTypeAuto:
 		throw CompileError("Itanium name mangling: unresolved 'auto' type reached mangling");
 	default:
-		throw CompileError("Itanium name mangling: unknown type — cannot generate valid symbol");
+		throw InternalError("Itanium name mangling: unknown type — cannot generate valid symbol");
 	}
 }
 
@@ -3273,7 +3273,7 @@ inline void appendItaniumTypeTemplateArgs(
 			case TypeCategory::TypeAlias:
 			case TypeCategory::Enum: {
 				if (identity.value_type_index.index() >= getTypeInfoCount()) {
-					throw CompileError("Itanium name mangling: unknown struct/enum NTTP type index — cannot generate valid symbol");
+					throw InternalError("Itanium name mangling: unknown struct/enum NTTP type index — cannot generate valid symbol");
 				}
 				const TypeInfo& type_info = getTypeInfo(identity.value_type_index);
 				auto type_name = StringTable::getStringView(type_info.name());
@@ -3282,7 +3282,7 @@ inline void appendItaniumTypeTemplateArgs(
 				break;
 			}
 			default:
-				throw CompileError("Itanium name mangling: unsupported non-type template argument category — cannot generate valid symbol");
+				throw InternalError("Itanium name mangling: unsupported non-type template argument category — cannot generate valid symbol");
 			}
 			if (identity.kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer &&
 				identity.entity_name.isValid()) {
@@ -3417,7 +3417,7 @@ inline void appendItaniumTypeTemplateArgs(
 			case TypeCategory::Enum: {
 					// For structs/classes/enums, use the type name from gTypeInfo
 				if (arg.type_index.index() >= getTypeInfoCount()) {
-					throw CompileError("Itanium name mangling: unknown struct/enum type index in template args — cannot generate valid symbol");
+					throw InternalError("Itanium name mangling: unknown struct/enum type index in template args — cannot generate valid symbol");
 				}
 				const TypeInfo& type_info = getTypeInfo(arg.type_index);
 				auto struct_name = StringTable::getStringView(type_info.name());
@@ -3451,7 +3451,7 @@ inline void appendItaniumTypeTemplateArgs(
 				break;
 			}
 			default:
-				throw CompileError("Itanium name mangling: unknown type in template args — cannot generate valid symbol");
+				throw InternalError("Itanium name mangling: unknown type in template args — cannot generate valid symbol");
 			}
 		}
 	}

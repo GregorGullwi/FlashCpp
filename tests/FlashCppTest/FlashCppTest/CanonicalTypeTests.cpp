@@ -11610,6 +11610,26 @@ TEST_CASE("Frontend scratch rolls back nested declaration and canonical registri
 	CHECK(builder.internDeclaratorType(integer).value == 1);
 }
 
+TEST_CASE("Mangling reports invalid type state and encoding limitations as internal errors") {
+	const TypeIndex unregistered{getTypeInfoCount() + 1, TypeCategory::Struct};
+	const TypeSpecifierNode nominal(unregistered, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+	const TypeSpecifierNode unknown(TypeIndex{}, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+	std::string output;
+	CHECK_THROWS_AS(NameMangling::appendTypeCode(output, nominal), InternalError);
+	CHECK_THROWS_AS(NameMangling::appendItaniumTypeCode(output, nominal, false), InternalError);
+	CHECK_THROWS_AS(NameMangling::appendTypeCode(output, unknown), InternalError);
+	CHECK_THROWS_AS(NameMangling::appendItaniumTypeCode(output, unknown, false), InternalError);
+
+	const std::array type_argument{TemplateTypeArg::makeType(unregistered)};
+	const std::array unknown_type_argument{TemplateTypeArg::makeType(TypeIndex{})};
+	const std::array value_argument{TemplateTypeArg::makeValue(1, unregistered)};
+	const std::array unsupported_value_argument{TemplateTypeArg::makeValue(1, TypeCategory::Short)};
+	CHECK_THROWS_AS(NameMangling::appendItaniumTypeTemplateArgs(output, type_argument), InternalError);
+	CHECK_THROWS_AS(NameMangling::appendItaniumTypeTemplateArgs(output, unknown_type_argument), InternalError);
+	CHECK_THROWS_AS(NameMangling::appendItaniumTypeTemplateArgs(output, value_argument), InternalError);
+	CHECK_THROWS_AS(NameMangling::appendItaniumTypeTemplateArgs(output, unsupported_value_argument), InternalError);
+}
+
 TEST_CASE("Member function ref qualifiers are retained by ABI mangling") {
 	struct ManglingStyleGuard {
 		NameMangling::ManglingStyle original = NameMangling::g_mangling_style;
