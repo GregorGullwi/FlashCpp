@@ -1493,28 +1493,30 @@ private:
 	bool enclosing_owner_is_template_instantiation_ = false;
 };
 
+inline bool isTemplateInstantiationOwner(StringHandle struct_name, std::span<const std::string_view> namespace_path) {
+	if (!struct_name.isValid()) {
+		return false;
+	}
+	std::vector<StringHandle> components;
+	components.reserve(namespace_path.size() + 1);
+	for (const std::string_view component : namespace_path) {
+		components.push_back(StringTable::getOrInternStringHandle(component));
+	}
+	components.push_back(struct_name);
+	const StringHandle qualified = gNamespaceRegistry.buildQualifiedIdentifier(components);
+	for (const StringHandle candidate : {qualified, struct_name}) {
+		const auto found = getTypesByNameMap().find(candidate);
+		if (found != getTypesByNameMap().end() && found->second != nullptr && found->second->isTemplateInstantiation()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 template <typename OutputType>
 inline void setItaniumEnclosingOwnerFlag(OutputType& output, StringHandle struct_name, std::span<const std::string_view> namespace_path) {
 	if constexpr (requires(OutputType& candidate) { candidate.setEnclosingOwnerIsTemplateInstantiation(true); }) {
-		bool is_instantiation = false;
-		if (struct_name.isValid()) {
-			std::vector<StringHandle> components;
-			components.reserve(namespace_path.size() + 1);
-			for (const std::string_view component : namespace_path) {
-				components.push_back(StringTable::getOrInternStringHandle(component));
-			}
-			components.push_back(struct_name);
-			const StringHandle qualified = gNamespaceRegistry.buildQualifiedIdentifier(components);
-			for (const StringHandle candidate : {qualified, struct_name}) {
-				const auto found = getTypesByNameMap().find(candidate);
-				if (found != getTypesByNameMap().end() && found->second != nullptr &&
-					found->second->isTemplateInstantiation()) {
-					is_instantiation = true;
-					break;
-				}
-			}
-		}
-		output.setEnclosingOwnerIsTemplateInstantiation(is_instantiation);
+		output.setEnclosingOwnerIsTemplateInstantiation(isTemplateInstantiationOwner(struct_name, namespace_path));
 	}
 }
 
@@ -3699,7 +3701,8 @@ enum class MsvcTypeUse : uint8_t { Type, Parameter, Result, Pointee, TemplateArg
 // parameters share the enclosing symbol's table, including those in its return type.
 class MsvcManglingCtx {
 public:
-	MsvcManglingCtx(StringBuilder& output, CanonicalTypeTable& table) : output_(output), table_(table) {}
+	MsvcManglingCtx(StringBuilder& output, CanonicalTypeTable& table, bool use_canonical_signature)
+		: output_(output), table_(table), use_canonical_signature_(use_canonical_signature) {}
 
 	~MsvcManglingCtx() {
 		while (!template_scopes_.empty()) {
@@ -3731,7 +3734,14 @@ public:
 	}
 
 	void appendSyntaxType(const TypeSpecifierNode& syntax, MsvcTypeUse use) {
-		TypeSpecifierNode normalized = normalizeTypeSpecifierForMangling(syntax);
+		if (!use_canonical_signature_) {
+			appendLegacySyntaxType(syntax, use);
+			return;
+		}
+		// An ordered pointer declarator carries its Microsoft ABI cv spelling.
+		// Flat parameters still use the redeclaration-adjusted qualifiers.
+		const bool adjust = use == MsvcTypeUse::Parameter && !syntax.has_ordered_declarator() && !hasCanonicalCallableShape(syntax);
+		TypeSpecifierNode normalized = normalizeTypeSpecifierForMangling(adjust ? syntax.without_top_level_cv() : syntax);
 		tryBindPublishedTypeEntity(normalized);
 		std::optional<TypeId> type;
 		plain_owner_types_.clear();
@@ -3745,11 +3755,7 @@ public:
 			}
 		}
 		if (!type) {
-			if (use == MsvcTypeUse::Parameter) {
-				appendParameterTypeCode(out(), syntax);
-			} else {
-				appendTypeCode(out(), syntax);
-			}
+			appendLegacySyntaxType(syntax, use);
 			return;
 		}
 		encode(*type, use);
@@ -3787,6 +3793,14 @@ private:
 
 	BackReferences& references() {
 		return template_scopes_.empty() ? symbol_references_ : template_scopes_.back().references;
+	}
+
+	void appendLegacySyntaxType(const TypeSpecifierNode& syntax, MsvcTypeUse use) {
+		if (use == MsvcTypeUse::Parameter) {
+			appendParameterTypeCode(out(), syntax);
+		} else {
+			appendTypeCode(out(), syntax);
+		}
 	}
 
 	void appendName(std::string_view name) {
@@ -4209,6 +4223,7 @@ private:
 	std::unordered_map<TypeId, std::string> template_components_;
 	// Repairs belong to one syntax import; a rolled-back TypeId can be reused.
 	std::unordered_map<TypeId, TypeId> plain_owner_types_;
+	bool use_canonical_signature_;
 };
 
 // Generate MSVC mangled name for a function
@@ -4269,7 +4284,8 @@ inline MangledName generateMangledName(std::string_view func_name, const TypeSpe
 		return MangledName(builder.commit());
 	}
 
-	MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes());
+	// Match the compatibility symbols used by callers of template-owned members.
+	MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), !isTemplateInstantiationOwner(struct_name, namespace_path));
 	context.appendFunctionHead(func_name, struct_name_sv, namespace_path, is_const_method, function_ref_qualifier, is_static_member);
 	context.appendSyntaxType(return_type, MsvcTypeUse::Result);
 	for (const TypeSpecifierNode& param_type : param_types) {
@@ -4332,7 +4348,8 @@ inline MangledName generateMangledName(std::string_view func_name, const TypeSpe
 		return MangledName(builder.commit());
 	}
 
-	MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes());
+	// Match the compatibility symbols used by callers of template-owned members.
+	MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), !isTemplateInstantiationOwner(struct_name, namespace_path));
 	context.appendFunctionHead(func_name, struct_name_sv, namespace_path, is_const_method, function_ref_qualifier, is_static_member);
 	context.appendSyntaxType(return_type, MsvcTypeUse::Result);
 	for (const ASTNode& param : param_nodes) {
