@@ -726,10 +726,9 @@ public:
 		EvaluationContext& context);
 
 	static const StructTypeInfo* get_struct_info_from_type(const TypeSpecifierNode& type_spec);
-	static EvalResult evaluate_nested_member_access(
-		const MemberAccessNode& inner_access,
-		std::string_view final_member_name,
-		EvaluationContext& context);
+	static EvalResult resolveNestedMemberFromScalarInitializer(const ASTNode& initializer, const std::unordered_map<std::string_view, EvalResult>* bindings,
+		EvaluationContext& context, const StructTypeInfo& inner_struct_info, StringHandle final_handle);
+	static EvalResult evaluate_nested_member_access(const MemberAccessNode& inner_access, std::string_view final_member_name, EvaluationContext& context);
 	static EvalResult evaluate_array_subscript_member_access(
 		[[maybe_unused]] const ArraySubscriptNode& subscript,
 		[[maybe_unused]] std::string_view member_name,
