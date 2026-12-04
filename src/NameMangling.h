@@ -277,6 +277,12 @@ inline const TypeInfo* tryFindPublishedClassTypeInfoForCanonicalOwner(
 	return nullptr;
 }
 
+// A published name component contains one source identifier. Registry spellings
+// carrying a template hash or a qualified name cannot encode as one component.
+inline bool isSimplePublishedName(std::string_view name) {
+	return !name.empty() && name.find('$') == std::string_view::npos && name.find("::") == std::string_view::npos;
+}
+
 // A template name component uses the source primary spelling.
 inline std::string_view tryGetPublishedSimpleTemplatePrimaryName(CanonicalTypeTable& table, TypeId specialization) {
 	const TypeInfo* const type_info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, specialization);
@@ -284,7 +290,7 @@ inline std::string_view tryGetPublishedSimpleTemplatePrimaryName(CanonicalTypeTa
 		return {};
 	}
 	const std::string_view primary = StringTable::getStringView(type_info->baseTemplateName());
-	if (primary.empty() || primary.find('$') != std::string_view::npos || primary.find("::") != std::string_view::npos) {
+	if (!isSimplePublishedName(primary)) {
 		return {};
 	}
 	return primary;
@@ -1985,26 +1991,27 @@ inline void appendCanonicalItaniumTypeCode(OutputType& output, CanonicalTypeTabl
 template <typename OutputType>
 inline void appendCanonicalItaniumTypeCodeWithSubstitution(OutputType& output, CanonicalTypeTable& table, TypeId type);
 
-// A primary name anchored to a published TemplateDeclId is identity-based and
-// stays available when the specialization has no completed layout TypeInfo, as
-// happens for an owner instantiated only through a member alias target. The
-// published specialization TypeInfo remains the first choice so existing
-// namespace and spelling behavior is unchanged.
-inline std::string_view tryGetCanonicalTemplatePrimaryName(CanonicalTypeTable& table, TypeId specialization) {
-	if (const std::string_view published = tryGetPublishedSimpleTemplatePrimaryName(table, specialization); !published.empty()) {
-		return published;
-	}
-	const std::optional<ASTNode> pattern = requireFrontendContext().templateDecls().primaryClassTemplatePattern(table.templateSpecializationDecl(specialization));
+// The primary declaration stays available even when a specialization has no
+// completed TypeInfo, as for owners materialized only through an alias target.
+inline std::string_view tryGetClassTemplateDeclarationName(TemplateDeclId primary_decl) {
+	const std::optional<ASTNode> pattern = requireFrontendContext().templateDecls().primaryClassTemplatePattern(primary_decl);
 	if (!pattern.has_value() || !pattern->is<TemplateClassDeclarationNode>()) {
 		return {};
 	}
 	const std::string_view declared = StringTable::getStringView(pattern->as<TemplateClassDeclarationNode>().class_decl_node().name());
 	const size_t separator = declared.rfind("::");
 	const std::string_view primary = declared.substr(separator == std::string_view::npos ? 0 : separator + 2);
-	if (primary.empty() || primary.find('$') != std::string_view::npos || primary.find("::") != std::string_view::npos) {
+	if (!isSimplePublishedName(primary)) {
 		return {};
 	}
 	return primary;
+}
+
+inline std::string_view tryGetCanonicalTemplatePrimaryName(CanonicalTypeTable& table, TypeId specialization) {
+	if (const std::string_view published = tryGetPublishedSimpleTemplatePrimaryName(table, specialization); !published.empty()) {
+		return published;
+	}
+	return tryGetClassTemplateDeclarationName(table.templateSpecializationDecl(specialization));
 }
 
 // Some owners are instantiated only through a member alias target and never
@@ -2040,7 +2047,7 @@ inline std::string_view tryGetItaniumSimpleRecordName(CanonicalTypeTable& table,
 	const std::string_view qualified = StringTable::getStringView(type_info->name());
 	const size_t separator = qualified.rfind("::");
 	const std::string_view name = qualified.substr(separator == std::string_view::npos ? 0 : separator + 2);
-	if (name.empty() || name.find('$') != std::string_view::npos || name.find("::") != std::string_view::npos) {
+	if (!isSimplePublishedName(name)) {
 		return {};
 	}
 	return name;
@@ -3754,7 +3761,9 @@ public:
 	}
 
 private:
-	enum class Action : uint8_t { Type, Parameters, RememberParameter, MemberFunction, FunctionEnd, TemplateArguments, NameComponent, TemplateEnd, TemplateNamespace };
+	enum class Action : uint8_t {
+		Type, Parameters, RememberParameter, MemberFunction, FunctionEnd, TemplateArguments, NameComponent, TemplateEnd, TemplateNamespace,
+	};
 	struct Work {
 		TypeId type;
 		Action action;
@@ -3892,7 +3901,7 @@ private:
 					break;
 				}
 				const TypeId owner = table_.templateSpecializationOwner(current);
-				if (tryGetCanonicalTemplatePrimaryName(table_, current).empty()) {
+				if (tryGetClassTemplateDeclarationName(table_.templateSpecializationDecl(current)).empty()) {
 					return false;
 				}
 				if (owner) {
@@ -3996,7 +4005,7 @@ private:
 		pending.push_back({type, Action::TemplateEnd, MsvcTypeUse::Type});
 		template_scopes_.emplace_back();
 		out() += "?$";
-		appendName(tryGetCanonicalTemplatePrimaryName(table_, type));
+		appendName(tryGetClassTemplateDeclarationName(table_.templateSpecializationDecl(type)));
 		if (const TypeId args = table_.templateSpecializationArguments(type)) {
 			pending.push_back({args, Action::TemplateArguments, MsvcTypeUse::TemplateArgument});
 		}

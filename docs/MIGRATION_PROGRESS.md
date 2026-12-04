@@ -335,14 +335,15 @@ These seed adjacent slices; the authoritative inventory is
   (`tests/test_deep_nested_member_type_base_chain_ret0.cpp`); member-template
   segments and indirect alias targets remain open, and boundary 8A's AST-based
   instantiation and old-path deletion criteria are unfinished.
-- **Callable ABI mangling:** Itanium callables, member pointers, and namespace-scope
-  and member-owned class-template specializations now encode from canonical
-  `TypeId`s with ABI substitutions; plain-class owners and aliases to member-owned
-  specializations use the same identity path. Direct-call lowering gates
-  pattern-owned members by registered owner identity. Remaining 3B:
-  constructor/assignment owners, RTTI names, deferred-alias canonical target
-  publication, other spelling-recovery sites, and MSVC flat callables.
-  Calling-convention identity stays canonical.
+- **Callable ABI mangling:** Itanium and x64 MSVC function signatures use
+  canonical `TypeId`s for migrated callables, member pointers, and namespace-scope
+  and member-owned class-template specializations. Plain-class owners and
+  aliases to member-owned specializations share the owner reconstruction.
+  Itanium tracks substitutions. MSVC tracks name and parameter back-references
+  in the symbol and in each template-id. The pinned Windows corpus checks COFF
+  symbol bytes against Clang. A multi-translation-unit test reverses the order
+  of specialization publication before linking the same signature. See
+  [remaining ABI work](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).
 - **Pointer RTTI:** `typeid` carries the canonical pointer or member-pointer
   `TypeId` to the ELF and COFF writers; COFF descriptors coalesce across
   translation units. Remaining
