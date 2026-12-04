@@ -42,7 +42,7 @@
 //    - Constructors and destructors in Itanium ABI are treated as regular
 //      functions with special markers (C1/C2 for constructors, D1/D2 for destructors)
 //    - MSVC has dedicated mangling schemes for constructors (??0) and destructors (??1)
-//    - Nested classes require proper component splitting (e.g., "Outer::Inner" â†’ "5Outer5Inner")
+//    - Nested classes require proper component splitting (e.g., "Outer::Inner" → "5Outer5Inner")
 //
 // =============================================================================
 
@@ -1132,7 +1132,7 @@ void appendTypeCode(OutputType& output, const TypeSpecifierNode& type_node) {
 			// TypeAlias mangles the same as UserDefined (resolved struct/class reference)
 			// Get the type name from the global type registry
 		if (normalized.type_index().index() >= getTypeInfoCount()) {
-			throw CompileError("MSVC name mangling: unknown struct/enum type index â€” cannot generate valid symbol");
+			throw CompileError("MSVC name mangling: unknown struct/enum type index — cannot generate valid symbol");
 		}
 		const TypeInfo& type_info = getTypeInfo(normalized.type_index());
 		if (normalized.category() == TypeCategory::Enum) {
@@ -1164,7 +1164,7 @@ void appendTypeCode(OutputType& output, const TypeSpecifierNode& type_node) {
 	case TypeCategory::FunctionPointer: {
 		output += "P6";
 		if (!normalized.has_function_signature()) {
-			throw InternalError("MSVC name mangling: FunctionPointer type missing function signature â€” cannot generate valid symbol");
+			throw InternalError("MSVC name mangling: FunctionPointer type missing function signature — cannot generate valid symbol");
 		}
 		appendMsvcFunctionSignatureTypeCode(
 			output, normalized.function_signature());
@@ -1172,7 +1172,7 @@ void appendTypeCode(OutputType& output, const TypeSpecifierNode& type_node) {
 	}
 	case TypeCategory::MemberFunctionPointer: {
 		if (!normalized.has_function_signature()) {
-			throw InternalError("MSVC name mangling: MemberFunctionPointer type missing function signature â€” cannot generate valid symbol");
+			throw InternalError("MSVC name mangling: MemberFunctionPointer type missing function signature — cannot generate valid symbol");
 		}
 
 		const FunctionSignature& sig = normalized.function_signature();
@@ -1213,14 +1213,14 @@ void appendTypeCode(OutputType& output, const TypeSpecifierNode& type_node) {
 		break;
 	}
 	case TypeCategory::Nullptr:
-			// nullptr_t â€” encode as void pointer best-effort
+			// nullptr_t — encode as void pointer best-effort
 		output += "$$T";
 		break;
 	case TypeCategory::Auto:
 	case TypeCategory::DeclTypeAuto:
 		throw CompileError("MSVC name mangling: unresolved 'auto' type reached mangling");
 	default:
-		throw CompileError("MSVC name mangling: unknown type â€” cannot generate valid symbol");
+		throw CompileError("MSVC name mangling: unknown type — cannot generate valid symbol");
 	}
 }
 
@@ -1336,7 +1336,7 @@ inline void appendMsvcFunctionParameterListTerminator(
 }
 
 // ============================================================================
-// Itanium C++ ABI Substitution Support (Itanium C++ ABI Â§5.1.8)
+// Itanium C++ ABI Substitution Support (Itanium C++ ABI §5.1.8)
 // ============================================================================
 
 // Concept to detect output types that support Itanium substitution tracking.
@@ -1358,7 +1358,7 @@ concept ItaniumSubsAware = requires(T& t, std::string_view sv, std::string s) {
 //   - Multi-component non-std: "3foo7MyClass" (no N...E)
 inline std::string computeItaniumTypeSubstitutionKey(std::string_view qualified_name) {
 	// Build the key on-the-fly without a fixed-size component limit.
-	// The key is the encoding WITHOUT N...E wrapping â€” see comment above.
+	// The key is the encoding WITHOUT N...E wrapping — see comment above.
 	std::string key;
 	size_t start = 0;
 	while (start < qualified_name.size()) {
@@ -1380,7 +1380,7 @@ inline std::string computeItaniumTypeSubstitutionKey(std::string_view qualified_
 }
 
 // Register every component prefix of a qualified type name as a substitution candidate.
-// Per Itanium C++ ABI Â§5.1.8, when a new N...E name is encoded for the first time, each
+// Per Itanium C++ ABI §5.1.8, when a new N...E name is encoded for the first time, each
 // prefix of that name (except the predefined "St" abbreviation) is added to the user table.
 // For "A::B::C" this adds: "1A", "1A1B", "1A1B1C".
 // For "std::vector" this adds: "St6vector" (prefix "St" is predefined, not added).
@@ -1395,7 +1395,7 @@ inline void addItaniumTypeSubstitutionPrefixes(OutputType& output, std::string_v
 			end = qualified_name.size();
 		std::string_view comp = qualified_name.substr(start, end - start);
 		if (comp == "std") {
-			// "St" is predefined â€” do NOT add to user table, but track in accumulated prefix.
+			// "St" is predefined — do NOT add to user table, but track in accumulated prefix.
 			accumulated += "St";
 		} else if (comp.empty()) {
 			accumulated += "12_GLOBAL__N_1";
@@ -1429,7 +1429,7 @@ public:
 
 	// Try to emit a back-reference for `key` if it is in the substitution table.
 	// Returns true and emits S_/S0_/.../Sn_ if found; returns false otherwise.
-	// Encoding per Itanium C++ ABI Â§5.1.8:
+	// Encoding per Itanium C++ ABI §5.1.8:
 	//   index 0 -> "S_"
 	//   index 1 -> "S0_"  (seq-id = 0)
 	//   index 2 -> "S1_"  (seq-id = 1)
@@ -1900,7 +1900,7 @@ inline bool appendItaniumMemberPointerTypeCode(
 }
 
 // Pre-populate the substitution table for a member function from its class context.
-// Per Itanium C++ ABI Â§5.1.8, each prefix of the nested name (up to but NOT including
+// Per Itanium C++ ABI §5.1.8, each prefix of the nested name (up to but NOT including
 // the function name itself) is a substitution candidate.  Predefined substitutions like
 // "St" (std::) are NOT added to the user table.
 //
@@ -1917,7 +1917,7 @@ inline void populateSubstitutionsFromClassContext(
 
 	for (const auto& ns : namespace_path) {
 		if (ns == "std") {
-			// "St" is predefined â€” do NOT add to user table, but include in accumulated prefix
+			// "St" is predefined — do NOT add to user table, but include in accumulated prefix
 			accumulated += "St";
 		} else if (ns.empty()) {
 			accumulated += "12_GLOBAL__N_1";
@@ -1938,7 +1938,7 @@ inline void populateSubstitutionsFromClassContext(
 		std::string_view component = struct_name_sv.substr(start, end - start);
 		if (!component.empty()) {
 			if (component == "std") {
-				// "St" is predefined â€” do not add to user table
+				// "St" is predefined — do not add to user table
 				accumulated += "St";
 			} else {
 				accumulated += std::to_string(component.size());
@@ -2953,7 +2953,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 			//        "std::type_info" -> "St9type_info"  (std shorthand, no N...E)
 			//        "MyClass"        -> "7MyClass"
 		if (normalized.type_index().index() >= getTypeInfoCount()) {
-			throw CompileError("Itanium name mangling: unknown struct/enum type index â€” cannot generate valid symbol");
+			throw CompileError("Itanium name mangling: unknown struct/enum type index — cannot generate valid symbol");
 		}
 		const TypeInfo& type_info = getTypeInfo(normalized.type_index());
 		if constexpr (ItaniumSubsAware<OutputType>) {
@@ -3043,7 +3043,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 	case TypeCategory::DeclTypeAuto:
 		throw CompileError("Itanium name mangling: unresolved 'auto' type reached mangling");
 	default:
-		throw CompileError("Itanium name mangling: unknown type â€” cannot generate valid symbol");
+		throw CompileError("Itanium name mangling: unknown type — cannot generate valid symbol");
 	}
 }
 
@@ -3069,7 +3069,7 @@ inline void generateItaniumMangledName(OutputType& output, std::string_view func
 	if (has_nested_name && !is_std_only) {
 		// Use nested-name encoding: _ZN...E
 		output += 'N';
-		// Const member function: emit 'K' CV-qualifier right after 'N' (Itanium ABI Â§5.1.8)
+		// Const member function: emit 'K' CV-qualifier right after 'N' (Itanium ABI §5.1.8)
 		if (is_const_method)
 			output += 'K';
 		if (function_ref_qualifier == ReferenceQualifier::LValueReference)
@@ -3273,7 +3273,7 @@ inline void appendItaniumTypeTemplateArgs(
 			case TypeCategory::TypeAlias:
 			case TypeCategory::Enum: {
 				if (identity.value_type_index.index() >= getTypeInfoCount()) {
-					throw CompileError("Itanium name mangling: unknown struct/enum NTTP type index â€” cannot generate valid symbol");
+					throw CompileError("Itanium name mangling: unknown struct/enum NTTP type index — cannot generate valid symbol");
 				}
 				const TypeInfo& type_info = getTypeInfo(identity.value_type_index);
 				auto type_name = StringTable::getStringView(type_info.name());
@@ -3282,11 +3282,11 @@ inline void appendItaniumTypeTemplateArgs(
 				break;
 			}
 			default:
-				throw CompileError("Itanium name mangling: unsupported non-type template argument category â€” cannot generate valid symbol");
+				throw CompileError("Itanium name mangling: unsupported non-type template argument category — cannot generate valid symbol");
 			}
 			if (identity.kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer &&
 				identity.entity_name.isValid()) {
-				// Itanium ABI: address-of external name â†’ X ad L _Z <len><name> E E
+				// Itanium ABI: address-of external name → X ad L _Z <len><name> E E
 				std::string_view entity = identity.entity_name.view();
 				output += "XadL_Z";
 				output += std::to_string(entity.size());
@@ -3294,7 +3294,7 @@ inline void appendItaniumTypeTemplateArgs(
 				output += "EE";
 			} else if (identity.kind == FlashCpp::NonTypeValueIdentityKind::Reference &&
 				identity.entity_name.isValid()) {
-				// Itanium ABI: external-name reference â†’ X L _Z <len><name> E E
+				// Itanium ABI: external-name reference → X L _Z <len><name> E E
 				std::string_view entity = identity.entity_name.view();
 				output += "XL_Z";
 				output += std::to_string(entity.size());
@@ -3417,7 +3417,7 @@ inline void appendItaniumTypeTemplateArgs(
 			case TypeCategory::Enum: {
 					// For structs/classes/enums, use the type name from gTypeInfo
 				if (arg.type_index.index() >= getTypeInfoCount()) {
-					throw CompileError("Itanium name mangling: unknown struct/enum type index in template args â€” cannot generate valid symbol");
+					throw CompileError("Itanium name mangling: unknown struct/enum type index in template args — cannot generate valid symbol");
 				}
 				const TypeInfo& type_info = getTypeInfo(arg.type_index);
 				auto struct_name = StringTable::getStringView(type_info.name());
@@ -3451,7 +3451,7 @@ inline void appendItaniumTypeTemplateArgs(
 				break;
 			}
 			default:
-				throw CompileError("Itanium name mangling: unknown type in template args â€” cannot generate valid symbol");
+				throw CompileError("Itanium name mangling: unknown type in template args — cannot generate valid symbol");
 			}
 		}
 	}
