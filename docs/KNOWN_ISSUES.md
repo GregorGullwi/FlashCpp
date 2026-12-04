@@ -1151,12 +1151,14 @@ IP-range map alone.
 
 ## Migration-era semantic tables still keyed by raw pointers
 
-`selected_initializer_constructors_` and `access_checked_template_pattern_bodies_`
-in `src/SemanticAnalysis.h` key semantic facts by declaration or body addresses.
-They were added after the boundary-1 no-new-pointer-key criterion and must move to
-`DeclId`/`EntityId` and `TemplateDeclId` keys before that criterion can close.
-Legacy pointer-keyed sema, parser, and codegen state predates the plan and is
-tracked separately.
+`selected_initializer_constructors_` in `src/SemanticAnalysis.h` still keys a
+semantic fact by declaration address. It was added after the boundary-1
+no-new-pointer-key criterion and must move to a stable `DeclId`/`EntityId` key
+before that criterion can close. Template-pattern access checks now use a
+journaled bit on the function declaration: pattern bodies publish no
+`TemplateDeclId` or `EntityId`, so they cannot be keyed canonically. Legacy
+pointer-keyed sema, parser, and codegen state predates the plan and is tracked
+separately.
 `tests/architecture/check_const_void_key_tables.py` inventories every site and
 fails on growth or uncategorized tables.
 

@@ -4719,11 +4719,10 @@ void SemanticAnalysis::normalizeParameterExpressionsInScope(
 void SemanticAnalysis::checkAccessControlInTemplatePattern(
 	const FunctionDeclarationNode& function) {
 	const auto& definition = function.get_definition();
-	if (!definition.has_value() ||
-		!access_checked_template_pattern_bodies_.insert(
-			static_cast<const void*>(&*definition)).second) {
+	if (!definition.has_value() || function.template_pattern_access_checked()) {
 		return;
 	}
+	function.markTemplatePatternAccessChecked();
 
 	const TypeIndex access_type_index = function.access_owner_type_index();
 	if (function.is_member_function() && !access_type_index.is_valid()) {

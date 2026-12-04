@@ -1031,7 +1031,6 @@ private:
 	std::unordered_map<const PointerToMemberAccessNode*, DataMemberPointerAccessPlan> data_member_pointer_access_plans_;
 	std::unordered_set<const void*> analyzed_member_access_queries_;
 	std::unordered_map<const IdentifierNode*, ResolvedIdentifierMemberInfo> resolved_identifier_member_table_;
-	std::unordered_set<const void*> access_checked_template_pattern_bodies_;
 	bool access_check_in_template_pattern_ = false;
 	std::unordered_map<const QualifiedIdentifierNode*, ResolvedQualifiedIdentifierInfo> resolved_qualified_identifier_table_;
 	std::unordered_map<const void*, TypeSpecifierNode> overload_resolution_arg_types_;
