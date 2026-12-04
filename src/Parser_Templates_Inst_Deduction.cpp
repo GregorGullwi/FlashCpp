@@ -1,4 +1,5 @@
 #include "Parser.h"
+#include "FrontendContext.h"
 #include "SemanticAnalysis.h"
 #include "AstTraversal.h"
 #include "ConstExprEvaluator.h"
@@ -897,46 +898,67 @@ bool Parser::tryAppendDefaultTemplateArg(
 			const bool requires_hard_use = peek() == "typename"_tok;
 			restore_lexer_position_only(default_arg_mode_pos);
 			discard_saved_token(default_arg_mode_pos);
-			ScopedParserInstantiationContext guard_instantiation_mode(*this,
-				requires_hard_use ? TemplateInstantiationMode::HardUse : TemplateInstantiationMode::SoftProbe, StringHandle{});
 			parsing_template_depth_ = 0;
 			clearCurrentTemplateParameters();
 			template_param_substitutions_.clear();
 			populateTemplateParamSubstitutions(template_param_substitutions_, default_arg_environment);
 			sfinae_type_map_.clear();
 
-			SaveHandle sfinae_pos = save_token_position();
-			restore_lexer_position_only(param.default_value_position());
+			// The hard-use branch materializes the nested-name owner that the
+			// default depends on, so its registrations stay observable even if a
+			// later deduction step rejects the candidate. The decltype branch is
+			// an immediate-context probe: its candidate-local publications are
+			// committed only when the reparse succeeds.
+			auto reparseDefaultArgType = [&](FrontendScratchTransaction* transaction, ScopedParserCheckpointSuppression* checkpoint_suppression) -> bool {
+				SaveHandle sfinae_pos = save_token_position();
+				restore_lexer_position_only(param.default_value_position());
 
-			FlashCpp::TemplateParameterScope sfinae_scope;
-			registerTypeParamsInScope(template_params, template_args, sfinae_scope, &sfinae_type_map_);
+				FlashCpp::TemplateParameterScope sfinae_scope;
+				registerTypeParamsInScope(template_params, template_args, sfinae_scope, &sfinae_type_map_);
 
-			int entered_ns = enterSourceNamespaceScopes(source_namespace);
-			FLASH_LOG_FORMAT(Templates, Trace, "SFINAE reparse: entered_ns={}, current_ns={}",
-				entered_ns,
-				gSymbolTable.get_current_namespace_handle().isValid()
-					? gNamespaceRegistry.getQualifiedName(gSymbolTable.get_current_namespace_handle())
-					: "(global)");
-			auto reparse_result = parse_type_specifier();
-			exitSourceNamespaceScopes(entered_ns);
-			restore_lexer_position_only(sfinae_pos);
+				int entered_ns = enterSourceNamespaceScopes(source_namespace);
+				FLASH_LOG_FORMAT(Templates, Trace, "SFINAE reparse: entered_ns={}, current_ns={}", entered_ns,
+					gSymbolTable.get_current_namespace_handle().isValid() ? gNamespaceRegistry.getQualifiedName(gSymbolTable.get_current_namespace_handle()) : "(global)");
+				auto reparse_result = parse_type_specifier();
+				exitSourceNamespaceScopes(entered_ns);
+				restore_lexer_position_only(sfinae_pos);
+				discard_saved_token(sfinae_pos);
 
-			if (reparse_result.is_error() || !reparse_result.node().has_value() ||
-				!reparse_result.node()->is<TypeSpecifierNode>()) {
-				FLASH_LOG_FORMAT(Templates, Trace,
-								 "SFINAE: default template arg re-parse failed for param '{}', rejecting overload",
-								 param.name());
-				return false;
+				if (reparse_result.is_error() || !reparse_result.node().has_value() ||
+					!reparse_result.node()->is<TypeSpecifierNode>()) {
+					FLASH_LOG_FORMAT(Templates, Trace, "SFINAE: default template arg re-parse failed for param '{}', rejecting overload", param.name());
+					return false;
+				}
+				const TypeSpecifierNode& reparsed_type = reparse_result.node()->as<TypeSpecifierNode>();
+				TemplateTypeArg default_arg(reparsed_type);
+				if (is_builtin_type(default_arg.typeEnum())) {
+					default_arg.type_index = nativeTypeIndex(default_arg.typeEnum());
+				} else {
+					default_arg = resolveInjectedOwnerDefault(reparsed_type);
+				}
+				template_args.push_back(default_arg);
+				if (transaction != nullptr) {
+					checkpoint_suppression->suppress();
+					transaction->commit();
+				}
+				return true;
+			};
+			if (requires_hard_use) {
+				ScopedParserInstantiationContext guard_instantiation_mode(*this, TemplateInstantiationMode::HardUse, StringHandle{});
+				return reparseDefaultArgType(nullptr, nullptr);
 			}
-			const TypeSpecifierNode& reparsed_type = reparse_result.node()->as<TypeSpecifierNode>();
-			TemplateTypeArg default_arg(reparsed_type);
-			if (is_builtin_type(default_arg.typeEnum())) {
-				default_arg.type_index = nativeTypeIndex(default_arg.typeEnum());
-			} else {
-				default_arg = resolveInjectedOwnerDefault(reparsed_type);
+			if (!semanticRootDrainStarted()) {
+				ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+				FrontendScratchTransaction transaction = requireFrontendContext().beginScratchTransaction();
+				ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+				ScopedParserInstantiationContext guard_instantiation_mode(*this, TemplateInstantiationMode::SoftProbe, StringHandle{});
+				return reparseDefaultArgType(&transaction, &checkpoint_suppression);
 			}
-			template_args.push_back(default_arg);
-			return true;
+			// Semantic analysis re-enters the parser from its pending-root pass,
+			// where publication journals are not allowed. Keep the probe mode but
+			// leave that nested path on its existing publication contract.
+			ScopedParserInstantiationContext guard_instantiation_mode(*this, TemplateInstantiationMode::SoftProbe, StringHandle{});
+			return reparseDefaultArgType(nullptr, nullptr);
 		}
 
 		if (!default_node.is<TypeSpecifierNode>()) {

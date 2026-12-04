@@ -311,8 +311,9 @@ These seed adjacent slices; the authoritative inventory is
   function/linkage and calling-convention state, AST owner rewrites, and whole
   declaration snapshots. Scope creation, cursor movement, and `ScopeRecord`
   publication roll back together after symbol-map undo; nested commits stay
-  provisional until the outer transaction commits. Production speculative
-  parsing is not yet integrated. The namespace and type-registry journals remain
+  provisional until the outer transaction commits. The `decltype` default-argument
+  reparse is integrated with frontend scratch transactions; other speculative
+  paths remain. The namespace and type-registry journals remain
   process-global: overlapping frontend transactions from different contexts are
   rejected, but ordinary writes from another context are not isolated. See
   [known issues](KNOWN_ISSUES.md).
