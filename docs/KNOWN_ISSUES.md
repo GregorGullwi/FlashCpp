@@ -892,6 +892,9 @@ The following remain unsupported and are rejected or left unresolved:
   warning and leaves the address unresolved in that case rather than failing
   the translation unit, so the old uninitialized-slot behavior can still appear
   there.
+- Two or more member-function-pointer call sites in one function emit
+  `Label not found: member_pointer_direct_N` and segfault during codegen; only
+  one such call site per function is currently safe.
 
 ## typeid results cannot be bound to a type_info reference
 
