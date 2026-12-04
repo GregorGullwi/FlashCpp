@@ -1,0 +1,15 @@
+?alias_box@abi@@YAXU?$Box@J@1@@Z
+?box_int@abi@@YAXU?$Box@H@1@@Z
+?box_longlong@abi@@YAXU?$Box@_J@1@@Z
+?box_ptr@abi@@YAXPEAU?$Box@G@1@@Z
+?count@abi@@YAXU?$Count@$0?0@1@@Z
+?deep_nested@abi@@YAXU?$Box@U?$Box@U?$Box@U?$Box@U?$Box@U?$Box@H@abi@@@abi@@@abi@@@abi@@@abi@@@1@@Z
+?differing_box@abi@@YAXU?$Box@H@1@U?$Box@_J@1@@Z
+?global_box@@YAXU?$Box@H@abi@@U?$Box@J@2@@Z
+?indexed@abi@@YAXU?$Indexed@$06@1@@Z
+?member_box@abi@@YAXP8Owner@1@EAAHU?$Box@I@1@@Z@Z
+?negative@abi@@YAXU?$Indexed@$0?2@1@@Z
+?nested_box@abi@@YAXU?$Box@U?$Pair@DN@abi@@@1@@Z
+?pair_mixed@abi@@YAXU?$Pair@EJ@1@@Z
+?repeated_box@abi@@YAXU?$Box@H@1@0@Z
+?repeated_nested@abi@@YAXU?$Box@U?$Pair@DN@abi@@@1@0@Z

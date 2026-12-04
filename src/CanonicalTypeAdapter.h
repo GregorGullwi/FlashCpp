@@ -587,7 +587,7 @@ inline CanonicalTypeImport importCanonicalFunctionTypeComponent(CanonicalTypeTab
 	if (type.canonical_type_id) {
 		return {type.canonical_type_id, CanonicalTypeImportStatus::Supported};
 	}
-	return importCanonicalTypeImpl(table, typeSpecifierFromFunctionType(type), context);
+	return importCanonicalNominalComponent(table, typeSpecifierFromFunctionType(type), context);
 }
 
 inline CVQualifier functionSignatureCV(const FunctionSignature& signature) {
@@ -808,10 +808,7 @@ inline CanonicalTypeImport importCanonicalFunctionComponentFromProjection(
 	if (type_index.category() == TypeCategory::Invalid) {
 		return {{}, CanonicalTypeImportStatus::UnmigratedCallable};
 	}
-	return importCanonicalTypeImpl(
-		table,
-		typeSpecifierFromTypeIndexProjection(type_index, pointer_depth, reference_qualifier),
-		context);
+	return importCanonicalNominalComponent(table, typeSpecifierFromTypeIndexProjection(type_index, pointer_depth, reference_qualifier), context);
 }
 
 inline CanonicalTypeImport importCanonicalFunctionSignature(
