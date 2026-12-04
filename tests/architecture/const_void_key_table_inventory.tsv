@@ -3,7 +3,6 @@ src/AstToIr.h	std::unordered_map<const void*, StringHandle> case_label_names;	1	
 src/AstToIr.h	std::unordered_set<const void*> deferred_member_function_nodes_;	1	legacy-codegen-bookkeeping	stable-node-identity
 src/AstToIr.h	std::unordered_set<const void*> emitted_constructor_nodes_;	1	legacy-codegen-bookkeeping	stable-node-identity
 src/AstToIr.h	std::unordered_set<const void*> needed_inline_function_nodes_;	1	legacy-codegen-bookkeeping	stable-node-identity
-src/AstToIr.h	std::unordered_set<const void*> nrvo_candidate_declarations_;	1	migration-era-semantic-table	stable-decl-identity
 src/CanonicalTypeAdapter.h	std::unordered_set<const void*> active_sources;	1	migration-era-traversal-guard	canonical-type-identity
 src/Parser.h	mutable std::unordered_set<const void*> expression_type_resolution_stack_;	1	legacy-parser-memo	stable-node-identity
 src/Parser.h	std::unordered_set<const void*> instantiated_node_keys_;	1	legacy-parser-memo	stable-node-identity

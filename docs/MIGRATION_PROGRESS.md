@@ -324,10 +324,10 @@ These seed adjacent slices; the authoritative inventory is
 - **Compiler bugs and bounded unsupported cases:** consult
   [known issues](KNOWN_ISSUES.md) before selecting adjacent work; add newly found
   bugs there.
-- **Raw-pointer-keyed semantic tables:** three migration-era tables in
-  `SemanticAnalysis.h` and `AstToIr.h` still key semantic facts by declaration or
-  body addresses. The `const void*` inventory ratchets them and rejects new sites;
-  they must move to stable IDs before the boundary-1 no-new-pointer-key criterion closes.
+- **Raw-pointer-keyed semantic tables:** two migration-era tables in
+  `SemanticAnalysis.h` still key semantic facts by declaration or body addresses.
+  The `const void*` inventory ratchets them and rejects new sites; they must move
+  to stable IDs before the boundary-1 no-new-pointer-key criterion closes.
 - **Template-instantiation stack safety:** class-base preflight schedules plain
   nested-class member-type chains ending in a class-template-specialization alias
   (`tests/test_deep_nested_member_type_base_chain_ret0.cpp`); member-template
