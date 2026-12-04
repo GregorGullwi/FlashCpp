@@ -4,6 +4,7 @@
 #include "CanonicalTypeAdapter.h"
 #include "IRTypes.h"
 #include "StringBuilder.h"
+#include "SymbolTable.h"
 #include "TemplateRegistry.h"
 #include "CompileError.h"
 #include <algorithm>
@@ -1497,20 +1498,14 @@ inline bool isTemplateInstantiationOwner(StringHandle struct_name, std::span<con
 	if (!struct_name.isValid()) {
 		return false;
 	}
-	std::vector<StringHandle> components;
-	components.reserve(namespace_path.size() + 1);
-	for (const std::string_view component : namespace_path) {
-		components.push_back(StringTable::getOrInternStringHandle(component));
+	if (const TypeInfo* owner = findTypeByName(struct_name); owner != nullptr && owner->isTemplateInstantiation()) {
+		return true;
 	}
-	components.push_back(struct_name);
-	const StringHandle qualified = gNamespaceRegistry.buildQualifiedIdentifier(components);
-	for (const StringHandle candidate : {qualified, struct_name}) {
-		const auto found = getTypesByNameMap().find(candidate);
-		if (found != getTypesByNameMap().end() && found->second != nullptr && found->second->isTemplateInstantiation()) {
-			return true;
-		}
+	if (namespace_path.empty()) {
+		return false;
 	}
-	return false;
+	const TypeInfo* qualified_owner = findTypeByName(buildQualifiedNameFromStrings(namespace_path, struct_name));
+	return qualified_owner != nullptr && qualified_owner->isTemplateInstantiation();
 }
 
 template <typename OutputType>

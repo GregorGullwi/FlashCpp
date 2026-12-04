@@ -2740,31 +2740,30 @@ private:
 /**
  * @brief Build a qualified name from a container of string-like types
  * (e.g., from QualifiedIdentifierNode::namespaces()) and a final identifier.
- * 
- * Note: This template exists separately from buildQualifiedName(...) because
- * the element type access differs based on USE_OLD_STRING_APPROACH preprocessor setting.
- * The duplication is intentional to handle both std::string and StackString<> element types.
- * 
+ *
+ * Namespace components can be std::string, StackString<>, or std::string_view.
+ *
  * Example: buildQualifiedNameFromStrings({"std", "chrono"}, "seconds") -> "std::chrono::seconds"
  */
+template <typename StringContainer>
+inline StringHandle buildQualifiedNameFromStrings(const StringContainer& namespaces, StringHandle name) {
+	if (namespaces.empty()) {
+		return name;
+	}
+	StringBuilder qualified(gTemporaryChunkedStringAllocator);
+	for (const std::string_view component : namespaces) {
+		qualified.append(component).append("::");
+	}
+	qualified.append(name);
+	return StringTable::getOrInternStringHandle(qualified);
+}
+
 template <typename StringContainer>
 inline std::string_view buildQualifiedNameFromStrings(const StringContainer& namespaces, std::string_view name) {
 	if (namespaces.empty()) {
 		return name;
 	}
-
-	std::vector<StringHandle> components;
-	components.reserve(namespaces.size() + 1);
-	for (const auto& ns : namespaces) {
-#if USE_OLD_STRING_APPROACH
-		components.push_back(StringTable::getOrInternStringHandle(ns));
-#else
-		components.push_back(StringTable::getOrInternStringHandle(ns.view()));
-#endif
-	}
-	components.push_back(StringTable::getOrInternStringHandle(name));
-	StringHandle qualified_handle = gNamespaceRegistry.buildQualifiedIdentifier(components);
-	return StringTable::getStringView(qualified_handle);
+	return buildQualifiedNameFromStrings(namespaces, StringTable::getOrInternStringHandle(name)).view();
 }
 
 /**
