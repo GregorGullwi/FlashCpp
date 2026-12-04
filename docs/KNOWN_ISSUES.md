@@ -1149,6 +1149,15 @@ transitions around construction and teardown, or a writer-level function-cleanup
 tail that a synthesized landing state can chain to, rather than the current
 IP-range map alone.
 
+## Deferred aliases to member-owned specializations need canonical targets
+
+Declaring an alias to a member-owned specialization before a later direct
+`Owner<int>::Inner<short>` use fails with `Expected identifier after '::' in
+typename`; current corpora order the direct use first. Nested deferred-alias
+materialization can also throw `TypeId is outside this table` from
+`importCanonicalClassTypeInfo`. Mangling recovers the target from published
+declaration identity; publishing the canonical target itself remains open.
+
 ## Migration-era semantic tables still keyed by raw pointers
 
 `selected_initializer_constructors_` in `src/SemanticAnalysis.h` still keys a
