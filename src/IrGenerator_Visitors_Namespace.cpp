@@ -221,7 +221,8 @@ void AstToIr::visitReturnStatementNode(const ReturnStatementNode& node) {
 			const auto* identifier = std::get_if<IdentifierNode>(&expr_opt->as<ExpressionNode>());
 			if (identifier != nullptr) {
 				const std::optional<ASTNode> symbol = lookupSymbol(identifier->nameHandle());
-				returns_nrvo_candidate = symbol.has_value() && nrvo_candidate_declarations_.contains(symbol->raw_pointer());
+				const LocalVarId local_id = symbol.has_value() ? localVarIdFor(*symbol, identifier->nameHandle()) : LocalVarId{};
+				returns_nrvo_candidate = local_id.value != 0 && nrvo_candidate_declarations_.has_value() && local_id == *nrvo_candidate_declarations_;
 			}
 		}
 

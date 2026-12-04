@@ -411,6 +411,24 @@ private:
 	void visitNamespaceAliasNode(const NamespaceAliasNode& node);
 	void visitReturnStatementNode(const ReturnStatementNode& node);
 	void prepareNRVOCandidates(const ASTNode& body, const TypeSpecifierNode& return_type);
+	// Block-scope locals have no published DeclId/EntityId, and template
+	// instantiations do not carry a reliable ScopeId on the copied declarator.
+	// The declarator's source position is the stable, pointer-free lookup key
+	// that resolves the existing per-function LocalVarId at the declaration site.
+	struct NRVOCandidateKey {
+		size_t file_index;
+		size_t line;
+		size_t column;
+		friend constexpr bool operator==(const NRVOCandidateKey&, const NRVOCandidateKey&) = default;
+	};
+	std::optional<NRVOCandidateKey> tryNRVOCandidateKey(const DeclarationNode& declaration) const;
+	bool isPendingNRVOCandidate(const DeclarationNode& declaration) const {
+		if (!pending_nrvo_candidate_) {
+			return false;
+		}
+		const std::optional<NRVOCandidateKey> key = tryNRVOCandidateKey(declaration);
+		return key.has_value() && *key == *pending_nrvo_candidate_;
+	}
 	void visitBlockNode(const BlockNode& node);
 	void visitIfStatementNode(const IfStatementNode& node);
 	void visitForStatementNode(const ForStatementNode& node);
@@ -1873,9 +1891,11 @@ private:
 	// lowered for both operator() and __invoke, but its statics share one object.
 	std::unordered_set<StringHandle> emitted_static_locals_;
 
-	// Local declarations whose storage is constructed directly in the hidden
-	// return slot. The set is rebuilt for each lambda body.
-	std::unordered_set<const void*> nrvo_candidate_declarations_;
+	// The named local whose storage is constructed directly in the hidden
+	// return slot. LocalVarId is the stable per-function declaration identity
+	// already used for frame slots; both state fields are rebuilt per body.
+	std::optional<NRVOCandidateKey> pending_nrvo_candidate_;
+	std::optional<LocalVarId> nrvo_candidate_declarations_;
 	bool emit_return_slot_return_ = false;
 
 	// Track processed TypeInfo pointers to avoid processing the same struct twice

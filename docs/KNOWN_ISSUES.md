@@ -1152,10 +1152,18 @@ IP-range map alone.
 ## Migration-era semantic tables still keyed by raw pointers
 
 `selected_initializer_constructors_` and `access_checked_template_pattern_bodies_`
-in `src/SemanticAnalysis.h` and `nrvo_candidate_declarations_` in `src/AstToIr.h`
-key semantic facts by declaration or body addresses. They were added after the
-boundary-1 no-new-pointer-key criterion and must move to `DeclId`/`EntityId` and
-`TemplateDeclId` keys before that criterion can close. Legacy pointer-keyed sema,
-parser, and codegen state predates the plan and is tracked separately.
+in `src/SemanticAnalysis.h` key semantic facts by declaration or body addresses.
+They were added after the boundary-1 no-new-pointer-key criterion and must move to
+`DeclId`/`EntityId` and `TemplateDeclId` keys before that criterion can close.
+Legacy pointer-keyed sema, parser, and codegen state predates the plan and is
+tracked separately.
 `tests/architecture/check_const_void_key_tables.py` inventories every site and
 fails on growth or uncategorized tables.
+
+## Returning a namespace-scope class object by name skips its copy constructor
+
+`return global_struct_object;` in a function with class return type does not call
+the user-defined copy constructor; a later member can be left uninitialized even
+when an earlier member is copied. Local NRVO candidates are unaffected. Closing
+this needs resolved namespace-scope declaration identity in IR lowering and a
+route through the ordinary copy path instead of the unqualified local lookup.

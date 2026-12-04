@@ -529,8 +529,17 @@ bool AstToIr::isSameTypeXValueSource(const ASTNode& init_node, const ExprResult&
 		   isExprResultXValue(init_operands);
 }
 
+std::optional<AstToIr::NRVOCandidateKey> AstToIr::tryNRVOCandidateKey(const DeclarationNode& declaration) const {
+	const Token& token = declaration.identifier_token();
+	if (token.line() == 0) {
+		return std::nullopt;
+	}
+	return NRVOCandidateKey{token.file_index(), token.line(), token.column()};
+}
+
 void AstToIr::prepareNRVOCandidates(const ASTNode& body, const TypeSpecifierNode& return_type) {
-	nrvo_candidate_declarations_.clear();
+	pending_nrvo_candidate_.reset();
+	nrvo_candidate_declarations_.reset();
 	if (!current_function_has_hidden_return_param_ || return_type.category() != TypeCategory::Struct ||
 		return_type.is_reference() || return_type.is_rvalue_reference() || !body.is<BlockNode>()) {
 		return;
@@ -544,7 +553,6 @@ void AstToIr::prepareNRVOCandidates(const ASTNode& body, const TypeSpecifierNode
 
 	const auto statements = body.as<BlockNode>().get_statements();
 	const VariableDeclarationNode* candidate = nullptr;
-	const void* candidate_raw_pointer = nullptr;
 	size_t candidate_statement_index = statements.size();
 	size_t return_count = 0;
 	const ASTNode* only_return_statement = nullptr;
@@ -585,7 +593,6 @@ void AstToIr::prepareNRVOCandidates(const ASTNode& body, const TypeSpecifierNode
 			return;
 		}
 		candidate = &variable;
-		candidate_raw_pointer = statement.raw_pointer();
 		candidate_statement_index = statement_index;
 	}
 	if (return_count != 1 || candidate == nullptr || !only_return->expression().has_value()) {
@@ -625,7 +632,7 @@ void AstToIr::prepareNRVOCandidates(const ASTNode& body, const TypeSpecifierNode
 	if (identifier == nullptr || identifier->nameHandle() != candidate->declaration().identifier_token().handle()) {
 		return;
 	}
-	nrvo_candidate_declarations_.insert(candidate_raw_pointer);
+	pending_nrvo_candidate_ = tryNRVOCandidateKey(candidate->declaration());
 }
 static size_t publishedArrayRank(const TypeSpecifierNode& type_node) {
 	if (!type_node.is_array()) {
@@ -2281,8 +2288,15 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 	// claim a numeric identity. This happens before the initializer is generated
 	// so a self-reference in the initializer resolves to this declaration rather
 	// than an outer one, per C++ [basic.scope.pdecl].
-	local_var_id = declareLocalVarId(ast_node, declared_spelling);
-	is_nrvo_candidate = current_function_has_hidden_return_param_ && nrvo_candidate_declarations_.contains(ast_node.raw_pointer());
+	local_var_id = localVarIdFor(ast_node, declared_spelling);
+	if (!local_var_id) {
+		local_var_id = declareLocalVarId(ast_node, declared_spelling);
+	}
+	if (isPendingNRVOCandidate(decl)) {
+		nrvo_candidate_declarations_ = local_var_id;
+		pending_nrvo_candidate_.reset();
+	}
+	is_nrvo_candidate = current_function_has_hidden_return_param_ && nrvo_candidate_declarations_.has_value() && local_var_id == *nrvo_candidate_declarations_;
 	destructor_skip = is_nrvo_candidate ? DestructorSkip::OnSuccessfulReturn : DestructorSkip::None;
 
 	auto startConstructionTracking = [&]() {
