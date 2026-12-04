@@ -14,6 +14,14 @@ const ExpressionNode* callExpressionReceiver(const CallExprNode& callExprNode) {
 	return receiver != nullptr && std::get_if<CallExprNode>(receiver) != nullptr ? receiver : nullptr;
 }
 
+// var_counter is reset for every function, so it cannot name labels that stay
+// distinct across functions. Label names are interned globally, and a repeated
+// name would make the converter record only the last function's label position.
+uint64_t nextMemberPointerLabelId() {
+	static uint64_t next_id = 1;
+	return next_id++;
+}
+
 } // namespace
 
 std::optional<ExprResult> AstToIr::tryGenerateMemberPointerCallIr(const CallExprNode& callExprNode, const PointerToMemberAccessNode& access,
@@ -194,10 +202,9 @@ std::optional<ExprResult> AstToIr::tryGenerateMemberPointerCallIr(const CallExpr
 
 	// The backend falls through to `label_true` and jumps to `label_false`, so
 	// each true block is emitted immediately after its conditional branch.
-	const uint32_t label_id = var_counter.next().var_number;
-	const auto makeLabel = [&](std::string_view prefix) {
-		return StringTable::createStringHandle(
-			StringBuilder().append(prefix).append(static_cast<uint64_t>(label_id)).commit());
+	const uint64_t label_id = nextMemberPointerLabelId();
+	const auto makeLabel = [label_id](std::string_view prefix) {
+		return StringTable::getOrInternStringHandle(StringBuilder().append(prefix).append(label_id).commit());
 	};
 	const StringHandle descriptor_label = makeLabel("member_pointer_descriptor_"sv);
 	const StringHandle direct_label = makeLabel("member_pointer_direct_"sv);
