@@ -39,7 +39,7 @@
 //    - Constructors and destructors in Itanium ABI are treated as regular
 //      functions with special markers (C1/C2 for constructors, D1/D2 for destructors)
 //    - MSVC has dedicated mangling schemes for constructors (??0) and destructors (??1)
-//    - Nested classes require proper component splitting (e.g., "Outer::Inner" → "5Outer5Inner")
+//    - Nested classes require proper component splitting (e.g., "Outer::Inner" â†’ "5Outer5Inner")
 //
 // =============================================================================
 
@@ -544,7 +544,7 @@ inline void appendMsvcFunctionSignatureTypeCode(
 
 template <typename OutputType>
 inline void appendMsvcMemberFunctionNameQualifierCode(OutputType& output, bool is_const_method, ReferenceQualifier function_ref_qualifier) {
-	output += "@@QE";
+	output += "QE";
 	if (function_ref_qualifier == ReferenceQualifier::LValueReference) {
 		output += 'G';
 	} else if (function_ref_qualifier == ReferenceQualifier::RValueReference) {
@@ -1125,7 +1125,7 @@ void appendTypeCode(OutputType& output, const TypeSpecifierNode& type_node) {
 			// TypeAlias mangles the same as UserDefined (resolved struct/class reference)
 			// Get the type name from the global type registry
 		if (normalized.type_index().index() >= getTypeInfoCount()) {
-			throw CompileError("MSVC name mangling: unknown struct/enum type index — cannot generate valid symbol");
+			throw CompileError("MSVC name mangling: unknown struct/enum type index â€” cannot generate valid symbol");
 		}
 		const TypeInfo& type_info = getTypeInfo(normalized.type_index());
 		if (normalized.category() == TypeCategory::Enum) {
@@ -1157,7 +1157,7 @@ void appendTypeCode(OutputType& output, const TypeSpecifierNode& type_node) {
 	case TypeCategory::FunctionPointer: {
 		output += "P6";
 		if (!normalized.has_function_signature()) {
-			throw InternalError("MSVC name mangling: FunctionPointer type missing function signature — cannot generate valid symbol");
+			throw InternalError("MSVC name mangling: FunctionPointer type missing function signature â€” cannot generate valid symbol");
 		}
 		appendMsvcFunctionSignatureTypeCode(
 			output, normalized.function_signature());
@@ -1165,7 +1165,7 @@ void appendTypeCode(OutputType& output, const TypeSpecifierNode& type_node) {
 	}
 	case TypeCategory::MemberFunctionPointer: {
 		if (!normalized.has_function_signature()) {
-			throw InternalError("MSVC name mangling: MemberFunctionPointer type missing function signature — cannot generate valid symbol");
+			throw InternalError("MSVC name mangling: MemberFunctionPointer type missing function signature â€” cannot generate valid symbol");
 		}
 
 		const FunctionSignature& sig = normalized.function_signature();
@@ -1206,14 +1206,14 @@ void appendTypeCode(OutputType& output, const TypeSpecifierNode& type_node) {
 		break;
 	}
 	case TypeCategory::Nullptr:
-			// nullptr_t — encode as void pointer best-effort
+			// nullptr_t â€” encode as void pointer best-effort
 		output += "$$T";
 		break;
 	case TypeCategory::Auto:
 	case TypeCategory::DeclTypeAuto:
 		throw CompileError("MSVC name mangling: unresolved 'auto' type reached mangling");
 	default:
-		throw CompileError("MSVC name mangling: unknown type — cannot generate valid symbol");
+		throw CompileError("MSVC name mangling: unknown type â€” cannot generate valid symbol");
 	}
 }
 
@@ -1329,7 +1329,7 @@ inline void appendMsvcFunctionParameterListTerminator(
 }
 
 // ============================================================================
-// Itanium C++ ABI Substitution Support (Itanium C++ ABI §5.1.8)
+// Itanium C++ ABI Substitution Support (Itanium C++ ABI Â§5.1.8)
 // ============================================================================
 
 // Concept to detect output types that support Itanium substitution tracking.
@@ -1351,7 +1351,7 @@ concept ItaniumSubsAware = requires(T& t, std::string_view sv, std::string s) {
 //   - Multi-component non-std: "3foo7MyClass" (no N...E)
 inline std::string computeItaniumTypeSubstitutionKey(std::string_view qualified_name) {
 	// Build the key on-the-fly without a fixed-size component limit.
-	// The key is the encoding WITHOUT N...E wrapping — see comment above.
+	// The key is the encoding WITHOUT N...E wrapping â€” see comment above.
 	std::string key;
 	size_t start = 0;
 	while (start < qualified_name.size()) {
@@ -1373,7 +1373,7 @@ inline std::string computeItaniumTypeSubstitutionKey(std::string_view qualified_
 }
 
 // Register every component prefix of a qualified type name as a substitution candidate.
-// Per Itanium C++ ABI §5.1.8, when a new N...E name is encoded for the first time, each
+// Per Itanium C++ ABI Â§5.1.8, when a new N...E name is encoded for the first time, each
 // prefix of that name (except the predefined "St" abbreviation) is added to the user table.
 // For "A::B::C" this adds: "1A", "1A1B", "1A1B1C".
 // For "std::vector" this adds: "St6vector" (prefix "St" is predefined, not added).
@@ -1388,7 +1388,7 @@ inline void addItaniumTypeSubstitutionPrefixes(OutputType& output, std::string_v
 			end = qualified_name.size();
 		std::string_view comp = qualified_name.substr(start, end - start);
 		if (comp == "std") {
-			// "St" is predefined — do NOT add to user table, but track in accumulated prefix.
+			// "St" is predefined â€” do NOT add to user table, but track in accumulated prefix.
 			accumulated += "St";
 		} else if (comp.empty()) {
 			accumulated += "12_GLOBAL__N_1";
@@ -1422,7 +1422,7 @@ public:
 
 	// Try to emit a back-reference for `key` if it is in the substitution table.
 	// Returns true and emits S_/S0_/.../Sn_ if found; returns false otherwise.
-	// Encoding per Itanium C++ ABI §5.1.8:
+	// Encoding per Itanium C++ ABI Â§5.1.8:
 	//   index 0 -> "S_"
 	//   index 1 -> "S0_"  (seq-id = 0)
 	//   index 2 -> "S1_"  (seq-id = 1)
@@ -1511,7 +1511,7 @@ inline void setItaniumEnclosingOwnerFlag(OutputType& output, StringHandle struct
 	}
 }
 
-inline std::string_view getItaniumTypeInfoName(const TypeInfo& type_info) {
+inline std::string_view getQualifiedTypeInfoName(const TypeInfo& type_info) {
 	const std::string_view type_name = StringTable::getStringView(type_info.name());
 	if (type_name.find("::") != std::string_view::npos ||
 		!type_info.namespaceHandle().isValid() ||
@@ -1535,10 +1535,10 @@ inline std::string_view resolveItaniumMemberPointerClassName(StringHandle class_
 		const ResolvedAliasTypeInfo resolved = resolveAliasTypeInfo(
 			type_info.registeredTypeIndex().withCategory(type_info.typeEnum()));
 		if (resolved.terminal_type_info != nullptr) {
-			return getItaniumTypeInfoName(*resolved.terminal_type_info);
+			return getQualifiedTypeInfoName(*resolved.terminal_type_info);
 		}
 	}
-	return getItaniumTypeInfoName(type_info);
+	return getQualifiedTypeInfoName(type_info);
 }
 
 inline StringHandle tryResolveItaniumMemberPointerClassInNamespace(
@@ -1592,7 +1592,7 @@ inline std::string_view getItaniumMemberPointerClassName(
 		}
 		if (const TypeInfo* type_info =
 				tryFindTypeInfoByEntityId(type_node.member_class_entity())) {
-			return getItaniumTypeInfoName(*type_info);
+			return getQualifiedTypeInfoName(*type_info);
 		}
 	}
 	if (type_node.has_member_class()) {
@@ -1624,7 +1624,7 @@ inline std::string_view getItaniumOrderedMemberPointerClassName(
 				component.memberOwnerEntity(),
 				component.memberOwnerType(),
 				type_node)) {
-			return getItaniumTypeInfoName(*owner_info);
+			return getQualifiedTypeInfoName(*owner_info);
 		}
 	}
 	return getItaniumMemberPointerClassName(output, type_node);
@@ -1891,7 +1891,7 @@ inline bool appendItaniumMemberPointerTypeCode(
 }
 
 // Pre-populate the substitution table for a member function from its class context.
-// Per Itanium C++ ABI §5.1.8, each prefix of the nested name (up to but NOT including
+// Per Itanium C++ ABI Â§5.1.8, each prefix of the nested name (up to but NOT including
 // the function name itself) is a substitution candidate.  Predefined substitutions like
 // "St" (std::) are NOT added to the user table.
 //
@@ -1908,7 +1908,7 @@ inline void populateSubstitutionsFromClassContext(
 
 	for (const auto& ns : namespace_path) {
 		if (ns == "std") {
-			// "St" is predefined — do NOT add to user table, but include in accumulated prefix
+			// "St" is predefined â€” do NOT add to user table, but include in accumulated prefix
 			accumulated += "St";
 		} else if (ns.empty()) {
 			accumulated += "12_GLOBAL__N_1";
@@ -1929,7 +1929,7 @@ inline void populateSubstitutionsFromClassContext(
 		std::string_view component = struct_name_sv.substr(start, end - start);
 		if (!component.empty()) {
 			if (component == "std") {
-				// "St" is predefined — do not add to user table
+				// "St" is predefined â€” do not add to user table
 				accumulated += "St";
 			} else {
 				accumulated += std::to_string(component.size());
@@ -1975,7 +1975,7 @@ inline void appendCanonicalItaniumTypeName(OutputType& output, CanonicalTypeTabl
 	if (type_info == nullptr) {
 		throw InternalError("Itanium name mangling: canonical type has no published nominal name");
 	}
-	appendItaniumTypeNameWithSubstitution(output, getItaniumTypeInfoName(*type_info));
+	appendItaniumTypeNameWithSubstitution(output, getQualifiedTypeInfoName(*type_info));
 }
 
 template <typename OutputType>
@@ -2763,7 +2763,7 @@ inline void appendItaniumOrderedDeclaratorTypeCode(OutputType& output, const Typ
 	appendItaniumTypeCode(output, base, false);
 }
 
-inline bool hasItaniumCanonicalCallableShape(const TypeSpecifierNode& type_node) {
+inline bool hasCanonicalCallableShape(const TypeSpecifierNode& type_node) {
 	if (type_node.has_function_signature() || type_node.has_member_class() ||
 		type_node.category() == TypeCategory::Function ||
 		type_node.category() == TypeCategory::FunctionPointer ||
@@ -2831,7 +2831,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 	TypeSpecifierNode normalized_type = normalizeTypeSpecifierForMangling(parameter_adjusted_type);
 	const TypeSpecifierNode& normalized = normalized_type;
 	if constexpr (ItaniumSubsAware<OutputType>) {
-		if (hasItaniumCanonicalCallableShape(normalized) &&
+		if (hasCanonicalCallableShape(normalized) &&
 			tryAppendItaniumCanonicalCallableTypeCode(output, normalized, is_function_parameter)) {
 			return;
 		}
@@ -2944,7 +2944,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 			//        "std::type_info" -> "St9type_info"  (std shorthand, no N...E)
 			//        "MyClass"        -> "7MyClass"
 		if (normalized.type_index().index() >= getTypeInfoCount()) {
-			throw CompileError("Itanium name mangling: unknown struct/enum type index — cannot generate valid symbol");
+			throw CompileError("Itanium name mangling: unknown struct/enum type index â€” cannot generate valid symbol");
 		}
 		const TypeInfo& type_info = getTypeInfo(normalized.type_index());
 		if constexpr (ItaniumSubsAware<OutputType>) {
@@ -2978,7 +2978,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 				}
 			}
 		}
-		const std::string_view struct_name_sv = getItaniumTypeInfoName(type_info);
+		const std::string_view struct_name_sv = getQualifiedTypeInfoName(type_info);
 
 		appendItaniumTypeNameWithSubstitution(output, struct_name_sv);
 		break;
@@ -3034,7 +3034,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 	case TypeCategory::DeclTypeAuto:
 		throw CompileError("Itanium name mangling: unresolved 'auto' type reached mangling");
 	default:
-		throw CompileError("Itanium name mangling: unknown type — cannot generate valid symbol");
+		throw CompileError("Itanium name mangling: unknown type â€” cannot generate valid symbol");
 	}
 }
 
@@ -3060,7 +3060,7 @@ inline void generateItaniumMangledName(OutputType& output, std::string_view func
 	if (has_nested_name && !is_std_only) {
 		// Use nested-name encoding: _ZN...E
 		output += 'N';
-		// Const member function: emit 'K' CV-qualifier right after 'N' (Itanium ABI §5.1.8)
+		// Const member function: emit 'K' CV-qualifier right after 'N' (Itanium ABI Â§5.1.8)
 		if (is_const_method)
 			output += 'K';
 		if (function_ref_qualifier == ReferenceQualifier::LValueReference)
@@ -3264,7 +3264,7 @@ inline void appendItaniumTypeTemplateArgs(
 			case TypeCategory::TypeAlias:
 			case TypeCategory::Enum: {
 				if (identity.value_type_index.index() >= getTypeInfoCount()) {
-					throw CompileError("Itanium name mangling: unknown struct/enum NTTP type index — cannot generate valid symbol");
+					throw CompileError("Itanium name mangling: unknown struct/enum NTTP type index â€” cannot generate valid symbol");
 				}
 				const TypeInfo& type_info = getTypeInfo(identity.value_type_index);
 				auto type_name = StringTable::getStringView(type_info.name());
@@ -3273,11 +3273,11 @@ inline void appendItaniumTypeTemplateArgs(
 				break;
 			}
 			default:
-				throw CompileError("Itanium name mangling: unsupported non-type template argument category — cannot generate valid symbol");
+				throw CompileError("Itanium name mangling: unsupported non-type template argument category â€” cannot generate valid symbol");
 			}
 			if (identity.kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer &&
 				identity.entity_name.isValid()) {
-				// Itanium ABI: address-of external name → X ad L _Z <len><name> E E
+				// Itanium ABI: address-of external name â†’ X ad L _Z <len><name> E E
 				std::string_view entity = identity.entity_name.view();
 				output += "XadL_Z";
 				output += std::to_string(entity.size());
@@ -3285,7 +3285,7 @@ inline void appendItaniumTypeTemplateArgs(
 				output += "EE";
 			} else if (identity.kind == FlashCpp::NonTypeValueIdentityKind::Reference &&
 				identity.entity_name.isValid()) {
-				// Itanium ABI: external-name reference → X L _Z <len><name> E E
+				// Itanium ABI: external-name reference â†’ X L _Z <len><name> E E
 				std::string_view entity = identity.entity_name.view();
 				output += "XL_Z";
 				output += std::to_string(entity.size());
@@ -3408,7 +3408,7 @@ inline void appendItaniumTypeTemplateArgs(
 			case TypeCategory::Enum: {
 					// For structs/classes/enums, use the type name from gTypeInfo
 				if (arg.type_index.index() >= getTypeInfoCount()) {
-					throw CompileError("Itanium name mangling: unknown struct/enum type index in template args — cannot generate valid symbol");
+					throw CompileError("Itanium name mangling: unknown struct/enum type index in template args â€” cannot generate valid symbol");
 				}
 				const TypeInfo& type_info = getTypeInfo(arg.type_index);
 				auto struct_name = StringTable::getStringView(type_info.name());
@@ -3442,7 +3442,7 @@ inline void appendItaniumTypeTemplateArgs(
 				break;
 			}
 			default:
-				throw CompileError("Itanium name mangling: unknown type in template args — cannot generate valid symbol");
+				throw CompileError("Itanium name mangling: unknown type in template args â€” cannot generate valid symbol");
 			}
 		}
 	}
@@ -3685,6 +3685,342 @@ inline void generateItaniumMangledName(OutputType& output, std::string_view func
 		is_const_method, ReferenceQualifier::None, constructor_variant);
 }
 
+enum class MsvcTypeUse : uint8_t { Type, Parameter, Result, Pointee, TemplateArgument };
+
+// A symbol owns two independent, ten-slot back-reference tables. A callable's
+// parameters share the enclosing symbol's table, including those in its return type.
+class MsvcManglingCtx {
+public:
+	MsvcManglingCtx(StringBuilder& output, CanonicalTypeTable& table) : output_(output), table_(table) {}
+
+	void appendFunctionHead(std::string_view name, std::string_view owner, std::span<const std::string_view> namespaces,
+		bool is_const, ReferenceQualifier ref, bool is_static) {
+		output_ += '?';
+		if (!owner.empty()) {
+			const size_t separator = name.rfind("::");
+			appendName(name.substr(separator == std::string_view::npos ? 0 : separator + 2));
+			appendQualifiedName(owner);
+			output_ += '@';
+			if (is_static) {
+				output_ += "SA";
+			} else {
+				appendMsvcMemberFunctionNameQualifierCode(output_, is_const, ref);
+			}
+			return;
+		}
+		appendName(name);
+		for (auto it = namespaces.rbegin(); it != namespaces.rend(); ++it) {
+			appendName(*it);
+		}
+		output_ += "@YA";
+	}
+
+	void appendSyntaxType(const TypeSpecifierNode& syntax, MsvcTypeUse use) {
+		TypeSpecifierNode normalized = normalizeTypeSpecifierForMangling(syntax);
+		tryBindPublishedTypeEntity(normalized);
+		std::optional<TypeId> type;
+		{
+			CanonicalTypeTransaction transaction(table_);
+			type = tryImportSupportedCanonicalWithClassFallback(table_, normalized, CanonicalTypeImportContext::Exact);
+			if (type && canEncode(*type)) {
+				transaction.commit();
+			} else {
+				type.reset();
+			}
+		}
+		if (!type) {
+			if (use == MsvcTypeUse::Parameter) {
+				appendParameterTypeCode(output_, syntax);
+			} else {
+				appendTypeCode(output_, syntax);
+			}
+			return;
+		}
+		encode(*type, use);
+	}
+
+	void appendFunctionEnd(bool empty, bool variadic, bool is_noexcept) {
+		output_ += variadic ? 'Z' : (empty ? 'X' : '@');
+		output_ += is_noexcept ? "_E" : "Z";
+	}
+
+private:
+	enum class Action : uint8_t { Type, Parameters, RememberParameter, FunctionEnd };
+	struct Work {
+		TypeId type;
+		Action action;
+		MsvcTypeUse use;
+		size_t output_start = 0;
+	};
+
+	void appendName(std::string_view name) {
+		const auto found = std::find(names_.begin(), names_.end(), name);
+		if (found != names_.end()) {
+			output_ += static_cast<char>('0' + (found - names_.begin()));
+			return;
+		}
+		if (names_.size() < 10) {
+			names_.emplace_back(name);
+		}
+		output_.append(name).append('@');
+	}
+
+	void appendQualifiedName(std::string_view name) {
+		for (size_t separator = name.rfind("::"); separator != std::string_view::npos; separator = name.rfind("::")) {
+			appendName(name.substr(separator + 2));
+			name = name.substr(0, separator);
+		}
+		appendName(name);
+	}
+
+	const TypeInfo* findNominalType(TypeId type, CanonicalTypeKind kind) {
+		switch (kind) {
+		case CanonicalTypeKind::Record:
+			return tryFindTypeInfoByEntityId(table_.recordEntity(type));
+		case CanonicalTypeKind::NestedRecord:
+			return tryFindTypeInfoByEntityId(table_.nestedRecordEntity(type));
+		case CanonicalTypeKind::Enum:
+			return tryFindTypeInfoByEntityId(table_.enumEntity(type));
+		default:
+			return nullptr;
+		}
+	}
+
+	bool canEncode(TypeId type) {
+		std::vector<TypeId> pending{type};
+		while (!pending.empty()) {
+			const TypeId current = pending.back();
+			pending.pop_back();
+			const CanonicalTypeNode node = table_.node(current);
+			switch (node.kind) {
+			case CanonicalTypeKind::Builtin:
+				break;
+			case CanonicalTypeKind::MemberObjectPointer:
+			case CanonicalTypeKind::MemberFunctionPointer:
+				pending.push_back(table_.memberPointerOwner(current));
+				pending.push_back(node.child);
+				break;
+			case CanonicalTypeKind::Qualified:
+			case CanonicalTypeKind::Pointer:
+			case CanonicalTypeKind::LValueReference:
+			case CanonicalTypeKind::RValueReference:
+			case CanonicalTypeKind::Array:
+				pending.push_back(node.child);
+				break;
+			case CanonicalTypeKind::Function:
+				if (hasCanonicalTypeNodeFlag(node.flags, CanonicalTypeNodeFlags::DependentNoexceptFunction)) {
+					return false;
+				}
+				pending.push_back(node.child);
+				for (TypeId param = table_.functionParameters(current); param; param = table_.functionParameterNext(param)) {
+					pending.push_back(table_.functionParameterType(param));
+				}
+				break;
+			case CanonicalTypeKind::Record:
+			case CanonicalTypeKind::NestedRecord:
+			case CanonicalTypeKind::Enum:
+				if (findNominalType(current, node.kind) == nullptr) {
+					return false;
+				}
+				break;
+			default:
+				return false;
+			}
+		}
+		return true;
+	}
+
+	void appendBuiltin(CanonicalBuiltinKind builtin) {
+		if (builtin == CanonicalBuiltinKind::SignedChar) {
+			output_ += 'C';
+		} else if (builtin == CanonicalBuiltinKind::Nullptr) {
+			output_ += "$$T";
+		} else if (!tryAppendMsvcBuiltinTypeCode(output_, canonicalBuiltinToTypeCategory(builtin).value())) {
+			throw InternalError("MSVC name mangling: unsupported canonical builtin type");
+		}
+	}
+
+	void appendNominal(TypeId type, bool include_tag) {
+		const auto kind = table_.node(type).kind;
+		const TypeInfo* const info = findNominalType(type, kind);
+		if (info == nullptr) {
+			throw InternalError("MSVC name mangling: canonical type has no published nominal name");
+		}
+		if (include_tag) {
+			if (kind == CanonicalTypeKind::Enum) {
+				output_ += "W4";
+			} else {
+				const StructTypeInfo* const record = info->getStructInfo();
+				const bool is_class = record != nullptr && record->default_access == AccessSpecifier::Private;
+				output_ += record != nullptr && record->is_union ? 'T' : (is_class ? 'V' : 'U');
+			}
+		}
+		appendQualifiedName(getQualifiedTypeInfoName(*info));
+		output_ += '@';
+	}
+
+	void scheduleFunction(std::vector<Work>& pending, TypeId type, bool member) {
+		const CanonicalTypeNode node = table_.node(type);
+		if (member) {
+			ReferenceQualifier ref = ReferenceQualifier::None;
+			if (hasCanonicalTypeNodeFlag(node.flags, CanonicalTypeNodeFlags::FunctionLValueRef)) {
+				ref = ReferenceQualifier::LValueReference;
+			} else if (hasCanonicalTypeNodeFlag(node.flags, CanonicalTypeNodeFlags::FunctionRValueRef)) {
+				ref = ReferenceQualifier::RValueReference;
+			}
+			appendMsvcThisQualifierCode(output_, ref, node.qualifiers);
+		}
+		appendMsvcCallingConventionCode(output_, static_cast<CallingConvention>(node.builtin));
+		pending.push_back({type, Action::FunctionEnd, MsvcTypeUse::Type});
+		if (const TypeId params = table_.functionParameters(type)) {
+			pending.push_back({params, Action::Parameters, MsvcTypeUse::Parameter});
+		}
+		pending.push_back({node.child, Action::Type, MsvcTypeUse::Result});
+	}
+
+	void appendType(std::vector<Work>& pending, TypeId type, MsvcTypeUse use) {
+		CanonicalTypeNode node = table_.node(type);
+		CVQualifier cv = CVQualifier::None;
+		if (node.kind == CanonicalTypeKind::Qualified) {
+			cv = node.qualifiers;
+			type = node.child;
+			node = table_.node(type);
+		}
+		const bool is_tag = isCanonicalClassTypeKind(node.kind) || node.kind == CanonicalTypeKind::Enum;
+		const bool is_pointer = node.kind == CanonicalTypeKind::Pointer || node.kind == CanonicalTypeKind::MemberObjectPointer ||
+			node.kind == CanonicalTypeKind::MemberFunctionPointer;
+		if (node.kind == CanonicalTypeKind::Function) {
+			if (use == MsvcTypeUse::Parameter) {
+				output_ += 'P';
+			} else if (use != MsvcTypeUse::Pointee) {
+				output_ += "$$A";
+			}
+			output_ += '6';
+			scheduleFunction(pending, type, false);
+			return;
+		}
+		if (use == MsvcTypeUse::Pointee) {
+			appendCVQualifier(output_, node.kind == CanonicalTypeKind::Array ? CVQualifier::None : cv);
+		} else if (use == MsvcTypeUse::Result && (is_tag || (!is_pointer && cv != CVQualifier::None && node.builtin != CanonicalBuiltinKind::Void))) {
+			output_ += '?';
+			appendCVQualifier(output_, cv);
+		} else if (use == MsvcTypeUse::TemplateArgument && !is_pointer && cv != CVQualifier::None) {
+			output_ += "$$C";
+			appendCVQualifier(output_, cv);
+		}
+		if (is_pointer) {
+			output_ += static_cast<char>('P' + static_cast<uint8_t>(cv));
+		}
+		switch (node.kind) {
+		case CanonicalTypeKind::Builtin:
+			appendBuiltin(node.builtin);
+			break;
+		case CanonicalTypeKind::Pointer:
+		case CanonicalTypeKind::LValueReference:
+		case CanonicalTypeKind::RValueReference:
+			if (node.kind == CanonicalTypeKind::LValueReference) {
+				output_ += 'A';
+			} else if (node.kind == CanonicalTypeKind::RValueReference) {
+				output_ += "$$Q";
+			}
+			if (table_.node(node.child).kind != CanonicalTypeKind::Function) {
+				output_ += 'E';
+			}
+			pending.push_back({node.child, Action::Type, MsvcTypeUse::Pointee});
+			break;
+		case CanonicalTypeKind::MemberObjectPointer: {
+			const CanonicalTypeNode member = table_.node(node.child);
+			const CVQualifier member_cv = member.kind == CanonicalTypeKind::Qualified ? member.qualifiers : CVQualifier::None;
+			output_.append('E').append(static_cast<char>('Q' + static_cast<uint8_t>(member_cv)));
+			appendNominal(table_.memberPointerOwner(type), false);
+			pending.push_back({node.child, Action::Type, MsvcTypeUse::Type});
+			break;
+		}
+		case CanonicalTypeKind::MemberFunctionPointer:
+			output_ += '8';
+			appendNominal(table_.memberPointerOwner(type), false);
+			scheduleFunction(pending, node.child, true);
+			break;
+		case CanonicalTypeKind::Array:
+			appendArray(pending, type, use);
+			break;
+		case CanonicalTypeKind::Record:
+		case CanonicalTypeKind::NestedRecord:
+		case CanonicalTypeKind::Enum:
+			appendNominal(type, true);
+			break;
+		default:
+			throw InternalError("MSVC name mangling: unsupported canonical type");
+		}
+	}
+
+	void appendArray(std::vector<Work>& pending, TypeId type, MsvcTypeUse use) {
+		if (use == MsvcTypeUse::Parameter) {
+			output_ += "QE";
+			pending.push_back({table_.node(type).child, Action::Type, MsvcTypeUse::Pointee});
+			return;
+		}
+		if (use == MsvcTypeUse::Result || use == MsvcTypeUse::TemplateArgument) {
+			output_ += "$$B";
+		}
+		TypeId element = type;
+		uint64_t rank = 0;
+		for (CanonicalTypeNode node = table_.node(element); node.kind == CanonicalTypeKind::Array; node = table_.node(element)) {
+			++rank;
+			element = node.child;
+		}
+		output_ += 'Y';
+		appendMsvcUnsignedNumber(output_, rank);
+		for (TypeId dimension = type; dimension != element; dimension = table_.node(dimension).child) {
+			appendMsvcUnsignedNumber(output_, table_.node(dimension).array_extent);
+		}
+		pending.push_back({element, Action::Type, MsvcTypeUse::TemplateArgument});
+	}
+
+	void encode(TypeId type, MsvcTypeUse use) {
+		std::vector<Work> pending{{type, Action::Type, use}};
+		while (!pending.empty()) {
+			const Work work = pending.back();
+			pending.pop_back();
+			switch (work.action) {
+			case Action::Type:
+				if (work.use == MsvcTypeUse::Parameter) {
+					const auto found = std::find(parameters_.begin(), parameters_.end(), work.type);
+					if (found != parameters_.end()) {
+						output_ += static_cast<char>('0' + (found - parameters_.begin()));
+						break;
+					}
+					pending.push_back({work.type, Action::RememberParameter, work.use, output_.preview().size()});
+				}
+				appendType(pending, work.type, work.use);
+				break;
+			case Action::Parameters:
+				if (const TypeId next = table_.functionParameterNext(work.type)) {
+					pending.push_back({next, Action::Parameters, work.use});
+				}
+				pending.push_back({table_.functionParameterType(work.type), Action::Type, work.use});
+				break;
+			case Action::RememberParameter:
+				if (parameters_.size() < 10 && output_.preview().size() - work.output_start > 1) {
+					parameters_.push_back(work.type);
+				}
+				break;
+			case Action::FunctionEnd: {
+				const auto flags = table_.node(work.type).flags;
+				appendFunctionEnd(!table_.functionParameters(work.type), hasCanonicalTypeNodeFlag(flags, CanonicalTypeNodeFlags::VariadicFunction),
+					hasCanonicalTypeNodeFlag(flags, CanonicalTypeNodeFlags::NoexceptFunction));
+				break;
+			}
+			}
+		}
+	}
+
+	StringBuilder& output_;
+	CanonicalTypeTable& table_;
+	std::vector<std::string> names_;
+	std::vector<TypeId> parameters_;
+};
+
 // Generate MSVC mangled name for a function
 // Uses StringBuilder for efficient string construction and returns a committed string_view
 // Parameters:
@@ -3743,73 +4079,13 @@ inline MangledName generateMangledName(std::string_view func_name, const TypeSpe
 		return MangledName(builder.commit());
 	}
 
-	// MSVC-style mangling
-	builder.append('?');
-
-	// Handle member functions vs free functions
-	if (struct_name.isValid()) {
-		// Member function: ?name@ClassName@@QA...
-		// Extract just the function name (after ::)
-		std::string_view func_only_name = func_name;
-		size_t pos = func_name.rfind("::");
-		if (pos != std::string_view::npos) {
-			func_only_name = func_name.substr(pos + 2);
-		}
-		builder.append(func_only_name);
-		builder.append('@');
-
-		// For nested classes, reverse the order: "Outer::Inner" -> "Inner@Outer"
-		// Use rfind to iterate backwards without any allocation
-		std::string_view remaining = struct_name_sv;
-		size_t sep_pos;
-		while ((sep_pos = remaining.rfind("::")) != std::string_view::npos) {
-			builder.append(remaining.substr(sep_pos + 2));
-			builder.append('@');
-			remaining = remaining.substr(0, sep_pos);
-		}
-		builder.append(remaining);  // Append the first (outermost) part
-
-		// MSVC: static members use @@SA, non-static members use QEAA/QEBA (__cdecl/x64).
-		if (is_static_member) {
-			builder.append("@@SA");
-		} else {
-			appendMsvcMemberFunctionNameQualifierCode(builder, is_const_method, function_ref_qualifier);
-		}
-	} else if (!namespace_path.empty()) {
-		// Namespace-scoped free function: ?name@Namespace@@YA...
-		builder.append(func_name);
-		builder.append('@');
-
-		// Append namespace parts in reverse order with @ separators
-		for (auto it = namespace_path.rbegin(); it != namespace_path.rend(); ++it) {
-			builder.append(*it);
-			if (std::next(it) != namespace_path.rend()) {
-				builder.append('@');
-			}
-		}
-
-		builder.append("@@YA");	// @@ + calling convention (__cdecl)
-	} else {
-		// Free function in global namespace: ?name@@YA...
-		builder.append(func_name);
-		builder.append("@@YA");	// @@ + calling convention (__cdecl)
+	MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes());
+	context.appendFunctionHead(func_name, struct_name_sv, namespace_path, is_const_method, function_ref_qualifier, is_static_member);
+	context.appendSyntaxType(return_type, MsvcTypeUse::Result);
+	for (const TypeSpecifierNode& param_type : param_types) {
+		context.appendSyntaxType(param_type, MsvcTypeUse::Parameter);
 	}
-
-	// Add return type code
-	appendTypeCode(builder, return_type);
-
-	// Add parameter type codes
-	// For MSVC, if there are no parameters, use 'X' to indicate void parameter list
-	if (param_types.empty()) {
-		builder.append('X');
-	} else {
-		for (const auto& param_type : param_types) {
-			appendParameterTypeCode(builder, param_type);
-		}
-	}
-
-	appendMsvcFunctionParameterListTerminator(
-		builder, param_types.size(), is_variadic);
+	context.appendFunctionEnd(param_types.empty(), is_variadic, false);
 
 	return MangledName(builder.commit());
 }
@@ -3866,65 +4142,13 @@ inline MangledName generateMangledName(std::string_view func_name, const TypeSpe
 		return MangledName(builder.commit());
 	}
 
-	// MSVC-style mangling
-	builder.append('?');
-
-	// Handle member functions vs free functions
-	if (struct_name.isValid()) {
-		std::string_view func_only_name = func_name;
-		size_t pos = func_name.rfind("::");
-		if (pos != std::string_view::npos) {
-			func_only_name = func_name.substr(pos + 2);
-		}
-		builder.append(func_only_name);
-		builder.append('@');
-
-		// For nested classes, reverse the order using rfind
-		std::string_view remaining = struct_name_sv;
-		size_t sep_pos;
-		while ((sep_pos = remaining.rfind("::")) != std::string_view::npos) {
-			builder.append(remaining.substr(sep_pos + 2));
-			builder.append('@');
-			remaining = remaining.substr(0, sep_pos);
-		}
-		builder.append(remaining);
-
-		if (is_static_member) {
-			builder.append("@@SA");
-		} else {
-			appendMsvcMemberFunctionNameQualifierCode(builder, is_const_method, function_ref_qualifier);
-		}
-	} else if (!namespace_path.empty()) {
-		builder.append(func_name);
-		builder.append('@');
-		for (auto it = namespace_path.rbegin(); it != namespace_path.rend(); ++it) {
-			builder.append(*it);
-			if (std::next(it) != namespace_path.rend()) {
-				builder.append('@');
-			}
-		}
-		builder.append("@@YA");
-	} else {
-		builder.append(func_name);
-		builder.append("@@YA");
+	MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes());
+	context.appendFunctionHead(func_name, struct_name_sv, namespace_path, is_const_method, function_ref_qualifier, is_static_member);
+	context.appendSyntaxType(return_type, MsvcTypeUse::Result);
+	for (const ASTNode& param : param_nodes) {
+		context.appendSyntaxType(param.as<DeclarationNode>().type_specifier_node(), MsvcTypeUse::Parameter);
 	}
-
-	// Add return type code
-	appendTypeCode(builder, return_type);
-
-	// Add parameter type codes directly from param nodes
-	// For MSVC, if there are no parameters, use 'X' to indicate void parameter list
-	if (param_nodes.empty()) {
-		builder.append('X');
-	} else {
-		for (const auto& param : param_nodes) {
-			const DeclarationNode& param_decl = param.as<DeclarationNode>();
-			appendParameterTypeCode(builder, param_decl.type_specifier_node());
-		}
-	}
-
-	appendMsvcFunctionParameterListTerminator(
-		builder, param_nodes.size(), is_variadic);
+	context.appendFunctionEnd(param_nodes.empty(), is_variadic, false);
 
 	return MangledName(builder.commit());
 }
