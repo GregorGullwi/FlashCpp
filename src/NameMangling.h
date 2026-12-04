@@ -2532,9 +2532,12 @@ inline void appendCanonicalItaniumTypeCodeWithSubstitution(OutputType& output, C
 		return;
 	}
 	const CanonicalTypeNode node = table.node(type);
-	if (isMigratableItaniumSpecialization(table, type)) {
-		appendCanonicalItaniumTemplateSpecializationName<OutputType, true>(output, table, type);
-		return;
+	if (node.kind == CanonicalTypeKind::TemplateSpecialization) {
+		const TypeId specialization = tryResolvePlainOwnerMemberSpecialization(table, type).value_or(type);
+		if (isMigratableItaniumSpecialization(table, specialization)) {
+			appendCanonicalItaniumTemplateSpecializationName<OutputType, true>(output, table, specialization);
+			return;
+		}
 	}
 	// Nominal and builtin types are handled by the name encoder's own
 	// substitution table: N...E is not a separate candidate from its prefix.
@@ -2656,13 +2659,9 @@ inline void appendCanonicalItaniumTypeCodeImpl(OutputType& output, CanonicalType
 		appendCanonicalItaniumFunctionTypeCodeImpl<OutputType, UseSubstitutions>(output, table, type, true);
 		return;
 	case CanonicalTypeKind::MemberObjectPointer:
-		output += 'M';
-		appendCanonicalItaniumTypeName(output, table, table.memberPointerOwner(type));
-		append_child(node.child);
-		return;
 	case CanonicalTypeKind::MemberFunctionPointer:
 		output += 'M';
-		appendCanonicalItaniumTypeName(output, table, table.memberPointerOwner(type));
+		append_child(table.memberPointerOwner(type));
 		append_child(node.child);
 		return;
 	case CanonicalTypeKind::Record:
