@@ -11630,6 +11630,16 @@ TEST_CASE("Mangling reports invalid type state and encoding limitations as inter
 	CHECK_THROWS_AS(NameMangling::appendItaniumTypeTemplateArgs(output, unsupported_value_argument), InternalError);
 }
 
+TEST_CASE("Qualified name construction accepts namespace views and an interned leaf") {
+	const StringHandle owner = StringTable::getOrInternStringHandle("Owner");
+	const std::array<std::string_view, 0> global{};
+	const std::array<std::string_view, 2> nested{"outer", "inner"};
+	const std::array<std::string_view, 2> empty_component{"", "inner"};
+	CHECK(buildQualifiedNameFromStrings(global, owner) == owner);
+	CHECK(buildQualifiedNameFromStrings(nested, owner).view() == "outer::inner::Owner");
+	CHECK(buildQualifiedNameFromStrings(empty_component, owner).view() == "::inner::Owner");
+}
+
 TEST_CASE("Member function ref qualifiers are retained by ABI mangling") {
 	struct ManglingStyleGuard {
 		NameMangling::ManglingStyle original = NameMangling::g_mangling_style;
