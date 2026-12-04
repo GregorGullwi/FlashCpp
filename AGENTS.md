@@ -91,16 +91,19 @@ To show IR, use `--log-level=Codegen:debug`
 * Any logical construct whose joined form is 160 characters or fewer (counting
   each tab as one character) MUST be written as a single line. This applies to
   function signatures and their calls, declarations and initializers, `for`
-  headers, conditions, ternaries, and nested calls. Breaking such a line is a
-  defect: re-join it when touching the code, and do not introduce new wraps for
-  a line that fits. If-statements are exempt because they must always use the
-  braced multi-line form, and files under `tests/` are exempt from this rule.
+  headers, conditions, ternaries, and nested or chained calls such as
+  `StringBuilder().append(...)`. Breaking such a line is a defect: re-join it
+  when touching the code, and do not introduce new wraps for a line that fits.
+  If-statements are exempt because they must always use the braced multi-line
+  form, and files under `tests/` are exempt from this rule.
 * Break a construct only when the joined line would exceed 160 characters, or
-  when a braced/initializer list or a call whose arguments form a nested block
-  is genuinely clearer multi-line. When a construct must be broken, fill each
-  line up to the limit before wrapping rather than wrapping one argument or
-  operand per line. The exception is if-statements, which never should be a
-  one-liner;
+  when a braced/initializer list or a call whose arguments form a genuinely
+  nested block is clearer multi-line; a chained `StringBuilder().append(...)`
+  is not such a block. When a construct must be broken, fill each line as close
+  to 160 columns as possible before wrapping. Pack multiple parameters,
+  arguments, or chained calls onto the same line up to the limit; do not wrap
+  one argument or operand per line merely for readability. If-statements are
+  always braced multi-line and exempt from this rule;
  - bad:
 	std::string_view base_template_name =
 		StringTable::getStringView(deferred_base.base_template_name);
