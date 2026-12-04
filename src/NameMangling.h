@@ -274,6 +274,21 @@ inline const TypeInfo* tryFindPublishedClassTypeInfoForCanonicalOwner(
 	return nullptr;
 }
 
+// A simple primary name is the only spelling an Itanium nested-name component
+// may take. A qualified or hashed name means the owner identity was not published
+// as a direct member primary, so callers stay on their unmigrated path.
+inline std::string_view tryGetItaniumSimpleTemplatePrimaryName(CanonicalTypeTable& table, TypeId specialization) {
+	const TypeInfo* const type_info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, specialization);
+	if (type_info == nullptr || !type_info->baseTemplateName().isValid()) {
+		return {};
+	}
+	const std::string_view primary = StringTable::getStringView(type_info->baseTemplateName());
+	if (primary.empty() || primary.find('$') != std::string_view::npos || primary.find("::") != std::string_view::npos) {
+		return {};
+	}
+	return primary;
+}
+
 // Ordered member-pointer components publish their declaring class as EntityId or
 // TypeId. Resolve the published specialization/record TypeInfo without collapsing
 // TemplateSpecialization owners to their primary pattern. Flat spelling remains a
@@ -1321,6 +1336,7 @@ inline void appendMsvcFunctionParameterListTerminator(
 template <typename T>
 concept ItaniumSubsAware = requires(T& t, std::string_view sv, std::string s) {
 	{ t.tryEmitSubstitution(sv) } -> std::same_as<bool>;
+	{ t.hasSubstitution(sv) } -> std::same_as<bool>;
 	t.addSubstitution(std::move(s));
 };
 
@@ -1441,6 +1457,10 @@ public:
 			}
 		}
 		return false;
+	}
+
+	bool hasSubstitution(std::string_view key) const {
+		return std::find(subs_.begin(), subs_.end(), key) != subs_.end();
 	}
 
 	// Add a new substitution candidate. Duplicates are silently ignored.
@@ -1616,64 +1636,64 @@ inline void appendItaniumTemplateIdName(OutputType& output, std::string_view qua
 	if constexpr (!ItaniumSubsAware<OutputType>) {
 		appendItaniumQualifiedTypeName(output, qualified_name);
 		append_args(output);
-		return;
-	}
-	if (output.tryEmitSubstitution(full_key)) {
-		return;
-	}
-	const size_t first_separator = qualified_name.find("::");
-	const size_t next_separator = first_separator == std::string_view::npos
-		? std::string_view::npos
-		: qualified_name.find("::", first_separator + 2);
-	const bool nested = first_separator != std::string_view::npos &&
-		!(first_separator == 3 && qualified_name.starts_with("std::") && next_separator == std::string_view::npos);
-	const std::string prefix_key = computeItaniumTypeSubstitutionKey(qualified_name);
-	if (nested) {
-		output += 'N';
-	}
-	if (output.tryEmitSubstitution(prefix_key)) {
-		append_args(output);
+	} else {
+		if (output.tryEmitSubstitution(full_key)) {
+			return;
+		}
+		const size_t first_separator = qualified_name.find("::");
+		const size_t next_separator = first_separator == std::string_view::npos
+			? std::string_view::npos
+			: qualified_name.find("::", first_separator + 2);
+		const bool nested = first_separator != std::string_view::npos &&
+			!(first_separator == 3 && qualified_name.starts_with("std::") && next_separator == std::string_view::npos);
+		const std::string prefix_key = computeItaniumTypeSubstitutionKey(qualified_name);
+		if (nested) {
+			output += 'N';
+		}
+		if (output.tryEmitSubstitution(prefix_key)) {
+			append_args(output);
+			output += 'E';
+			output.addSubstitution(std::string(full_key));
+			return;
+		}
+		if (!nested) {
+			appendItaniumQualifiedTypeName(output, qualified_name);
+			output.addSubstitution(prefix_key);
+			append_args(output);
+			output.addSubstitution(std::string(full_key));
+			return;
+		}
+		std::string accumulated;
+		size_t start = 0;
+		while (start < qualified_name.size()) {
+			size_t end = qualified_name.find("::", start);
+			if (end == std::string_view::npos) {
+				end = qualified_name.size();
+			}
+			const std::string_view component = qualified_name.substr(start, end - start);
+			if (component == "std") {
+				output += "St";
+				accumulated += "St";
+			} else {
+				const std::string encoded_component = component.empty()
+					? std::string("12_GLOBAL__N_1")
+					: std::to_string(component.size()) + std::string(component);
+				accumulated += encoded_component;
+				if (end != qualified_name.size() && output.tryEmitSubstitution(accumulated)) {
+					start = end + 2;
+					continue;
+				}
+				output += encoded_component;
+				output.addSubstitution(accumulated);
+				if (end == qualified_name.size()) {
+					append_args(output);
+				}
+			}
+			start = (end == qualified_name.size()) ? end : end + 2;
+		}
 		output += 'E';
 		output.addSubstitution(std::string(full_key));
-		return;
 	}
-	if (!nested) {
-		appendItaniumQualifiedTypeName(output, qualified_name);
-		output.addSubstitution(prefix_key);
-		append_args(output);
-		output.addSubstitution(std::string(full_key));
-		return;
-	}
-	std::string accumulated;
-	size_t start = 0;
-	while (start < qualified_name.size()) {
-		size_t end = qualified_name.find("::", start);
-		if (end == std::string_view::npos) {
-			end = qualified_name.size();
-		}
-		const std::string_view component = qualified_name.substr(start, end - start);
-		if (component == "std") {
-			output += "St";
-			accumulated += "St";
-		} else {
-			const std::string encoded_component = component.empty()
-				? std::string("12_GLOBAL__N_1")
-				: std::to_string(component.size()) + std::string(component);
-			accumulated += encoded_component;
-			if (end != qualified_name.size() && output.tryEmitSubstitution(accumulated)) {
-				start = end + 2;
-				continue;
-			}
-			output += encoded_component;
-			output.addSubstitution(accumulated);
-			if (end == qualified_name.size()) {
-				append_args(output);
-			}
-		}
-		start = (end == qualified_name.size()) ? end : end + 2;
-	}
-	output += 'E';
-	output.addSubstitution(std::string(full_key));
 }
 
 template <typename OutputType>
@@ -1951,20 +1971,14 @@ inline void appendCanonicalItaniumTypeCode(OutputType& output, CanonicalTypeTabl
 template <typename OutputType>
 inline void appendCanonicalItaniumTypeCodeWithSubstitution(OutputType& output, CanonicalTypeTable& table, TypeId type);
 
-// Only namespace-scope canonical class-template specializations are migrated
-// here. Member-owned primaries and unresolved partial or dependent shapes stay
-// on their existing unmigrated spelling.
+// Namespace-scope and directly member-owned canonical class-template
+// specializations are migrated here. Every enclosing owner must be a published
+// canonical specialization with a simple primary name; unresolved, partial, or
+// dependent shapes stay on their existing unmigrated spelling.
 inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId type) {
 	std::vector<TypeId> pending;
-	pending.push_back(type);
-	while (!pending.empty()) {
-		const TypeId current = pending.back();
-		pending.pop_back();
-		const CanonicalTypeNode node = table.node(current);
-		if (node.kind != CanonicalTypeKind::TemplateSpecialization || table.templateSpecializationOwner(current)) {
-			return false;
-		}
-		for (TypeId link = table.templateSpecializationArguments(current); link; link = table.templateArgumentNext(link)) {
+	const auto validate_arguments = [&](TypeId specialization) {
+		for (TypeId link = table.templateSpecializationArguments(specialization); link; link = table.templateArgumentNext(link)) {
 			switch (table.templateArgumentKind(link)) {
 			case CanonicalTemplateArgKind::Type: {
 				const TypeId argument = table.templateArgumentType(link);
@@ -1984,6 +1998,33 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 			default:
 				return false;
 			}
+		}
+		return true;
+	};
+	pending.push_back(type);
+	while (!pending.empty()) {
+		const TypeId current = pending.back();
+		pending.pop_back();
+		if (table.node(current).kind != CanonicalTypeKind::TemplateSpecialization) {
+			return false;
+		}
+		std::vector<TypeId> owner_chain;
+		owner_chain.push_back(current);
+		for (TypeId owner = table.templateSpecializationOwner(current); owner; owner = table.templateSpecializationOwner(owner)) {
+			if (std::find(owner_chain.begin(), owner_chain.end(), owner) != owner_chain.end()) {
+				return false;
+			}
+			owner_chain.push_back(owner);
+			if (table.node(owner).kind != CanonicalTypeKind::TemplateSpecialization || tryGetItaniumSimpleTemplatePrimaryName(table, owner).empty() ||
+				!validate_arguments(owner)) {
+				return false;
+			}
+		}
+		if (owner_chain.size() > 1 && tryGetItaniumSimpleTemplatePrimaryName(table, current).empty()) {
+			return false;
+		}
+		if (!validate_arguments(current)) {
+			return false;
 		}
 	}
 	return true;
@@ -2038,15 +2079,112 @@ inline void appendCanonicalItaniumTemplateArgs(OutputType& output, CanonicalType
 	output += 'E';
 }
 
-// Mangle a namespace-scope class-template specialization from its canonical
-// TemplateDeclId and argument TypeIds. The primary's published name is the ABI
-// spelling; instantiated registry names and their hash suffixes never reach a
-// symbol. Member-owned primaries and unpublished facts stay unencoded here.
+// A nested-name segment is either a literal component (namespace or primary name)
+// or a canonical template-argument list. Its key is the accumulated encoding
+// without the N...E wrapper, which is the Itanium substitution-table form.
+struct ItaniumCanonicalNameSegment {
+	std::string key;
+	std::string literal;
+	TypeId args_owner{};
+	bool is_args = false;
+	bool substitution_candidate = true;
+};
+
+// Compose a member-owned class-template specialization from the published
+// canonical owner chain, each member's TemplateDeclId, and each member's own
+// argument TypeIds. Every prefix is a substitution candidate, so a repeated
+// owner prefix or a repeated full specialization emits one back-reference.
+template <typename OutputType, bool UseSubstitutions>
+inline void appendCanonicalItaniumMemberTemplateSpecializationName(OutputType& output, CanonicalTypeTable& table, TypeId specialization) {
+	std::vector<TypeId> chain;
+	TypeId link = specialization;
+	while (true) {
+		chain.push_back(link);
+		const TypeId owner = table.templateSpecializationOwner(link);
+		if (!owner) {
+			break;
+		}
+		if (std::find(chain.begin(), chain.end(), owner) != chain.end()) {
+			throw InternalError("Itanium name mangling: cyclic member template owner chain");
+		}
+		link = owner;
+	}
+	std::reverse(chain.begin(), chain.end());
+	const TypeInfo* const root_info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, chain.front());
+	if (root_info == nullptr) {
+		throw InternalError("Itanium name mangling: member template owner has no published name");
+	}
+	const NamespaceHandle ns = root_info->sourceNamespace().isValid() ? root_info->sourceNamespace() : root_info->namespaceHandle();
+	std::vector<ItaniumCanonicalNameSegment> segments;
+	std::string accumulated_key;
+	const auto append_literal_segment = [&](std::string literal, bool is_std) {
+		accumulated_key += literal;
+		segments.push_back({accumulated_key, std::move(literal), {}, false, !is_std});
+	};
+	for (const std::string_view component : buildNamespacePathFromHandle(ns)) {
+		const std::string literal = component == "std"
+			? std::string("St")
+			: (component.empty() ? std::string("12_GLOBAL__N_1") : std::to_string(component.size()) + std::string(component));
+		append_literal_segment(literal, component == "std");
+	}
+	for (const TypeId member : chain) {
+		const std::string_view primary = tryGetItaniumSimpleTemplatePrimaryName(table, member);
+		if (primary.empty()) {
+			throw InternalError("Itanium name mangling: member template has no published primary name");
+		}
+		append_literal_segment(std::to_string(primary.size()) + std::string(primary), false);
+		StringBuilder args_builder;
+		appendCanonicalItaniumTemplateArgs<StringBuilder, false>(args_builder, table, member);
+		const std::string args(args_builder.commit());
+		accumulated_key += args;
+		segments.push_back({accumulated_key, {}, member, true, true});
+	}
+	if constexpr (ItaniumSubsAware<OutputType>) {
+		if (output.tryEmitSubstitution(segments.back().key)) {
+			return;
+		}
+	}
+	output += 'N';
+	size_t start = 0;
+	if constexpr (ItaniumSubsAware<OutputType>) {
+		for (size_t index = segments.size(); index > 0; --index) {
+			if (output.hasSubstitution(segments[index - 1].key)) {
+				start = index - 1;
+				(void)output.tryEmitSubstitution(segments[start].key);
+				++start;
+				break;
+			}
+		}
+	}
+	for (size_t index = start; index < segments.size(); ++index) {
+		const ItaniumCanonicalNameSegment& segment = segments[index];
+		if (segment.is_args) {
+			appendCanonicalItaniumTemplateArgs<OutputType, UseSubstitutions>(output, table, segment.args_owner);
+		} else {
+			output += segment.literal;
+		}
+		if constexpr (ItaniumSubsAware<OutputType>) {
+			if (segment.substitution_candidate) {
+				output.addSubstitution(segment.key);
+			}
+		}
+	}
+	output += 'E';
+}
+
+// Mangle a class-template specialization from its canonical TemplateDeclId and
+// argument TypeIds. The primary's published name is the ABI spelling;
+// instantiated registry names and their hash suffixes never reach a symbol.
+// Unpublished facts stay unencoded here.
 template <typename OutputType, bool UseSubstitutions>
 inline void appendCanonicalItaniumTemplateSpecializationName(OutputType& output, CanonicalTypeTable& table, TypeId specialization) {
 	const CanonicalTypeNode node = table.node(specialization);
-	if (node.kind != CanonicalTypeKind::TemplateSpecialization || table.templateSpecializationOwner(specialization)) {
+	if (node.kind != CanonicalTypeKind::TemplateSpecialization) {
 		throw InternalError("Itanium name mangling: unsupported canonical class-template family");
+	}
+	if (table.templateSpecializationOwner(specialization)) {
+		appendCanonicalItaniumMemberTemplateSpecializationName<OutputType, UseSubstitutions>(output, table, specialization);
+		return;
 	}
 	const TypeInfo* const type_info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, specialization);
 	if (type_info == nullptr || !type_info->baseTemplateName().isValid()) {
@@ -2365,6 +2503,29 @@ inline bool hasItaniumCanonicalCallableShape(const TypeSpecifierNode& type_node)
 	return false;
 }
 
+// A member pointer whose declaring class is a published canonical
+// specialization uses that owner's identity instead of its flat registry name.
+template <typename OutputType>
+inline void appendItaniumMemberFunctionPointerTypeCodeWithCanonicalOwner(OutputType& output, CanonicalTypeTable& table,
+	TypeId owner, const FunctionSignature& signature) {
+	StringBuilder key_builder;
+	key_builder += 'M';
+	appendCanonicalItaniumTemplateSpecializationName<StringBuilder, false>(key_builder, table, owner);
+	appendItaniumFunctionTypeCode(key_builder, signature);
+	std::string substitution_key(key_builder.commit());
+	if constexpr (ItaniumSubsAware<OutputType>) {
+		if (output.tryEmitSubstitution(substitution_key)) {
+			return;
+		}
+	}
+	output += 'M';
+	appendCanonicalItaniumTemplateSpecializationName<OutputType, true>(output, table, owner);
+	appendItaniumFunctionTypeCode(output, signature);
+	if constexpr (ItaniumSubsAware<OutputType>) {
+		output.addSubstitution(std::move(substitution_key));
+	}
+}
+
 // Callable and member-pointer parameters are encoded from the canonical type
 // imported from the resolved declarator, never from the flat FunctionPointer
 // projection. The import owns [dcl.fct]/5 adjustment and keeps ordered return
@@ -2548,6 +2709,16 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 		if (!normalized.has_function_signature()) {
 			throw InternalError(
 				"Itanium name mangling: MemberFunctionPointer type missing function signature");
+		}
+		if constexpr (ItaniumSubsAware<OutputType>) {
+			if (normalized.has_member_class_type_id()) {
+				CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+				const TypeId owner = normalized.member_class_type_id();
+				if (isMigratableItaniumSpecialization(table, owner)) {
+					appendItaniumMemberFunctionPointerTypeCodeWithCanonicalOwner(output, table, owner, normalized.function_signature());
+					break;
+				}
+			}
 		}
 		const std::string_view class_name =
 			getItaniumMemberPointerClassName(output, normalized);
