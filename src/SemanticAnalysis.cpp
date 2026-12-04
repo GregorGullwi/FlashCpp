@@ -14335,6 +14335,69 @@ void SemanticAnalysis::markOdrUsedSameTypeConstructor(const StructTypeInfo& stru
 	markOdrUsedImplicitSpecialMember(struct_info, selected->function_decl.as<ConstructorDeclarationNode>());
 }
 
+bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
+	const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type) {
+	if (!expr_node.is<ExpressionNode>() || !arg_type_id || !param_type_id) {
+		return false;
+	}
+	// A cast already on this expression means a converting constructor or
+	// conversion operator was selected for it. Its slot's type is then the
+	// conversion target, not the source class, so this is not a same-class
+	// copy-initialization (and the earlier annotation must be left intact).
+	if (const auto slot = getSlot(&expr_node.as<ExpressionNode>()); slot.has_value() && slot->has_cast()) {
+		return false;
+	}
+	const CanonicalTypeDesc& source_desc = type_context_.get(arg_type_id);
+	const CanonicalTypeDesc& target_desc = type_context_.get(param_type_id);
+	if (!is_struct_type(source_desc.category()) || !is_struct_type(target_desc.category()) ||
+		!source_desc.type_index.is_valid() || !target_desc.type_index.is_valid() ||
+		arg_type.is_array() || param_type.is_array() ||
+		arg_type.runtime_pointer_depth() != 0 || param_type.runtime_pointer_depth() != 0 ||
+		!isLogicallySameStructType(source_desc.type_index, target_desc.type_index)) {
+		return false;
+	}
+	const ValueCategory source_category = inferExpressionValueCategory(expr_node);
+	if (source_category == ValueCategory::PRValue) {
+		return false;
+	}
+	const TypeInfo* const target_type_info = tryGetTypeInfo(target_desc.type_index);
+	const StructTypeInfo* const struct_info = target_type_info != nullptr ? target_type_info->getStructInfo() : nullptr;
+	if (struct_info == nullptr) {
+		return false;
+	}
+	const bool prefer_move = source_category != ValueCategory::LValue;
+	const StructMemberFunction* const selected = struct_info->findPreferredSameTypeConstructor(prefer_move, true);
+	if (selected == nullptr || !selected->function_decl.is<ConstructorDeclarationNode>()) {
+		return false;
+	}
+	const ConstructorDeclarationNode& ctor = selected->function_decl.as<ConstructorDeclarationNode>();
+	if (ctor.is_implicit() || ctor.is_explicitly_defaulted() || ctor.parameter_nodes().empty()) {
+		return false;
+	}
+	const ASTNode& first_param = ctor.parameter_nodes().front();
+	if (!first_param.is<DeclarationNode>()) {
+		return false;
+	}
+	const TypeSpecifierNode& ctor_param_type = first_param.as<DeclarationNode>().type_specifier_node();
+	if (ctor_param_type.is_rvalue_reference() != prefer_move || !struct_info->isOwnTypeIndex(ctor_param_type.type_index())) {
+		return false;
+	}
+	ImplicitCastInfo cast_info;
+	cast_info.source_type_id = arg_type_id;
+	cast_info.target_type_id = param_type_id;
+	cast_info.cast_kind = StandardConversionKind::UserDefined;
+	cast_info.value_category_after = ValueCategory::PRValue;
+	cast_info.selected_constructor = &ctor;
+	const void* const key = &expr_node.as<ExpressionNode>();
+	SemanticSlot slot = getSlot(key).value_or(SemanticSlot{});
+	slot.type_id = param_type_id;
+	slot.cast_info_index = allocateCastInfo(cast_info);
+	slot.value_category = ValueCategory::PRValue;
+	setSlot(key, slot);
+	stats_.slots_filled++;
+	return true;
+}
+
 bool SemanticAnalysis::tryAnnotateCopyInitConvertingConstructor(const ASTNode& expr_node,
 																CanonicalTypeId target_type_id,
 																const char* context_description,
@@ -15862,6 +15925,9 @@ void SemanticAnalysis::tryAnnotateSingleArgConversion(const ASTNode& arg,
 	// canonical_types_match returns true due to the hybrid pointer+array descriptor produced
 	// by inferResolvedSymbolType for identifier-based arrays.
 	const bool arg_is_array = arg_type_id && !type_context_.get(arg_type_id).array_dimensions.empty();
+	if (arg_binding_type.has_value() && tryAnnotateSameTypeCopyInitConstructor(arg, arg_type_id, param_type_id, *arg_binding_type, param_type)) {
+		return;
+	}
 	if (arg_type_id && !arg_is_array && canonical_types_match(arg_type_id, param_type_id)) {
 		if (null_pointer_constant_to_nullptr &&
 			original_arg_type_id &&

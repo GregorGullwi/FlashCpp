@@ -756,6 +756,12 @@ private:
 												  CanonicalTypeId target_type_id,
 												  const char* context_description,
 												  CanonicalTypeId expr_type_id);
+	// [dcl.init]/17.6.1: a by-value parameter initialized from a glvalue of the
+	// same class needs its copy/move constructor published for codegen. Only
+	// user-provided copy/move constructors are annotated; an implicit copy is a
+	// plain object copy that the existing by-value ABI already performs.
+	bool tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
+		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type);
 	bool isSameTypeConstructorCallInitialization(const ASTNode& expr_node,
 												 CanonicalTypeId target_type_id);
 	void tryAnnotateVariableInitializationConversion(const ASTNode& init_expr,
