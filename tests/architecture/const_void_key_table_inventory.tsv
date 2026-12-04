@@ -1,0 +1,32 @@
+src/AstToIr.h	std::unordered_map<const void*, ASTNode> deferred_inline_function_nodes_;	1	legacy-codegen-bookkeeping	stable-node-identity
+src/AstToIr.h	std::unordered_map<const void*, StringHandle> case_label_names;	1	legacy-codegen-bookkeeping	stable-node-identity
+src/AstToIr.h	std::unordered_set<const void*> deferred_member_function_nodes_;	1	legacy-codegen-bookkeeping	stable-node-identity
+src/AstToIr.h	std::unordered_set<const void*> emitted_constructor_nodes_;	1	legacy-codegen-bookkeeping	stable-node-identity
+src/AstToIr.h	std::unordered_set<const void*> needed_inline_function_nodes_;	1	legacy-codegen-bookkeeping	stable-node-identity
+src/AstToIr.h	std::unordered_set<const void*> nrvo_candidate_declarations_;	1	migration-era-semantic-table	stable-decl-identity
+src/CanonicalTypeAdapter.h	std::unordered_set<const void*> active_sources;	1	migration-era-traversal-guard	canonical-type-identity
+src/Parser.h	mutable std::unordered_set<const void*> expression_type_resolution_stack_;	1	legacy-parser-memo	stable-node-identity
+src/Parser.h	std::unordered_set<const void*> instantiated_node_keys_;	1	legacy-parser-memo	stable-node-identity
+src/Parser.h	std::unordered_set<const void*> pending_semantic_root_keys_;	1	legacy-parser-memo	stable-node-identity
+src/ParserTemplateHelpers.h	std::unordered_map<const void*, ASTNode> by_node;	1	legacy-parser-memo	stable-node-identity
+src/ParserTemplateHelpers.h	std::unordered_map<const void*, size_t> by_node;	1	legacy-parser-memo	stable-node-identity
+src/Parser_Expr_PrimaryExpr.cpp	std::unordered_set<const void*> seen;	1	legacy-parser-memo	stable-node-identity
+src/Parser_Templates_Inst_Deduction.cpp	std::unordered_set<const void*> kept_declarations;	1	legacy-parser-memo	stable-decl-identity
+src/Parser_Templates_Inst_Deduction.cpp	std::unordered_set<const void*> seen_declarations;	1	legacy-parser-memo	stable-decl-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	std::unordered_set<const void*> seen_declarations;	1	legacy-parser-memo	stable-decl-identity
+src/SemanticAnalysis.h	std::unordered_map<const void*, ResolvedMemberAccessInfo> resolved_member_access_table_;	1	legacy-sema-query-state	stable-node-identity
+src/SemanticAnalysis.h	std::unordered_map<const void*, SemanticSlot> compound_assign_back_conv_;	1	legacy-sema-query-state	stable-node-identity
+src/SemanticAnalysis.h	std::unordered_map<const void*, SemanticSlot> semantic_slots_;	1	legacy-sema-query-state	stable-node-identity
+src/SemanticAnalysis.h	std::unordered_map<const void*, TypeSpecifierNode> overload_resolution_arg_types_;	1	legacy-sema-query-state	stable-node-identity
+src/SemanticAnalysis.h	std::unordered_map<const void*, const ConstructorDeclarationNode*> selected_initializer_constructors_;	1	migration-era-semantic-table	stable-node-identity
+src/SemanticAnalysis.h	std::unordered_map<const void*, const FunctionDeclarationNode*> op_call_table_;	1	legacy-sema-query-state	stable-call-identity
+src/SemanticAnalysis.h	std::unordered_map<const void*, const FunctionDeclarationNode*> resolved_direct_call_table_;	1	legacy-sema-query-state	stable-call-identity
+src/SemanticAnalysis.h	std::unordered_map<const void*, std::vector<CallArgReferenceBindingInfo>> call_ref_bindings_;	1	legacy-sema-query-state	stable-call-identity
+src/SemanticAnalysis.h	std::unordered_set<const void*> access_checked_template_pattern_bodies_;	1	migration-era-semantic-table	canonical-template-identity
+src/SemanticAnalysis.h	std::unordered_set<const void*> analyzed_direct_call_queries_;	1	legacy-sema-query-state	stable-call-identity
+src/SemanticAnalysis.h	std::unordered_set<const void*> analyzed_member_access_queries_;	1	legacy-sema-query-state	stable-node-identity
+src/SemanticAnalysis.h	std::unordered_set<const void*> analyzed_op_call_queries_;	1	legacy-sema-query-state	stable-call-identity
+src/SemanticAnalysis.h	std::unordered_set<const void*> analyzed_overload_resolution_arg_queries_;	1	legacy-sema-query-state	stable-node-identity
+src/SemanticAnalysis.h	std::unordered_set<const void*> normalized_ast_nodes_;	1	legacy-sema-query-state	stable-node-identity
+src/SemanticAnalysis.h	std::unordered_set<const void*> normalized_bodies_;	1	legacy-sema-query-state	stable-node-identity
+src/SemanticAnalysis.h	std::unordered_set<const void*> normalized_root_nodes_;	1	legacy-sema-query-state	stable-node-identity
