@@ -29,6 +29,35 @@ class FrontendContext;
 template <typename T>
 void journalLegacyAstOwnerRewrite(T& owner);
 
+// Boundary-1 telemetry collected by FrontendContext. Fixed-width fields keep
+// the report stable across LP64 and LLP64 builds. The snapshot is a detached
+// value: it copies the context-owned counters and the already-existing string
+// table and InlineVector counters at collection time, so it adds no global
+// state and remains valid after the context is destroyed.
+struct FrontendTelemetrySnapshot {
+	std::array<DomainByteStats, 4> domain_bytes{};
+	uint64_t scope_records = 0;
+	uint64_t scope_arena_used_bytes = 0;
+	uint64_t scope_arena_reserved_bytes = 0;
+	uint64_t declaration_records = 0;
+	uint64_t entity_records = 0;
+	uint64_t declaration_arena_used_bytes = 0;
+	uint64_t declaration_arena_reserved_bytes = 0;
+	uint64_t entity_arena_used_bytes = 0;
+	uint64_t entity_arena_reserved_bytes = 0;
+	uint64_t syntax_objects = 0;
+	std::array<uint64_t, static_cast<std::size_t>(SyntaxAstFamily::Count)> syntax_family_counts{};
+	std::array<uint64_t, static_cast<std::size_t>(DeclKind::Count)> declaration_kind_counts{};
+	std::array<uint64_t, static_cast<std::size_t>(DeclKind::Count)> entity_kind_counts{};
+	uint64_t canonical_type_records = 0;
+	uint64_t dependent_expression_records = 0;
+	uint64_t template_declaration_records = 0;
+	uint64_t string_table_entries = 0;
+	uint64_t string_table_spelling_bytes = 0;
+	uint64_t inline_vector_spills = 0;
+	std::array<uint64_t, static_cast<std::size_t>(FlashCpp::InlineVectorSpillFamily::Count)> inline_vector_family_spills{};
+};
+
 // Type IDs share the semantic pass lifetime of expression SemanticSlots. The
 // symbol is an emission key, not declaration identity. Declaring TypeId selects
 // the declaration bridge; no reference into the growable record arena escapes.
@@ -558,6 +587,37 @@ public:
 		entity_kind_counts_ = declaration_builder_.entityKindCounts();
 	}
 
+	FrontendTelemetrySnapshot telemetrySnapshot() {
+		refreshScratchDomainStats();
+		refreshSemanticDomainStats();
+		refreshSyntaxDomainStats();
+		refreshSyntaxAstFamilyCounts();
+		refreshSemanticDeclKindCounts();
+		FrontendTelemetrySnapshot snapshot;
+		snapshot.domain_bytes = domain_stats_;
+		snapshot.scope_records = scope_records_.size();
+		snapshot.scope_arena_used_bytes = scope_records_.usedBytes();
+		snapshot.scope_arena_reserved_bytes = scope_records_.reservedBytes();
+		snapshot.declaration_records = declaration_builder_.declarationCount();
+		snapshot.entity_records = declaration_builder_.entityCount();
+		snapshot.declaration_arena_used_bytes = declaration_builder_.declarationArenaUsedBytes();
+		snapshot.declaration_arena_reserved_bytes = declaration_builder_.declarationArenaReservedBytes();
+		snapshot.entity_arena_used_bytes = declaration_builder_.entityArenaUsedBytes();
+		snapshot.entity_arena_reserved_bytes = declaration_builder_.entityArenaReservedBytes();
+		snapshot.syntax_objects = gChunkedAnyStorage.size();
+		snapshot.syntax_family_counts = syntax_family_counts_;
+		snapshot.declaration_kind_counts = declaration_kind_counts_;
+		snapshot.entity_kind_counts = entity_kind_counts_;
+		snapshot.canonical_type_records = canonical_types_.size();
+		snapshot.dependent_expression_records = dependent_expressions_.size();
+		snapshot.template_declaration_records = template_decls_.size();
+		snapshot.string_table_entries = stringTableEntryCount();
+		snapshot.string_table_spelling_bytes = stringTableSpellingBytes();
+		snapshot.inline_vector_spills = FlashCpp::inlineVectorSpillCount();
+		snapshot.inline_vector_family_spills = FlashCpp::inlineVectorSpillFamilyCounts();
+		return snapshot;
+	}
+
 	static uint64_t stringTableEntryCount() {
 		return StringTable::getInternedCount();
 	}
@@ -567,17 +627,13 @@ public:
 	}
 
 	void printArenaTelemetry() {
-		refreshScratchDomainStats();
-		refreshSemanticDomainStats();
-		refreshSyntaxDomainStats();
-		refreshSyntaxAstFamilyCounts();
-		refreshSemanticDeclKindCounts();
+		const FrontendTelemetrySnapshot telemetry = telemetrySnapshot();
 		FLASH_LOG(General, Info, "Canonical declarator requests: ", declaration_builder_.canonicalDeclaratorRequests());
 		FLASH_LOG(General, Info, "Unmigrated declarator requests: ", declaration_builder_.unmigratedDeclaratorRequests());
 		const char* domain_names[] = {"syntax", "semantic", "scratch", "ir"};
 		FLASH_LOG(General, Info, "\nFrontendContext arena telemetry:");
-		for (std::size_t index = 0; index < domain_stats_.size(); ++index) {
-			const DomainByteStats& stats = domain_stats_[index];
+		for (std::size_t index = 0; index < telemetry.domain_bytes.size(); ++index) {
+			const DomainByteStats& stats = telemetry.domain_bytes[index];
 			FLASH_LOG(General, Info,
 					  "  ",
 					  domain_names[index],
@@ -608,14 +664,14 @@ public:
 				  scratch_registry_.liveCount());
 		FLASH_LOG(General, Info,
 				  "  string-table entries/spelling bytes: ",
-				  stringTableEntryCount(),
+				  telemetry.string_table_entries,
 				  "/",
-				  stringTableSpellingBytes());
+				  telemetry.string_table_spelling_bytes);
 		FLASH_LOG(General, Info,
 				  "  InlineVector spill events (selected families): ",
-				  FlashCpp::inlineVectorSpillCount());
-		for (std::size_t index = 0; index < inlineVectorSpillFamilyCounts().size(); ++index) {
-			const uint64_t count = inlineVectorSpillFamilyCounts()[index];
+				  telemetry.inline_vector_spills);
+		for (std::size_t index = 0; index < telemetry.inline_vector_family_spills.size(); ++index) {
+			const uint64_t count = telemetry.inline_vector_family_spills[index];
 			if (count == 0) {
 				continue;
 			}
@@ -628,27 +684,27 @@ public:
 		}
 		FLASH_LOG(General, Info,
 				  "  persistent scopes (count/current ScopeId): ",
-				  scope_records_.size(),
+				  telemetry.scope_records,
 				  "/",
 				  current_scope_id_.value);
 		FLASH_LOG(General, Info,
 				  "  scope arena used/reserved bytes: ",
-				  scope_records_.usedBytes(),
+				  telemetry.scope_arena_used_bytes,
 				  "/",
-				  scope_records_.reservedBytes());
+				  telemetry.scope_arena_reserved_bytes);
 		FLASH_LOG(General, Info,
 				  "  declarations/entities: ",
-				  declaration_builder_.declarationCount(),
+				  telemetry.declaration_records,
 				  "/",
-				  declaration_builder_.entityCount());
+				  telemetry.entity_records);
 		FLASH_LOG(General, Info,
 				  "  declarator intern entries: ",
 				  declaration_builder_.telemetryDeclaratorInternCount());
 		FLASH_LOG(General, Info,
 				  "  parameter-list intern entries: ",
 				  declaration_builder_.telemetryParameterListInternCount());
-		for (std::size_t index = 0; index < declaration_kind_counts_.size(); ++index) {
-			const uint64_t count = declaration_kind_counts_[index];
+		for (std::size_t index = 0; index < telemetry.declaration_kind_counts.size(); ++index) {
+			const uint64_t count = telemetry.declaration_kind_counts[index];
 			if (count == 0) {
 				continue;
 			}
@@ -658,8 +714,8 @@ public:
 					  " records: ",
 					  count);
 		}
-		for (std::size_t index = 0; index < entity_kind_counts_.size(); ++index) {
-			const uint64_t count = entity_kind_counts_[index];
+		for (std::size_t index = 0; index < telemetry.entity_kind_counts.size(); ++index) {
+			const uint64_t count = telemetry.entity_kind_counts[index];
 			if (count == 0) {
 				continue;
 			}
@@ -671,19 +727,19 @@ public:
 		}
 		FLASH_LOG(General, Info,
 				  "  declaration arena used/reserved bytes: ",
-				  declaration_builder_.declarationArenaUsedBytes(),
+				  telemetry.declaration_arena_used_bytes,
 				  "/",
-				  declaration_builder_.declarationArenaReservedBytes());
+				  telemetry.declaration_arena_reserved_bytes);
 		FLASH_LOG(General, Info,
 				  "  entity arena used/reserved bytes: ",
-				  declaration_builder_.entityArenaUsedBytes(),
+				  telemetry.entity_arena_used_bytes,
 				  "/",
-				  declaration_builder_.entityArenaReservedBytes());
+				  telemetry.entity_arena_reserved_bytes);
 		FLASH_LOG(General, Info,
 				  "  syntax objects: ",
-				  gChunkedAnyStorage.size());
-		for (std::size_t index = 0; index < syntax_family_counts_.size(); ++index) {
-			const uint64_t count = syntax_family_counts_[index];
+				  telemetry.syntax_objects);
+		for (std::size_t index = 0; index < telemetry.syntax_family_counts.size(); ++index) {
+			const uint64_t count = telemetry.syntax_family_counts[index];
 			if (count == 0) {
 				continue;
 			}

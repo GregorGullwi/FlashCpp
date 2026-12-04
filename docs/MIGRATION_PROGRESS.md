@@ -39,7 +39,7 @@ backend global-LEA case instead of extending them.
 ## Current state
 
 Boundary **3A (canonical types)** is complete on its exit criteria. The
-explicit-criteria rollup is **15/79 complete**. Completion means the exit criteria
+explicit-criteria rollup is **16/79 complete**. Completion means the exit criteria
 are evidenced, not that compatibility projections have been deleted; those
 readers keep named removal targets and are ratcheted down.
 
@@ -51,13 +51,15 @@ The rollup counts these completed criteria:
   - outside-engine diagnostics have a baseline and a boundary-11 removal target;
   - structured diagnostics are test-assertable;
   - fixed-corpus counters and static inventories are visible in CI.
-- Boundary 1 (6):
+- Boundary 1 (7):
   - IDs cannot be constructed from pointers;
   - discarded scratch bytes are bounded and measured;
   - leaving scope preserves lookup information;
   - initial declaration-merge regressions pass;
   - the legacy allocation guard rejects non-legacy semantic nodes;
-  - no new semantic object enters `ChunkedAnyVector`.
+  - no new semantic object enters `ChunkedAnyVector`;
+  - arena bytes, record counts, string-table bytes, and `InlineVector` spills are
+    available as one detached `FrontendContext` telemetry snapshot.
 - Boundary 3A (6): pointer-to-member owner/pointee distinction, parser/member-context
   independence (static guards), parse-order and string-table-order independence
   (mutation evidence), flat fields absent from migrated semantic paths (inventory),

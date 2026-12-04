@@ -2678,6 +2678,60 @@ TEST_SUITE("FrontendContext") {
 		CHECK(scratch_stats.peak_reserved_bytes == context.scratchArena().peakReservedBytes());
 	}
 
+	TEST_CASE("FrontendContext telemetry snapshot reports a parsed translation unit") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto legacy_types = ScopeGuard([] { clearLegacyTypeTablesForTesting(); });
+		initialize_native_types();
+
+		const std::string code =
+			"struct FrontendTelemetryBox { int value; };\n"
+			"template<typename T> T frontend_telemetry_twice(T value) { return value + value; }\n"
+			"int frontend_telemetry_entry() { FrontendTelemetryBox box{7}; return frontend_telemetry_twice(box.value); }\n";
+		CompileContext compile_context;
+		compile_context.setInputFile("frontend_telemetry_snapshot_test.cpp");
+		Lexer lexer(code);
+		FrontendContext context;
+		bindPersistentScopePublication(gSymbolTable);
+		SemanticAnalysis sema(compile_context, gSymbolTable);
+		Parser parser(lexer, compile_context, sema);
+		REQUIRE(!parser.parse().is_error());
+
+		FlashCpp::OverloadVector<int, 2> spill_probe;
+		spill_probe.push_back(1);
+		spill_probe.push_back(2);
+		spill_probe.push_back(3);
+		const FrontendTelemetrySnapshot telemetry = context.telemetrySnapshot();
+		const std::size_t syntax_index = static_cast<std::size_t>(AllocationDomain::Syntax);
+		CHECK(telemetry.domain_bytes[syntax_index].current_bytes > 0);
+		CHECK(telemetry.domain_bytes[syntax_index].current_bytes == gChunkedAnyStorage.usedBytes());
+		CHECK(telemetry.scope_records == context.scopeRecordCount());
+		CHECK(telemetry.scope_records > 1);
+		CHECK(telemetry.scope_arena_used_bytes == context.scopeArenaUsedBytes());
+		CHECK(telemetry.scope_arena_reserved_bytes == context.scopeArenaReservedBytes());
+		CHECK(telemetry.declaration_records == context.declarationCount());
+		CHECK(telemetry.entity_records == context.entityCount());
+		CHECK(telemetry.syntax_objects == gChunkedAnyStorage.size());
+		CHECK(telemetry.canonical_type_records == context.canonicalTypes().size());
+		CHECK(telemetry.dependent_expression_records == context.dependentExpressions().size());
+		CHECK(telemetry.template_declaration_records == context.templateDecls().size());
+		CHECK(telemetry.string_table_entries == FrontendContext::stringTableEntryCount());
+		CHECK(telemetry.string_table_spelling_bytes == FrontendContext::stringTableSpellingBytes());
+		CHECK(telemetry.inline_vector_spills == FlashCpp::inlineVectorSpillCount());
+		for (std::size_t index = 0; index < telemetry.inline_vector_family_spills.size(); ++index) {
+			CHECK(telemetry.inline_vector_family_spills[index] ==
+				  FlashCpp::inlineVectorSpillCount(static_cast<FlashCpp::InlineVectorSpillFamily>(index)));
+		}
+#if FLASHCPP_TRACK_INLINE_VECTOR_SPILLS
+		const std::size_t overload_index =
+			static_cast<std::size_t>(FlashCpp::InlineVectorSpillFamily::OverloadResolution);
+		CHECK(telemetry.inline_vector_spills > 0);
+		CHECK(telemetry.inline_vector_family_spills[overload_index] > 0);
+#endif
+	}
+
 	template<typename T>
 	concept StoresDuplicateScopeId = requires(T scope) { scope.scope_id; };
 	static_assert(!StoresDuplicateScopeId<Scope>);
