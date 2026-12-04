@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <deque>
 
 // =============================================================================
 // Name Mangling Utilities - Unified Architecture
@@ -274,10 +275,8 @@ inline const TypeInfo* tryFindPublishedClassTypeInfoForCanonicalOwner(
 	return nullptr;
 }
 
-// A simple primary name is the only spelling an Itanium nested-name component
-// may take. A qualified or hashed name means the owner identity was not published
-// as a direct member primary, so callers stay on their unmigrated path.
-inline std::string_view tryGetItaniumSimpleTemplatePrimaryName(CanonicalTypeTable& table, TypeId specialization) {
+// A template name component uses the source primary spelling.
+inline std::string_view tryGetPublishedSimpleTemplatePrimaryName(CanonicalTypeTable& table, TypeId specialization) {
 	const TypeInfo* const type_info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, specialization);
 	if (type_info == nullptr || !type_info->baseTemplateName().isValid()) {
 		return {};
@@ -1989,8 +1988,8 @@ inline void appendCanonicalItaniumTypeCodeWithSubstitution(OutputType& output, C
 // happens for an owner instantiated only through a member alias target. The
 // published specialization TypeInfo remains the first choice so existing
 // namespace and spelling behavior is unchanged.
-inline std::string_view tryGetItaniumCanonicalTemplatePrimaryName(CanonicalTypeTable& table, TypeId specialization) {
-	if (const std::string_view published = tryGetItaniumSimpleTemplatePrimaryName(table, specialization); !published.empty()) {
+inline std::string_view tryGetCanonicalTemplatePrimaryName(CanonicalTypeTable& table, TypeId specialization) {
+	if (const std::string_view published = tryGetPublishedSimpleTemplatePrimaryName(table, specialization); !published.empty()) {
 		return published;
 	}
 	const std::optional<ASTNode> pattern = requireFrontendContext().templateDecls().primaryClassTemplatePattern(table.templateSpecializationDecl(specialization));
@@ -2092,7 +2091,7 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 			owner_chain.push_back(owner);
 			const CanonicalTypeKind owner_kind = table.node(owner).kind;
 			if (owner_kind == CanonicalTypeKind::TemplateSpecialization) {
-				if (tryGetItaniumCanonicalTemplatePrimaryName(table, owner).empty() || !validate_arguments(owner)) {
+				if (tryGetCanonicalTemplatePrimaryName(table, owner).empty() || !validate_arguments(owner)) {
 					return false;
 				}
 				owner = table.templateSpecializationOwner(owner);
@@ -2103,7 +2102,7 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 			}
 			return false;
 		}
-		if (owner_chain.size() > 1 && tryGetItaniumCanonicalTemplatePrimaryName(table, current).empty()) {
+		if (owner_chain.size() > 1 && tryGetCanonicalTemplatePrimaryName(table, current).empty()) {
 			return false;
 		}
 		if (!validate_arguments(current)) {
@@ -2402,7 +2401,7 @@ inline void appendCanonicalItaniumMemberTemplateSpecializationName(OutputType& o
 	}
 	for (const TypeId member : chain) {
 		const bool is_specialization = table.node(member).kind == CanonicalTypeKind::TemplateSpecialization;
-		const std::string_view primary = is_specialization ? tryGetItaniumCanonicalTemplatePrimaryName(table, member) : tryGetItaniumSimpleRecordName(table, member);
+		const std::string_view primary = is_specialization ? tryGetCanonicalTemplatePrimaryName(table, member) : tryGetItaniumSimpleRecordName(table, member);
 		if (primary.empty()) {
 			throw InternalError("Itanium name mangling: member template has no published primary name");
 		}
@@ -3695,16 +3694,16 @@ public:
 
 	void appendFunctionHead(std::string_view name, std::string_view owner, std::span<const std::string_view> namespaces,
 		bool is_const, ReferenceQualifier ref, bool is_static) {
-		output_ += '?';
+		out() += '?';
 		if (!owner.empty()) {
 			const size_t separator = name.rfind("::");
 			appendName(name.substr(separator == std::string_view::npos ? 0 : separator + 2));
 			appendQualifiedName(owner);
-			output_ += '@';
+			out() += '@';
 			if (is_static) {
-				output_ += "SA";
+				out() += "SA";
 			} else {
-				appendMsvcMemberFunctionNameQualifierCode(output_, is_const, ref);
+				appendMsvcMemberFunctionNameQualifierCode(out(), is_const, ref);
 			}
 			return;
 		}
@@ -3712,7 +3711,7 @@ public:
 		for (auto it = namespaces.rbegin(); it != namespaces.rend(); ++it) {
 			appendName(*it);
 		}
-		output_ += "@YA";
+		out() += "@YA";
 	}
 
 	void appendSyntaxType(const TypeSpecifierNode& syntax, MsvcTypeUse use) {
@@ -3721,7 +3720,7 @@ public:
 		std::optional<TypeId> type;
 		{
 			CanonicalTypeTransaction transaction(table_);
-			type = tryImportSupportedCanonicalWithClassFallback(table_, normalized, CanonicalTypeImportContext::Exact);
+			type = importSyntaxType(normalized);
 			if (type && canEncode(*type)) {
 				transaction.commit();
 			} else {
@@ -3730,9 +3729,9 @@ public:
 		}
 		if (!type) {
 			if (use == MsvcTypeUse::Parameter) {
-				appendParameterTypeCode(output_, syntax);
+				appendParameterTypeCode(out(), syntax);
 			} else {
-				appendTypeCode(output_, syntax);
+				appendTypeCode(out(), syntax);
 			}
 			return;
 		}
@@ -3740,12 +3739,12 @@ public:
 	}
 
 	void appendFunctionEnd(bool empty, bool variadic, bool is_noexcept) {
-		output_ += variadic ? 'Z' : (empty ? 'X' : '@');
-		output_ += is_noexcept ? "_E" : "Z";
+		out() += variadic ? 'Z' : (empty ? 'X' : '@');
+		out() += is_noexcept ? "_E" : "Z";
 	}
 
 private:
-	enum class Action : uint8_t { Type, Parameters, RememberParameter, FunctionEnd };
+	enum class Action : uint8_t { Type, Parameters, RememberParameter, MemberFunction, FunctionEnd, TemplateArguments, NameEnd };
 	struct Work {
 		TypeId type;
 		Action action;
@@ -3753,16 +3752,35 @@ private:
 		size_t output_start = 0;
 	};
 
+	struct BackReferences {
+		std::vector<std::string> names;
+		std::vector<TypeId> parameters;
+	};
+
+	struct TemplateScope {
+		StringBuilder builder{gTemporaryChunkedStringAllocator};
+		BackReferences references;
+	};
+
+	StringBuilder& out() {
+		return template_scopes_.empty() ? output_ : template_scopes_.back().builder;
+	}
+
+	BackReferences& references() {
+		return template_scopes_.empty() ? symbol_references_ : template_scopes_.back().references;
+	}
+
 	void appendName(std::string_view name) {
-		const auto found = std::find(names_.begin(), names_.end(), name);
-		if (found != names_.end()) {
-			output_ += static_cast<char>('0' + (found - names_.begin()));
+		auto& names = references().names;
+		const auto found = std::find(names.begin(), names.end(), name);
+		if (found != names.end()) {
+			out() += static_cast<char>('0' + (found - names.begin()));
 			return;
 		}
-		if (names_.size() < 10) {
-			names_.emplace_back(name);
+		if (names.size() < 10) {
+			names.emplace_back(name);
 		}
-		output_.append(name).append('@');
+		out().append(name).append('@');
 	}
 
 	void appendQualifiedName(std::string_view name) {
@@ -3784,6 +3802,22 @@ private:
 		default:
 			return nullptr;
 		}
+	}
+
+	std::optional<TypeId> importSyntaxType(const TypeSpecifierNode& syntax) {
+		const TypeInfo* const info = is_struct_type(syntax.category()) ? tryGetTypeInfo(syntax.type_index()) : nullptr;
+		if (info != nullptr && info->isTemplateInstantiation() && !info->isDependentPlaceholder()) {
+			const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table_, *info);
+			if (imported.status == CanonicalTypeImportStatus::Supported) {
+				const TypeId specialization = table_.resolveAliasTemplateSpecializations(imported.type);
+				const auto shaped = importCanonicalShapedBase(table_, syntax, CanonicalTypeImportContext::Exact, specialization);
+				if (shaped.status == CanonicalTypeImportStatus::Supported) {
+					return shaped.type;
+				}
+			}
+			return std::nullopt;
+		}
+		return tryImportSupportedCanonicalWithClassFallback(table_, syntax, CanonicalTypeImportContext::Exact);
 	}
 
 	bool canEncode(TypeId type) {
@@ -3818,11 +3852,28 @@ private:
 				break;
 			case CanonicalTypeKind::Record:
 			case CanonicalTypeKind::NestedRecord:
-			case CanonicalTypeKind::Enum:
-				if (findNominalType(current, node.kind) == nullptr) {
+			case CanonicalTypeKind::Enum: {
+				const TypeInfo* const info = findNominalType(current, node.kind);
+				if (info == nullptr || info->isTemplateInstantiation()) {
 					return false;
 				}
 				break;
+			}
+			case CanonicalTypeKind::TemplateSpecialization: {
+				if (table_.templateSpecializationOwner(current) || tryGetCanonicalTemplatePrimaryName(table_, current).empty() ||
+					tryFindPublishedCanonicalClassTypeInfo(table_, current) == nullptr) {
+					return false;
+				}
+				for (TypeId arg = table_.templateSpecializationArguments(current); arg; arg = table_.templateArgumentNext(arg)) {
+					const auto kind = table_.templateArgumentKind(arg);
+					if (kind == CanonicalTemplateArgKind::Type) {
+						pending.push_back(table_.templateArgumentType(arg));
+					} else if (kind != CanonicalTemplateArgKind::Value || table_.node(table_.templateArgumentValue(arg)).kind != CanonicalTypeKind::IntegralValue) {
+						return false;
+					}
+				}
+				break;
+			}
 			default:
 				return false;
 			}
@@ -3832,31 +3883,57 @@ private:
 
 	void appendBuiltin(CanonicalBuiltinKind builtin) {
 		if (builtin == CanonicalBuiltinKind::SignedChar) {
-			output_ += 'C';
+			out() += 'C';
 		} else if (builtin == CanonicalBuiltinKind::Nullptr) {
-			output_ += "$$T";
-		} else if (!tryAppendMsvcBuiltinTypeCode(output_, canonicalBuiltinToTypeCategory(builtin).value())) {
+			out() += "$$T";
+		} else if (!tryAppendMsvcBuiltinTypeCode(out(), canonicalBuiltinToTypeCategory(builtin).value())) {
 			throw InternalError("MSVC name mangling: unsupported canonical builtin type");
 		}
 	}
 
-	void appendNominal(TypeId type, bool include_tag) {
+	void appendRecordTag(TypeId type, const TypeInfo* info) {
+		const StructTypeInfo* const record = info == nullptr ? nullptr : info->getStructInfo();
+		if (record != nullptr) {
+			out() += record->is_union ? 'T' : (record->default_access == AccessSpecifier::Private ? 'V' : 'U');
+			return;
+		}
+		if (table_.node(type).kind == CanonicalTypeKind::TemplateSpecialization) {
+			const auto pattern = requireFrontendContext().templateDecls().primaryClassTemplatePattern(table_.templateSpecializationDecl(type));
+			if (pattern && pattern->is<TemplateClassDeclarationNode>()) {
+				const auto& decl = pattern->as<TemplateClassDeclarationNode>().class_decl_node();
+				out() += decl.is_union() ? 'T' : (decl.is_class() ? 'V' : 'U');
+				return;
+			}
+		}
+		out() += 'U';
+	}
+
+	void appendNominal(std::vector<Work>& pending, TypeId type, bool include_tag) {
 		const auto kind = table_.node(type).kind;
-		const TypeInfo* const info = findNominalType(type, kind);
+		const TypeInfo* const info = kind == CanonicalTypeKind::TemplateSpecialization ? tryFindPublishedCanonicalClassTypeInfo(table_, type) :
+			findNominalType(type, kind);
 		if (info == nullptr) {
 			throw InternalError("MSVC name mangling: canonical type has no published nominal name");
 		}
 		if (include_tag) {
 			if (kind == CanonicalTypeKind::Enum) {
-				output_ += "W4";
+				out() += "W4";
 			} else {
-				const StructTypeInfo* const record = info->getStructInfo();
-				const bool is_class = record != nullptr && record->default_access == AccessSpecifier::Private;
-				output_ += record != nullptr && record->is_union ? 'T' : (is_class ? 'V' : 'U');
+				appendRecordTag(type, info);
 			}
 		}
-		appendQualifiedName(getQualifiedTypeInfoName(*info));
-		output_ += '@';
+		if (kind != CanonicalTypeKind::TemplateSpecialization) {
+			appendQualifiedName(getQualifiedTypeInfoName(*info));
+			out() += '@';
+			return;
+		}
+		pending.push_back({type, Action::NameEnd, MsvcTypeUse::Type});
+		template_scopes_.emplace_back();
+		out() += "?$";
+		appendName(tryGetCanonicalTemplatePrimaryName(table_, type));
+		if (const TypeId args = table_.templateSpecializationArguments(type)) {
+			pending.push_back({args, Action::TemplateArguments, MsvcTypeUse::TemplateArgument});
+		}
 	}
 
 	void scheduleFunction(std::vector<Work>& pending, TypeId type, bool member) {
@@ -3868,9 +3945,9 @@ private:
 			} else if (hasCanonicalTypeNodeFlag(node.flags, CanonicalTypeNodeFlags::FunctionRValueRef)) {
 				ref = ReferenceQualifier::RValueReference;
 			}
-			appendMsvcThisQualifierCode(output_, ref, node.qualifiers);
+			appendMsvcThisQualifierCode(out(), ref, node.qualifiers);
 		}
-		appendMsvcCallingConventionCode(output_, static_cast<CallingConvention>(node.builtin));
+		appendMsvcCallingConventionCode(out(), static_cast<CallingConvention>(node.builtin));
 		pending.push_back({type, Action::FunctionEnd, MsvcTypeUse::Type});
 		if (const TypeId params = table_.functionParameters(type)) {
 			pending.push_back({params, Action::Parameters, MsvcTypeUse::Parameter});
@@ -3891,25 +3968,25 @@ private:
 			node.kind == CanonicalTypeKind::MemberFunctionPointer;
 		if (node.kind == CanonicalTypeKind::Function) {
 			if (use == MsvcTypeUse::Parameter) {
-				output_ += 'P';
+				out() += 'P';
 			} else if (use != MsvcTypeUse::Pointee) {
-				output_ += "$$A";
+				out() += "$$A";
 			}
-			output_ += '6';
+			out() += '6';
 			scheduleFunction(pending, type, false);
 			return;
 		}
 		if (use == MsvcTypeUse::Pointee) {
-			appendCVQualifier(output_, node.kind == CanonicalTypeKind::Array ? CVQualifier::None : cv);
+			appendCVQualifier(out(), node.kind == CanonicalTypeKind::Array ? CVQualifier::None : cv);
 		} else if (use == MsvcTypeUse::Result && (is_tag || (!is_pointer && cv != CVQualifier::None && node.builtin != CanonicalBuiltinKind::Void))) {
-			output_ += '?';
-			appendCVQualifier(output_, cv);
+			out() += '?';
+			appendCVQualifier(out(), cv);
 		} else if (use == MsvcTypeUse::TemplateArgument && !is_pointer && cv != CVQualifier::None) {
-			output_ += "$$C";
-			appendCVQualifier(output_, cv);
+			out() += "$$C";
+			appendCVQualifier(out(), cv);
 		}
 		if (is_pointer) {
-			output_ += static_cast<char>('P' + static_cast<uint8_t>(cv));
+			out() += static_cast<char>('P' + static_cast<uint8_t>(cv));
 		}
 		switch (node.kind) {
 		case CanonicalTypeKind::Builtin:
@@ -3919,27 +3996,27 @@ private:
 		case CanonicalTypeKind::LValueReference:
 		case CanonicalTypeKind::RValueReference:
 			if (node.kind == CanonicalTypeKind::LValueReference) {
-				output_ += 'A';
+				out() += 'A';
 			} else if (node.kind == CanonicalTypeKind::RValueReference) {
-				output_ += "$$Q";
+				out() += "$$Q";
 			}
 			if (table_.node(node.child).kind != CanonicalTypeKind::Function) {
-				output_ += 'E';
+				out() += 'E';
 			}
 			pending.push_back({node.child, Action::Type, MsvcTypeUse::Pointee});
 			break;
 		case CanonicalTypeKind::MemberObjectPointer: {
 			const CanonicalTypeNode member = table_.node(node.child);
 			const CVQualifier member_cv = member.kind == CanonicalTypeKind::Qualified ? member.qualifiers : CVQualifier::None;
-			output_.append('E').append(static_cast<char>('Q' + static_cast<uint8_t>(member_cv)));
-			appendNominal(table_.memberPointerOwner(type), false);
+			out().append('E').append(static_cast<char>('Q' + static_cast<uint8_t>(member_cv)));
 			pending.push_back({node.child, Action::Type, MsvcTypeUse::Type});
+			appendNominal(pending, table_.memberPointerOwner(type), false);
 			break;
 		}
 		case CanonicalTypeKind::MemberFunctionPointer:
-			output_ += '8';
-			appendNominal(table_.memberPointerOwner(type), false);
-			scheduleFunction(pending, node.child, true);
+			out() += '8';
+			pending.push_back({node.child, Action::MemberFunction, MsvcTypeUse::Type});
+			appendNominal(pending, table_.memberPointerOwner(type), false);
 			break;
 		case CanonicalTypeKind::Array:
 			appendArray(pending, type, use);
@@ -3947,7 +4024,8 @@ private:
 		case CanonicalTypeKind::Record:
 		case CanonicalTypeKind::NestedRecord:
 		case CanonicalTypeKind::Enum:
-			appendNominal(type, true);
+		case CanonicalTypeKind::TemplateSpecialization:
+			appendNominal(pending, type, true);
 			break;
 		default:
 			throw InternalError("MSVC name mangling: unsupported canonical type");
@@ -3956,12 +4034,12 @@ private:
 
 	void appendArray(std::vector<Work>& pending, TypeId type, MsvcTypeUse use) {
 		if (use == MsvcTypeUse::Parameter) {
-			output_ += "QE";
+			out() += "QE";
 			pending.push_back({table_.node(type).child, Action::Type, MsvcTypeUse::Pointee});
 			return;
 		}
 		if (use == MsvcTypeUse::Result || use == MsvcTypeUse::TemplateArgument) {
-			output_ += "$$B";
+			out() += "$$B";
 		}
 		TypeId element = type;
 		uint64_t rank = 0;
@@ -3969,10 +4047,10 @@ private:
 			++rank;
 			element = node.child;
 		}
-		output_ += 'Y';
-		appendMsvcUnsignedNumber(output_, rank);
+		out() += 'Y';
+		appendMsvcUnsignedNumber(out(), rank);
 		for (TypeId dimension = type; dimension != element; dimension = table_.node(dimension).child) {
-			appendMsvcUnsignedNumber(output_, table_.node(dimension).array_extent);
+			appendMsvcUnsignedNumber(out(), table_.node(dimension).array_extent);
 		}
 		pending.push_back({element, Action::Type, MsvcTypeUse::TemplateArgument});
 	}
@@ -3985,12 +4063,13 @@ private:
 			switch (work.action) {
 			case Action::Type:
 				if (work.use == MsvcTypeUse::Parameter) {
-					const auto found = std::find(parameters_.begin(), parameters_.end(), work.type);
-					if (found != parameters_.end()) {
-						output_ += static_cast<char>('0' + (found - parameters_.begin()));
+					const auto& parameters = references().parameters;
+					const auto found = std::find(parameters.begin(), parameters.end(), work.type);
+					if (found != parameters.end()) {
+						out() += static_cast<char>('0' + (found - parameters.begin()));
 						break;
 					}
-					pending.push_back({work.type, Action::RememberParameter, work.use, output_.preview().size()});
+					pending.push_back({work.type, Action::RememberParameter, work.use, out().preview().size()});
 				}
 				appendType(pending, work.type, work.use);
 				break;
@@ -4000,11 +4079,41 @@ private:
 				}
 				pending.push_back({table_.functionParameterType(work.type), Action::Type, work.use});
 				break;
-			case Action::RememberParameter:
-				if (parameters_.size() < 10 && output_.preview().size() - work.output_start > 1) {
-					parameters_.push_back(work.type);
+			case Action::RememberParameter: {
+				auto& parameters = references().parameters;
+				if (parameters.size() < 10 && out().preview().size() - work.output_start > 1) {
+					parameters.push_back(work.type);
 				}
 				break;
+			}
+			case Action::MemberFunction:
+				scheduleFunction(pending, work.type, true);
+				break;
+			case Action::TemplateArguments:
+				if (const TypeId next = table_.templateArgumentNext(work.type)) {
+					pending.push_back({next, Action::TemplateArguments, work.use});
+				}
+				if (table_.templateArgumentKind(work.type) == CanonicalTemplateArgKind::Type) {
+					pending.push_back({table_.templateArgumentType(work.type), Action::Type, work.use});
+				} else {
+					out() += "$0";
+					appendMsvcNumber(out(), static_cast<int64_t>(table_.node(table_.templateArgumentValue(work.type)).array_extent));
+				}
+				break;
+			case Action::NameEnd: {
+				const std::string component(out().preview());
+				out().reset();
+				template_scopes_.pop_back();
+				appendName(component);
+				const TypeInfo& info = *tryFindPublishedCanonicalClassTypeInfo(table_, work.type);
+				const NamespaceHandle ns = info.sourceNamespace().isValid() ? info.sourceNamespace() : info.namespaceHandle();
+				const auto namespaces = buildNamespacePathFromHandle(ns);
+				for (auto it = namespaces.rbegin(); it != namespaces.rend(); ++it) {
+					appendName(*it);
+				}
+				out() += '@';
+				break;
+			}
 			case Action::FunctionEnd: {
 				const auto flags = table_.node(work.type).flags;
 				appendFunctionEnd(!table_.functionParameters(work.type), hasCanonicalTypeNodeFlag(flags, CanonicalTypeNodeFlags::VariadicFunction),
@@ -4017,8 +4126,8 @@ private:
 
 	StringBuilder& output_;
 	CanonicalTypeTable& table_;
-	std::vector<std::string> names_;
-	std::vector<TypeId> parameters_;
+	BackReferences symbol_references_;
+	std::deque<TemplateScope> template_scopes_;
 };
 
 // Generate MSVC mangled name for a function

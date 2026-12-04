@@ -14,7 +14,8 @@ def defined_functions(nm, obj):
     symbols = []
     for line in listing.splitlines():
         _, kind, name = line.split(maxsplit=2)
-        if kind == 'T' and name.startswith('?'):
+        # These fixtures pin ordinary functions. FlashCpp can also emit implicit ctors.
+        if kind == 'T' and name.startswith('?') and not name.startswith('??'):
             symbols.append(name)
     return sorted(symbols)
 
