@@ -1276,6 +1276,7 @@ private:
 		}
 	}
 	std::optional<bool> getSameTypeConstructorPreference(const ASTNode& init_node, const TypeSpecifierNode& target_type) const;
+	const ConstructorDeclarationNode* getPublishedSameTypeConstructor(const ASTNode& init_node, const TypeSpecifierNode& target_type) const;
 	bool isSameTypeXValueSource(const ASTNode& init_node, const ExprResult& init_operands, const TypeSpecifierNode& target_type) const;
 
 	// Helper function to handle assignment using lvalue metadata

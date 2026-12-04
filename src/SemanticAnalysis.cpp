@@ -14398,6 +14398,20 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 	return true;
 }
 
+bool SemanticAnalysis::tryAnnotateLocalInitSameTypeConstructor(const ASTNode& expr_node, CanonicalTypeId init_type_id, CanonicalTypeId target_type_id) {
+	if (type_context_.get(target_type_id).ref_qualifier != ReferenceQualifier::None) {
+		return false;
+	}
+	// Materializing the type specifiers here keeps the two large locals off the
+	// recursive normalization path; the shared annotation logic still reads the
+	// type specifier shape instead of a flat pointer/array projection.
+	TypeSpecifierNode source_type = materializeTypeSpecifier(type_context_.get(init_type_id));
+	source_type.set_reference_qualifier(ReferenceQualifier::None);
+	TypeSpecifierNode target_type = materializeTypeSpecifier(type_context_.get(target_type_id));
+	target_type.set_reference_qualifier(ReferenceQualifier::None);
+	return tryAnnotateSameTypeCopyInitConstructor(expr_node, init_type_id, target_type_id, source_type, target_type);
+}
+
 bool SemanticAnalysis::tryAnnotateCopyInitConvertingConstructor(const ASTNode& expr_node,
 																CanonicalTypeId target_type_id,
 																const char* context_description,
@@ -14735,6 +14749,10 @@ void SemanticAnalysis::tryAnnotateVariableInitializationConversion(
 	}
 
 	const CanonicalTypeId init_type_id = inferExpressionType(init_expr);
+	if (init_type_id && inferExpressionValueCategory(init_expr) == ValueCategory::XValue &&
+		tryAnnotateLocalInitSameTypeConstructor(init_expr, init_type_id, target_type_id)) {
+		return;
+	}
 	if (tryAnnotateCopyInitConvertingConstructor(init_expr, target_type_id, context_description, init_type_id)) {
 		return;
 	}

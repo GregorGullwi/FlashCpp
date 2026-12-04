@@ -484,6 +484,39 @@ std::optional<bool> AstToIr::getSameTypeConstructorPreference(const ASTNode& ini
 	return false;
 }
 
+const ConstructorDeclarationNode* AstToIr::getPublishedSameTypeConstructor(const ASTNode& init_node, const TypeSpecifierNode& target_type) const {
+	if (!init_node.is<ExpressionNode>() || target_type.category() != TypeCategory::Struct ||
+		target_type.is_reference() || target_type.is_rvalue_reference() || target_type.runtime_pointer_depth() != 0) {
+		return nullptr;
+	}
+	const auto slot = sema_.getSlot(&init_node.as<ExpressionNode>());
+	if (!slot.has_value() || !slot->has_cast()) {
+		return nullptr;
+	}
+	const ImplicitCastInfo& cast_info = sema_.castInfoTable()[slot->cast_info_index.value - 1];
+	if (cast_info.cast_kind != StandardConversionKind::UserDefined || cast_info.selected_constructor == nullptr) {
+		return nullptr;
+	}
+	const CanonicalTypeDesc& source_desc = sema_.typeContext().get(cast_info.source_type_id);
+	const CanonicalTypeDesc& target_desc = sema_.typeContext().get(cast_info.target_type_id);
+	if (!is_struct_type(source_desc.category()) || !is_struct_type(target_desc.category()) ||
+		!isSameStructTypeForInitialization(source_desc.type_index, target_type.type_index()) ||
+		!isSameStructTypeForInitialization(target_desc.type_index, target_type.type_index())) {
+		return nullptr;
+	}
+	const ConstructorDeclarationNode& ctor = *cast_info.selected_constructor;
+	const auto& params = ctor.parameter_nodes();
+	if (params.empty() || !params[0].is<DeclarationNode>()) {
+		return nullptr;
+	}
+	const TypeSpecifierNode& param_type = params[0].as<DeclarationNode>().type_specifier_node();
+	if ((!param_type.is_reference() && !param_type.is_rvalue_reference()) ||
+		!isSameStructTypeForInitialization(param_type.type_index(), target_type.type_index())) {
+		return nullptr;
+	}
+	return &ctor;
+}
+
 bool AstToIr::isSameTypeXValueSource(const ASTNode& init_node, const ExprResult& init_operands, const TypeSpecifierNode& target_type) const {
 	if (auto same_type_ctor_preference = getSameTypeConstructorPreference(init_node, target_type); same_type_ctor_preference.has_value()) {
 		return *same_type_ctor_preference;
@@ -3617,8 +3650,13 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 							if (target_struct_info) {
 								diagnoseDeletedSameTypeConstructorUsage(*context_, *target_struct_info, true, decl.identifier_token());
 							}
-							// For same-type rvalues (function returning T), use direct initialization
-							appendExprResultToOperands(init_operands);
+							// A sema-published same-type constructor must run for an xvalue
+							// initializer. Leave the local uninitialized here so the copy-init
+							// constructor path below constructs it in place instead of copying
+							// the source object representation.
+							if (getPublishedSameTypeConstructor(init_node, type_node) == nullptr) {
+								appendExprResultToOperands(init_operands);
+							}
 						}
 						// For different-type rvalues (converting constructor needed), fall through
 						// to the constructor call path below.
@@ -4478,6 +4516,20 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 								if (best_is_ambiguous) {
 									sema_selected_converting_ctor = nullptr;
 									sema_selected_param_type = nullptr;
+								}
+							}
+
+							if (!is_converting_ctor && !sema_selected_converting_ctor) {
+								if (const ConstructorDeclarationNode* published_ctor = getPublishedSameTypeConstructor(init_node, type_node);
+									published_ctor != nullptr) {
+									sema_selected_converting_ctor = published_ctor;
+									const auto& ctor_params = published_ctor->parameter_nodes();
+									if (!ctor_params.empty() && ctor_params[0].is<DeclarationNode>()) {
+										const ASTNode& param_type_node = ctor_params[0].as<DeclarationNode>().type_node();
+										if (param_type_node.is<TypeSpecifierNode>()) {
+											sema_selected_param_type = &param_type_node.as<TypeSpecifierNode>();
+										}
+									}
 								}
 							}
 
