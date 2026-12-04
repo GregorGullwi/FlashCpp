@@ -1149,6 +1149,16 @@ transitions around construction and teardown, or a writer-level function-cleanup
 tail that a synthesized landing state can chain to, rather than the current
 IP-range map alone.
 
+## Remaining Boundary 3B mangling paths
+
+Function-template declarations, special member owners, RTTI, and data symbols
+still have compatibility encoders. COFF class-template parameter encoding
+covers published type and integral arguments. Other non-type arguments and
+unmaterialized owner shapes still depend on legacy paths. The old registry
+`$hash` names and their recovery sites remain in those paths. Finish publishing
+canonical declaration, owner, and argument facts for those consumers before
+removing the legacy spelling.
+
 ## Deferred aliases to member-owned specializations need canonical targets
 
 Declaring an alias to a member-owned specialization before a later direct
