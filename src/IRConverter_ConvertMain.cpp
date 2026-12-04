@@ -13341,32 +13341,30 @@ void IrToObjConverter<TWriterClass>::handleAssignment(const IrInstruction& instr
 
 template <class TWriterClass>
 void IrToObjConverter<TWriterClass>::handleLabel(const IrInstruction& instruction) {
-		// Label instruction: mark a position in code for jumps
+	// Label instruction: mark a position in code for jumps
 	assert(instruction.hasTypedPayload() && "Label instruction must use typed payload");
 	const auto& label_op = instruction.getTypedPayload<LabelOp>();
-	std::string_view label_name = StringTable::getStringView(label_op.getLabelName());  // Phase 4: Use helper
+	const StringHandle label_handle = label_op.getLabelName();
 
-		// Store the current code offset for this label
+	// Store the current code offset for this label. Branches reference the
+	// label's handle, not its spelling: re-interning the name here can pick a
+	// different handle when two call sites emitted the same text.
 	uint32_t label_offset = static_cast<uint32_t>(textSectionData.size());
 
-		// Track label positions for later resolution
-	std::string label_name_str(label_name);
-	if (label_positions_.find(StringTable::getOrInternStringHandle(label_name_str)) == label_positions_.end()) {
-		label_positions_[StringTable::getOrInternStringHandle(label_name_str)] = label_offset;
-	}
+	// Track label positions for later resolution
+	label_positions_.try_emplace(label_handle, label_offset);
 
-		// Flush at the label entry before any bridge code uses scratch registers.
-		// Jumps target the label offset recorded above, so these spills remain part of
-		// the label entry path instead of being skipped by control-flow transfers.
+	// Flush at the label entry before any bridge code uses scratch registers.
+	// Jumps target the label offset recorded above, so these spills remain part of
+	// the label entry path instead of being skipped by control-flow transfers.
 	flushAllDirtyRegisters();
 
-		// Release all register allocations at merge points (labels).
-		// Different execution paths may have left different values in registers,
-		// so we can't trust that a register still holds a particular variable.
+	// Release all register allocations at merge points (labels).
+	// Different execution paths may have left different values in registers,
+	// so we can't trust that a register still holds a particular variable.
 	regAlloc.reset();
 
 	if constexpr (!std::is_same_v<TWriterClass, ElfFileWriter>) {
-		StringHandle label_handle = StringTable::getOrInternStringHandle(label_name_str);
 		auto bridge_it = catch_return_bridges_.find(label_handle);
 		if (bridge_it != catch_return_bridges_.end()) {
 			const CatchReturnBridge& bridge = bridge_it->second;
