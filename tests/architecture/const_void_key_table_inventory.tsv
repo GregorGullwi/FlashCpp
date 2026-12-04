@@ -21,7 +21,6 @@ src/SemanticAnalysis.h	std::unordered_map<const void*, const ConstructorDeclarat
 src/SemanticAnalysis.h	std::unordered_map<const void*, const FunctionDeclarationNode*> op_call_table_;	1	legacy-sema-query-state	stable-call-identity
 src/SemanticAnalysis.h	std::unordered_map<const void*, const FunctionDeclarationNode*> resolved_direct_call_table_;	1	legacy-sema-query-state	stable-call-identity
 src/SemanticAnalysis.h	std::unordered_map<const void*, std::vector<CallArgReferenceBindingInfo>> call_ref_bindings_;	1	legacy-sema-query-state	stable-call-identity
-src/SemanticAnalysis.h	std::unordered_set<const void*> access_checked_template_pattern_bodies_;	1	migration-era-semantic-table	canonical-template-identity
 src/SemanticAnalysis.h	std::unordered_set<const void*> analyzed_direct_call_queries_;	1	legacy-sema-query-state	stable-call-identity
 src/SemanticAnalysis.h	std::unordered_set<const void*> analyzed_member_access_queries_;	1	legacy-sema-query-state	stable-node-identity
 src/SemanticAnalysis.h	std::unordered_set<const void*> analyzed_op_call_queries_;	1	legacy-sema-query-state	stable-call-identity

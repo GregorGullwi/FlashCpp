@@ -5061,6 +5061,15 @@ public:
 		journalFunctionDeclarationRewrite(*this);
 		entity_id_ = entity;
 	}
+	// Access checks on an uninstantiated pattern body are memoized on the
+	// declaration record itself. Pattern bodies have no published TemplateDeclId
+	// or EntityId, so a semantic table cannot key them by canonical identity;
+	// the journaled bit is that identity and restores with scratch rollback.
+	bool template_pattern_access_checked() const { return template_pattern_access_checked_; }
+	void markTemplatePatternAccessChecked() const {
+		journalFunctionDeclarationRewrite(const_cast<FunctionDeclarationNode&>(*this));
+		template_pattern_access_checked_ = true;
+	}
 	std::span<const ASTNode> parameter_nodes() const {
 		return parameter_nodes_;
 	}
@@ -5484,6 +5493,7 @@ private:
 	ExprId explicit_condition_{};  // Dependent explicit(condition) operand, owned by FrontendContext::dependentExpressions
 	bool is_deleted_ = false;  // True if function is declared = delete
 	bool is_template_pattern_ = false;  // True for uninstantiated template pattern function nodes
+	mutable bool template_pattern_access_checked_ = false;
 	bool is_static_ = false;	 // True if function is a static member function (no 'this' pointer)
 	bool is_inline_ = false;	 // True if the function has C++ inline semantics (specifier or in-class definition)
 	bool is_hidden_friend_ = false;	 // True if this is a hidden friend defined in a class
@@ -5548,6 +5558,7 @@ struct FunctionDeclarationJournalSnapshot {
 	ExprId explicit_condition = {};
 	bool is_deleted = false;
 	bool is_template_pattern = false;
+	bool template_pattern_access_checked = false;
 	bool is_static = false;
 	bool is_inline = false;
 	bool is_hidden_friend = false;
@@ -5599,6 +5610,7 @@ inline FunctionDeclarationJournalSnapshot FunctionDeclarationNode::makeJournalSn
 	snapshot.explicit_condition = explicit_condition_;
 	snapshot.is_deleted = is_deleted_;
 	snapshot.is_template_pattern = is_template_pattern_;
+	snapshot.template_pattern_access_checked = template_pattern_access_checked_;
 	snapshot.is_static = is_static_;
 	snapshot.is_inline = is_inline_;
 	snapshot.is_hidden_friend = is_hidden_friend_;
@@ -5650,6 +5662,7 @@ inline void FunctionDeclarationNode::restoreJournalSnapshot(const FunctionDeclar
 	explicit_condition_ = snapshot.explicit_condition;
 	is_deleted_ = snapshot.is_deleted;
 	is_template_pattern_ = snapshot.is_template_pattern;
+	template_pattern_access_checked_ = snapshot.template_pattern_access_checked;
 	is_static_ = snapshot.is_static;
 	is_inline_ = snapshot.is_inline;
 	is_hidden_friend_ = snapshot.is_hidden_friend;
