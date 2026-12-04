@@ -762,6 +762,7 @@ private:
 	// plain object copy that the existing by-value ABI already performs.
 	bool tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
 		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type);
+	bool tryAnnotateLocalInitSameTypeConstructor(const ASTNode& expr_node, CanonicalTypeId init_type_id, CanonicalTypeId target_type_id);
 	bool isSameTypeConstructorCallInitialization(const ASTNode& expr_node,
 												 CanonicalTypeId target_type_id);
 	void tryAnnotateVariableInitializationConversion(const ASTNode& init_expr,
