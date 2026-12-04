@@ -2403,6 +2403,44 @@ std::optional<EvalResult> Evaluator::resolve_constexpr_object_source(
 	return std::nullopt;
 }
 
+// A scalar clause of an enclosing braced initializer either elides into the first
+// member of an inner aggregate or appertains to the whole aggregate member. Keep
+// that decision in a non-recursive helper so the recursive member-access frame
+// stays small.
+EvalResult Evaluator::resolveNestedMemberFromScalarInitializer(const ASTNode& initializer, const std::unordered_map<std::string_view, EvalResult>* bindings,
+	EvaluationContext& context, const StructTypeInfo& inner_struct_info, StringHandle final_handle) {
+	EvalResult init_arg_result = bindings
+									 ? Evaluator::evaluate_expression_with_bindings_const(initializer, *bindings, context)
+									 : Evaluator::evaluate(initializer, context);
+	if (!init_arg_result.success()) {
+		return init_arg_result;
+	}
+	const auto& lookup_bindings = bindings ? *bindings : emptyEvalBindings();
+	const EvalResult* object_value = resolveReadThroughReferenceAlias(init_arg_result, lookup_bindings, context);
+	if (object_value == nullptr) {
+		return EvalResult::error("Dangling reference binding in nested aggregate initializer");
+	}
+	ConstexprObjectMemberLookup object_member = resolveConstexprObjectMemberRecursive(*object_value, final_handle);
+	if (object_member.error.has_value()) {
+		return *object_member.error;
+	}
+	if (object_member.value != nullptr) {
+		return *object_member.value;
+	}
+	const bool describes_object = !object_value->object_member_bindings.empty() ||
+		!object_value->object_base_values.empty() ||
+		(tryGetStructTypeInfo(object_value->object_type_index) != nullptr);
+	if (describes_object) {
+		return EvalResult::error(std::string(StringBuilder().append("Final member '"sv).append(StringTable::getStringView(final_handle))
+			.append("' not found in whole-expression initializer of nested aggregate"sv).commit()));
+	}
+	if (!inner_struct_info.members.empty() && inner_struct_info.members[0].getName() == final_handle) {
+		return init_arg_result;
+	}
+	return EvalResult::error(std::string(StringBuilder().append("Final member '"sv).append(StringTable::getStringView(final_handle))
+		.append("' not reachable via scalar initializer (brace elision) in nested aggregate"sv).commit()));
+}
+
 // Evaluate nested member access (e.g., obj.inner.value)
 EvalResult Evaluator::evaluate_nested_member_access(
 	const MemberAccessNode& inner_access,
@@ -2835,16 +2873,8 @@ EvalResult Evaluator::evaluate_nested_member_access(
 
 	const ASTNode& intermediate_init = intermediate_member_source.initializer.value();
 	if ((*initializer)->is<InitializerListNode>()) {
-		StringHandle final_handle = StringTable::getOrInternStringHandle(final_member_name);
-		if (!inner_struct_info->members.empty() && inner_struct_info->members[0].getName() == final_handle) {
-			if (intermediate_bindings) {
-				return evaluate_expression_with_bindings_const(intermediate_init, *intermediate_bindings, context);
-			}
-			return evaluate(intermediate_init, context);
-		}
-
-		return EvalResult::error("Final member '" + std::string(final_member_name) +
-								 "' not reachable via scalar initializer (brace elision) in nested aggregate");
+		const StringHandle final_handle = StringTable::getOrInternStringHandle(final_member_name);
+		return resolveNestedMemberFromScalarInitializer(intermediate_init, intermediate_bindings, context, *inner_struct_info, final_handle);
 	}
 
 	EvalResult init_arg_result = intermediate_bindings
