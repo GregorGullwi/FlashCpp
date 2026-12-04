@@ -1830,7 +1830,8 @@ inline void appendItaniumCVQualifier(auto& output, CVQualifier cv) {
 // Encode the qualified name of a canonical class or enum type. The published
 // TypeInfo is the ABI name authority, so member-pointer owners and parameters
 // encode exactly like the same type in a function symbol.
-inline void appendCanonicalItaniumTypeName(ItaniumManglingCtx& output, CanonicalTypeTable& table, TypeId type) {
+template <typename OutputType>
+inline void appendCanonicalItaniumTypeName(OutputType& output, CanonicalTypeTable& table, TypeId type) {
 	const CanonicalTypeKind kind = table.node(type).kind;
 	const TypeInfo* type_info = nullptr;
 	if (kind == CanonicalTypeKind::Enum) {
@@ -1844,8 +1845,6 @@ inline void appendCanonicalItaniumTypeName(ItaniumManglingCtx& output, Canonical
 	appendItaniumTypeNameWithSubstitution(output, getItaniumTypeInfoName(*type_info));
 }
 
-inline void appendCanonicalItaniumTypeCode(ItaniumManglingCtx& output, CanonicalTypeTable& table, TypeId type);
-
 inline std::string_view canonicalBuiltinItaniumTypeCode(CanonicalBuiltinKind kind) {
 	static constexpr std::string_view codes[] = {
 		"v", "b", "c", "a", "h", "w", "Du", "Ds", "Di", "s", "t",
@@ -1857,16 +1856,60 @@ inline std::string_view canonicalBuiltinItaniumTypeCode(CanonicalBuiltinKind kin
 	return codes[static_cast<uint8_t>(kind)];
 }
 
+template <typename OutputType, bool UseSubstitutions>
+inline void appendCanonicalItaniumTypeCodeImpl(OutputType& output, CanonicalTypeTable& table, TypeId type);
+
+template <typename OutputType>
+inline void appendCanonicalItaniumTypeCode(OutputType& output, CanonicalTypeTable& table, TypeId type) {
+	appendCanonicalItaniumTypeCodeImpl<OutputType, false>(output, table, type);
+}
+
+// Substitution candidate keys are built from the fully expanded canonical
+// encoding. RTTI callers deliberately use the un-substituted form above, so
+// only function-symbol mangling opts into this wrapper.
+template <typename OutputType>
+inline void appendCanonicalItaniumTypeCodeWithSubstitution(OutputType& output, CanonicalTypeTable& table, TypeId type) {
+	if constexpr (!ItaniumSubsAware<OutputType>) {
+		appendCanonicalItaniumTypeCode(output, table, type);
+		return;
+	}
+	const CanonicalTypeNode node = table.node(type);
+	// Nominal and builtin types are handled by the name encoder's own
+	// substitution table: N...E is not a separate candidate from its prefix.
+	if (node.kind == CanonicalTypeKind::Builtin ||
+		node.kind == CanonicalTypeKind::Record ||
+		node.kind == CanonicalTypeKind::NestedRecord ||
+		node.kind == CanonicalTypeKind::TemplateSpecialization ||
+		node.kind == CanonicalTypeKind::Enum) {
+		appendCanonicalItaniumTypeCode(output, table, type);
+		return;
+	}
+	StringBuilder key_builder;
+	appendCanonicalItaniumTypeCode(key_builder, table, type);
+	std::string substitution_key(key_builder.commit());
+	if (output.tryEmitSubstitution(substitution_key)) {
+		return;
+	}
+	appendCanonicalItaniumTypeCodeImpl<OutputType, true>(output, table, type);
+	output.addSubstitution(std::move(substitution_key));
+}
+
 // Append the encoding of a canonical Function node. Member-function cv-qualifiers
 // and noexcept precede F, while varargs and the reference qualifier follow the
 // parameter types, per the Itanium C++ ABI type grammar.
-inline void appendCanonicalItaniumFunctionTypeCode(ItaniumManglingCtx& output, CanonicalTypeTable& table, TypeId function, bool include_noexcept) {
+template <typename OutputType, bool UseSubstitutions>
+inline void appendCanonicalItaniumFunctionTypeCodeImpl(OutputType& output, CanonicalTypeTable& table, TypeId function, bool include_noexcept) {
 	const CanonicalTypeNode node = table.node(function);
 	if (node.kind != CanonicalTypeKind::Function) {
 		throw InternalError("Itanium name mangling: canonical member pointer does not point at a function type");
 	}
-	if (node.builtin != static_cast<CanonicalBuiltinKind>(CanonicalCallingConvention::Default)) {
-		throw InternalError("Itanium name mangling: canonical function uses a non-default calling convention");
+	// The Itanium ABI does not encode a calling convention in a function type;
+	// target-specific conventions (for example vectorcall) use a different
+	// name-encoding mechanism. The convention stays in the canonical TypeId and
+	// in the MSVC path; only an unknown convention fails closed here.
+	const uint8_t calling_convention = static_cast<uint8_t>(node.builtin);
+	if (calling_convention >= static_cast<uint8_t>(CanonicalCallingConvention::Count)) {
+		throw InternalError("Itanium name mangling: canonical function uses an unknown calling convention");
 	}
 	if (hasCanonicalTypeNodeFlag(node.flags, CanonicalTypeNodeFlags::DependentNoexceptFunction)) {
 		throw InternalError("Itanium name mangling: canonical function has a dependent noexcept specification");
@@ -1876,13 +1919,22 @@ inline void appendCanonicalItaniumFunctionTypeCode(ItaniumManglingCtx& output, C
 		output += "Do";
 	}
 	output += 'F';
-	appendCanonicalItaniumTypeCode(output, table, node.child);
+	if constexpr (UseSubstitutions) {
+		appendCanonicalItaniumTypeCodeWithSubstitution(output, table, node.child);
+	} else {
+		appendCanonicalItaniumTypeCode(output, table, node.child);
+	}
 	const TypeId parameters = table.functionParameters(function);
 	if (!parameters) {
 		output += 'v';
 	} else {
 		for (TypeId link = parameters; link; link = table.functionParameterNext(link)) {
-			appendCanonicalItaniumTypeCode(output, table, table.functionParameterType(link));
+			const TypeId parameter = table.functionParameterType(link);
+			if constexpr (UseSubstitutions) {
+				appendCanonicalItaniumTypeCodeWithSubstitution(output, table, parameter);
+			} else {
+				appendCanonicalItaniumTypeCode(output, table, parameter);
+			}
 		}
 	}
 	if (hasCanonicalTypeNodeFlag(node.flags, CanonicalTypeNodeFlags::VariadicFunction)) {
@@ -1896,7 +1948,20 @@ inline void appendCanonicalItaniumFunctionTypeCode(ItaniumManglingCtx& output, C
 	output += 'E';
 }
 
-inline void appendCanonicalItaniumTypeCode(ItaniumManglingCtx& output, CanonicalTypeTable& table, TypeId type) {
+template <typename OutputType>
+inline void appendCanonicalItaniumFunctionTypeCode(OutputType& output, CanonicalTypeTable& table, TypeId function, bool include_noexcept) {
+	appendCanonicalItaniumFunctionTypeCodeImpl<OutputType, false>(output, table, function, include_noexcept);
+}
+
+template <typename OutputType, bool UseSubstitutions>
+inline void appendCanonicalItaniumTypeCodeImpl(OutputType& output, CanonicalTypeTable& table, TypeId type) {
+	auto append_child = [&](TypeId child) {
+		if constexpr (UseSubstitutions) {
+			appendCanonicalItaniumTypeCodeWithSubstitution(output, table, child);
+		} else {
+			appendCanonicalItaniumTypeCode(output, table, child);
+		}
+	};
 	const CanonicalTypeNode node = table.node(type);
 	switch (node.kind) {
 	case CanonicalTypeKind::Builtin:
@@ -1904,19 +1969,19 @@ inline void appendCanonicalItaniumTypeCode(ItaniumManglingCtx& output, Canonical
 		return;
 	case CanonicalTypeKind::Qualified:
 		appendItaniumCVQualifier(output, node.qualifiers);
-		appendCanonicalItaniumTypeCode(output, table, node.child);
+		append_child(node.child);
 		return;
 	case CanonicalTypeKind::Pointer:
 		output += 'P';
-		appendCanonicalItaniumTypeCode(output, table, node.child);
+		append_child(node.child);
 		return;
 	case CanonicalTypeKind::LValueReference:
 		output += 'R';
-		appendCanonicalItaniumTypeCode(output, table, node.child);
+		append_child(node.child);
 		return;
 	case CanonicalTypeKind::RValueReference:
 		output += 'O';
-		appendCanonicalItaniumTypeCode(output, table, node.child);
+		append_child(node.child);
 		return;
 	case CanonicalTypeKind::Array:
 		output += 'A';
@@ -1924,20 +1989,20 @@ inline void appendCanonicalItaniumTypeCode(ItaniumManglingCtx& output, Canonical
 			output += static_cast<int64_t>(node.array_extent);
 		}
 		output += '_';
-		appendCanonicalItaniumTypeCode(output, table, node.child);
+		append_child(node.child);
 		return;
 	case CanonicalTypeKind::Function:
-		appendCanonicalItaniumFunctionTypeCode(output, table, type, true);
+		appendCanonicalItaniumFunctionTypeCodeImpl<OutputType, UseSubstitutions>(output, table, type, true);
 		return;
 	case CanonicalTypeKind::MemberObjectPointer:
 		output += 'M';
 		appendCanonicalItaniumTypeName(output, table, table.memberPointerOwner(type));
-		appendCanonicalItaniumTypeCode(output, table, node.child);
+		append_child(node.child);
 		return;
 	case CanonicalTypeKind::MemberFunctionPointer:
 		output += 'M';
 		appendCanonicalItaniumTypeName(output, table, table.memberPointerOwner(type));
-		appendCanonicalItaniumFunctionTypeCode(output, table, node.child, true);
+		append_child(node.child);
 		return;
 	case CanonicalTypeKind::Record:
 	case CanonicalTypeKind::NestedRecord:
@@ -2039,11 +2104,56 @@ inline void appendItaniumOrderedDeclaratorTypeCode(OutputType& output, const Typ
 	appendItaniumTypeCode(output, base, false);
 }
 
+inline bool hasItaniumCanonicalCallableShape(const TypeSpecifierNode& type_node) {
+	if (type_node.has_function_signature() || type_node.has_member_class() ||
+		type_node.category() == TypeCategory::Function ||
+		type_node.category() == TypeCategory::FunctionPointer ||
+		type_node.category() == TypeCategory::MemberFunctionPointer ||
+		type_node.category() == TypeCategory::MemberObjectPointer) {
+		return true;
+	}
+	if (!type_node.has_ordered_declarator()) {
+		return false;
+	}
+	for (const DeclaratorComponent& component : type_node.declarator_components()) {
+		if (component.kind == DeclaratorComponentKind::Function ||
+			component.kind == DeclaratorComponentKind::MemberFunctionPointer ||
+			component.kind == DeclaratorComponentKind::MemberObjectPointer) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Callable and member-pointer parameters are encoded from the canonical type
+// imported from the resolved declarator, never from the flat FunctionPointer
+// projection. The import owns [dcl.fct]/5 adjustment and keeps ordered return
+// and owner identities intact. A shape the adapter cannot import is not
+// partially emitted from canonical facts; it stays on the existing encoder.
+inline bool tryAppendItaniumCanonicalCallableTypeCode(ItaniumManglingCtx& output, const TypeSpecifierNode& type_node, bool is_function_parameter) {
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	const CanonicalTypeImportContext context = is_function_parameter ? CanonicalTypeImportContext::FunctionParameter : CanonicalTypeImportContext::Exact;
+	const CanonicalTypeImport imported = importCanonicalTypeImpl(table, type_node, context);
+	if (imported.status != CanonicalTypeImportStatus::Supported) {
+		return false;
+	}
+	transaction.commit();
+	appendCanonicalItaniumTypeCodeWithSubstitution(output, table, imported.type);
+	return true;
+}
+
 template <typename OutputType>
 inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& type_node, bool is_function_parameter) {
 	TypeSpecifierNode parameter_adjusted_type = is_function_parameter ? type_node.adjusted_function_parameter_type() : type_node;
 	TypeSpecifierNode normalized_type = normalizeTypeSpecifierForMangling(parameter_adjusted_type);
 	const TypeSpecifierNode& normalized = normalized_type;
+	if constexpr (ItaniumSubsAware<OutputType>) {
+		if (hasItaniumCanonicalCallableShape(normalized) &&
+			tryAppendItaniumCanonicalCallableTypeCode(output, normalized, is_function_parameter)) {
+			return;
+		}
+	}
 	if (normalized.has_ordered_declarator()) {
 		appendItaniumOrderedDeclaratorTypeCode(output, normalized, is_function_parameter);
 		return;
