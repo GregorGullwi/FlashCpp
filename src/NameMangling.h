@@ -1451,11 +1451,42 @@ public:
 		subs_.push_back(std::move(key));
 	}
 
+	// A function owned by a template instantiation keeps its legacy owner
+	// spelling, so parameter names must stay on the same unmigrated path.
+	void setEnclosingOwnerIsTemplateInstantiation(bool value) { enclosing_owner_is_template_instantiation_ = value; }
+	bool enclosingOwnerIsTemplateInstantiation() const { return enclosing_owner_is_template_instantiation_; }
+
 private:
 	StringBuilder& sb_;
 	std::vector<std::string> subs_;
 	std::span<const std::string_view> namespace_path_;
+	bool enclosing_owner_is_template_instantiation_ = false;
 };
+
+template <typename OutputType>
+inline void setItaniumEnclosingOwnerFlag(OutputType& output, StringHandle struct_name, std::span<const std::string_view> namespace_path) {
+	if constexpr (requires(OutputType& candidate) { candidate.setEnclosingOwnerIsTemplateInstantiation(true); }) {
+		bool is_instantiation = false;
+		if (struct_name.isValid()) {
+			std::vector<StringHandle> components;
+			components.reserve(namespace_path.size() + 1);
+			for (const std::string_view component : namespace_path) {
+				components.push_back(StringTable::getOrInternStringHandle(component));
+			}
+			components.push_back(struct_name);
+			const StringHandle qualified = gNamespaceRegistry.buildQualifiedIdentifier(components);
+			for (const StringHandle candidate : {qualified, struct_name}) {
+				const auto found = getTypesByNameMap().find(candidate);
+				if (found != getTypesByNameMap().end() && found->second != nullptr &&
+					found->second->isTemplateInstantiation()) {
+					is_instantiation = true;
+					break;
+				}
+			}
+		}
+		output.setEnclosingOwnerIsTemplateInstantiation(is_instantiation);
+	}
+}
 
 inline std::string_view getItaniumTypeInfoName(const TypeInfo& type_info) {
 	const std::string_view type_name = StringTable::getStringView(type_info.name());
@@ -1574,6 +1605,75 @@ inline std::string_view getItaniumOrderedMemberPointerClassName(
 		}
 	}
 	return getItaniumMemberPointerClassName(output, type_node);
+}
+
+// Encode an Itanium template-id name (primary name plus <template-args>) with
+// substitution compression. A repeated full specialization is replaced by one
+// back-reference; a repeated primary prefix keeps the N...E wrapper and emits
+// the back-reference for the prefix before the argument list.
+template <typename OutputType, typename AppendArgs>
+inline void appendItaniumTemplateIdName(OutputType& output, std::string_view qualified_name, std::string_view full_key, AppendArgs&& append_args) {
+	if constexpr (!ItaniumSubsAware<OutputType>) {
+		appendItaniumQualifiedTypeName(output, qualified_name);
+		append_args(output);
+		return;
+	}
+	if (output.tryEmitSubstitution(full_key)) {
+		return;
+	}
+	const size_t first_separator = qualified_name.find("::");
+	const size_t next_separator = first_separator == std::string_view::npos
+		? std::string_view::npos
+		: qualified_name.find("::", first_separator + 2);
+	const bool nested = first_separator != std::string_view::npos &&
+		!(first_separator == 3 && qualified_name.starts_with("std::") && next_separator == std::string_view::npos);
+	const std::string prefix_key = computeItaniumTypeSubstitutionKey(qualified_name);
+	if (nested) {
+		output += 'N';
+	}
+	if (output.tryEmitSubstitution(prefix_key)) {
+		append_args(output);
+		output += 'E';
+		output.addSubstitution(std::string(full_key));
+		return;
+	}
+	if (!nested) {
+		appendItaniumQualifiedTypeName(output, qualified_name);
+		output.addSubstitution(prefix_key);
+		append_args(output);
+		output.addSubstitution(std::string(full_key));
+		return;
+	}
+	std::string accumulated;
+	size_t start = 0;
+	while (start < qualified_name.size()) {
+		size_t end = qualified_name.find("::", start);
+		if (end == std::string_view::npos) {
+			end = qualified_name.size();
+		}
+		const std::string_view component = qualified_name.substr(start, end - start);
+		if (component == "std") {
+			output += "St";
+			accumulated += "St";
+		} else {
+			const std::string encoded_component = component.empty()
+				? std::string("12_GLOBAL__N_1")
+				: std::to_string(component.size()) + std::string(component);
+			accumulated += encoded_component;
+			if (end != qualified_name.size() && output.tryEmitSubstitution(accumulated)) {
+				start = end + 2;
+				continue;
+			}
+			output += encoded_component;
+			output.addSubstitution(accumulated);
+			if (end == qualified_name.size()) {
+				append_args(output);
+			}
+		}
+		start = (end == qualified_name.size()) ? end : end + 2;
+	}
+	output += 'E';
+	output.addSubstitution(std::string(full_key));
 }
 
 template <typename OutputType>
@@ -1845,6 +1945,135 @@ inline void appendCanonicalItaniumTypeName(OutputType& output, CanonicalTypeTabl
 	appendItaniumTypeNameWithSubstitution(output, getItaniumTypeInfoName(*type_info));
 }
 
+template <typename OutputType>
+inline void appendCanonicalItaniumTypeCode(OutputType& output, CanonicalTypeTable& table, TypeId type);
+
+template <typename OutputType>
+inline void appendCanonicalItaniumTypeCodeWithSubstitution(OutputType& output, CanonicalTypeTable& table, TypeId type);
+
+// Only namespace-scope canonical class-template specializations are migrated
+// here. Member-owned primaries and unresolved partial or dependent shapes stay
+// on their existing unmigrated spelling.
+inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId type) {
+	std::vector<TypeId> pending;
+	pending.push_back(type);
+	while (!pending.empty()) {
+		const TypeId current = pending.back();
+		pending.pop_back();
+		const CanonicalTypeNode node = table.node(current);
+		if (node.kind != CanonicalTypeKind::TemplateSpecialization || table.templateSpecializationOwner(current)) {
+			return false;
+		}
+		for (TypeId link = table.templateSpecializationArguments(current); link; link = table.templateArgumentNext(link)) {
+			switch (table.templateArgumentKind(link)) {
+			case CanonicalTemplateArgKind::Type: {
+				const TypeId argument = table.templateArgumentType(link);
+				if (table.node(argument).kind == CanonicalTypeKind::TemplateSpecialization) {
+					pending.push_back(argument);
+				}
+				break;
+			}
+			case CanonicalTemplateArgKind::Value: {
+				const CanonicalTypeNode value = table.node(table.templateArgumentValue(link));
+				if (value.kind != CanonicalTypeKind::IntegralValue || !value.child ||
+					table.node(value.child).kind != CanonicalTypeKind::Builtin) {
+					return false;
+				}
+				break;
+			}
+			default:
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+// Encode canonical template arguments from published identities. Only type and
+// integral value arguments have a defined Itanium encoding in this slice; any
+// other argument fails closed instead of inventing a vendor spelling.
+template <typename OutputType, bool UseSubstitutions>
+inline void appendCanonicalItaniumTemplateArgs(OutputType& output, CanonicalTypeTable& table, TypeId specialization) {
+	output += 'I';
+	for (TypeId link = table.templateSpecializationArguments(specialization); link; link = table.templateArgumentNext(link)) {
+		switch (table.templateArgumentKind(link)) {
+		case CanonicalTemplateArgKind::Type: {
+			const TypeId argument = table.templateArgumentType(link);
+			if constexpr (UseSubstitutions) {
+				appendCanonicalItaniumTypeCodeWithSubstitution(output, table, argument);
+			} else {
+				appendCanonicalItaniumTypeCode(output, table, argument);
+			}
+			break;
+		}
+		case CanonicalTemplateArgKind::Value: {
+			const TypeId value = table.templateArgumentValue(link);
+			const CanonicalTypeNode value_node = table.node(value);
+			if (value_node.kind != CanonicalTypeKind::IntegralValue || !value_node.child) {
+				throw InternalError("Itanium name mangling: canonical template argument has no integral value");
+			}
+			const CanonicalTypeNode representation = table.node(value_node.child);
+			if (representation.kind != CanonicalTypeKind::Builtin) {
+				throw InternalError("Itanium name mangling: canonical template argument has no builtin value type");
+			}
+			output += 'L';
+			if constexpr (UseSubstitutions) {
+				appendCanonicalItaniumTypeCodeWithSubstitution(output, table, value_node.child);
+			} else {
+				appendCanonicalItaniumTypeCode(output, table, value_node.child);
+			}
+			if (canonicalBuiltinIsSigned(representation.builtin) && static_cast<int64_t>(value_node.array_extent) < 0) {
+				output += 'n';
+				output += static_cast<uint64_t>(0) - value_node.array_extent;
+			} else {
+				output += value_node.array_extent;
+			}
+			output += 'E';
+			break;
+		}
+		default:
+			throw InternalError("Itanium name mangling: unsupported canonical template argument");
+		}
+	}
+	output += 'E';
+}
+
+// Mangle a namespace-scope class-template specialization from its canonical
+// TemplateDeclId and argument TypeIds. The primary's published name is the ABI
+// spelling; instantiated registry names and their hash suffixes never reach a
+// symbol. Member-owned primaries and unpublished facts stay unencoded here.
+template <typename OutputType, bool UseSubstitutions>
+inline void appendCanonicalItaniumTemplateSpecializationName(OutputType& output, CanonicalTypeTable& table, TypeId specialization) {
+	const CanonicalTypeNode node = table.node(specialization);
+	if (node.kind != CanonicalTypeKind::TemplateSpecialization || table.templateSpecializationOwner(specialization)) {
+		throw InternalError("Itanium name mangling: unsupported canonical class-template family");
+	}
+	const TypeInfo* const type_info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, specialization);
+	if (type_info == nullptr || !type_info->baseTemplateName().isValid()) {
+		throw InternalError("Itanium name mangling: template specialization has no published primary name");
+	}
+	const std::string_view primary = StringTable::getStringView(type_info->baseTemplateName());
+	if (primary.find('$') != std::string_view::npos) {
+		throw InternalError("Itanium name mangling: published primary name has a hash suffix");
+	}
+	const NamespaceHandle ns = type_info->sourceNamespace().isValid()
+		? type_info->sourceNamespace()
+		: type_info->namespaceHandle();
+	StringBuilder qualified_builder;
+	for (const std::string_view component : buildNamespacePathFromHandle(ns)) {
+		qualified_builder.append(component).append("::");
+	}
+	qualified_builder.append(primary);
+	const std::string qualified_name(qualified_builder.commit());
+	StringBuilder key_builder;
+	key_builder.append(computeItaniumTypeSubstitutionKey(qualified_name));
+	appendCanonicalItaniumTemplateArgs<StringBuilder, false>(key_builder, table, specialization);
+	const std::string full_key(key_builder.commit());
+	appendItaniumTemplateIdName(output, qualified_name, full_key, [&](OutputType& args_output) {
+		appendCanonicalItaniumTemplateArgs<OutputType, UseSubstitutions>(args_output, table, specialization);
+	});
+}
+
 inline std::string_view canonicalBuiltinItaniumTypeCode(CanonicalBuiltinKind kind) {
 	static constexpr std::string_view codes[] = {
 		"v", "b", "c", "a", "h", "w", "Du", "Ds", "Di", "s", "t",
@@ -1874,12 +2103,15 @@ inline void appendCanonicalItaniumTypeCodeWithSubstitution(OutputType& output, C
 		return;
 	}
 	const CanonicalTypeNode node = table.node(type);
+	if (isMigratableItaniumSpecialization(table, type)) {
+		appendCanonicalItaniumTemplateSpecializationName<OutputType, true>(output, table, type);
+		return;
+	}
 	// Nominal and builtin types are handled by the name encoder's own
 	// substitution table: N...E is not a separate candidate from its prefix.
 	if (node.kind == CanonicalTypeKind::Builtin ||
 		node.kind == CanonicalTypeKind::Record ||
 		node.kind == CanonicalTypeKind::NestedRecord ||
-		node.kind == CanonicalTypeKind::TemplateSpecialization ||
 		node.kind == CanonicalTypeKind::Enum) {
 		appendCanonicalItaniumTypeCode(output, table, type);
 		return;
@@ -2006,8 +2238,16 @@ inline void appendCanonicalItaniumTypeCodeImpl(OutputType& output, CanonicalType
 		return;
 	case CanonicalTypeKind::Record:
 	case CanonicalTypeKind::NestedRecord:
-	case CanonicalTypeKind::TemplateSpecialization:
 	case CanonicalTypeKind::Enum:
+		appendCanonicalItaniumTypeName(output, table, type);
+		return;
+	case CanonicalTypeKind::TemplateSpecialization:
+		if constexpr (UseSubstitutions) {
+			if (isMigratableItaniumSpecialization(table, type)) {
+				appendCanonicalItaniumTemplateSpecializationName<OutputType, true>(output, table, type);
+				return;
+			}
+		}
 		appendCanonicalItaniumTypeName(output, table, type);
 		return;
 	default:
@@ -2265,6 +2505,25 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 			throw CompileError("Itanium name mangling: unknown struct/enum type index — cannot generate valid symbol");
 		}
 		const TypeInfo& type_info = getTypeInfo(normalized.type_index());
+		if constexpr (ItaniumSubsAware<OutputType>) {
+			bool owner_uses_legacy_name = false;
+			if constexpr (requires(OutputType& candidate) { candidate.enclosingOwnerIsTemplateInstantiation(); }) {
+				owner_uses_legacy_name = output.enclosingOwnerIsTemplateInstantiation();
+			}
+			if (!owner_uses_legacy_name && type_info.isTemplateInstantiation() && !type_info.isDependentPlaceholder()) {
+				CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+				CanonicalTypeTransaction transaction(table);
+				const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, type_info);
+				if (imported.status == CanonicalTypeImportStatus::Supported) {
+					const TypeId specialization = table.resolveAliasTemplateSpecializations(imported.type);
+					if (isMigratableItaniumSpecialization(table, specialization)) {
+						transaction.commit();
+						appendCanonicalItaniumTemplateSpecializationName<OutputType, true>(output, table, specialization);
+						break;
+					}
+				}
+			}
+		}
 		const std::string_view struct_name_sv = getItaniumTypeInfoName(type_info);
 
 		appendItaniumTypeNameWithSubstitution(output, struct_name_sv);
@@ -2320,6 +2579,7 @@ template <typename OutputType>
 inline void generateItaniumMangledName(OutputType& output, std::string_view func_name, [[maybe_unused]] const TypeSpecifierNode& return_type,
 	std::span<const TypeSpecifierNode> param_types, bool is_variadic, StringHandle struct_name, std::span<const std::string_view> namespace_path,
 	bool is_const_method, ReferenceQualifier function_ref_qualifier, ConstructorVariant constructor_variant) {
+	setItaniumEnclosingOwnerFlag(output, struct_name, namespace_path);
 	std::string_view struct_name_sv = StringTable::getStringView(struct_name);
 	// Start with _Z prefix
 	output += "_Z";
@@ -2729,6 +2989,7 @@ inline void generateItaniumMangledNameWithTypeTemplateArgs(OutputType& output, s
 	[[maybe_unused]] const TypeSpecifierNode& return_type, std::span<const TypeSpecifierNode> param_types,
 	std::span<const TemplateTypeArg> type_template_args, bool is_variadic, StringHandle struct_name, std::span<const std::string_view> namespace_path,
 	bool is_const_method, ReferenceQualifier function_ref_qualifier) {
+	setItaniumEnclosingOwnerFlag(output, struct_name, namespace_path);
 	std::string_view struct_name_sv = StringTable::getStringView(struct_name);
 	// Start with _Z prefix
 	output += "_Z";
@@ -2821,6 +3082,7 @@ inline void generateItaniumMangledNameWithTemplateArgs(OutputType& output, std::
 	[[maybe_unused]] const TypeSpecifierNode& return_type, std::span<const TypeSpecifierNode> param_types,
 	std::span<const int64_t> non_type_template_args, bool is_variadic, StringHandle struct_name, std::span<const std::string_view> namespace_path,
 	bool is_const_method, ReferenceQualifier function_ref_qualifier) {
+	setItaniumEnclosingOwnerFlag(output, struct_name, namespace_path);
 	std::string_view struct_name_sv = StringTable::getStringView(struct_name);
 	// Start with _Z prefix
 	output += "_Z";

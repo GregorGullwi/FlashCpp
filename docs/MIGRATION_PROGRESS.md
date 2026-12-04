@@ -324,11 +324,11 @@ These seed adjacent slices; the authoritative inventory is
   (`tests/test_deep_nested_member_type_base_chain_ret0.cpp`); member-template
   segments and indirect alias targets remain open, and boundary 8A's AST-based
   instantiation and old-path deletion criteria are unfinished.
-- **Callable ABI mangling:** Itanium callables and member pointers now encode from
-  canonical `TypeId`s with ABI substitutions. Remaining 3B work: replace legacy
-  `$hash` template-specialization names on ELF and remove their recovery sites;
-  MSVC still materializes flat callables. Calling-convention identity is preserved
-  in the canonical `TypeId`.
+- **Callable ABI mangling:** Itanium callables, member pointers, and namespace-scope
+  class-template specializations now encode from canonical `TypeId`s with ABI
+  substitutions. Remaining 3B: constructor/assignment owners, RTTI names,
+  member-owned primaries, surviving `find('$')` recovery sites, and MSVC flat
+  callables. Calling-convention identity stays canonical.
 - **Pointer RTTI:** `typeid` carries the canonical pointer or member-pointer
   `TypeId` to the ELF and COFF writers; COFF descriptors coalesce across
   translation units. Remaining
