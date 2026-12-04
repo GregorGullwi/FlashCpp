@@ -327,11 +327,11 @@ These seed adjacent slices; the authoritative inventory is
   instantiation and old-path deletion criteria are unfinished.
 - **Callable ABI mangling:** Itanium callables, member pointers, and namespace-scope
   class-template specializations now encode from canonical `TypeId`s with ABI
-  substitutions. Direct-call lowering now gates pattern-owned members by registered
-  owner identity instead of a synthesized callee spelling. Remaining 3B:
-  constructor/assignment owners, RTTI names, member-owned primaries, other
-  spelling-recovery sites, and MSVC flat callables. Calling-convention identity
-  stays canonical.
+  substitutions; member-owned primaries now compose the canonical owner chain with
+  the member's arguments. Direct-call lowering gates pattern-owned members by
+  registered owner identity. Remaining 3B: constructor/assignment owners, RTTI names,
+  plain-class member owners, aliases to member-owned specializations, other
+  spelling-recovery sites, and MSVC flat callables. Calling-convention identity stays canonical.
 - **Pointer RTTI:** `typeid` carries the canonical pointer or member-pointer
   `TypeId` to the ELF and COFF writers; COFF descriptors coalesce across
   translation units. Remaining
