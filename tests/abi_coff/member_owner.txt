@@ -1,0 +1,10 @@
+?alias@member_abi@@YAXU?$Box@G@1@@Z
+?control@member_abi@@YAXU?$Box@H@1@@Z
+?deep@member_abi@@YAXU?$Deep@D@?$Inner@F@?$Owner@H@1@@Z
+?differing@member_abi@@YAXU?$Inner@F@?$Owner@H@1@U?$Inner@J@31@@Z
+?global_control@@YAXU?$Box@H@member_abi@@U?$Box@J@2@@Z
+?member_ptr@member_abi@@YAXP8?$Inner@F@?$Owner@H@1@EAAHU?$Box@I@1@@Z@Z
+?narrow@member_abi@@YAXU?$Inner@F@?$Owner@_J@1@@Z
+?repeated@member_abi@@YAXU?$Inner@F@?$Owner@H@1@0@Z
+?very_deep@member_abi@@YAXU?$Deeper@_J@?$Deep@D@?$Inner@F@?$Owner@H@1@@Z
+?wide@member_abi@@YAXU?$Inner@_J@?$Owner@_K@1@@Z

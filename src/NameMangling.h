@@ -10,6 +10,8 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <unordered_map>
+#include <unordered_set>
 
 // =============================================================================
 // Name Mangling Utilities - Unified Architecture
@@ -3744,7 +3746,7 @@ public:
 	}
 
 private:
-	enum class Action : uint8_t { Type, Parameters, RememberParameter, MemberFunction, FunctionEnd, TemplateArguments, NameEnd };
+	enum class Action : uint8_t { Type, Parameters, RememberParameter, MemberFunction, FunctionEnd, TemplateArguments, NameComponent, TemplateEnd, TemplateNamespace };
 	struct Work {
 		TypeId type;
 		Action action;
@@ -3822,9 +3824,13 @@ private:
 
 	bool canEncode(TypeId type) {
 		std::vector<TypeId> pending{type};
+		std::unordered_set<TypeId> visited;
 		while (!pending.empty()) {
 			const TypeId current = pending.back();
 			pending.pop_back();
+			if (!visited.insert(current).second) {
+				continue;
+			}
 			const CanonicalTypeNode node = table_.node(current);
 			switch (node.kind) {
 			case CanonicalTypeKind::Builtin:
@@ -3857,11 +3863,19 @@ private:
 				if (info == nullptr || info->isTemplateInstantiation()) {
 					return false;
 				}
+				if (node.kind == CanonicalTypeKind::NestedRecord) {
+					pending.push_back(table_.nestedRecordOwner(current));
+				}
 				break;
 			}
 			case CanonicalTypeKind::TemplateSpecialization: {
-				if (table_.templateSpecializationOwner(current) || tryGetCanonicalTemplatePrimaryName(table_, current).empty() ||
-					tryFindPublishedCanonicalClassTypeInfo(table_, current) == nullptr) {
+				const TypeId owner = table_.templateSpecializationOwner(current);
+				if (tryGetCanonicalTemplatePrimaryName(table_, current).empty()) {
+					return false;
+				}
+				if (owner) {
+					pending.push_back(owner);
+				} else if (!templateNamespace(current).isValid()) {
 					return false;
 				}
 				for (TypeId arg = table_.templateSpecializationArguments(current); arg; arg = table_.templateArgumentNext(arg)) {
@@ -3908,26 +3922,54 @@ private:
 		out() += 'U';
 	}
 
+	NamespaceHandle templateNamespace(TypeId type) {
+		const auto owner = requireFrontendContext().templateDecls().primaryClassTemplateOwner(table_.templateSpecializationDecl(type));
+		return owner ? namespaceHandleFromOwnerId(*owner) : NamespaceHandle{};
+	}
+
 	void appendNominal(std::vector<Work>& pending, TypeId type, bool include_tag) {
 		const auto kind = table_.node(type).kind;
-		const TypeInfo* const info = kind == CanonicalTypeKind::TemplateSpecialization ? tryFindPublishedCanonicalClassTypeInfo(table_, type) :
-			findNominalType(type, kind);
-		if (info == nullptr) {
-			throw InternalError("MSVC name mangling: canonical type has no published nominal name");
-		}
 		if (include_tag) {
 			if (kind == CanonicalTypeKind::Enum) {
 				out() += "W4";
 			} else {
-				appendRecordTag(type, info);
+				appendRecordTag(type, findNominalType(type, kind));
 			}
 		}
-		if (kind != CanonicalTypeKind::TemplateSpecialization) {
-			appendQualifiedName(getQualifiedTypeInfoName(*info));
+		pending.push_back({{}, Action::NameComponent, MsvcTypeUse::Type});
+		pending.push_back({type, Action::NameComponent, MsvcTypeUse::Type});
+	}
+
+	void appendNameComponent(std::vector<Work>& pending, TypeId type) {
+		if (!type) {
 			out() += '@';
 			return;
 		}
-		pending.push_back({type, Action::NameEnd, MsvcTypeUse::Type});
+		const auto kind = table_.node(type).kind;
+		if (kind != CanonicalTypeKind::TemplateSpecialization) {
+			const TypeInfo& info = *findNominalType(type, kind);
+			if (kind == CanonicalTypeKind::NestedRecord) {
+				const auto name = info.name().view();
+				const size_t separator = name.rfind("::");
+				appendName(name.substr(separator == std::string_view::npos ? 0 : separator + 2));
+				pending.push_back({table_.nestedRecordOwner(type), Action::NameComponent, MsvcTypeUse::Type});
+			} else {
+				appendQualifiedName(getQualifiedTypeInfoName(info));
+			}
+			return;
+		}
+		if (const TypeId owner = table_.templateSpecializationOwner(type)) {
+			pending.push_back({owner, Action::NameComponent, MsvcTypeUse::Type});
+		} else {
+			pending.push_back({type, Action::TemplateNamespace, MsvcTypeUse::Type});
+		}
+		if (const auto found = template_components_.find(type); found != template_components_.end()) {
+			appendName(found->second);
+			return;
+		}
+		// Template-ids have a fresh back-reference context. Their completed unqualified
+		// component is then eligible for a name back-reference in the enclosing scope.
+		pending.push_back({type, Action::TemplateEnd, MsvcTypeUse::Type});
 		template_scopes_.emplace_back();
 		out() += "?$";
 		appendName(tryGetCanonicalTemplatePrimaryName(table_, type));
@@ -4100,18 +4142,21 @@ private:
 					appendMsvcNumber(out(), static_cast<int64_t>(table_.node(table_.templateArgumentValue(work.type)).array_extent));
 				}
 				break;
-			case Action::NameEnd: {
-				const std::string component(out().preview());
+			case Action::NameComponent:
+				appendNameComponent(pending, work.type);
+				break;
+			case Action::TemplateEnd: {
+				const auto component = template_components_.try_emplace(work.type, out().preview()).first;
 				out().reset();
 				template_scopes_.pop_back();
-				appendName(component);
-				const TypeInfo& info = *tryFindPublishedCanonicalClassTypeInfo(table_, work.type);
-				const NamespaceHandle ns = info.sourceNamespace().isValid() ? info.sourceNamespace() : info.namespaceHandle();
-				const auto namespaces = buildNamespacePathFromHandle(ns);
+				appendName(component->second);
+				break;
+			}
+			case Action::TemplateNamespace: {
+				const auto namespaces = buildNamespacePathFromHandle(templateNamespace(work.type));
 				for (auto it = namespaces.rbegin(); it != namespaces.rend(); ++it) {
 					appendName(*it);
 				}
-				out() += '@';
 				break;
 			}
 			case Action::FunctionEnd: {
@@ -4128,6 +4173,7 @@ private:
 	CanonicalTypeTable& table_;
 	BackReferences symbol_references_;
 	std::deque<TemplateScope> template_scopes_;
+	std::unordered_map<TypeId, std::string> template_components_;
 };
 
 // Generate MSVC mangled name for a function
