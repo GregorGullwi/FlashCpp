@@ -5772,17 +5772,10 @@ ParseResult Parser::parse_decltype_specifier() {
 			std::holds_alternative<QualifiedIdentifierNode>(decltype_expr->as<ExpressionNode>()) ||
 			std::holds_alternative<MemberAccessNode>(decltype_expr->as<ExpressionNode>()));
 	if (!names_declared_entity) {
-		// Boundary 4: semantic analysis is the authority for the value category
-		// of identifiers and literals. Other operand forms still read the parser
-		// marker until their expression results are published.
+		// Boundary 4: semantic analysis owns the value category of every
+		// expression operand. The parser marker is no longer read here.
 		ReferenceQualifier category = ReferenceQualifier::None;
-		const bool is_semantic_leaf_expression = decltype_expr->is<ExpressionNode>() &&
-			(std::holds_alternative<IdentifierNode>(decltype_expr->as<ExpressionNode>()) ||
-				std::holds_alternative<QualifiedIdentifierNode>(decltype_expr->as<ExpressionNode>()) ||
-				std::holds_alternative<StringLiteralNode>(decltype_expr->as<ExpressionNode>()) ||
-				std::holds_alternative<NumericLiteralNode>(decltype_expr->as<ExpressionNode>()) ||
-				std::holds_alternative<BoolLiteralNode>(decltype_expr->as<ExpressionNode>()));
-		if (is_semantic_leaf_expression) {
+		if (decltype_expr->is<ExpressionNode>()) {
 			switch (semantic_analysis_.parserSemanticServices().getExpressionValueCategory(*decltype_expr)) {
 				case ValueCategory::LValue:
 					category = ReferenceQualifier::LValueReference;
@@ -5797,7 +5790,7 @@ ParseResult Parser::parse_decltype_specifier() {
 					throw InternalError("Unexpected semantic value category in decltype");
 			}
 		} else {
-			category = expressionValueCategoryQualifier(*decltype_expr);
+			throw InternalError("decltype value category requires an expression operand");
 		}
 		if (category != ReferenceQualifier::None) {
 			attachExpressionValueCategory(*type_spec_opt, category);
