@@ -3,7 +3,6 @@
 #include "IrGenerator.h"
 #include "OverloadResolution.h"
 #include "FrontendContext.h"
-#include <set>
 
 namespace {
 // Compiler-owned target helper with a private register ABI, never a source
@@ -8670,7 +8669,7 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 	uint32_t func_offset = static_cast<uint32_t>(textSectionData.size());
 	writer.add_function_symbol(mangled_name, func_offset, total_stack_space, linkage, has_vague_linkage_comdat);
 	if (mangled.starts_with("??1") || mangled.starts_with("??_D") || mangled.starts_with("??_E") || mangled.starts_with("??_G")) {
-		defined_destructor_symbols_.insert(std::string(mangled));
+		defined_destructor_symbols_.insert(mangled_handle.isValid() ? mangled_handle : StringTable::getOrInternStringHandle(mangled));
 	}
 	current_function_has_vague_linkage_comdat_ = has_vague_linkage_comdat;
 	functionSymbols[std::string(func_name)] = func_offset;
@@ -18171,7 +18170,7 @@ void IrToObjConverter<TWriterClass>::finalizeSections() {
 		// deleting destructor, matching MSVC's adjustor thunks.
 	if constexpr (std::is_same_v<TWriterClass, ObjectFileWriter>) {
 		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
-			std::set<std::string> emitted_thunks;
+			DestructorSymbolSet emitted_thunks;
 			for (auto& vtable : vtables_) {
 				if (vtable.offset_to_top >= 0 || !vtable.class_name.isValid()) {
 					continue;
@@ -18194,18 +18193,20 @@ void IrToObjConverter<TWriterClass>::finalizeSections() {
 				const int64_t offset = -vtable.offset_to_top;
 				const auto thunk = NameMangling::generateMsvcDeletingThunkName(vtable.class_name, offset);
 				const auto target = NameMangling::generateMsvcDestructorBodyName(vtable.class_name, NameMangling::DestructorVariant::VectorDeleting);
-				if (thunk.empty() || defined_destructor_symbols_.count(std::string(target.view())) == 0) {
+				const StringHandle target_name = StringTable::getOrInternStringHandle(target.view());
+				if (thunk.empty() || !defined_destructor_symbols_.contains(target_name)) {
 					continue;
 				}
-				const std::string thunk_name(thunk.view());
+				const StringHandle thunk_name = StringTable::getOrInternStringHandle(thunk.view());
+				const std::string_view thunk_view = StringTable::getStringView(thunk_name);
 				for (auto& symbol : vtable.function_symbols) {
 					if (!symbol.starts_with("??_E") || symbol.find("@@W") != std::string::npos) {
 						continue;
 					}
-					if (emitted_thunks.insert(thunk_name).second) {
-						writer.emitDestructorThunk(thunk_name, std::string(target.view()), offset);
+					if (emitted_thunks.insert(thunk_name)) {
+						writer.emitDestructorThunk(thunk_view, StringTable::getStringView(target_name), offset);
 					}
-					symbol = thunk_name;
+					symbol = std::string(thunk_view);
 				}
 			}
 		}

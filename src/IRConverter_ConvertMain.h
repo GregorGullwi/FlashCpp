@@ -1,5 +1,8 @@
 #pragma once
 
+#include "FlatHashTable.h"
+#include "TemplateProfilingStats.h"
+
 // IRConverter_ConvertMain.h - IrToObjConverter template class definition
 // Self-contained class definition; no continuation-style nested includes.
 
@@ -1135,7 +1138,8 @@ private:
 		const RTTITypeInfo* rtti_info;  // Pointer to RTTI information for this class (nullptr if not polymorphic)
 	};
 	std::vector<VTableInfo> vtables_;
-	std::set<std::string> defined_destructor_symbols_;
+	using DestructorSymbolSet = FlashCpp::FlatHashSet<StringHandle, StringHandleHash, std::equal_to<>, 8>;
+	DestructorSymbolSet defined_destructor_symbols_;
 
 	// Pending global variable relocations (added after symbols are created)
 	struct PendingGlobalRelocation {
