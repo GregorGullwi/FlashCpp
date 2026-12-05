@@ -1152,6 +1152,10 @@ inline TypeConversionResult can_convert_type(const TypeSpecifierNode& from, cons
 inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 	const TypeSpecifierNode& from,
 	const TypeSpecifierNode& to);
+inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
+	const TypeSpecifierNode& from,
+	const TypeSpecifierNode& to,
+	ValueCategory source_category);
 inline std::optional<ConversionPlan> tryBuildCanonicalConversionValueTailPlan(CanonicalTypeTable& table, TypeId return_type,
 	TypeId target_type, bool& use_compatibility);
 inline std::optional<ConversionPlan> tryBuildCanonicalConversionFunctionTailPlan(
@@ -3000,78 +3004,38 @@ inline CanonicalTypeImport importCanonicalOverloadNominalType(CanonicalTypeTable
 	return imported;
 }
 
+// Boundary 4 bridge: the legacy argument type carries an lvalue marker on the
+// source specifier. Strip it once here and pass the category explicitly so the
+// planner itself stops reading value category from a type. Callers with a
+// semantic expression result should call the three-argument overload directly.
+inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(const TypeSpecifierNode& from, const TypeSpecifierNode& to) {
+	const ValueCategory source_category = from.is_lvalue_reference()
+		? ValueCategory::LValue
+		: from.is_rvalue_reference() ? ValueCategory::XValue : ValueCategory::PRValue;
+	TypeSpecifierNode value_source = from;
+	if (source_category == ValueCategory::LValue) {
+		value_source.set_reference_qualifier(ReferenceQualifier::None);
+	}
+	return tryBuildCanonicalProjectableConversionPlan(value_source, to, source_category);
+}
+
 // Use canonical identity for scalar builtin, projectable pointer/array, and
 // imported function and member-function pointer pairs. Unsupported callable
 // families remain on their compatibility paths.
-inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(const TypeSpecifierNode& from, const TypeSpecifierNode& to) {
-	// Strip the source lvalue marker for supported by-value builtin and
-	// object-pointer conversions, including decay from sized builtin arrays.
+inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
+	const TypeSpecifierNode& from,
+	const TypeSpecifierNode& to,
+	ValueCategory source_category) {
+	// The source is already a by-value type. source_category carries the
+	// expression's value category so no specifier marker has to be stripped.
 	// The canonical plan distinguishes scalar values from pointer shapes and
 	// checks qualifiers at each pointee level.
+	if (source_category == ValueCategory::LValue && from.is_lvalue_reference()) {
+		throw InternalError("canonical projectable conversion: lvalue marker on by-value source");
+	}
 	const auto isCallablePointer = [](const TypeSpecifierNode& type) {
 		return type.is_function_pointer() || type.is_member_function_pointer() || type.is_member_object_pointer();
 	};
-	const auto hasLegacyOrderedProjection = [](const TypeSpecifierNode& type) {
-		return !type.has_ordered_declarator() || type.ordered_declarator_has_legacy_projection();
-	};
-	const auto shouldStripLvalueMarker = [&]() {
-		if (!from.is_lvalue_reference() || to.is_reference() || to.is_rvalue_reference() ||
-			orderedDeclaratorIsReference(to) || from.is_array_object() || to.is_array_object()) {
-			return false;
-		}
-		if (!hasLegacyOrderedProjection(from) || !hasLegacyOrderedProjection(to)) {
-			return false;
-		}
-		const bool from_pointer = from.runtime_pointer_depth() > 0;
-		const bool to_pointer = to.runtime_pointer_depth() > 0;
-		if (!from_pointer && !to_pointer) {
-			// Resolve typedef/using aliases before classifying the source: an alias
-			// to an enumeration must follow the same by-value promotion path as a
-			// directly spelled enumeration. The canonical planner still makes the
-			// final conversion decision from imported TypeIds.
-			const TypeCategory resolved_from_category = canonicalize_type_alias(from.type_index()).typeEnum();
-			const bool scalar_source = is_builtin_type(from.category()) || from.category() == TypeCategory::Enum ||
-				is_builtin_type(resolved_from_category) || resolved_from_category == TypeCategory::Enum;
-			return !from.has_ordered_declarator() && !to.has_ordered_declarator() &&
-				scalar_source && is_builtin_type(to.category()) &&
-				from.category() != TypeCategory::Nullptr && to.category() != TypeCategory::Void;
-		}
-		if (from_pointer && to_pointer) {
-			if (isCallablePointer(from) || isCallablePointer(to)) {
-				return false;
-			}
-			return is_builtin_type(from.category()) && is_builtin_type(to.category());
-		}
-		if (from_pointer && !to_pointer) {
-			// [conv.bool]: a non-callable object pointer converts to bool without
-			// consulting the pointee. The marker describes the source expression's
-			// value category, so strip it and let the structural planner decide.
-			return !isCallablePointer(from) && is_builtin_type(from.category()) && to.category() == TypeCategory::Bool && !to.has_ordered_declarator();
-		}
-		if (from.elementPointerDepth() != 0) {
-			return false;
-		}
-		if (!to_pointer || isCallablePointer(to)) {
-			return false;
-		}
-		if (!is_builtin_type(from.category()) || !is_builtin_type(to.category()) ||
-			from.category() == TypeCategory::Nullptr) {
-			return false;
-		}
-		// A by-value array source decays to a pointer to its first element for
-		// any object-pointer target. The canonical structural planner owns both
-		// the element-pointer and pointer-to-row results; leaving sized arrays
-		// here would hand the same shape to the compatibility planner.
-		if (from.is_array()) {
-			return !from.has_unsized_outer_array_dimension();
-		}
-		return !from.has_ordered_declarator();
-	};
-	if (shouldStripLvalueMarker()) {
-		TypeSpecifierNode value_source = from;
-		value_source.set_reference_qualifier(ReferenceQualifier::None);
-		return tryBuildCanonicalProjectableConversionPlan(value_source, to);
-	}
 	// An array object has no implicit conversion to a non-bool builtin scalar;
 	// its standard conversions are array-to-pointer decay and pointer-like to
 	// bool. Class targets stay on their converting-constructor path.
@@ -4991,6 +4955,20 @@ inline ConversionPlan buildConversionPlan(const TypeSpecifierNode& from, const T
 		(to.has_ordered_declarator() &&
 			!to.ordered_declarator_has_legacy_projection())) {
 		return buildOrderedDeclaratorConversionPlan(from, to);
+	}
+	if (argument_node != nullptr) {
+		FrontendContext* const context = FrontendContext::active();
+		if (context != nullptr && context->semanticAnalysis() != nullptr) {
+			const ValueCategory source_category = context->expressionValueCategory(*argument_node);
+			TypeSpecifierNode value_source = from;
+			if (source_category == ValueCategory::LValue) {
+				value_source.set_reference_qualifier(ReferenceQualifier::None);
+			}
+			if (const std::optional<ConversionPlan> plan = tryBuildCanonicalProjectableConversionPlan(value_source, to, source_category);
+				plan.has_value()) {
+				return *plan;
+			}
+		}
 	}
 	if (const std::optional<ConversionPlan> canonical_plan =
 			tryBuildCanonicalProjectableConversionPlan(from, to);
