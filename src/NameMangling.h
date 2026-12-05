@@ -3770,6 +3770,30 @@ public:
 		return true;
 	}
 
+	// An adjusting thunk replaces the function-class code with 'W' and the
+	// byte offset from the secondary base to the complete object.
+	bool tryAppendDeletingThunkHead(const TypeInfo& owner, int64_t offset) {
+		TypeId type;
+		{
+			CanonicalTypeTransaction transaction(table_);
+			const auto imported = importCanonicalClassTypeInfo(table_, owner);
+			if (imported.status != CanonicalTypeImportStatus::Supported || !canEncode(imported.type)) {
+				return false;
+			}
+			type = imported.type;
+			transaction.commit();
+		}
+		out() += "??_E";
+		std::vector<Work> pending;
+		appendNominal(pending, type, false);
+		emitWorklist(pending);
+		out() += 'W';
+		appendMsvcNumber(out(), offset);
+		appendMsvcThisQualifierCode(out(), ReferenceQualifier::None, CVQualifier::None);
+		appendMsvcCallingConventionCode(out(), CallingConvention::Default);
+		return true;
+	}
+
 	void appendSyntaxType(const TypeSpecifierNode& syntax, MsvcTypeUse use) {
 		if (!use_canonical_signature_) {
 			appendLegacySyntaxType(syntax, use);
@@ -4990,6 +5014,21 @@ inline MangledName generateMsvcDestructorBodyName(StringHandle owner_name, Destr
 		builder.reset();
 	}
 	return generateMangledNameForDestructor(owner_name, {});
+}
+
+// MSVC names an adjusting destructor thunk as ??_E<owner>W<offset>EAA<signature>.
+inline MangledName generateMsvcDeletingThunkName(StringHandle owner_name, int64_t offset) {
+	const TypeInfo* const owner = findTypeByName(owner_name);
+	if (owner != nullptr) {
+		StringBuilder builder;
+		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
+		if (context.tryAppendDeletingThunkHead(*owner, offset)) {
+			builder.append("PEAXI@Z");
+			return MangledName(builder.commit());
+		}
+		builder.reset();
+	}
+	return {};
 }
 
 // Itanium encodes the complete and base destructor bodies as D1 and D2. Keep

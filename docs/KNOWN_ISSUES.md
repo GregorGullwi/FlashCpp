@@ -1193,8 +1193,11 @@ vtable deleting destructor (`??_G`/`??_E`), adjusting a base-subobject pointer
 through the COL to the most-derived object before the call, so the body and the
 storage are both released. The vector deleting destructor handles both the scalar and array flags:
 `delete[]` through a base pointer destroys every element in reverse order and
-frees the whole allocation. Secondary-vtable destructor thunks remain separate
-lowering work.
+frees the whole allocation. Secondary vtables carry adjusting destructor thunks
+that move `this` from a non-primary base to the complete object before jumping
+to the derived deleting destructor. Virtual-base secondary vtable slots still
+rely on the call-site COL adjustment, and adjusting thunks for ordinary virtual
+functions are not generated.
 
 A member class template such as `Owner<int>::Item<short>` can lose its user-defined
 destructor when instantiated for an automatic object. The parser skips the
