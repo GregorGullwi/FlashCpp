@@ -4,6 +4,7 @@
 #include "OverloadResolution.h"
 #include "FrontendContext.h"
 #include "ConstExprEvalHelpers.h"
+#include "InlineVector.h"
 
 namespace {
 // Compiler-owned target helper with a private register ABI, never a source
@@ -64,7 +65,7 @@ CoffSecondaryTarget selectCoffSecondaryTarget(const StructTypeInfo& complete, co
 		TypeIndex type;
 		int64_t offset;
 	};
-	std::vector<Subobject> pending;
+	FlashCpp::InlineVector<Subobject, FlashCpp::InlineVectorSpillFamily::ClassLayout, 2> pending;
 	auto enqueueBases = [&](const StructTypeInfo& record, int64_t parent_offset) {
 		for (const BaseClassSpecifier& edge : record.base_classes) {
 			if (edge.is_deferred || edge.type_index == base.type_index) {
