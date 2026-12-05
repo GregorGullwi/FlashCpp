@@ -2925,6 +2925,10 @@ std::optional<TypeSpecifierNode> ParserSemanticServices::getExpressionType(const
 	return owner_->getExpressionType(node);
 }
 
+ValueCategory ParserSemanticServices::getExpressionValueCategory(const ASTNode& node) const {
+	return owner_->expressionValueCategory(node);
+}
+
 TypeSpecifierNode ParserSemanticServices::applyDecltypeAutoReturnValueCategory(
 	const ASTNode& expression,
 	TypeSpecifierNode type) {

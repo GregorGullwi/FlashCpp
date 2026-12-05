@@ -168,6 +168,7 @@ public:
 
 	TypeSpecifierQueryResult getExpressionTypeQuery(const ASTNode& node) const;
 	std::optional<TypeSpecifierNode> getExpressionType(const ASTNode& node) const;
+	ValueCategory getExpressionValueCategory(const ASTNode& node) const;
 	TypeSpecifierQueryResult getExpressionTypeQueryFromLowering(const ASTNode& node) const;
 	std::optional<TypeSpecifierNode> getExpressionTypeFromLowering(const ASTNode& node) const;
 	TypeSpecifierQueryResult getOverloadResolutionArgTypeQueryFromLowering(const ASTNode& arg) const;
