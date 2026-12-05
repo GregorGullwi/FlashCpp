@@ -844,6 +844,13 @@ isolated: rolling back the owning context can undo global registry writes whose
 symbol-table writes belong to another. Keep publication work within one context
 until registry ownership or journal enlistment moves to a shared coordinator.
 
+The semantic expression result arena in `FrontendContext` is append-only and not
+enlisted in `FrontendScratchTransaction`. Rollback restores the pointer-keyed slot
+that carries the `ExprId`, so a rolled-back publication leaves an unreferenced
+result record rather than restoring the arena mark. Journal the result arena and
+its ID cursor before using these results on speculative paths that require
+reclamation.
+
 ## Bound symbol tables cannot publish independent scope topologies
 
 All tables bound to one `FrontendContext` share its scope ID sequence and cursor.
