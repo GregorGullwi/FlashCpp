@@ -3057,7 +3057,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 template <typename OutputType>
 inline void generateItaniumMangledName(OutputType& output, std::string_view func_name, [[maybe_unused]] const TypeSpecifierNode& return_type,
 	std::span<const TypeSpecifierNode> param_types, bool is_variadic, StringHandle struct_name, std::span<const std::string_view> namespace_path,
-	bool is_const_method, ReferenceQualifier function_ref_qualifier, ConstructorVariant constructor_variant) {
+	bool is_const_method, ReferenceQualifier function_ref_qualifier, ConstructorVariant constructor_variant, std::string_view destructor_marker) {
 	setItaniumEnclosingOwnerFlag(output, struct_name, namespace_path);
 	std::string_view struct_name_sv = StringTable::getStringView(struct_name);
 	// Start with _Z prefix
@@ -3126,9 +3126,8 @@ inline void generateItaniumMangledName(OutputType& output, std::string_view func
 		// Add function name
 		// Check for special constructors and destructors
 		if (func_name.size() > 0 && func_name[0] == '~') {
-			// Destructor: use D1 for complete destructor per Itanium C++ ABI
-			// D0 = deleting, D1 = complete, D2 = base
-			output += "D1";
+			// Destructor variants: D0 = deleting, D1 = complete, D2 = base
+			output += destructor_marker;
 		} else if (struct_name.isValid()) {
 			// For nested classes, struct_name might be "Outer::Inner"
 			// Extract the last component to compare with func_name
@@ -3645,6 +3644,14 @@ inline void generateItaniumMangledNameWithTemplateArgs(OutputType& output, std::
 			output += 'z';
 		}
 	}
+}
+
+template <typename OutputType>
+inline void generateItaniumMangledName(OutputType& output, std::string_view func_name, const TypeSpecifierNode& return_type,
+	std::span<const TypeSpecifierNode> param_types, bool is_variadic, StringHandle struct_name, std::span<const std::string_view> namespace_path,
+	bool is_const_method, ReferenceQualifier function_ref_qualifier, ConstructorVariant constructor_variant) {
+	generateItaniumMangledName(output, func_name, return_type, param_types, is_variadic, struct_name, namespace_path,
+		is_const_method, function_ref_qualifier, constructor_variant, "D1");
 }
 
 template <typename OutputType>
@@ -4973,6 +4980,41 @@ inline MangledName generateMsvcDestructorBodyName(StringHandle owner_name, Destr
 		builder.reset();
 	}
 	return generateMangledNameForDestructor(owner_name, {});
+}
+
+// Itanium encodes the complete and base destructor bodies as D1 and D2. Keep
+// the same variant selection as the COFF path so virtual bases are destroyed by
+// exactly one body in either ABI.
+inline MangledName generateItaniumDestructorVariantName(const DestructorDeclarationNode& dtor_node, DestructorVariant variant,
+	std::span<const std::string_view> namespace_path) {
+	std::string_view struct_name_sv = StringTable::getStringView(dtor_node.struct_name());
+	const size_t separator = struct_name_sv.rfind("::");
+	std::string dtor_name(StringBuilder().append("~"sv).append(
+		separator == std::string_view::npos ? struct_name_sv : struct_name_sv.substr(separator + 2)).commit());
+	TypeSpecifierNode return_type(TypeCategory::Void, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+	std::vector<TypeSpecifierNode> params;
+	StringBuilder builder;
+	ItaniumManglingCtx ctx(builder);
+	ctx.setNamespacePath(namespace_path);
+	if (dtor_node.struct_name().isValid() || !namespace_path.empty()) {
+		populateSubstitutionsFromClassContext(ctx, dtor_node.struct_name(), namespace_path);
+	}
+	const std::string_view marker = variant == DestructorVariant::BaseObject ? "D2" : "D1";
+	generateItaniumMangledName(ctx, dtor_name, return_type, params, false, dtor_node.struct_name(), namespace_path, false,
+		ReferenceQualifier::None, ConstructorVariant::Complete, marker);
+	return MangledName(builder.commit());
+}
+
+inline MangledName generateDestructorVariantName(
+	const DestructorDeclarationNode& dtor_node, DestructorVariant variant, std::span<const std::string_view> namespace_path) {
+	if (g_mangling_style == ManglingStyle::Itanium) {
+		return generateItaniumDestructorVariantName(dtor_node, variant, namespace_path);
+	}
+	return generateMsvcDestructorBodyName(dtor_node.struct_name(), variant);
+}
+
+inline MangledName generateDestructorVariantName(const DestructorDeclarationNode& dtor_node, DestructorVariant variant) {
+	return generateDestructorVariantName(dtor_node, variant, {});
 }
 
 // Generate mangled name from a ConstructorDeclarationNode

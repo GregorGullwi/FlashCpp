@@ -3513,20 +3513,12 @@ void AstToIr::visitDestructorDeclarationNode(const DestructorDeclarationNode& no
 	auto type_it = getTypesByNameMap().find(node.struct_name());
 	const TypeInfo* struct_type_info = type_it != getTypesByNameMap().end() ? type_it->second : nullptr;
 	const StructTypeInfo* struct_info = struct_type_info != nullptr ? struct_type_info->getStructInfo() : nullptr;
-	const bool emit_split_destructor_variants = NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC &&
-		struct_info != nullptr && !struct_info->virtual_bases.empty();
-
-	StringHandle base_dtor_name;
-	StringHandle complete_dtor_name;
-	if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
-		base_dtor_name = StringTable::getOrInternStringHandle(NameMangling::generateMsvcDestructorBodyName(
-			node.struct_name(), NameMangling::DestructorVariant::BaseObject));
-		complete_dtor_name = StringTable::getOrInternStringHandle(NameMangling::generateMsvcDestructorBodyName(
-			node.struct_name(), NameMangling::DestructorVariant::CompleteObject));
-	} else {
-		base_dtor_name = StringTable::getOrInternStringHandle(NameMangling::generateMangledNameFromNode(node));
-		complete_dtor_name = base_dtor_name;
-	}
+	const bool emit_split_destructor_variants = struct_info != nullptr && !struct_info->virtual_bases.empty();
+	const auto body_variant = emit_split_destructor_variants ? NameMangling::DestructorVariant::BaseObject : NameMangling::DestructorVariant::CompleteObject;
+	const StringHandle base_dtor_name = StringTable::getOrInternStringHandle(NameMangling::generateDestructorVariantName(node, body_variant));
+	const StringHandle complete_dtor_name = emit_split_destructor_variants
+		? StringTable::getOrInternStringHandle(NameMangling::generateDestructorVariantName(node, NameMangling::DestructorVariant::CompleteObject))
+		: base_dtor_name;
 
 	auto enterDestructorScope = [&](StringHandle mangled_name) {
 		current_function_mangled_name_ = mangled_name;
@@ -3542,12 +3534,12 @@ void AstToIr::visitDestructorDeclarationNode(const DestructorDeclarationNode& no
 		}
 	};
 
-	auto emitBaseDestructorCall = [&](StringHandle struct_name, int offset) {
+	auto emitBaseDestructorCall = [&](StringHandle struct_name, int offset, bool target_has_virtual_bases) {
 		DestructorCallOp dtor_op;
 		dtor_op.struct_name = struct_name;
 		dtor_op.object = StringTable::getOrInternStringHandle("this");
 		dtor_op.base_class_offset = offset;
-		dtor_op.call_base_object_variant = true;
+		dtor_op.call_base_object_variant = emit_split_destructor_variants && target_has_virtual_bases;
 		ir_.addInstruction(IrInstruction(IrOpcode::DestructorCall, std::move(dtor_op), node.name_token()));
 	};
 
@@ -3558,14 +3550,16 @@ void AstToIr::visitDestructorDeclarationNode(const DestructorDeclarationNode& no
 		complete_decl_op.mangled_name = complete_dtor_name;
 		ir_.addInstruction(IrInstruction(IrOpcode::FunctionDecl, std::move(complete_decl_op), node.name_token()));
 		enterDestructorScope(complete_dtor_name);
-		emitBaseDestructorCall(node.struct_name(), 0);
+		emitBaseDestructorCall(node.struct_name(), 0, true);
 		for (auto virtual_base = struct_info->virtual_bases.rbegin(); virtual_base != struct_info->virtual_bases.rend(); ++virtual_base) {
 			const TypeInfo* base_type_info = tryGetTypeInfo(virtual_base->type_index);
 			if (base_type_info == nullptr) {
 				throw InternalError("Virtual-base destructor is missing its published type");
 			}
+			const StructTypeInfo* base_struct_info = base_type_info->getStructInfo();
 			assert(virtual_base->offset <= static_cast<size_t>(std::numeric_limits<int>::max()) && "Virtual base offset exceeds int range");
-			emitBaseDestructorCall(base_type_info->name(), static_cast<int>(virtual_base->offset));
+			emitBaseDestructorCall(base_type_info->name(), static_cast<int>(virtual_base->offset),
+				base_struct_info != nullptr && !base_struct_info->virtual_bases.empty());
 		}
 		emitVoidReturn(node.name_token());
 		symbol_table.exit_scope();
@@ -3615,8 +3609,9 @@ void AstToIr::visitDestructorDeclarationNode(const DestructorDeclarationNode& no
 			if (!base_type_info) {
 				continue;  // Invalid base type index
 			}
+			const StructTypeInfo* base_struct_info = base_type_info->getStructInfo();
 			assert(base.offset <= static_cast<size_t>(std::numeric_limits<int>::max()) && "Base class offset exceeds int range");
-			emitBaseDestructorCall(base_type_info->name(), static_cast<int>(base.offset));
+			emitBaseDestructorCall(base_type_info->name(), static_cast<int>(base.offset), base_struct_info != nullptr && !base_struct_info->virtual_bases.empty());
 		}
 	}
 
