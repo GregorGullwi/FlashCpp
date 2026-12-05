@@ -4924,6 +4924,9 @@ std::string_view AstToIr::generateMangledNameForCall(std::string_view name, cons
 }
 
 std::string_view AstToIr::generateMangledNameForCall(const FunctionDeclarationNode& func_node, StringHandle struct_name_override, NamespaceHandle namespace_handle) {
+	if (const auto assignment = NameMangling::tryGenerateMsvcAssignmentName(func_node); !assignment.empty()) {
+		return assignment.view();
+	}
 	const DeclarationNode& decl_node = func_node.decl_node();
 	const TypeSpecifierNode& return_type = decl_node.type_specifier_node();
 	std::string_view func_name = decl_node.identifier_token().value();

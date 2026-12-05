@@ -697,6 +697,14 @@ public:
 	StringHandle struct_name() const { return struct_name_; }
 	StringHandle name() const { return name_; }
 	TypeIndex owning_type_index() const { return owning_type_index_; }
+	AccessSpecifier access() const { return static_cast<AccessSpecifier>(access_); }
+	void set_access(AccessSpecifier access) {
+		if (this->access() == access) {
+			return;
+		}
+		journalConstructorDeclarationRewrite(*this);
+		access_ = static_cast<uint8_t>(access);
+	}
 	Token name_token() const { return Token(Token::Type::Identifier, StringTable::getStringView(name_), 0, 0, 0); }	// Create token on demand
 	std::span<const ASTNode> parameter_nodes() const { return parameter_nodes_; }
 	std::span<ASTNode> parameter_nodes() { return parameter_nodes_; }
@@ -1033,6 +1041,7 @@ private:
 	bool is_explicitly_defaulted_ = false;  // True for user-declared constructors spelled '= default'
 	bool was_defaulted_on_first_declaration_ : 1 = false;
 	bool is_variadic_ : 1 = false;
+	uint8_t access_ : 2 = static_cast<uint8_t>(AccessSpecifier::Public);
 	bool is_noexcept_ = false;  // noexcept specifier
 	bool is_explicit_ = false;  // explicit specifier
 	ExprId explicit_condition_{}; // Dependent operand, owned by FrontendContext::dependentExpressions
@@ -1793,9 +1802,11 @@ public:
 
 	void add_constructor(ASTNode constructor_decl, AccessSpecifier access) {
 		journalStructDeclarationRewrite(*this);
+		auto& declaration = constructor_decl.as<ConstructorDeclarationNode>();
+		declaration.set_access(access);
 		auto& ctor = member_functions_.emplace_back(constructor_decl, access, true, false);
 		// Extract noexcept from the constructor declaration node
-		ctor.is_noexcept = constructor_decl.as<ConstructorDeclarationNode>().is_noexcept();
+		ctor.is_noexcept = declaration.is_noexcept();
 	}
 
 	void add_destructor(ASTNode destructor_decl, AccessSpecifier access, bool is_virtual = false) {

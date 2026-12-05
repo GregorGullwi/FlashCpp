@@ -1,0 +1,27 @@
+namespace abi_assign {
+template<class T>
+struct Value {
+	T number;
+
+	Value& operator=(const Value& other) {
+		number = other.number + 1;
+		return *this;
+	}
+
+	Value& operator=(Value&& other) {
+		number = other.number + 2;
+		return *this;
+	}
+};
+
+long long use_assignment() {
+	Value<long long> first{12LL};
+	Value<long long> copy{0LL};
+	Value<long long> moved{0LL};
+	copy = first;
+	moved = static_cast<Value<long long>&&>(copy);
+	copy.operator=(first);
+	moved.operator=(static_cast<Value<long long>&&>(copy));
+	return copy.number + moved.number;
+}
+}

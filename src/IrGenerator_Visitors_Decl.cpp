@@ -520,7 +520,9 @@ void AstToIr::visitFunctionDeclarationNode(const FunctionDeclarationNode& node) 
 		namespace_for_mangling = buildNamespaceHandleFromStrings(current_namespace_stack_);
 	}
 
-	if (node.has_mangled_name()) {
+	if (const auto assignment = NameMangling::tryGenerateMsvcAssignmentName(node); !assignment.empty()) {
+		mangled_name = assignment.view();
+	} else if (node.has_mangled_name()) {
 		mangled_name = node.mangled_name();
 	} else if (node.has_non_type_template_args()) {
 		// Generate mangled name with template arguments for template specializations (e.g., get<0>)
@@ -2217,20 +2219,12 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 	ctor_decl_op.is_inline = node.is_inline() || node.is_implicit() ||
 		node.is_constexpr() || node.has_outer_template_bindings();
 
-	// Generate mangled name for constructor
-	// For template instantiations, use struct_name_for_ctor which has the correct instantiated name
-	// (e.g., "Base_char" instead of "Base")
-	{
-		std::vector<std::string_view> empty_namespace_path;
-
-		ctor_decl_op.mangled_name = StringTable::getOrInternStringHandle(
-			NameMangling::generateMangledNameForConstructor(
-				StringTable::getOrInternStringHandle(struct_name_for_ctor),
-				node.parameter_nodes(),
-				empty_namespace_path,
-				emit_split_ctor_variants ? NameMangling::ConstructorVariant::BaseObject : NameMangling::ConstructorVariant::Complete));
-		current_function_mangled_name_ = ctor_decl_op.mangled_name;
-	}
+	const auto ctor_variant = emit_split_ctor_variants ? NameMangling::ConstructorVariant::BaseObject : NameMangling::ConstructorVariant::Complete;
+	const auto mangled_ctor = enclosing_type_info != nullptr
+		? NameMangling::generateMangledNameForConstructor(*enclosing_type_info, &node, ctor_variant)
+		: NameMangling::generateMangledNameForConstructor(ctor_decl_op.struct_name, node.parameter_nodes(), {}, ctor_variant);
+	ctor_decl_op.mangled_name = StringTable::getOrInternStringHandle(mangled_ctor);
+	current_function_mangled_name_ = ctor_decl_op.mangled_name;
 
 		// Note: 'this' pointer is added implicitly by handleFunctionDecl for all member functions
 		// We don't add it here to avoid duplication

@@ -2634,8 +2634,10 @@ void StructTypeInfo::addConstructor(ASTNode constructor_decl, AccessSpecifier ac
 	if (!constructor_decl.is<ConstructorDeclarationNode>()) {
 		throw InternalError("StructTypeInfo::addConstructor requires a ConstructorDeclarationNode");
 	}
+	auto& declaration = constructor_decl.as<ConstructorDeclarationNode>();
+	declaration.set_access(access);
 	if (own_type_index_.has_value()) {
-		constructor_decl.as<ConstructorDeclarationNode>().set_owning_type_index(*own_type_index_);
+		declaration.set_owning_type_index(*own_type_index_);
 	}
 	auto& ctor = member_functions.emplace_back(getName(), constructor_decl, access, true, false);
 	propagateAstProperties(ctor);

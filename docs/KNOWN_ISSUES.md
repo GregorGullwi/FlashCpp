@@ -1180,6 +1180,18 @@ unmaterialized owner shapes still depend on legacy paths. The old registry
 canonical declaration, owner, and argument facts for those consumers before
 removing the legacy spelling.
 
+Concrete class-template specializations use canonical COFF owners for
+non-template complete-object constructors in classes without virtual bases and
+for nonvirtual same-type assignment operators. Constructor templates,
+constructors split for virtual bases, and destructor variants still use the
+compatibility ABI.
+
+A caller that sees only out-of-line constructor declarations for a class
+template can fail with `Lazy constructor ... has no definition or deferred body
+position` even when another translation unit explicitly instantiates the
+class. The constructor interop fixture shares the inline bodies between its
+translation units.
+
 ## Deferred aliases to member-owned specializations need canonical targets
 
 Declaring an alias to a member-owned specialization before a later direct

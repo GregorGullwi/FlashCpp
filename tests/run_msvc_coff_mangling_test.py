@@ -9,13 +9,15 @@ ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / 'tests' / 'abi_coff'
 
 
-def defined_functions(nm, obj):
+def defined_functions(nm, obj, special_member_prefixes):
     listing = subprocess.check_output([nm, '--extern-only', '--defined-only', obj], text=True)
     symbols = []
     for line in listing.splitlines():
         _, kind, name = line.split(maxsplit=2)
-        # These fixtures pin ordinary functions. FlashCpp can also emit implicit ctors.
-        if kind == 'T' and name.startswith('?') and not name.startswith('??'):
+        # Some fixtures generate incidental special members. Check a special-member
+        # family only when the fixture pins symbols from that family.
+        ordinary = name.startswith('?') and not name.startswith('??')
+        if kind == 'T' and (ordinary or name.startswith(special_member_prefixes)):
             symbols.append(name)
     return sorted(symbols)
 
@@ -40,6 +42,7 @@ def main():
         for stem in stems:
             fixture = CORPUS / f'{stem}.cpp'
             expected = sorted((CORPUS / f'{stem}.txt').read_text(encoding='ascii').splitlines(keepends=True))
+            special_member_prefixes = tuple(prefix for prefix in ('??0', '??1', '??4') if any(name.startswith(prefix) for name in expected))
             commands = {
                 'Clang': [args.clang, '--target=x86_64-pc-windows-msvc'],
                 'FlashCpp': [args.compiler.resolve(), '--log-level=1'],
@@ -50,7 +53,7 @@ def main():
                 if result.returncode:
                     print(result.stdout + result.stderr)
                     return result.returncode
-                actual = [name + '\n' for name in defined_functions(args.nm, obj)]
+                actual = [name + '\n' for name in defined_functions(args.nm, obj, special_member_prefixes)]
                 passed &= compare(expected, actual, f'{stem} ({compiler})')
             print(f'{stem}: checked {len(expected)} decorated COFF functions against Clang')
     return 0 if passed else 1

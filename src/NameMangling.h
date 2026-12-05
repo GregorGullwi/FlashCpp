@@ -3727,6 +3727,29 @@ public:
 		out() += "@YA";
 	}
 
+	// Special-member codes do not occupy a name back-reference slot.
+	bool tryAppendSpecialMemberHead(std::string_view code, const TypeInfo& owner, AccessSpecifier access, ReferenceQualifier ref, CVQualifier cv,
+		CallingConvention calling_convention) {
+		TypeId type;
+		{
+			CanonicalTypeTransaction transaction(table_);
+			const auto imported = importCanonicalClassTypeInfo(table_, owner);
+			if (imported.status != CanonicalTypeImportStatus::Supported || !canEncode(imported.type)) {
+				return false;
+			}
+			type = imported.type;
+			transaction.commit();
+		}
+		out() += code;
+		std::vector<Work> pending;
+		appendNominal(pending, type, false);
+		emitWorklist(pending);
+		out() += access == AccessSpecifier::Private ? 'A' : (access == AccessSpecifier::Protected ? 'I' : 'Q');
+		appendMsvcThisQualifierCode(out(), ref, cv);
+		appendMsvcCallingConventionCode(out(), calling_convention);
+		return true;
+	}
+
 	void appendSyntaxType(const TypeSpecifierNode& syntax, MsvcTypeUse use) {
 		if (!use_canonical_signature_) {
 			appendLegacySyntaxType(syntax, use);
@@ -4140,6 +4163,10 @@ private:
 
 	void encode(TypeId type, MsvcTypeUse use) {
 		std::vector<Work> pending{{type, Action::Type, use}};
+		emitWorklist(pending);
+	}
+
+	void emitWorklist(std::vector<Work>& pending) {
 		while (!pending.empty()) {
 			const Work work = pending.back();
 			pending.pop_back();
@@ -4624,10 +4651,50 @@ inline MangledName generateMangledName(std::string_view func_name, const TypeSpe
 		function_ref_qualifier, is_static_member, ConstructorVariant::Complete);
 }
 
+inline MangledName tryGenerateMsvcAssignmentName(const FunctionDeclarationNode& function) {
+	if (g_mangling_style != ManglingStyle::MSVC || !function.is_member_function() ||
+		function.decl_node().identifier_token().value() != "operator=" || function.parameter_nodes().size() != 1) {
+		return {};
+	}
+	const TypeInfo* owner = tryGetTypeInfo(function.access_owner_type_index());
+	if (owner == nullptr || !owner->isTemplateInstantiation()) {
+		const StringHandle owner_name = function.semantic_owner_name().isValid() ? function.semantic_owner_name() :
+			StringTable::getOrInternStringHandle(function.parent_struct_name());
+		owner = findTypeByName(owner_name);
+	}
+	const StructTypeInfo* const record = owner != nullptr && owner->isTemplateInstantiation() ? owner->getStructInfo() : nullptr;
+	if (record == nullptr) {
+		return {};
+	}
+	for (const auto& member : record->member_functions) {
+		if (member.is_virtual || !isAssignOperator(member.operator_kind) || member.function_decl.get_if<FunctionDeclarationNode>() != &function) {
+			continue;
+		}
+		const auto& parameter = function.parameter_nodes().front().as<DeclarationNode>().type_specifier_node();
+		if (member.operator_kind == OverloadableOperator::Assign && !record->isOwnTypeIndex(parameter.type_index())) {
+			return {};
+		}
+		StringBuilder builder;
+		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
+		if (!context.tryAppendSpecialMemberHead("??4", *owner, member.access, member.ref_qualifier, member.cv_qualifier, function.calling_convention())) {
+			builder.reset();
+			return {};
+		}
+		context.appendSyntaxType(function.decl_node().type_specifier_node(), MsvcTypeUse::Result);
+		context.appendSyntaxType(parameter, MsvcTypeUse::Parameter);
+		context.appendFunctionEnd(false, false, false);
+		return MangledName(builder.commit());
+	}
+	return {};
+}
+
 // Generate mangled name from a FunctionDeclarationNode
 // This is the main entry point for generating mangled names during parsing
 // The function extracts all necessary information from the AST node
 inline MangledName generateMangledNameFromNode(const FunctionDeclarationNode& func_node, std::span<const std::string_view> namespace_path) {
+	if (const auto assignment = tryGenerateMsvcAssignmentName(func_node); !assignment.empty()) {
+		return assignment;
+	}
 	const DeclarationNode& decl_node = func_node.decl_node();
 	const TypeSpecifierNode& return_type = decl_node.type_specifier_node();
 	std::string_view func_name = decl_node.identifier_token().value();
@@ -4807,6 +4874,33 @@ inline MangledName generateMangledNameForConstructor(
 		param_nodes,
 		namespace_path,
 		constructor_variant);
+}
+
+// Use the same published owner and selected declaration for definitions and
+// relocations. Virtual-base constructors retain their internal split ABI.
+inline MangledName generateMangledNameForConstructor(const TypeInfo& owner, const ConstructorDeclarationNode* ctor, ConstructorVariant variant) {
+	const std::span<const ASTNode> params = ctor == nullptr ? std::span<const ASTNode>{} : ctor->parameter_nodes();
+	if (g_mangling_style == ManglingStyle::MSVC && variant == ConstructorVariant::Complete &&
+		(ctor == nullptr || (!ctor->has_template_parameters() && ctor->template_specialization_source() == nullptr))) {
+		const TypeInfo* const declaring_type = ctor == nullptr ? nullptr : tryGetTypeInfo(ctor->owning_type_index());
+		const TypeInfo& mangling_owner = declaring_type != nullptr ? *declaring_type : owner;
+		const StructTypeInfo* const record = mangling_owner.getStructInfo();
+		if (record != nullptr && mangling_owner.isTemplateInstantiation() && record->virtual_bases.empty()) {
+			const AccessSpecifier access = ctor != nullptr ? ctor->access() : AccessSpecifier::Public;
+			StringBuilder builder;
+			MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
+			if (context.tryAppendSpecialMemberHead("??0", mangling_owner, access, ReferenceQualifier::None, CVQualifier::None, CallingConvention::Default)) {
+				builder.append('@');
+				for (const auto& param : params) {
+					context.appendSyntaxType(param.as<DeclarationNode>().type_specifier_node(), MsvcTypeUse::Parameter);
+				}
+				context.appendFunctionEnd(params.empty(), ctor != nullptr && ctor->is_variadic(), false);
+				return MangledName(builder.commit());
+			}
+			builder.reset();
+		}
+	}
+	return generateMangledNameForConstructor(owner.name(), params, {}, variant);
 }
 
 // Generate MSVC mangled name for a destructor
