@@ -1138,8 +1138,13 @@ private:
 		const RTTITypeInfo* rtti_info;  // Pointer to RTTI information for this class (nullptr if not polymorphic)
 	};
 	std::vector<VTableInfo> vtables_;
-	using DestructorSymbolSet = FlashCpp::FlatHashSet<StringHandle, StringHandleHash, std::equal_to<>, 8>;
-	DestructorSymbolSet defined_destructor_symbols_;
+	struct ThisAdjustingThunk {
+		StringHandle symbol;
+		StringHandle target;
+		int64_t offset;
+		X64Register this_register;
+	};
+	std::vector<ThisAdjustingThunk> this_adjusting_thunks_;
 
 	// Pending global variable relocations (added after symbols are created)
 	struct PendingGlobalRelocation {

@@ -3770,9 +3770,8 @@ public:
 		return true;
 	}
 
-	// An adjusting thunk replaces the function-class code with 'W' and the
-	// byte offset from the secondary base to the complete object.
-	bool tryAppendDeletingThunkHead(const TypeInfo& owner, int64_t offset) {
+	bool tryAppendAdjustingThunkHead(std::string_view name, const TypeInfo& owner, AccessSpecifier access, int64_t offset,
+		ReferenceQualifier ref, CVQualifier cv, CallingConvention calling_convention) {
 		TypeId type;
 		{
 			CanonicalTypeTransaction transaction(table_);
@@ -3783,14 +3782,19 @@ public:
 			type = imported.type;
 			transaction.commit();
 		}
-		out() += "??_E";
+		if (name.empty()) {
+			out() += "??_E";
+		} else {
+			out() += '?';
+			appendName(name);
+		}
 		std::vector<Work> pending;
 		appendNominal(pending, type, false);
 		emitWorklist(pending);
-		out() += 'W';
-		appendMsvcNumber(out(), offset);
-		appendMsvcThisQualifierCode(out(), ReferenceQualifier::None, CVQualifier::None);
-		appendMsvcCallingConventionCode(out(), CallingConvention::Default);
+		out() += access == AccessSpecifier::Private ? 'G' : (access == AccessSpecifier::Protected ? 'O' : 'W');
+		appendMsvcUnsignedNumber(out(), static_cast<uint32_t>(offset));
+		appendMsvcThisQualifierCode(out(), ref, cv);
+		appendMsvcCallingConventionCode(out(), calling_convention);
 		return true;
 	}
 
@@ -5019,16 +5023,36 @@ inline MangledName generateMsvcDestructorBodyName(StringHandle owner_name, Destr
 // MSVC names an adjusting destructor thunk as ??_E<owner>W<offset>EAA<signature>.
 inline MangledName generateMsvcDeletingThunkName(StringHandle owner_name, int64_t offset) {
 	const TypeInfo* const owner = findTypeByName(owner_name);
-	if (owner != nullptr) {
+	const StructTypeInfo* const record = owner != nullptr ? owner->getStructInfo() : nullptr;
+	const StructMemberFunction* const destructor = record != nullptr ? record->findDestructor() : nullptr;
+	if (destructor != nullptr) {
 		StringBuilder builder;
 		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
-		if (context.tryAppendDeletingThunkHead(*owner, offset)) {
+		if (context.tryAppendAdjustingThunkHead({}, *owner, destructor->access, offset, ReferenceQualifier::None, CVQualifier::None,
+			CallingConvention::Default)) {
 			builder.append("PEAXI@Z");
 			return MangledName(builder.commit());
 		}
 		builder.reset();
 	}
 	return {};
+}
+
+inline MangledName generateMsvcVirtualThunkName(const TypeInfo& owner, const StructMemberFunction& member, int64_t offset) {
+	const auto& function = member.function_decl.as<FunctionDeclarationNode>();
+	StringBuilder builder;
+	MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
+	if (!context.tryAppendAdjustingThunkHead(member.getName().view(), owner, member.access, offset, member.ref_qualifier,
+		member.cv_qualifier, function.calling_convention())) {
+		builder.reset();
+		return {};
+	}
+	context.appendSyntaxType(function.decl_node().type_specifier_node(), MsvcTypeUse::Result);
+	for (const ASTNode& parameter : function.parameter_nodes()) {
+		context.appendSyntaxType(parameter.as<DeclarationNode>().type_specifier_node(), MsvcTypeUse::Parameter);
+	}
+	context.appendFunctionEnd(function.parameter_nodes().empty(), function.is_variadic(), false);
+	return MangledName(builder.commit());
 }
 
 // Itanium encodes the complete and base destructor bodies as D1 and D2. Keep

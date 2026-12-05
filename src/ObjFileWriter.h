@@ -502,7 +502,7 @@ public:
 	std::string addFunctionSignature(std::string_view name, const TypeSpecifierNode& return_type, std::span<const TypeSpecifierNode> parameter_types, std::string_view class_name, Linkage linkage = Linkage::None, bool is_variadic = false);
 	void addFunctionSignature(std::string_view name, const TypeSpecifierNode& return_type, std::span<const TypeSpecifierNode> parameter_types, std::string_view class_name, Linkage linkage, bool is_variadic, std::string_view mangled_name, bool is_inline);
 	void add_function_symbol(std::string_view mangled_name, uint32_t section_offset, uint32_t stack_space, Linkage linkage, bool is_inline);
-	void emitDestructorThunk(std::string_view thunk_name, std::string_view target_name, int64_t offset_to_complete);
+	void emitThisAdjustingThunk(std::string_view thunk_name, std::string_view target_name, int64_t offset, X64Register this_register);
 	void emitNativeVagueLinkageFunction(std::string_view mangled_name, std::span<const uint8_t> text_bytes);
 	void finishNativeComdatFunction();
 	void emitInlineFunctionComdats(std::span<const uint8_t> text_data);

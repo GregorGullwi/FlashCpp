@@ -613,7 +613,6 @@ ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& delet
 			throw InternalError("Polymorphic delete requires an addressable pointer");
 		}
 		vcall_op.is_pointer_access = true;
-		vcall_op.adjust_to_complete_object = true;
 		vcall_op.object_type_index = ptr_operands.type_index;
 		vcall_op.object_size = static_cast<int>(info.sizeInBytes().value);
 		vcall_op.vtable_index = virtualDestructorSlot(info);

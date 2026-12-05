@@ -3,11 +3,106 @@
 #include "IrGenerator.h"
 #include "OverloadResolution.h"
 #include "FrontendContext.h"
+#include "ConstExprEvalHelpers.h"
 
 namespace {
 // Compiler-owned target helper with a private register ABI, never a source
 // declaration or a type lookup fallback. Its COFF symbol is object-local.
 constexpr std::string_view kWindowsStackProbeSymbol = "$flashcpp_stack_probe";
+
+const StructMemberFunction* selectCoffSecondaryOverride(const StructTypeInfo& record, const StructMemberFunction& slot) {
+	if (slot.is_destructor) {
+		const StructMemberFunction* destructor = record.findDestructor();
+		return destructor != nullptr ? destructor : &slot;
+	}
+	const auto& base_function = slot.function_decl.as<FunctionDeclarationNode>();
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	const TypeId base_signature = tryImportCanonicalMemberFunctionSignature(table, slot, {}, {});
+	for (const auto& candidate : record.member_functions) {
+		if (candidate.getName() != slot.getName() || candidate.cv_qualifier != slot.cv_qualifier || candidate.ref_qualifier != slot.ref_qualifier) {
+			continue;
+		}
+		const auto* const function = candidate.function_decl.get_if<FunctionDeclarationNode>();
+		if (function == nullptr || function->is_static() || function->is_variadic() != base_function.is_variadic()) {
+			continue;
+		}
+		const TypeId signature = tryImportCanonicalMemberFunctionSignature(table, candidate, {}, {});
+		const bool matches = base_signature && signature ? table.functionParameters(base_signature) == table.functionParameters(signature) :
+			ConstExpr::sameConstexprMemberParameterTypes(*function, base_function);
+		if (matches) {
+			return &candidate;
+		}
+	}
+	return &slot;
+}
+
+struct CoffSecondaryTarget {
+	const StructMemberFunction* member;
+	int64_t adjustment;
+};
+
+CoffSecondaryTarget selectCoffSecondaryTarget(const StructTypeInfo& complete, const BaseClassSpecifier& base, const StructMemberFunction& slot) {
+	const int64_t offset = static_cast<int64_t>(base.offset);
+	if (const StructMemberFunction* direct = selectCoffSecondaryOverride(complete, slot); direct != &slot) {
+		return {direct, offset};
+	}
+	if (slot.is_destructor) {
+		// An implicit derived deleting entry point is not materialized yet. Preserve
+		// the primary destructor's complete-pointer convention for this case.
+		const auto primary = std::ranges::find_if(complete.vtable, [](const StructMemberFunction* member) { return member && member->is_destructor; });
+		if (primary != complete.vtable.end()) {
+			return {*primary, offset};
+		}
+		return {&slot, 0};
+	}
+	if (!base.is_virtual) {
+		return {&slot, 0};
+	}
+
+	struct Subobject {
+		TypeIndex type;
+		int64_t offset;
+	};
+	std::vector<Subobject> pending;
+	auto enqueueBases = [&](const StructTypeInfo& record, int64_t parent_offset) {
+		for (const BaseClassSpecifier& edge : record.base_classes) {
+			if (edge.is_deferred || edge.type_index == base.type_index) {
+				continue;
+			}
+			int64_t subobject_offset = parent_offset + static_cast<int64_t>(edge.offset);
+			if (edge.is_virtual) {
+				const auto placed = std::ranges::find(complete.virtual_bases, edge.type_index, &BaseClassSpecifier::type_index);
+				if (placed == complete.virtual_bases.end()) {
+					continue;
+				}
+				subobject_offset = static_cast<int64_t>(placed->offset);
+				if (std::ranges::any_of(pending, [&](const Subobject& entry) { return entry.type == edge.type_index && entry.offset == subobject_offset; })) {
+					continue;
+				}
+			}
+			pending.push_back({edge.type_index, subobject_offset});
+		}
+	};
+	enqueueBases(complete, 0);
+	CoffSecondaryTarget target{&slot, 0};
+	TypeIndex target_owner;
+	for (size_t i = 0; i < pending.size(); ++i) {
+		const Subobject current = pending[i];
+		const StructTypeInfo* const record = tryGetStructTypeInfo(current.type);
+		if (record == nullptr || std::ranges::find(record->virtual_bases, base.type_index, &BaseClassSpecifier::type_index) == record->virtual_bases.end()) {
+			continue;
+		}
+		const StructMemberFunction* const candidate = selectCoffSecondaryOverride(*record, slot);
+		if (candidate == &slot) {
+			enqueueBases(*record, current.offset);
+		} else if (!target_owner.is_valid() || tryFindPublishedDerivedBaseOffset(requireFrontendContext().canonicalTypes(), current.type, target_owner)) {
+			target = {candidate, offset - current.offset};
+			target_owner = current.type;
+		}
+	}
+	return target;
+}
 
 uint32_t checkedStackFrameSize(uint64_t size_bytes) {
 	if (size_bytes > INT_MAX) {
@@ -6309,15 +6404,6 @@ void IrToObjConverter<TWriterClass>::handleVirtualCall(const IrInstruction& inst
 			emitLeaFromFrame(this_reg, object_offset);
 		}
 
-		if (op.adjust_to_complete_object) {
-			// A base-subobject pointer needs the most-derived object before the
-			// virtual call. The COL holds the offset from the subobject to the top.
-			emitMovRegFromMemRegSized(X64Register::RAX, this_reg, 64);
-			emitMovFromMemory(X64Register::RAX, X64Register::RAX, -static_cast<int>(sizeof(void*)), sizeof(void*));
-			emitMovFromMemory(X64Register::RAX, X64Register::RAX, static_cast<int>(sizeof(uint32_t)), sizeof(uint32_t));
-			emitSubRegs(textSectionData, this_reg, X64Register::RAX);
-		}
-
 		emitMovRegFromMemRegSized(X64Register::RAX, this_reg, 64);
 		const int vtable_offset = op.vtable_index * 8;
 		if (vtable_offset == 0) {
@@ -8668,9 +8754,6 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 
 	uint32_t func_offset = static_cast<uint32_t>(textSectionData.size());
 	writer.add_function_symbol(mangled_name, func_offset, total_stack_space, linkage, has_vague_linkage_comdat);
-	if (mangled.starts_with("??1") || mangled.starts_with("??_D") || mangled.starts_with("??_E") || mangled.starts_with("??_G")) {
-		defined_destructor_symbols_.insert(mangled_handle.isValid() ? mangled_handle : StringTable::getOrInternStringHandle(mangled));
-	}
 	current_function_has_vague_linkage_comdat_ = has_vague_linkage_comdat;
 	functionSymbols[std::string(func_name)] = func_offset;
 
@@ -8727,6 +8810,8 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 				}
 
 				if (!vtable_exists) {
+					const bool use_msvc_thunks = std::is_same_v<TWriterClass, ObjectFileWriter> &&
+						NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC;
 					const std::string_view pure_virtual_symbol = []() {
 						if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
 							return "__cxa_pure_virtual"sv;
@@ -8781,6 +8866,10 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 						}
 
 						const auto& func_node = vfunc->function_decl.as<FunctionDeclarationNode>();
+						if (use_msvc_thunks) {
+							return std::string(func_node.has_mangled_name() ? func_node.mangled_name() :
+								NameMangling::generateMangledNameFromNode(func_node, func_node.namespace_handle()).view());
+						}
 						std::vector<std::string_view> empty_ns_path;
 						return std::string(NameMangling::generateMangledName(
 							StringTable::getStringView(vfunc->getName()),
@@ -8892,13 +8981,12 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 						for (size_t i = 0; i < base_struct_info->vtable.size(); ++i) {
 							const StructMemberFunction* vfunc = base_struct_info->vtable[i];
 							const StructMemberFunction* selected_vfunc = vfunc;
-							// TODO: Destructor entries in secondary vtables need a virtual thunk
-							// that adjusts 'this' by -offset_to_top before calling the most-derived
-							// destructor. Without thunks, polymorphic deletion through a non-primary
-							// base pointer will invoke the wrong destructor. This requires the same
-							// thunk generation infrastructure needed for covariant return types
-							// (see docs/REMAINING_ISSUES_PLAN.md, Issue 3a).
-							if (vfunc && !vfunc->is_destructor) {
+							int64_t adjustment = 0;
+							if (use_msvc_thunks && vfunc) {
+								const CoffSecondaryTarget target = selectCoffSecondaryTarget(*struct_info, base, *vfunc);
+								selected_vfunc = target.member;
+								adjustment = target.adjustment;
+							} else if (vfunc && !vfunc->is_destructor) {
 								for (const auto& candidate : struct_info->member_functions) {
 									if ((candidate.is_virtual || candidate.is_override) &&
 										candidate.getName() == vfunc->getName()) {
@@ -8907,7 +8995,25 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 									}
 								}
 							}
-							secondary_vtable_info.function_symbols[i] = getVirtualFunctionSymbol(selected_vfunc);
+							auto& symbol = secondary_vtable_info.function_symbols[i];
+							symbol = getVirtualFunctionSymbol(selected_vfunc);
+							if (adjustment != 0 && !selected_vfunc->is_pure_virtual) {
+								const auto* const function = selected_vfunc->function_decl.get_if<FunctionDeclarationNode>();
+								NameMangling::MangledName thunk;
+								if (!base.is_virtual) {
+									thunk = function != nullptr ? NameMangling::generateMsvcVirtualThunkName(*type_info, *selected_vfunc, adjustment) :
+										NameMangling::generateMsvcDeletingThunkName(secondary_vtable_info.class_name, adjustment);
+								}
+								if (thunk.empty()) {
+									// The vtable describes one complete layout. Its adjustment does not use a native vtordisp field.
+									thunk = NameMangling::MangledName(StringBuilder().append("__flashcpp_vtable_adjust_").append(secondary_vtable_symbol)
+										.append('_').append(i).commit());
+								}
+								const bool has_return_slot = function != nullptr && needsHiddenReturnParam(function->decl_node().type_specifier_node(), true);
+								this_adjusting_thunks_.push_back({thunk, StringTable::getOrInternStringHandle(symbol), adjustment,
+									has_return_slot ? X64Register::RDX : X64Register::RCX});
+								symbol = thunk.view();
+							}
 						}
 						secondary_vtable_info.base_class_names = vtable_info.base_class_names;
 						secondary_vtable_info.base_class_info = vtable_info.base_class_info;
@@ -18165,49 +18271,11 @@ void IrToObjConverter<TWriterClass>::finalizeSections() {
 		}
 	}
 
-		// A secondary vtable destructor slot must adjust 'this' from the base
-		// subobject to the complete object before tail-jumping to the derived
-		// deleting destructor, matching MSVC's adjustor thunks.
 	if constexpr (std::is_same_v<TWriterClass, ObjectFileWriter>) {
-		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
-			DestructorSymbolSet emitted_thunks;
-			for (auto& vtable : vtables_) {
-				if (vtable.offset_to_top >= 0 || !vtable.class_name.isValid()) {
-					continue;
-				}
-				const TypeInfo* const most_derived = findTypeByName(vtable.class_name);
-				const StructTypeInfo* const record = most_derived != nullptr ? most_derived->getStructInfo() : nullptr;
-				if (record == nullptr) {
-					continue;
-				}
-				bool is_virtual_base = false;
-				for (const auto& virtual_base : record->virtual_bases) {
-					if (virtual_base.type_index == vtable.subobject_type_index) {
-						is_virtual_base = true;
-						break;
-					}
-				}
-				if (is_virtual_base) {
-					continue;
-				}
-				const int64_t offset = -vtable.offset_to_top;
-				const auto thunk = NameMangling::generateMsvcDeletingThunkName(vtable.class_name, offset);
-				const auto target = NameMangling::generateMsvcDestructorBodyName(vtable.class_name, NameMangling::DestructorVariant::VectorDeleting);
-				const StringHandle target_name = StringTable::getOrInternStringHandle(target.view());
-				if (thunk.empty() || !defined_destructor_symbols_.contains(target_name)) {
-					continue;
-				}
-				const StringHandle thunk_name = StringTable::getOrInternStringHandle(thunk.view());
-				const std::string_view thunk_view = StringTable::getStringView(thunk_name);
-				for (auto& symbol : vtable.function_symbols) {
-					if (!symbol.starts_with("??_E") || symbol.find("@@W") != std::string::npos) {
-						continue;
-					}
-					if (emitted_thunks.insert(thunk_name)) {
-						writer.emitDestructorThunk(thunk_view, StringTable::getStringView(target_name), offset);
-					}
-					symbol = std::string(thunk_view);
-				}
+		FlashCpp::FlatHashSet<StringHandle, StringHandleHash, std::equal_to<>, 8> emitted_thunks;
+		for (const auto& thunk : this_adjusting_thunks_) {
+			if (emitted_thunks.insert(thunk.symbol)) {
+				writer.emitThisAdjustingThunk(thunk.symbol.view(), thunk.target.view(), thunk.offset, thunk.this_register);
 			}
 		}
 	}
