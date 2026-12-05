@@ -1141,7 +1141,7 @@ std::string ObjectFileWriter::get_or_create_type_descriptor_for_spelling(std::st
 }
 
 // Helper: get or create symbol index for a function name (cached for O(1) repeated lookups)
-uint32_t ObjectFileWriter::get_or_create_symbol_index(const std::string& symbol_name) {
+uint32_t ObjectFileWriter::get_or_create_symbol_index(std::string_view symbol_name) {
 	auto findDefinedSymbolIndex = [&](std::string_view name) -> std::optional<uint32_t> {
 		auto* defined_symbol = coffi_.get_symbol(name);
 		if (defined_symbol != nullptr && defined_symbol->get_section_number() > 0) {
@@ -1151,7 +1151,7 @@ uint32_t ObjectFileWriter::get_or_create_symbol_index(const std::string& symbol_
 	};
 
 	if (auto defined_index = findDefinedSymbolIndex(symbol_name); defined_index.has_value()) {
-		symbol_index_cache_[symbol_name] = *defined_index;
+		symbol_index_cache_.insert_or_assign(std::string(symbol_name), *defined_index);
 		return *defined_index;
 	}
 
@@ -1169,7 +1169,7 @@ uint32_t ObjectFileWriter::get_or_create_symbol_index(const std::string& symbol_
 	auto* existing_symbol = coffi_.get_symbol(symbol_name);
 	if (existing_symbol != nullptr) {
 		uint32_t file_index = existing_symbol->get_index();
-		symbol_index_cache_[symbol_name] = file_index;
+		symbol_index_cache_.insert_or_assign(std::string(symbol_name), file_index);
 		return file_index;
 	}
 
@@ -1183,7 +1183,7 @@ uint32_t ObjectFileWriter::get_or_create_symbol_index(const std::string& symbol_
 	symbol->set_value(0);
 
 	uint32_t file_index = symbol->get_index();
-	symbol_index_cache_[symbol_name] = file_index;
+	symbol_index_cache_.insert_or_assign(std::string(symbol_name), file_index);
 	if (g_enable_debug_output)
 		std::cerr << "    DEBUG get_or_create_symbol_index: Created new symbol at file index " << file_index
 				  << " for '" << symbol_name << "'" << std::endl;

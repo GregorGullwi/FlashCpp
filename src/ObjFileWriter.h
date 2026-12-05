@@ -583,7 +583,7 @@ public:
 	// Returns the empty string for categories that don't have a standard MSVC
 	// built-in mangling (e.g. class/enum/function).
 	std::string get_or_create_builtin_type_descriptor(TypeCategory cat);
-	uint32_t get_or_create_symbol_index(const std::string& symbol_name);
+	uint32_t get_or_create_symbol_index(std::string_view symbol_name);
 
 protected:
 	COFFI::coffi coffi_;

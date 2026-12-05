@@ -5038,10 +5038,10 @@ inline MangledName generateItaniumDestructorVariantName(const DestructorDeclarat
 	std::span<const std::string_view> namespace_path) {
 	std::string_view struct_name_sv = StringTable::getStringView(dtor_node.struct_name());
 	const size_t separator = struct_name_sv.rfind("::");
-	std::string dtor_name(StringBuilder().append("~"sv).append(
-		separator == std::string_view::npos ? struct_name_sv : struct_name_sv.substr(separator + 2)).commit());
+	const std::string_view dtor_name = StringBuilder().append("~"sv).append(
+		separator == std::string_view::npos ? struct_name_sv : struct_name_sv.substr(separator + 2)).commit();
 	TypeSpecifierNode return_type(TypeCategory::Void, TypeQualifier::None, 0, Token{}, CVQualifier::None);
-	std::vector<TypeSpecifierNode> params;
+	const std::span<const TypeSpecifierNode> params;
 	StringBuilder builder;
 	ItaniumManglingCtx ctx(builder);
 	ctx.setNamespacePath(namespace_path);
