@@ -593,6 +593,38 @@ ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& delet
 		// Convert IrOperand to IrValue
 	IrValue ptr_value = toIrValue(ptr_operands.value);
 
+	auto virtualDestructorSlot = [](const StructTypeInfo& info) {
+		for (size_t slot = 0; slot < info.vtable.size(); ++slot) {
+			if (info.vtable[slot] != nullptr && info.vtable[slot]->is_destructor) {
+				return static_cast<int>(slot);
+			}
+		}
+		return -1;
+	};
+	auto emitVirtualDeletingCall = [&](const StructTypeInfo& info, unsigned long long flags) {
+		VirtualCallOp vcall_op;
+		if (const auto* temp_var = std::get_if<TempVar>(&ptr_value)) {
+			vcall_op.object = *temp_var;
+		} else if (const auto* string = std::get_if<StringHandle>(&ptr_value)) {
+			vcall_op.object = *string;
+		} else if (const auto* local_id = std::get_if<LocalVarId>(&ptr_value)) {
+			vcall_op.object = *local_id;
+		} else {
+			throw InternalError("Polymorphic delete requires an addressable pointer");
+		}
+		vcall_op.is_pointer_access = true;
+		vcall_op.adjust_to_complete_object = true;
+		vcall_op.object_type_index = ptr_operands.type_index;
+		vcall_op.object_size = static_cast<int>(info.sizeInBytes().value);
+		vcall_op.vtable_index = virtualDestructorSlot(info);
+		vcall_op.result.setType(TypeCategory::Void);
+		vcall_op.result.ir_type = IrType::Void;
+		vcall_op.result.size_in_bits = SizeInBits{0};
+		vcall_op.result.value = var_counter.next();
+		vcall_op.arguments.push_back(makeTypedValue(TypeCategory::Int, SizeInBits{32}, flags));
+		ir_.addInstruction(IrInstruction(IrOpcode::VirtualCall, std::move(vcall_op), Token()));
+	};
+
 		// A polymorphic scalar delete dispatches through the vtable's deleting
 		// destructor, which destroys the most-derived object and frees it.
 	bool dispatched_to_deleting_destructor = false;
@@ -601,38 +633,10 @@ ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& delet
 			// type_idx_val == 0 means no type information (invalid/non-struct pointer)
 		if (const TypeInfo* type_info = tryGetTypeInfo(ptr_operands.type_index)) {
 			const StructTypeInfo* struct_info = type_info->getStructInfo();
-			if (struct_info && struct_info->hasDestructor()) {
-				int destructor_vtable_index = -1;
-				for (size_t slot = 0; slot < struct_info->vtable.size(); ++slot) {
-					if (struct_info->vtable[slot] != nullptr && struct_info->vtable[slot]->is_destructor) {
-						destructor_vtable_index = static_cast<int>(slot);
-						break;
-					}
-				}
-				if (struct_info->has_vtable && destructor_vtable_index >= 0 && NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
-					VirtualCallOp vcall_op;
-					if (const auto* temp_var = std::get_if<TempVar>(&ptr_value)) {
-						vcall_op.object = *temp_var;
-					} else if (const auto* string = std::get_if<StringHandle>(&ptr_value)) {
-						vcall_op.object = *string;
-					} else if (const auto* local_id = std::get_if<LocalVarId>(&ptr_value)) {
-						vcall_op.object = *local_id;
-					} else {
-						throw InternalError("Polymorphic delete requires an addressable pointer");
-					}
-					vcall_op.is_pointer_access = true;
-					vcall_op.adjust_to_complete_object = true;
-					vcall_op.object_type_index = ptr_operands.type_index;
-					vcall_op.object_size = static_cast<int>(struct_info->sizeInBytes().value);
-					vcall_op.vtable_index = destructor_vtable_index;
-					vcall_op.result.setType(TypeCategory::Void);
-					vcall_op.result.ir_type = IrType::Void;
-					vcall_op.result.size_in_bits = SizeInBits{0};
-					vcall_op.result.value = var_counter.next();
-					vcall_op.arguments.push_back(makeTypedValue(TypeCategory::Int, SizeInBits{32}, 1ULL));
-					ir_.addInstruction(IrInstruction(IrOpcode::VirtualCall, std::move(vcall_op), Token()));
-					dispatched_to_deleting_destructor = true;
-				}
+			if (struct_info && struct_info->hasDestructor() && struct_info->has_vtable && virtualDestructorSlot(*struct_info) >= 0 &&
+				NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
+				emitVirtualDeletingCall(*struct_info, 1ULL);
+				dispatched_to_deleting_destructor = true;
 			}
 			if (struct_info && struct_info->hasDestructor() && !dispatched_to_deleting_destructor) {
 				DestructorCallOp dtor_op;
@@ -657,9 +661,22 @@ ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& delet
 	}
 
 	if (deleteExpr.is_array()) {
-			// Array delete: call destructor for each element if the type has one, using cookie
+			// A polymorphic array delete dispatches to the vector deleting
+			// destructor with the array flag instead of the frontend element loop.
+		bool dispatched_vector_delete = false;
+		if (ptr_type == TypeCategory::Struct && ptr_operands.type_index.is_valid()) {
+			if (const TypeInfo* type_info = tryGetTypeInfo(ptr_operands.type_index)) {
+				const StructTypeInfo* struct_info = type_info->getStructInfo();
+				if (struct_info && struct_info->hasDestructor() && struct_info->has_vtable && virtualDestructorSlot(*struct_info) >= 0 &&
+					NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
+					emitVirtualDeletingCall(*struct_info, 3ULL);
+					dispatched_vector_delete = true;
+				}
+			}
+		}
+			// Otherwise call destructor for each element if the type has one, using cookie
 		bool has_dtor_loop = false;
-		if (ptr_type == TypeCategory::Struct &&
+		if (!dispatched_vector_delete && ptr_type == TypeCategory::Struct &&
 			(ptr_operands.type_index.is_valid())) {
 			if (const TypeInfo* type_info = tryGetTypeInfo(ptr_operands.type_index)) {
 				const StructTypeInfo* struct_info = type_info->getStructInfo();
@@ -760,7 +777,7 @@ ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& delet
 				}
 			}
 		}
-		if (!has_dtor_loop) {
+		if (!has_dtor_loop && !dispatched_vector_delete) {
 			HeapFreeArrayOp op;
 			op.pointer = ptr_value;
 			ir_.addInstruction(IrInstruction(IrOpcode::HeapFreeArray, std::move(op), Token()));
