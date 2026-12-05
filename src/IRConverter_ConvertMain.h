@@ -1135,6 +1135,7 @@ private:
 		const RTTITypeInfo* rtti_info;  // Pointer to RTTI information for this class (nullptr if not polymorphic)
 	};
 	std::vector<VTableInfo> vtables_;
+	std::set<std::string> defined_destructor_symbols_;
 
 	// Pending global variable relocations (added after symbols are created)
 	struct PendingGlobalRelocation {

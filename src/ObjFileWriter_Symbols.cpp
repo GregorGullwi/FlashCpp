@@ -91,6 +91,26 @@ void ObjectFileWriter::add_function_symbol(std::string_view mangled_name, uint32
 		std::cerr << "Function symbol added successfully" << std::endl;
 }
 
+void ObjectFileWriter::emitDestructorThunk(std::string_view thunk_name, std::string_view target_name, int64_t offset_to_complete) {
+	if (offset_to_complete < 1 || offset_to_complete > 127) {
+		throw InternalError("Destructor thunk offset is outside the imm8 adjustment range");
+	}
+	std::vector<char> code;
+	code.push_back(static_cast<char>(0x48));
+	code.push_back(static_cast<char>(0x83));
+	code.push_back(static_cast<char>(0xE9));
+	code.push_back(static_cast<char>(static_cast<int8_t>(offset_to_complete)));
+	code.push_back(static_cast<char>(0xE9));
+	for (int i = 0; i < 4; ++i) {
+		code.push_back(0);
+	}
+	const uint32_t target_index = get_or_create_symbol_index(std::string(target_name));
+	std::vector<ComdatReloc> relocations{{6, target_index, IMAGE_REL_AMD64_REL32}};
+	emitComdatSection(".text$", inline_comdat_section_counter_,
+		IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ | IMAGE_SCN_CNT_CODE | IMAGE_SCN_ALIGN_1BYTES,
+		code, relocations, 0, IMAGE_COMDAT_SELECT_ANY, thunk_name, true, 0);
+}
+
 void ObjectFileWriter::add_static_text_symbol(std::string_view symbol_name, uint32_t section_offset) {
 	if (native_comdat_function_active_ && section_offset >= native_comdat_function_start_) {
 		native_comdat_static_symbols_.push_back({std::string(symbol_name), section_offset - native_comdat_function_start_});

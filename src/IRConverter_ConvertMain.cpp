@@ -3,6 +3,7 @@
 #include "IrGenerator.h"
 #include "OverloadResolution.h"
 #include "FrontendContext.h"
+#include <set>
 
 namespace {
 // Compiler-owned target helper with a private register ABI, never a source
@@ -8668,6 +8669,9 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 
 	uint32_t func_offset = static_cast<uint32_t>(textSectionData.size());
 	writer.add_function_symbol(mangled_name, func_offset, total_stack_space, linkage, has_vague_linkage_comdat);
+	if (mangled.starts_with("??1") || mangled.starts_with("??_D") || mangled.starts_with("??_E") || mangled.starts_with("??_G")) {
+		defined_destructor_symbols_.insert(std::string(mangled));
+	}
 	current_function_has_vague_linkage_comdat_ = has_vague_linkage_comdat;
 	functionSymbols[std::string(func_name)] = func_offset;
 
@@ -18159,6 +18163,51 @@ void IrToObjConverter<TWriterClass>::finalizeSections() {
 		}
 		for (const DataRelocation& element : global.data_relocations) {
 			writer.add_data_relocation(StringTable::getStringView(global.name), StringTable::getStringView(element.target), element.offset_in_symbol, element.addend);
+		}
+	}
+
+		// A secondary vtable destructor slot must adjust 'this' from the base
+		// subobject to the complete object before tail-jumping to the derived
+		// deleting destructor, matching MSVC's adjustor thunks.
+	if constexpr (std::is_same_v<TWriterClass, ObjectFileWriter>) {
+		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
+			std::set<std::string> emitted_thunks;
+			for (auto& vtable : vtables_) {
+				if (vtable.offset_to_top >= 0 || !vtable.class_name.isValid()) {
+					continue;
+				}
+				const TypeInfo* const most_derived = findTypeByName(vtable.class_name);
+				const StructTypeInfo* const record = most_derived != nullptr ? most_derived->getStructInfo() : nullptr;
+				if (record == nullptr) {
+					continue;
+				}
+				bool is_virtual_base = false;
+				for (const auto& virtual_base : record->virtual_bases) {
+					if (virtual_base.type_index == vtable.subobject_type_index) {
+						is_virtual_base = true;
+						break;
+					}
+				}
+				if (is_virtual_base) {
+					continue;
+				}
+				const int64_t offset = -vtable.offset_to_top;
+				const auto thunk = NameMangling::generateMsvcDeletingThunkName(vtable.class_name, offset);
+				const auto target = NameMangling::generateMsvcDestructorBodyName(vtable.class_name, NameMangling::DestructorVariant::VectorDeleting);
+				if (thunk.empty() || defined_destructor_symbols_.count(std::string(target.view())) == 0) {
+					continue;
+				}
+				const std::string thunk_name(thunk.view());
+				for (auto& symbol : vtable.function_symbols) {
+					if (!symbol.starts_with("??_E") || symbol.find("@@W") != std::string::npos) {
+						continue;
+					}
+					if (emitted_thunks.insert(thunk_name).second) {
+						writer.emitDestructorThunk(thunk_name, std::string(target.view()), offset);
+					}
+					symbol = thunk_name;
+				}
+			}
 		}
 	}
 

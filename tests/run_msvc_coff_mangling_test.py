@@ -9,13 +9,17 @@ ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / 'tests' / 'abi_coff'
 
 
-def defined_functions(nm, obj, special_member_prefixes):
+def defined_functions(nm, obj, special_member_prefixes, pinned_names):
     listing = subprocess.check_output([nm, '--extern-only', '--defined-only', obj], text=True)
     symbols = []
     for line in listing.splitlines():
         _, kind, name = line.split(maxsplit=2)
         # Some fixtures generate incidental special members. Check a special-member
-        # family only when the fixture pins symbols from that family.
+        # family only when the fixture pins symbols from that family. A pinned
+        # adjusting thunk does not imply that the ordinary vector deleting
+        # destructor is pinned too: MSVC emits both, Clang emits only the thunk.
+        if name.startswith('??_E') and '@@W' not in name and name not in pinned_names:
+            continue
         ordinary = name.startswith('?') and not name.startswith('??')
         if kind == 'T' and (ordinary or name.startswith(special_member_prefixes)):
             symbols.append(name)
@@ -54,7 +58,7 @@ def main():
                 if result.returncode:
                     print(result.stdout + result.stderr)
                     return result.returncode
-                actual = [name + '\n' for name in defined_functions(args.nm, obj, special_member_prefixes)]
+                actual = [name + '\n' for name in defined_functions(args.nm, obj, special_member_prefixes, set(expected))]
                 passed &= compare(expected, actual, f'{stem} ({compiler})')
             print(f'{stem}: checked {len(expected)} decorated COFF functions against Clang')
     return 0 if passed else 1
