@@ -4779,8 +4779,7 @@ inline MangledName generateMangledNameFromNode(
 inline MangledName generateMSVCMangledNameForConstructor(
 	std::string_view struct_name,
 	std::span<const TypeSpecifierNode> param_types,
-	std::span<const std::string_view> namespace_path,
-	ConstructorVariant constructor_variant) {
+	std::span<const std::string_view> namespace_path) {
 	StringBuilder builder;
 
 	builder.append("??0");  // Constructor marker in MSVC mangling
@@ -4801,18 +4800,14 @@ inline MangledName generateMSVCMangledNameForConstructor(
 		builder.append(*it);
 	}
 
-	if (constructor_variant == ConstructorVariant::BaseObject) {
-		builder.append("$base");
-	}
-
-	builder.append("@@QEAA");  // @@ + __cdecl x64 calling convention (non-const)
+	builder.append("@@QEAA@");
 
 	// Add parameter type codes
 	for (const auto& param_type : param_types) {
 		appendParameterTypeCode(builder, param_type);
 	}
 
-	builder.append("@Z");  // End marker
+	builder.append(param_types.empty() ? "XZ" : "@Z");
 
 	return MangledName(builder.commit());
 }
@@ -4821,8 +4816,7 @@ inline MangledName generateMSVCMangledNameForConstructor(
 inline MangledName generateMSVCMangledNameForConstructor(
 	std::string_view struct_name,
 	std::span<const ASTNode> param_nodes,
-	std::span<const std::string_view> namespace_path,
-	ConstructorVariant constructor_variant) {
+	std::span<const std::string_view> namespace_path) {
 	StringBuilder builder;
 
 	builder.append("??0");  // Constructor marker in MSVC mangling
@@ -4843,11 +4837,7 @@ inline MangledName generateMSVCMangledNameForConstructor(
 		builder.append(*it);
 	}
 
-	if (constructor_variant == ConstructorVariant::BaseObject) {
-		builder.append("$base");
-	}
-
-	builder.append("@@QEAA");  // @@ + __cdecl x64 calling convention (non-const)
+	builder.append("@@QEAA@");
 
 	// Add parameter type codes directly from param nodes
 	for (const auto& param : param_nodes) {
@@ -4855,7 +4845,7 @@ inline MangledName generateMSVCMangledNameForConstructor(
 		appendParameterTypeCode(builder, param_decl.type_specifier_node());
 	}
 
-	builder.append("@Z");  // End marker
+	builder.append(param_nodes.empty() ? "XZ" : "@Z");
 
 	return MangledName(builder.commit());
 }
@@ -4891,11 +4881,7 @@ inline MangledName generateMangledNameForConstructorForCurrentStyle(
 			false,
 			constructor_variant);
 	}
-	return generateMSVCMangledNameForConstructor(
-		qualified_name,
-		param_types,
-		namespace_path,
-		constructor_variant);
+	return generateMSVCMangledNameForConstructor(qualified_name, param_types, namespace_path);
 }
 
 // Generate a constructor symbol from the canonical owning type name without
@@ -4925,16 +4911,19 @@ inline MangledName generateMangledNameForConstructor(
 		constructor_variant);
 }
 
-// Use the same published owner and selected declaration for definitions and
-// relocations. Virtual-base constructors retain their internal split ABI.
+inline bool usesMsvcMostDerivedConstructorFlag(const StructTypeInfo* record) {
+	return g_mangling_style == ManglingStyle::MSVC && record != nullptr && !record->virtual_bases.empty();
+}
+
+// Use the same published owner and selected declaration for definitions and relocations.
 inline MangledName generateMangledNameForConstructor(const TypeInfo& owner, const ConstructorDeclarationNode* ctor, ConstructorVariant variant) {
 	const std::span<const ASTNode> params = ctor == nullptr ? std::span<const ASTNode>{} : ctor->parameter_nodes();
-	if (g_mangling_style == ManglingStyle::MSVC && variant == ConstructorVariant::Complete &&
+	if (g_mangling_style == ManglingStyle::MSVC &&
 		(ctor == nullptr || (!ctor->has_template_parameters() && ctor->template_specialization_source() == nullptr))) {
 		const TypeInfo* const declaring_type = ctor == nullptr ? nullptr : tryGetTypeInfo(ctor->owning_type_index());
 		const TypeInfo& mangling_owner = declaring_type != nullptr ? *declaring_type : owner;
 		const StructTypeInfo* const record = mangling_owner.getStructInfo();
-		if (record != nullptr && mangling_owner.isTemplateInstantiation() && record->virtual_bases.empty()) {
+		if (record != nullptr && (mangling_owner.isTemplateInstantiation() || !record->virtual_bases.empty())) {
 			const AccessSpecifier access = ctor != nullptr ? ctor->access() : AccessSpecifier::Public;
 			StringBuilder builder;
 			MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);

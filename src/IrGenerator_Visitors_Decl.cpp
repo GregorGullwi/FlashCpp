@@ -1974,8 +1974,31 @@ static bool shouldCallBaseObjectVariant(const StructTypeInfo* target_struct_info
 		   !target_struct_info->virtual_bases.empty();
 }
 
+void AstToIr::configureMsvcConstructorAbi(FunctionDeclOp& declaration, const StructTypeInfo* record) {
+	declaration.returns_this = NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC;
+	if (NameMangling::usesMsvcMostDerivedConstructorFlag(record)) {
+		FunctionParam flag;
+		flag.name = StringTable::getOrInternStringHandle(kMsvcMostDerivedConstructorParameter);
+		flag.type_index = nativeTypeIndex(TypeCategory::Int);
+		flag.size_in_bits = SizeInBits{32};
+		const auto position = declaration.is_variadic ? declaration.parameters.begin() : declaration.parameters.end();
+		declaration.parameters.insert(position, flag);
+	}
+}
+
+StringHandle AstToIr::emitMsvcMostDerivedConstructorGuard(const Token& token) {
+	const auto id = var_counter.next().var_number;
+	const auto run = StringTable::getOrInternStringHandle(StringBuilder().append("__ctor_virtual_bases_").append(id).commit());
+	const auto skip = StringTable::getOrInternStringHandle(StringBuilder().append("__ctor_after_virtual_bases_").append(id).commit());
+	const auto flag = StringTable::getOrInternStringHandle(kMsvcMostDerivedConstructorParameter);
+	CondBranchOp branch{.label_true = run, .label_false = skip, .condition = makeTypedValue(TypeCategory::Int, SizeInBits{32}, flag)};
+	ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(branch), token));
+	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = run}, token));
+	return skip;
+}
+
 void AstToIr::emitRuntimeDispatchStores(const StructTypeInfo* struct_info, const TypeInfo* struct_type_info, StringHandle struct_name_for_ctor,
-	const Token& source_token, bool include_virtual_base_vptrs) {
+	const Token& source_token, VirtualBaseDispatch virtual_bases) {
 	if (!struct_info || (!struct_info->has_vtable && struct_info->virtual_bases.empty())) {
 		return;
 	}
@@ -1984,6 +2007,7 @@ void AstToIr::emitRuntimeDispatchStores(const StructTypeInfo* struct_info, const
 	if (!most_derived_type.is_valid()) {
 		throw InternalError("Runtime virtual-base initialization is missing the most-derived type index");
 	}
+	const bool include_virtual_base_vptrs = virtual_bases != VirtualBaseDispatch::Exclude;
 	const std::vector<VptrSite> vptr_sites = collectPolymorphicVptrSites(*struct_info, struct_name_for_ctor, include_virtual_base_vptrs);
 	auto findVptrSite = [&](size_t offset) -> StringHandle {
 		for (const VptrSite& site : vptr_sites) {
@@ -2101,14 +2125,18 @@ void AstToIr::emitRuntimeDispatchStores(const StructTypeInfo* struct_info, const
 	}
 
 	if (include_virtual_base_vptrs) {
+		StringHandle skip;
 		for (const auto& virtual_base : struct_info->virtual_bases) {
 			if (virtual_base.offset == 0) {
 				continue;
 			}
 			const TypeInfo* base_type_info = tryGetTypeInfo(virtual_base.type_index);
 			const StructTypeInfo* base_struct_info = base_type_info ? base_type_info->getStructInfo() : nullptr;
-			if (!base_struct_info) {
+			if (!base_struct_info || (!base_struct_info->has_vtable && base_struct_info->virtual_bases.empty())) {
 				continue;
+			}
+			if (virtual_bases == VirtualBaseDispatch::MostDerivedOnly && !skip.isValid()) {
+				skip = emitMsvcMostDerivedConstructorGuard(source_token);
 			}
 			if (base_struct_info->has_vtable) {
 				const StringHandle secondary_symbol = findVptrSite(virtual_base.offset);
@@ -2119,6 +2147,9 @@ void AstToIr::emitRuntimeDispatchStores(const StructTypeInfo* struct_info, const
 			} else {
 				emitVirtualBaseTable(base_struct_info, virtual_base.type_index, virtual_base.offset);
 			}
+		}
+		if (skip.isValid()) {
+			ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = skip}, source_token));
 		}
 	}
 }
@@ -2193,9 +2224,11 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 		}
 		return resolved;
 	};
-	const bool emit_split_ctor_variants =
-		enclosing_struct_info != nullptr &&
-		!enclosing_struct_info->virtual_bases.empty();
+	const bool has_virtual_bases = enclosing_struct_info != nullptr && !enclosing_struct_info->virtual_bases.empty();
+	const bool uses_most_derived_flag = NameMangling::usesMsvcMostDerivedConstructorFlag(enclosing_struct_info);
+	const bool emit_split_ctor_variants = has_virtual_bases && !uses_most_derived_flag;
+	const auto virtual_base_dispatch = uses_most_derived_flag ? VirtualBaseDispatch::MostDerivedOnly :
+		(emit_split_ctor_variants ? VirtualBaseDispatch::Exclude : VirtualBaseDispatch::Include);
 
 	// Extract just the last component of the class name for the constructor function name
 	// For "Outer::Inner", we want "Inner" as the function name
@@ -2215,7 +2248,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 	ctor_decl_op.return_size_in_bits = SizeInBits{0};  // Size is 0 for void
 	ctor_decl_op.return_pointer_depth = PointerDepth{};	// Pointer depth is 0 for void
 	ctor_decl_op.linkage = Linkage::CPlusPlus;  // C++ linkage for constructors
-	ctor_decl_op.is_variadic = false;  // Constructors are never variadic
+	ctor_decl_op.is_variadic = uses_most_derived_flag && node.is_variadic();
 	ctor_decl_op.is_inline = node.is_inline() || node.is_implicit() ||
 		node.is_constexpr() || node.has_outer_template_bindings();
 
@@ -2270,6 +2303,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 		ctor_param_names.push_back(func_param.name);
 		ctor_decl_op.parameters.push_back(func_param);
 	}
+	configureMsvcConstructorAbi(ctor_decl_op, enclosing_struct_info);
 
 	auto enterConstructorScope = [&](StringHandle mangled_name) {
 		current_function_mangled_name_ = mangled_name;
@@ -2352,6 +2386,60 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 		return resolveCodegenConstructorFromArgs(target, arguments);
 	};
 
+	auto emitCompleteVirtualBaseInitializers = [&] {
+		for (const auto& virtual_base : enclosing_struct_info->virtual_bases) {
+			TypeInfo* base_type_info = tryGetTypeInfoMut(virtual_base.type_index);
+			if (!base_type_info) {
+				continue;
+			}
+			StructTypeInfo* base_struct_info = base_type_info->getStructInfo();
+			ConstructorCallOp ctor_op;
+			ctor_op.object = StringTable::getOrInternStringHandle("this");
+			assert(virtual_base.offset <= static_cast<size_t>(std::numeric_limits<int>::max()) && "Base class offset exceeds int range");
+			ctor_op.base_class_offset = static_cast<int>(virtual_base.offset);
+			ctor_op.call_base_object_variant = shouldCallBaseObjectVariant(base_struct_info);
+			if ((is_implicit_copy_constructor || is_implicit_move_constructor) && base_struct_info) {
+				const ConstructorDeclarationNode* base_same_type_ctor = nullptr;
+				if (const StructMemberFunction* selected =
+						base_struct_info->findPreferredSameTypeConstructor(is_implicit_move_constructor, true);
+					selected && selected->function_decl.is<ConstructorDeclarationNode>()) {
+					base_same_type_ctor = &selected->function_decl.as<ConstructorDeclarationNode>();
+				} else {
+					base_same_type_ctor = ensureSynthesizedBaseConstructor(
+						*base_type_info, *base_struct_info, is_implicit_move_constructor);
+				}
+				if (base_same_type_ctor == nullptr) {
+					continue;
+				}
+				ctor_op.resolved_constructor = base_same_type_ctor;
+				ctor_op.source_base_class_offset = static_cast<int>(virtual_base.offset);
+				TypedValue other_arg;
+				other_arg.type_index = virtual_base.type_index;
+				other_arg.setType(TypeCategory::Struct);
+				other_arg.size_in_bits = base_struct_info->sizeInBits();
+				other_arg.value = StringTable::getOrInternStringHandle("other");
+				other_arg.ref_qualifier = is_implicit_copy_constructor ? ReferenceQualifier::LValueReference : ReferenceQualifier::RValueReference;
+				other_arg.cv_qualifier = is_implicit_copy_constructor ? CVQualifier::Const : CVQualifier::None;
+				ctor_op.arguments.push_back(std::move(other_arg));
+				finalizeConstructorCallOp(ctor_op, *base_struct_info, node.name_token());
+				ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token()));
+			} else if (const BaseInitializer* base_init = findBaseInitializer(virtual_base)) {
+				if (!base_struct_info) {
+					throw InternalError("Internal error: struct info not found for virtual base class");
+				}
+				const ConstructorDeclarationNode* resolved_ctor =
+					selectInitializerConstructor(*base_struct_info, virtual_base.type_index, base_init->arguments, base_init);
+				appendConstructorCallArguments(ctor_op, resolved_ctor, base_init->arguments, node.name_token(), base_init);
+				finalizeConstructorCallOp(ctor_op, *base_struct_info, node.name_token());
+				ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token()));
+			} else if (base_struct_info && base_struct_info->hasAnyConstructor()) {
+				fillInDefaultConstructorArguments(ctor_op, *base_struct_info);
+				finalizeConstructorCallOp(ctor_op, *base_struct_info, node.name_token());
+				ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token()));
+			}
+		}
+	};
+
 	if (emit_split_ctor_variants && enclosing_struct_info) {
 		FunctionDeclOp complete_ctor_decl_op = ctor_decl_op;
 		complete_ctor_decl_op.mangled_name = StringTable::getOrInternStringHandle(
@@ -2374,57 +2462,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 				emitVoidReturn(node.name_token());
 				symbol_table.exit_scope();
 			} else {
-				for (const auto& virtual_base : enclosing_struct_info->virtual_bases) {
-					TypeInfo* base_type_info = tryGetTypeInfoMut(virtual_base.type_index);
-					if (!base_type_info) {
-						continue;
-					}
-					StructTypeInfo* base_struct_info = base_type_info->getStructInfo();
-					ConstructorCallOp ctor_op;
-					ctor_op.object = StringTable::getOrInternStringHandle("this");
-					assert(virtual_base.offset <= static_cast<size_t>(std::numeric_limits<int>::max()) && "Base class offset exceeds int range");
-					ctor_op.base_class_offset = static_cast<int>(virtual_base.offset);
-					ctor_op.call_base_object_variant = shouldCallBaseObjectVariant(base_struct_info);
-					if ((is_implicit_copy_constructor || is_implicit_move_constructor) && base_struct_info) {
-						const ConstructorDeclarationNode* base_same_type_ctor = nullptr;
-						if (const StructMemberFunction* selected =
-								base_struct_info->findPreferredSameTypeConstructor(is_implicit_move_constructor, true);
-							selected && selected->function_decl.is<ConstructorDeclarationNode>()) {
-							base_same_type_ctor = &selected->function_decl.as<ConstructorDeclarationNode>();
-						} else {
-							base_same_type_ctor = ensureSynthesizedBaseConstructor(
-								*base_type_info, *base_struct_info, is_implicit_move_constructor);
-						}
-						if (base_same_type_ctor == nullptr) {
-							continue;
-						}
-						ctor_op.resolved_constructor = base_same_type_ctor;
-						ctor_op.source_base_class_offset = static_cast<int>(virtual_base.offset);
-						TypedValue other_arg;
-						other_arg.type_index = virtual_base.type_index;
-						other_arg.setType(TypeCategory::Struct);
-						other_arg.size_in_bits = SizeInBits{static_cast<int>(base_type_info->getStructInfo() ? base_type_info->getStructInfo()->sizeInBits().value : enclosing_struct_info->sizeInBits().value)};
-						other_arg.value = StringTable::getOrInternStringHandle("other");
-						other_arg.ref_qualifier = is_implicit_copy_constructor ? ReferenceQualifier::LValueReference : ReferenceQualifier::RValueReference;
-						other_arg.cv_qualifier = is_implicit_copy_constructor ? CVQualifier::Const : CVQualifier::None;
-						ctor_op.arguments.push_back(std::move(other_arg));
-						finalizeConstructorCallOp(ctor_op, *base_struct_info, node.name_token());
-						ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token()));
-					} else if (const BaseInitializer* base_init = findBaseInitializer(virtual_base)) {
-						if (!base_struct_info) {
-							throw InternalError("Internal error: struct info not found for virtual base class");
-						}
-						const ConstructorDeclarationNode* resolved_ctor =
-							selectInitializerConstructor(*base_struct_info, virtual_base.type_index, base_init->arguments, base_init);
-						appendConstructorCallArguments(ctor_op, resolved_ctor, base_init->arguments, node.name_token(), base_init);
-						finalizeConstructorCallOp(ctor_op, *base_struct_info, node.name_token());
-						ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token()));
-					} else if (base_struct_info && base_struct_info->hasAnyConstructor()) {
-						fillInDefaultConstructorArguments(ctor_op, *base_struct_info);
-						finalizeConstructorCallOp(ctor_op, *base_struct_info, node.name_token());
-						ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token()));
-					}
-				}
+				emitCompleteVirtualBaseInitializers();
 
 				ConstructorCallOp base_object_ctor_op;
 				base_object_ctor_op.object = StringTable::getOrInternStringHandle("this");
@@ -2434,7 +2472,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 				finalizeConstructorCallOp(base_object_ctor_op, *enclosing_struct_info, node.name_token());
 				ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(base_object_ctor_op), node.name_token()));
 				emitRuntimeDispatchStores(enclosing_struct_info, enclosing_type_info, StringTable::getOrInternStringHandle(struct_name_for_ctor),
-					node.name_token(), true);
+					node.name_token(), VirtualBaseDispatch::Include);
 				emitVoidReturn(node.name_token());
 				symbol_table.exit_scope();
 			}
@@ -2473,6 +2511,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 			selectInitializerConstructor(*enclosing_struct_info, enclosing_struct_type_index, delegating_init.arguments, &delegating_init);
 		appendConstructorCallArguments(ctor_op, resolved_ctor, delegating_init.arguments, node.name_token(), &delegating_init);
 		ctor_op.call_base_object_variant = emit_split_ctor_variants;
+		ctor_op.forwards_msvc_most_derived = uses_most_derived_flag;
 		finalizeConstructorCallOp(ctor_op, *enclosing_struct_info, node.name_token());
 
 		ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token()));
@@ -2482,6 +2521,12 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 		emitVoidReturn(node.name_token());
 		symbol_table.exit_scope();
 		return;
+	}
+
+	if (uses_most_derived_flag) {
+		const auto skip = emitMsvcMostDerivedConstructorGuard(node.name_token());
+		emitCompleteVirtualBaseInitializers();
+		ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = skip}, node.name_token()));
 	}
 
 	// C++ construction order:
@@ -2499,7 +2544,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 		if (struct_info) {
 			// Step 1: Call base class constructors (in declaration order)
 			for (const auto& base : struct_info->base_classes) {
-				if (emit_split_ctor_variants && base.is_virtual) {
+				if (has_virtual_bases && base.is_virtual) {
 					continue;
 				}
 				const BaseInitializer* base_init = findBaseInitializer(base);
@@ -2616,7 +2661,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 			// but before member initialization
 			if (!(node.is_implicit() && (is_implicit_copy_constructor || is_implicit_move_constructor))) {
 				emitRuntimeDispatchStores(struct_info, struct_type_info, StringTable::getOrInternStringHandle(struct_name_for_ctor),
-					node.name_token(), !emit_split_ctor_variants);
+					node.name_token(), virtual_base_dispatch);
 			}
 		}
 	}
@@ -2638,7 +2683,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 
 					// Step 1: Call base class copy/move constructors (in declaration order)
 					for (const auto& base : struct_info->base_classes) {
-						if (emit_split_ctor_variants && base.is_virtual) {
+						if (has_virtual_bases && base.is_virtual) {
 							continue;
 						}
 						// Get base class type info
@@ -2781,7 +2826,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 						}
 					}
 					emitRuntimeDispatchStores(struct_info, struct_type_info, StringTable::getOrInternStringHandle(struct_name_for_ctor),
-						node.name_token(), !emit_split_ctor_variants);
+						node.name_token(), virtual_base_dispatch);
 				} else {
 					// Implicit default constructor: use default member initializers or zero-initialize
 

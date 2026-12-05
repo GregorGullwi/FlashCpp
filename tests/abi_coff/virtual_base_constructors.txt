@@ -1,0 +1,6 @@
+??0?$Box@F@abi_vbase_ctor@@QEAA@F@Z
+??0Left@abi_vbase_ctor@@QEAA@FN_JH@Z
+??0Left@abi_vbase_ctor@@QEAA@F_JZZ
+??0Root@abi_vbase_ctor@@QEAA@_J@Z
+??0TemplateRoot@abi_vbase_ctor@@QEAA@XZ
+?exercise@abi_vbase_ctor@@YAHXZ
