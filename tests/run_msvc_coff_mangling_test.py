@@ -42,7 +42,8 @@ def main():
         for stem in stems:
             fixture = CORPUS / f'{stem}.cpp'
             expected = sorted((CORPUS / f'{stem}.txt').read_text(encoding='ascii').splitlines(keepends=True))
-            special_member_prefixes = tuple(prefix for prefix in ('??0', '??1', '??4', '??_D') if any(name.startswith(prefix) for name in expected))
+            prefixes = ('??0', '??1', '??4', '??_D', '??_G', '??_E')
+            special_member_prefixes = tuple(prefix for prefix in prefixes if any(name.startswith(prefix) for name in expected))
             commands = {
                 'Clang': [args.clang, '--target=x86_64-pc-windows-msvc'],
                 'FlashCpp': [args.compiler.resolve(), '--log-level=1'],

@@ -815,6 +815,7 @@ struct VirtualCallOp {
 	int vtable_index;								// Index into vtable
 	std::vector<TypedValue> arguments;			   // Call arguments
 	bool is_pointer_access = false;					// True if object is a pointer (ptr->method)
+	bool adjust_to_complete_object = false;	 // Resolve a base subobject pointer through the COL before the virtual call
 	bool returns_reference = false;					// True if function returns T& or T&&
 	bool returns_rvalue_reference = false;		   // True if function returns T&&
 	SizeInBits referenced_value_size_in_bits{};		// Referenced object size for T&/T&& returns

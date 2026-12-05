@@ -1,0 +1,6 @@
+??1Base@abi_delete@@UEAA@XZ
+??1Derived@abi_delete@@UEAA@XZ
+??_GBase@abi_delete@@UEAAPEAXI@Z
+??_GDerived@abi_delete@@UEAAPEAXI@Z
+?destroy@abi_delete@@YAXPEAUBase@1@@Z
+?make@abi_delete@@YAPEAUBase@1@XZ
