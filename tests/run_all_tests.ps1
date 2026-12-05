@@ -1051,7 +1051,6 @@ Write-Host ""
 Write-Host "Negative compile tests:"
 Write-Host "  Failed as expected: $($failTestSuccess.Count)" -ForegroundColor Green
 Write-Host "  Contract failures: $($failTestFailed.Count)" -ForegroundColor Red
-Write-Host "  Legacy _fail.cpp classification: removed at boundary 2F" -ForegroundColor Green
 Write-Host "  Expected positive failures matched: $($expectedFailureMatches.Count)" -ForegroundColor Green
 Write-Host ""
 
