@@ -1938,7 +1938,7 @@ std::string IrToObjConverter<TWriterClass>::buildDestructorMangledNameFromString
 		const StructMemberFunction* const destructor = record != nullptr ? record->findDestructor() : nullptr;
 		if (destructor != nullptr) {
 			const auto& declaration = destructor->function_decl.as<DestructorDeclarationNode>();
-			return std::string(NameMangling::generateMangledNameFromNode(declaration).view());
+			return std::string(NameMangling::generateDestructorVariantName(declaration, variant).view());
 		}
 	}
 	std::string class_name_str(class_sv);
