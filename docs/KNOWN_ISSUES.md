@@ -1195,16 +1195,16 @@ split into a `??_D` complete-object entry point that destroys the shared bases
 after the `??1` base-subobject body, and definitions, direct calls, vtable
 references, throw info, and unwind cleanups share that variant selection.
 Constructor templates and constructors split for virtual bases still use the
-compatibility ABI. Polymorphic scalar `delete` dispatches through the MSVC
-vtable deleting destructor (`??_G`/`??_E`), adjusting a base-subobject pointer
-through the COL to the most-derived object before the call, so the body and the
-storage are both released. The vector deleting destructor handles both the scalar and array flags:
+compatibility ABI. Polymorphic `delete` dispatches through the receiver's MSVC
+vtable deleting destructor (`??_G`/`??_E`). The vector deleting destructor handles both the scalar and array flags:
 `delete[]` through a base pointer destroys every element in reverse order and
-frees the whole allocation. Secondary vtables carry adjusting destructor thunks
-that move `this` from a non-primary base to the complete object before jumping
-to the derived deleting destructor. Virtual-base secondary vtable slots still
-rely on the call-site COL adjustment, and adjusting thunks for ordinary virtual
-functions are not generated.
+frees the whole allocation. Secondary vtables adjust the receiver for deleting
+destructors and ordinary virtual functions. Virtual-base slots use a private
+thunk with the complete layout's offsets. Native `vtordisp` compatibility still
+requires the MSVC construction-time layout, and covariant returns still need
+separate return-value adjustment. An implicit derived deleting destructor can
+still use the primary base's deleting entry point and therefore omit cleanup of
+other bases and members. Non-polymorphic `delete` still calls `free` directly.
 
 A member class template such as `Owner<int>::Item<short>` can lose its user-defined
 destructor when instantiated for an automatic object. The parser skips the

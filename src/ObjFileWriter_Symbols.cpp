@@ -91,17 +91,25 @@ void ObjectFileWriter::add_function_symbol(std::string_view mangled_name, uint32
 		std::cerr << "Function symbol added successfully" << std::endl;
 }
 
-void ObjectFileWriter::emitDestructorThunk(std::string_view thunk_name, std::string_view target_name, int64_t offset_to_complete) {
-	if (offset_to_complete < 1 || offset_to_complete > 127) {
-		throw InternalError("Destructor thunk offset is outside the imm8 adjustment range");
+void ObjectFileWriter::emitThisAdjustingThunk(std::string_view thunk_name, std::string_view target_name, int64_t offset, X64Register this_register) {
+	if (!std::in_range<int32_t>(offset) || (this_register != X64Register::RCX && this_register != X64Register::RDX)) {
+		throw InternalError("Invalid Win64 this-adjusting thunk operands");
 	}
-	std::array<char, 10> code{static_cast<char>(0x48), static_cast<char>(0x83), static_cast<char>(0xE9),
-		static_cast<char>(static_cast<int8_t>(offset_to_complete)), static_cast<char>(0xE9), 0, 0, 0, 0, 0};
+	// Subtract the displacement from the receiver and tail-jump with the original call frame.
+	const bool short_offset = std::in_range<int8_t>(offset);
+	const uint32_t immediate = static_cast<uint32_t>(offset);
+	const size_t jump = short_offset ? 4 : 7;
+	std::array<char, 12> code{static_cast<char>(0x48), static_cast<char>(short_offset ? 0x83 : 0x81),
+		static_cast<char>(0xE8 | static_cast<uint8_t>(this_register))};
+	for (size_t byte = 0; byte < jump - 3; ++byte) {
+		code[byte + 3] = static_cast<char>((immediate >> (8 * byte)) & 0xFF);
+	}
+	code[jump] = static_cast<char>(0xE9);
 	const uint32_t target_index = get_or_create_symbol_index(target_name);
-	const std::array<ComdatReloc, 1> relocations{{{6, target_index, IMAGE_REL_AMD64_REL32}}};
+	const std::array<ComdatReloc, 1> relocations{{{static_cast<uint32_t>(jump + 1), target_index, IMAGE_REL_AMD64_REL32}}};
 	emitComdatSection(".text$", inline_comdat_section_counter_,
 		IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ | IMAGE_SCN_CNT_CODE | IMAGE_SCN_ALIGN_1BYTES,
-		code, relocations, 0, IMAGE_COMDAT_SELECT_ANY, thunk_name, true, 0);
+		std::span(code).first(jump + 5), relocations, 0, IMAGE_COMDAT_SELECT_ANY, thunk_name, true, 0);
 }
 
 void ObjectFileWriter::add_static_text_symbol(std::string_view symbol_name, uint32_t section_offset) {

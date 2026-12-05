@@ -1,19 +1,26 @@
 import argparse
 import difflib
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / 'tests' / 'abi_coff'
+STATIC_ADJUSTOR = re.compile(r'@[GOW](?:[0-9]|[A-P]+@)E[GH]?[A-D]')
 
 
 def defined_functions(nm, obj, special_member_prefixes, pinned_names):
     listing = subprocess.check_output([nm, '--extern-only', '--defined-only', obj], text=True)
+    adjustors_only = pinned_names and all(STATIC_ADJUSTOR.search(name) for name in pinned_names)
     symbols = []
     for line in listing.splitlines():
         _, kind, name = line.split(maxsplit=2)
+        if adjustors_only:
+            if kind == 'T' and name.startswith('?') and STATIC_ADJUSTOR.search(name):
+                symbols.append(name)
+            continue
         # Some fixtures generate incidental special members. Check a special-member
         # family only when the fixture pins symbols from that family. A pinned
         # adjusting thunk does not imply that the ordinary vector deleting
