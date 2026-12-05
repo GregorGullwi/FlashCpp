@@ -1914,22 +1914,22 @@ bool IrToObjConverter<TWriterClass>::isPointerBaseStorage(int32_t stack_offset, 
 }
 
 template <class TWriterClass>
-std::string IrToObjConverter<TWriterClass>::buildDestructorMangledName(const StructTypeInfo& si) {
+std::string IrToObjConverter<TWriterClass>::buildDestructorMangledName(const StructTypeInfo& si, NameMangling::DestructorVariant variant) {
 	for (const auto& mf : si.member_functions) {
 		if (mf.is_destructor) {
 			std::string_view class_sv = StringTable::getStringView(si.getName());
-			return buildDestructorMangledNameFromString(class_sv);
+			return buildDestructorMangledNameFromString(class_sv, variant);
 		}
 	}
 	return {};
 }
 
 template <class TWriterClass>
-std::string IrToObjConverter<TWriterClass>::buildDestructorMangledNameFromString(std::string_view class_sv) {
+std::string IrToObjConverter<TWriterClass>::buildDestructorMangledNameFromString(std::string_view class_sv, NameMangling::DestructorVariant variant) {
 	if constexpr (std::is_same_v<TWriterClass, ObjectFileWriter>) {
 		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
 			const auto owner_name = StringTable::getOrInternStringHandle(class_sv);
-			return std::string(NameMangling::generateMsvcDestructorBodyName(owner_name).view());
+			return std::string(NameMangling::generateMsvcDestructorBodyName(owner_name, variant).view());
 		}
 	} else if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::Itanium) {
 		const auto owner_name = StringTable::getOrInternStringHandle(class_sv);
@@ -6220,13 +6220,17 @@ void IrToObjConverter<TWriterClass>::handleDestructorCall(const IrInstruction& i
 			// For pointers (this, heap-allocated): reload the pointer value (not its address)
 			// MOV this_reg, [RBP + object_offset]
 		emitMovFromFrame(this_reg, object_offset);
+		if (dtor_op.base_class_offset != 0) {
+			emitAddRegImm32(textSectionData, this_reg, dtor_op.base_class_offset);
+		}
 	} else {
 			// For regular stack objects: get the address
 			// LEA this_reg, [RBP + object_offset]
-		emitLeaFromFrame(this_reg, object_offset);
+		emitLeaFromFrame(this_reg, object_offset + dtor_op.base_class_offset);
 	}
 
-	emitCall(buildDestructorMangledNameFromString(struct_name));
+	const auto variant = dtor_op.call_base_object_variant ? NameMangling::DestructorVariant::BaseObject : NameMangling::DestructorVariant::CompleteObject;
+	emitCall(buildDestructorMangledNameFromString(struct_name, variant));
 
 		// Invalidate caller-saved registers (function calls clobber them)
 	regAlloc.invalidateCallerSavedRegisters();
@@ -8758,7 +8762,7 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 							const auto& dtor_node = vfunc->function_decl.as<DestructorDeclarationNode>();
 							if constexpr (std::is_same_v<TWriterClass, ObjectFileWriter>) {
 								if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
-									return buildDestructorMangledNameFromString(dtor_node.struct_name().view());
+									return buildDestructorMangledNameFromString(dtor_node.struct_name().view(), NameMangling::DestructorVariant::CompleteObject);
 								}
 							}
 							return std::string(NameMangling::generateMangledNameFromNode(dtor_node).view());
@@ -17098,7 +17102,7 @@ void IrToObjConverter<TWriterClass>::handleThrow(const IrInstruction& instructio
 			// the exception object's refcount reaches zero).
 		std::string destructor_symbol;
 		if (thrown_exception_struct_info) {
-			destructor_symbol = buildDestructorMangledName(*thrown_exception_struct_info);
+			destructor_symbol = buildDestructorMangledName(*thrown_exception_struct_info, NameMangling::DestructorVariant::CompleteObject);
 		}
 		if (!destructor_symbol.empty()) {
 			emitLeaRipRelativeWithRelocation(X64Register::RDX, destructor_symbol);
@@ -17225,7 +17229,7 @@ void IrToObjConverter<TWriterClass>::handleThrow(const IrInstruction& instructio
 		if (thrown_struct_info) {
 			if (const TypeInfo* thrown_ti = tryGetTypeInfo(throw_op.type_index))
 				throw_type_name = std::string(StringTable::getStringView(thrown_ti->name()));
-			throw_destructor_symbol = buildDestructorMangledName(*thrown_struct_info);
+			throw_destructor_symbol = buildDestructorMangledName(*thrown_struct_info, NameMangling::DestructorVariant::CompleteObject);
 		} else {
 			throw_type_name = std::string(getTypeName(throw_op.exceptionType()));
 		}
@@ -17358,7 +17362,7 @@ void IrToObjConverter<TWriterClass>::emitInlineDestructorCall(const CleanupActio
 	}
 
 		// Build mangled destructor name using the shared helper
-	auto mangled_name = buildDestructorMangledNameFromString(StringTable::getStringView(struct_name_h));
+	auto mangled_name = buildDestructorMangledNameFromString(StringTable::getStringView(struct_name_h), NameMangling::DestructorVariant::CompleteObject);
 	emitCall(mangled_name);
 	regAlloc.invalidateCallerSavedRegisters();
 	if (flag_it != construction_flag_offsets_.end()) {

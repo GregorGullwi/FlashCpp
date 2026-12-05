@@ -3509,42 +3509,80 @@ void AstToIr::visitDestructorDeclarationNode(const DestructorDeclarationNode& no
 
 	dtor_decl_op.is_inline = node.is_inline() || node.is_constexpr() ||
 		node.has_outer_template_bindings();
+
+	auto type_it = getTypesByNameMap().find(node.struct_name());
+	const TypeInfo* struct_type_info = type_it != getTypesByNameMap().end() ? type_it->second : nullptr;
+	const StructTypeInfo* struct_info = struct_type_info != nullptr ? struct_type_info->getStructInfo() : nullptr;
+	const bool emit_split_destructor_variants = NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC &&
+		struct_info != nullptr && !struct_info->virtual_bases.empty();
+
+	StringHandle base_dtor_name;
+	StringHandle complete_dtor_name;
 	if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
-		dtor_decl_op.mangled_name = NameMangling::generateMsvcDestructorBodyName(node.struct_name());
-		if (!generated_function_names_.insert(dtor_decl_op.mangled_name).second) {
-			return;
-		}
+		base_dtor_name = StringTable::getOrInternStringHandle(NameMangling::generateMsvcDestructorBodyName(
+			node.struct_name(), NameMangling::DestructorVariant::BaseObject));
+		complete_dtor_name = StringTable::getOrInternStringHandle(NameMangling::generateMsvcDestructorBodyName(
+			node.struct_name(), NameMangling::DestructorVariant::CompleteObject));
 	} else {
-		dtor_decl_op.mangled_name = NameMangling::generateMangledNameFromNode(node);
+		base_dtor_name = StringTable::getOrInternStringHandle(NameMangling::generateMangledNameFromNode(node));
+		complete_dtor_name = base_dtor_name;
 	}
-	current_function_mangled_name_ = dtor_decl_op.mangled_name;
+
+	auto enterDestructorScope = [&](StringHandle mangled_name) {
+		current_function_mangled_name_ = mangled_name;
+		symbol_table.enter_scope(ScopeType::Function);
+		if (struct_type_info != nullptr && struct_info != nullptr) {
+			// 'this' is a pointer to the struct being destroyed.
+			Token this_token = node.name_token();
+			auto this_type = ASTNode::emplace_node<TypeSpecifierNode>(
+				struct_type_info->type_index_.withCategory(TypeCategory::Struct), 64, this_token, CVQualifier::None, ReferenceQualifier::None);
+			this_type.as<TypeSpecifierNode>().add_pointer_level();
+			auto this_decl = ASTNode::emplace_node<DeclarationNode>(this_type, this_token);
+			symbol_table.insert("this"sv, this_decl);
+		}
+	};
+
+	auto emitBaseDestructorCall = [&](StringHandle struct_name, int offset) {
+		DestructorCallOp dtor_op;
+		dtor_op.struct_name = struct_name;
+		dtor_op.object = StringTable::getOrInternStringHandle("this");
+		dtor_op.base_class_offset = offset;
+		dtor_op.call_base_object_variant = true;
+		ir_.addInstruction(IrInstruction(IrOpcode::DestructorCall, std::move(dtor_op), node.name_token()));
+	};
+
+	// The complete-object variant runs the base-subobject body first, then each
+	// reachable virtual base exactly once in reverse construction order.
+	if (emit_split_destructor_variants && generated_function_names_.insert(complete_dtor_name).second) {
+		FunctionDeclOp complete_decl_op = dtor_decl_op;
+		complete_decl_op.mangled_name = complete_dtor_name;
+		ir_.addInstruction(IrInstruction(IrOpcode::FunctionDecl, std::move(complete_decl_op), node.name_token()));
+		enterDestructorScope(complete_dtor_name);
+		emitBaseDestructorCall(node.struct_name(), 0);
+		for (auto virtual_base = struct_info->virtual_bases.rbegin(); virtual_base != struct_info->virtual_bases.rend(); ++virtual_base) {
+			const TypeInfo* base_type_info = tryGetTypeInfo(virtual_base->type_index);
+			if (base_type_info == nullptr) {
+				throw InternalError("Virtual-base destructor is missing its published type");
+			}
+			assert(virtual_base->offset <= static_cast<size_t>(std::numeric_limits<int>::max()) && "Virtual base offset exceeds int range");
+			emitBaseDestructorCall(base_type_info->name(), static_cast<int>(virtual_base->offset));
+		}
+		emitVoidReturn(node.name_token());
+		symbol_table.exit_scope();
+	}
+
+	if (generated_function_names_.count(base_dtor_name) > 0) {
+		return;
+	}
+	generated_function_names_.insert(base_dtor_name);
+	dtor_decl_op.mangled_name = base_dtor_name;
+	current_function_mangled_name_ = base_dtor_name;
 
 	// Note: 'this' pointer is added implicitly by handleFunctionDecl for all member functions
 	// We don't add it here to avoid duplication
 
 	ir_.addInstruction(IrInstruction(IrOpcode::FunctionDecl, std::move(dtor_decl_op), node.name_token()));
-	symbol_table.enter_scope(ScopeType::Function);
-
-	// Add 'this' pointer to symbol table for member access
-	// Look up the struct type to get its type index and size
-	auto type_it = getTypesByNameMap().find(node.struct_name());
-	if (type_it != getTypesByNameMap().end()) {
-		const TypeInfo* struct_type_info = type_it->second;
-		const StructTypeInfo* struct_info = struct_type_info->getStructInfo();
-
-		if (struct_info) {
-			// Create a type specifier for the struct pointer (this is a pointer, so 64 bits)
-			Token this_token = node.name_token();  // Use destructor token for location
-			auto this_type = ASTNode::emplace_node<TypeSpecifierNode>(
-				struct_type_info->type_index_.withCategory(TypeCategory::Struct), 64, this_token, CVQualifier::None, ReferenceQualifier::None);
-			// Mark 'this' as a pointer to struct (not a struct value)
-			this_type.as<TypeSpecifierNode>().add_pointer_level();
-			auto this_decl = ASTNode::emplace_node<DeclarationNode>(this_type, this_token);
-
-			// Add 'this' to symbol table (it's the implicit first parameter)
-			symbol_table.insert("this"sv, this_decl);
-		}
-	}
+	enterDestructorScope(base_dtor_name);
 
 	// C++ destruction order:
 	// 1. Destructor body
@@ -3565,30 +3603,20 @@ void AstToIr::visitDestructorDeclarationNode(const DestructorDeclarationNode& no
 
 	// Step 2: Member destruction is automatic for primitive types (no action needed)
 
-	// Step 3: Call base class destructors in REVERSE order
-	auto struct_type_it = getTypesByNameMap().find(node.struct_name());
-	if (struct_type_it != getTypesByNameMap().end()) {
-		const TypeInfo* struct_type_info = struct_type_it->second;
-		const StructTypeInfo* struct_info = struct_type_info->getStructInfo();
-
-		if (struct_info && !struct_info->base_classes.empty()) {
-			// Iterate through base classes in reverse order
-			for (auto it = struct_info->base_classes.rbegin(); it != struct_info->base_classes.rend(); ++it) {
-				const auto& base = *it;
-
-				// Get base class type info
-				const TypeInfo* base_type_info = tryGetTypeInfo(base.type_index);
-				if (!base_type_info) {
-					continue;  // Invalid base type index
-				}
-
-				// Build destructor call: Base::~Base(this)
-				DestructorCallOp dtor_op;
-				dtor_op.struct_name = base_type_info->name();
-				dtor_op.object = StringTable::getOrInternStringHandle("this");
-
-				ir_.addInstruction(IrInstruction(IrOpcode::DestructorCall, std::move(dtor_op), node.name_token()));
+	// Step 3: Call base class destructors in REVERSE order. A base-subobject
+	// destructor never destroys virtual bases; the complete-object variant owns them.
+	if (struct_info && !struct_info->base_classes.empty()) {
+		for (auto it = struct_info->base_classes.rbegin(); it != struct_info->base_classes.rend(); ++it) {
+			const auto& base = *it;
+			if (emit_split_destructor_variants && base.is_virtual) {
+				continue;
 			}
+			const TypeInfo* base_type_info = tryGetTypeInfo(base.type_index);
+			if (!base_type_info) {
+				continue;  // Invalid base type index
+			}
+			assert(base.offset <= static_cast<size_t>(std::numeric_limits<int>::max()) && "Base class offset exceeds int range");
+			emitBaseDestructorCall(base_type_info->name(), static_cast<int>(base.offset));
 		}
 	}
 
