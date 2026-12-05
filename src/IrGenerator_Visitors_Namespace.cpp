@@ -224,6 +224,9 @@ void AstToIr::visitReturnStatementNode(const ReturnStatementNode& node) {
 				const std::optional<ASTNode> symbol = lookupSymbol(identifier->nameHandle());
 				const LocalVarId local_id = symbol.has_value() ? localVarIdFor(*symbol, identifier->nameHandle()) : LocalVarId{};
 				returns_nrvo_candidate = local_id.value != 0 && nrvo_candidate_declarations_.has_value() && local_id == *nrvo_candidate_declarations_;
+				// Boundary 5 bridge: sema must publish the resolved declaration
+				// identity on the identifier so lowering stops deciding from a
+				// spelling-based lookup. See docs/KNOWN_ISSUES.md.
 				returns_named_nonlocal_object = local_id.value == 0;
 			}
 		}

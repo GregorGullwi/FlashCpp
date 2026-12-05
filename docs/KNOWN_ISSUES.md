@@ -1234,3 +1234,15 @@ pointer-keyed sema, parser, and codegen state predates the plan and is tracked
 separately.
 `tests/architecture/check_const_void_key_tables.py` inventories every site and
 fails on growth or uncategorized tables.
+
+## Global object returns still decide identity in IR
+
+`return global_struct_object;` now calls the user-defined copy constructor, and
+`tests/test_global_struct_return_copy_ctor_ret0.cpp` protects that behavior. The
+fix in `src/IrGenerator_Visitors_Namespace.cpp` still detects the non-local
+identifier with `lookupSymbol(nameHandle())` and re-runs constructor resolution
+in IR. That is a bridge, not the ownership target: sema should publish the
+resolved declaration identity and the selected constructor on the return
+expression, and IR should consume those facts instead of a spelling-based lookup
+and a second overload resolution. Remove `returns_named_nonlocal_object` and the
+IR-side constructor tail once Boundary 5 lookup identity reaches lowering.
