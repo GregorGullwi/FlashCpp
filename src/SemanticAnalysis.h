@@ -252,6 +252,7 @@ public:
 	ParserSemanticServices parserSemanticServices() { return ParserSemanticServices(*this); }
 	ArgumentConversionInfo buildCallArgumentConversion(const TypeSpecifierNode& argument_type, const TypeSpecifierNode& parameter_type,
 		const ASTNode* argument_node);
+	SemanticExprInfo expressionSemantics(const ASTNode& node);
 	ValueCategory expressionValueCategory(const ASTNode& node) { return inferExpressionValueCategory(node); }
 	bool isParserAttached() const { return parser_ != nullptr; }
 	bool hasPostParseNormalizationStarted() const;

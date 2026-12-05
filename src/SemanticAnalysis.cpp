@@ -6529,6 +6529,15 @@ void SemanticAnalysis::normalizeUnevaluatedOperand(ASTNode node, const SemanticC
 SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const SemanticContext& ctx) {
 	if (!node.has_value())
 		return {};
+	auto isSemanticLeafExpression = [](const ASTNode& leaf_node) {
+		if (!leaf_node.is<ExpressionNode>()) {
+			return false;
+		}
+		const ExpressionNode& leaf_expr = leaf_node.as<ExpressionNode>();
+		return std::holds_alternative<IdentifierNode>(leaf_expr) || std::holds_alternative<QualifiedIdentifierNode>(leaf_expr) ||
+			std::holds_alternative<StringLiteralNode>(leaf_expr) || std::holds_alternative<NumericLiteralNode>(leaf_expr) ||
+			std::holds_alternative<BoolLiteralNode>(leaf_expr);
+	};
 	stats_.expressions_visited++;
 
 	if (node.is<InitializerListNode>()) {
@@ -7092,6 +7101,15 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 			}
 		}
 		buildOverloadResolutionArgType(node, nullptr);
+		if (isSemanticLeafExpression(node)) {
+			SemanticExprInfo result;
+			if (const auto slot = getSlot(static_cast<const void*>(&expr)); slot.has_value()) {
+				result.type_id = slot->type_id;
+				result.value_category = slot->value_category;
+				result.cast_info_index = slot->cast_info_index;
+			}
+			return result;
+		}
 	}
 
 	return {};
@@ -8446,6 +8464,19 @@ ValueCategory SemanticAnalysis::inferExpressionValueCategory(const ASTNode& node
 		}
 	},
 					  expr);
+}
+
+SemanticExprInfo SemanticAnalysis::expressionSemantics(const ASTNode& node) {
+	SemanticExprInfo result;
+	if (!node.is<ExpressionNode>()) {
+		return result;
+	}
+	result.type_id = inferExpressionType(node);
+	result.value_category = inferExpressionValueCategory(node);
+	if (const auto slot = getSlot(getExpressionKey(node)); slot.has_value()) {
+		result.cast_info_index = slot->cast_info_index;
+	}
+	return result;
 }
 
 const FunctionDeclarationNode* SemanticAnalysis::getResolvedOpCall(const void* key) const {
