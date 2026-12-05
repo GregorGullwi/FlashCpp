@@ -1,0 +1,7 @@
+??1?$Dynamic@F@abi_dtor@@UEAA@XZ
+??1?$Value@F@abi_dtor@@QEAA@XZ
+??1?$Value@_J@abi_dtor@@QEAA@XZ
+??1Derived@abi_dtor@@UEAA@XZ
+??1Hidden@abi_dtor@@AEAA@XZ
+?use_destructors@abi_dtor@@YAHXZ
+?use_virtual_destructor@abi_dtor@@YAHXZ

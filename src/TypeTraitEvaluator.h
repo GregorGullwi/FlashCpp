@@ -31,6 +31,7 @@ bool isUnsigned(TypeCategory cat);
 // noexcept(false) destructor (recursively).  Explicit user-defined destructors
 // use the is_noexcept() flag that was eagerly evaluated at parse time.
 bool isStructNothrowDestructible(const StructTypeInfo* struct_info);
+bool hasStructVirtualDestructor(const StructTypeInfo* struct_info);
 
 // Shared helpers: determine whether a struct/class is trivially copyable/trivial.
 // These are sema-owned trait predicates reused by parser, constexpr evaluation,

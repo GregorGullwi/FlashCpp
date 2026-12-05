@@ -3129,6 +3129,13 @@ bool isStructNothrowDestructible(const StructTypeInfo* struct_info) {
 	return isStructNothrowDestructibleImpl(struct_info, true);
 }
 
+bool hasStructVirtualDestructor(const StructTypeInfo* struct_info) {
+	if (const std::optional<bool> fact = tryPublishedRecordTraitFact(struct_info, CanonicalRecordFacts::HasVirtualDestructor); fact.has_value()) {
+		return *fact;
+	}
+	return hasVirtualDestructorImpl(struct_info);
+}
+
 bool unionHasDeletedImplicitDestructor(const StructTypeInfo& struct_info) {
 	if (const StructMemberFunction* destructor = struct_info.findDestructor();
 		destructor != nullptr && destructor->function_decl.is<DestructorDeclarationNode>() &&

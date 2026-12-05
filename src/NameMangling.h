@@ -6,6 +6,7 @@
 #include "StringBuilder.h"
 #include "SymbolTable.h"
 #include "TemplateRegistry.h"
+#include "TypeTraitEvaluator.h"
 #include "CompileError.h"
 #include <algorithm>
 #include <array>
@@ -3690,6 +3691,7 @@ inline void generateItaniumMangledName(OutputType& output, std::string_view func
 }
 
 enum class MsvcTypeUse : uint8_t { Type, Parameter, Result, Pointee, TemplateArgument };
+enum class MsvcMemberVirtuality : uint8_t { NonVirtual, Virtual };
 
 // A symbol owns two independent, ten-slot back-reference tables. A callable's
 // parameters share the enclosing symbol's table, including those in its return type.
@@ -3729,7 +3731,7 @@ public:
 
 	// Special-member codes do not occupy a name back-reference slot.
 	bool tryAppendSpecialMemberHead(std::string_view code, const TypeInfo& owner, AccessSpecifier access, ReferenceQualifier ref, CVQualifier cv,
-		CallingConvention calling_convention) {
+		CallingConvention calling_convention, MsvcMemberVirtuality virtuality) {
 		TypeId type;
 		{
 			CanonicalTypeTransaction transaction(table_);
@@ -3744,7 +3746,8 @@ public:
 		std::vector<Work> pending;
 		appendNominal(pending, type, false);
 		emitWorklist(pending);
-		out() += access == AccessSpecifier::Private ? 'A' : (access == AccessSpecifier::Protected ? 'I' : 'Q');
+		const char function_class = access == AccessSpecifier::Private ? 'A' : (access == AccessSpecifier::Protected ? 'I' : 'Q');
+		out() += static_cast<char>(function_class + (virtuality == MsvcMemberVirtuality::Virtual ? 4 : 0));
 		appendMsvcThisQualifierCode(out(), ref, cv);
 		appendMsvcCallingConventionCode(out(), calling_convention);
 		return true;
@@ -4676,7 +4679,8 @@ inline MangledName tryGenerateMsvcAssignmentName(const FunctionDeclarationNode& 
 		}
 		StringBuilder builder;
 		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
-		if (!context.tryAppendSpecialMemberHead("??4", *owner, member.access, member.ref_qualifier, member.cv_qualifier, function.calling_convention())) {
+		if (!context.tryAppendSpecialMemberHead("??4", *owner, member.access, member.ref_qualifier, member.cv_qualifier,
+			function.calling_convention(), MsvcMemberVirtuality::NonVirtual)) {
 			builder.reset();
 			return {};
 		}
@@ -4889,7 +4893,8 @@ inline MangledName generateMangledNameForConstructor(const TypeInfo& owner, cons
 			const AccessSpecifier access = ctor != nullptr ? ctor->access() : AccessSpecifier::Public;
 			StringBuilder builder;
 			MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
-			if (context.tryAppendSpecialMemberHead("??0", mangling_owner, access, ReferenceQualifier::None, CVQualifier::None, CallingConvention::Default)) {
+			if (context.tryAppendSpecialMemberHead("??0", mangling_owner, access, ReferenceQualifier::None, CVQualifier::None,
+				CallingConvention::Default, MsvcMemberVirtuality::NonVirtual)) {
 				builder.append('@');
 				for (const auto& param : params) {
 					context.appendSyntaxType(param.as<DeclarationNode>().type_specifier_node(), MsvcTypeUse::Parameter);
@@ -4936,6 +4941,27 @@ inline MangledName generateMangledNameForDestructor(
 	builder.append("@@QEAA@XZ");
 
 	return MangledName(builder.commit());
+}
+
+// Classes without virtual bases share the destructor body between complete
+// objects and base subobjects. The deleting entry point has a separate ABI.
+inline MangledName generateMsvcDestructorBodyName(StringHandle owner_name) {
+	const TypeInfo* const owner = findTypeByName(owner_name);
+	const StructTypeInfo* const record = owner != nullptr ? owner->getStructInfo() : nullptr;
+	const StructMemberFunction* const destructor = record != nullptr && record->virtual_bases.empty() ? record->findDestructor() : nullptr;
+	if (destructor != nullptr) {
+		const bool is_virtual = destructor->is_virtual || (!record->base_classes.empty() && hasStructVirtualDestructor(record));
+		const auto virtuality = is_virtual ? MsvcMemberVirtuality::Virtual : MsvcMemberVirtuality::NonVirtual;
+		StringBuilder builder;
+		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
+		if (context.tryAppendSpecialMemberHead("??1", *owner, destructor->access, ReferenceQualifier::None, CVQualifier::None,
+			CallingConvention::Default, virtuality)) {
+			builder.append("@XZ");
+			return MangledName(builder.commit());
+		}
+		builder.reset();
+	}
+	return generateMangledNameForDestructor(owner_name, {});
 }
 
 // Generate mangled name from a ConstructorDeclarationNode
