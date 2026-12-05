@@ -771,6 +771,20 @@ std::optional<AstToIr::AddressComponents> AstToIr::makeAddressComponentsFromEval
 		const TempVarMetadata metadata = getTempVarMetadata(*temp_var);
 		if (metadata.lvalue_info.has_value()) {
 			const LValueInfo& lvalue_info = *metadata.lvalue_info;
+			if (lvalue_info.kind == LValueInfo::Kind::Global) {
+				// A qualified namespace-scope object or static data member was
+				// loaded into a temp, but its lvalue metadata still names the
+				// storage. Reference binding and address-of must use that name
+				// instead of the temp's frame slot.
+				AddressComponents result;
+				result.base = lvalue_info.base;
+				result.base_storage = ValueStorage::ContainsData;
+				result.total_member_offset = lvalue_info.offset + accumulated_offset;
+				result.final_type_index = expr_result.type_index;
+				result.final_size_bits = expr_result.size_in_bits;
+				result.pointer_depth = expr_result.pointer_depth;
+				return result;
+			}
 			if (lvalue_info.kind == LValueInfo::Kind::Member) {
 				AddressComponents result;
 				result.base = lvalue_info.base;
