@@ -7,6 +7,7 @@
 #include "DeclarationBuilder.h"
 #include "DependentExpressionTable.h"
 #include "FrontendIds.h"
+#include "IRTypes_Registers.h"
 #include "InlineVector.h"
 #include "Log.h"
 #include "ScopeRecord.h"
@@ -356,6 +357,8 @@ public:
 	void setSemanticAnalysis(SemanticAnalysis* semantic_analysis) {
 		semantic_analysis_ = semantic_analysis;
 	}
+
+	ValueCategory expressionValueCategory(const ASTNode& node) const;
 
 	DiagnosticEngine& diagnostics() {
 		return diagnostics_;

@@ -10,9 +10,17 @@
 #include "LegacyChunkedAnyStoragePolicyComplete.h"
 #include "FrontendContext.h"
 #include "Parser.h"
+#include "SemanticAnalysis.h"
 #include "SymbolTable.h"
 
 #include <algorithm>
+
+ValueCategory FrontendContext::expressionValueCategory(const ASTNode& node) const {
+	if (semantic_analysis_ == nullptr) {
+		throw InternalError("FrontendContext: semantic analysis is not bound");
+	}
+	return semantic_analysis_->expressionValueCategory(node);
+}
 
 const Diagnostic& OwnedDiagnosticSnapshot::checkedDiagnostic(const DiagnosticEngine& engine, uint32_t diagnostic_index) {
 	if (diagnostic_index >= engine.diagnostics().size()) throw InternalError("diagnostic snapshot: record index is not published");
