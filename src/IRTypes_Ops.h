@@ -774,6 +774,8 @@ struct DereferenceStoreOp {
 	TypedValue pointer;							  // Pointer to store through (with full type info including pointer_depth)
 };
 
+inline constexpr std::string_view kMsvcMostDerivedConstructorParameter = "__flashcpp_ctor_most_derived";
+
 // Constructor call (invoke constructor on object)
 struct ConstructorCallOp {
 	TypeIndex target_type_index{};				  // Authoritative constructed type identity
@@ -787,6 +789,7 @@ struct ConstructorCallOp {
 	int base_class_offset = 0;					   // Offset to add to 'this' pointer when calling base class constructors in multiple inheritance
 	int source_base_class_offset = 0;				  // Offset to add to the first by-address source argument when forwarding a base subobject from another object
 	bool call_base_object_variant = false;
+	bool forwards_msvc_most_derived = false;
 };
 
 // Destructor call (invoke destructor on object)
@@ -922,6 +925,7 @@ struct FunctionDeclOp {
 	bool is_inline = false;	// True if the function has C++ vague linkage (inline, in-class, template, constexpr)
 	bool is_static_member = false;  // True if this is a static member function (no 'this' pointer)
 	bool is_noexcept = false;  // True if function is declared noexcept
+	bool returns_this = false;  // MSVC constructors return their receiver at the ABI boundary
 	StringHandle mangled_name;  // Pure StringHandle
 	std::vector<FunctionParam> parameters;
 	int temp_var_stack_bytes = 0;  // Total stack space needed for TempVars (set after function body is processed)

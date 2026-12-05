@@ -11,6 +11,13 @@ namespace {
 // declaration or a type lookup fallback. Its COFF symbol is object-local.
 constexpr std::string_view kWindowsStackProbeSymbol = "$flashcpp_stack_probe";
 
+const TypeInfo* constructorTargetTypeInfo(const ConstructorCallOp& call) {
+	if (const TypeInfo* target = tryGetTypeInfo(call.target_type_index)) {
+		return target;
+	}
+	return call.resolved_constructor != nullptr ? tryGetTypeInfo(call.resolved_constructor->owning_type_index()) : nullptr;
+}
+
 const StructMemberFunction* selectCoffSecondaryOverride(const StructTypeInfo& record, const StructMemberFunction& slot) {
 	if (slot.is_destructor) {
 		const StructMemberFunction* destructor = record.findDestructor();
@@ -2287,13 +2294,9 @@ typename IrToObjConverter<TWriterClass>::StackSpaceSize IrToObjConverter<TWriter
 
 		if (instruction.getOpcode() == IrOpcode::ConstructorCall && instruction.hasTypedPayload()) {
 			if (const ConstructorCallOp* ctor_op = std::any_cast<ConstructorCallOp>(&instruction.getTypedPayload())) {
+				const TypeInfo* const constructed_type_info = constructorTargetTypeInfo(*ctor_op);
 				if (!ctor_op->is_heap_allocated) {
 					if (const auto* object_temp = std::get_if<TempVar>(&ctor_op->object)) {
-						TypeIndex constructed_type_index = ctor_op->target_type_index;
-						if (!constructed_type_index.is_valid() && ctor_op->resolved_constructor != nullptr) {
-							constructed_type_index = ctor_op->resolved_constructor->owning_type_index();
-						}
-						const TypeInfo* constructed_type_info = tryGetTypeInfo(constructed_type_index);
 						if (constructed_type_info == nullptr ||
 							!constructed_type_info->sizeInBits().is_set()) {
 							throw InternalError(
@@ -2312,7 +2315,8 @@ typename IrToObjConverter<TWriterClass>::StackSpaceSize IrToObjConverter<TWriter
 				size_t outgoing_bytes = 0;
 
 				if (is_coff_format) {
-					outgoing_bytes = getWin64CallArgumentAreaSize(ctor_op->arguments, 1);
+					const auto* record = constructed_type_info != nullptr ? constructed_type_info->getStructInfo() : nullptr;
+					outgoing_bytes = getWin64CallArgumentAreaSize(ctor_op->arguments, 1 + NameMangling::usesMsvcMostDerivedConstructorFlag(record));
 				} else {
 						// Linux SysV: 'this' consumes 1 int register slot
 					outgoing_bytes = computeSysVOutgoingBytes(ctor_op->arguments, /*int_slots_start=*/1);
@@ -5706,7 +5710,9 @@ bool IrToObjConverter<TWriterClass>::emitSameTypeCopyOrMoveConstructorCall(TypeI
 		emitLeaFromFrame(this_reg, object_offset);
 	}
 
-	X64Register source_reg = getIntParamReg<TWriterClass>(1);
+	const bool has_most_derived_flag = std::is_same_v<TWriterClass, ObjectFileWriter> && NameMangling::usesMsvcMostDerivedConstructorFlag(struct_info);
+	const bool flag_before_argument = has_most_derived_flag && ctor_node.is_variadic();
+	X64Register source_reg = getIntParamReg<TWriterClass>(flag_before_argument ? 2 : 1);
 	if (std::holds_alternative<TempVar>(source_arg.value)) {
 		TempVar source_temp = std::get<TempVar>(source_arg.value);
 			// Backend lowering must not rely on GlobalTempVarMetadataStorage here because that
@@ -5739,6 +5745,9 @@ bool IrToObjConverter<TWriterClass>::emitSameTypeCopyOrMoveConstructorCall(TypeI
 	}
 
 	if constexpr (std::is_same_v<TWriterClass, ObjectFileWriter>) {
+		if (has_most_derived_flag) {
+			emitMovImm32(getIntParamReg<TWriterClass>(flag_before_argument ? 1 : 2), 1);
+		}
 		const auto mangled_name = NameMangling::generateMangledNameForConstructor(type_info, &ctor_node, NameMangling::ConstructorVariant::Complete);
 		emitCall(std::string(mangled_name.view()));
 	} else {
@@ -5781,23 +5790,7 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 	bool object_is_pointer = false;	// Declare early so RVO branch can set it
 
 	const ConstructorDeclarationNode* actual_ctor = ctor_op.resolved_constructor;
-	auto resolveConstructorTargetTypeInfo = [&]() -> const TypeInfo* {
-		if (ctor_op.target_type_index.is_valid()) {
-			if (const TypeInfo* type_info = tryGetTypeInfo(ctor_op.target_type_index)) {
-				return type_info;
-			}
-		}
-		if (actual_ctor) {
-			const TypeIndex ctor_owner_type_index = actual_ctor->owning_type_index();
-			if (ctor_owner_type_index.is_valid()) {
-				if (const TypeInfo* type_info = tryGetTypeInfo(ctor_owner_type_index)) {
-					return type_info;
-				}
-			}
-		}
-		return nullptr;
-	};
-	const TypeInfo* actual_ctor_owner_type_info = resolveConstructorTargetTypeInfo();
+	const TypeInfo* const actual_ctor_owner_type_info = constructorTargetTypeInfo(ctor_op);
 	if (!actual_ctor_owner_type_info) {
 		throw InternalError("ConstructorCallOp missing target type info");
 	}
@@ -5885,7 +5878,11 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 
 		// Process constructor parameters (if any) - similar to function call
 	const size_t num_params = ctor_op.arguments.size();
-	const auto win64_copies = emitWin64SmallIndirectArgumentCopies(ctor_op.arguments, 1);
+	const bool has_most_derived_flag = std::is_same_v<TWriterClass, ObjectFileWriter> &&
+		NameMangling::usesMsvcMostDerivedConstructorFlag(actual_ctor_owner_type_info->getStructInfo());
+	const bool flag_before_arguments = has_most_derived_flag && actual_ctor != nullptr && actual_ctor->is_variadic();
+	const size_t win64_argument_start = flag_before_arguments ? 2 : 1;
+	const auto win64_copies = emitWin64SmallIndirectArgumentCopies(ctor_op.arguments, 1 + has_most_derived_flag);
 
 		// Phase 4 helper: builds a TypeSpecifierNode from TypedValue metadata.
 		// Centralises the .type dependency so it can later be replaced with IrType-based logic.
@@ -5959,7 +5956,7 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 
 			bool goes_on_stack = false;
 			if constexpr (!std::is_same_v<TWriterClass, ElfFileWriter>) {
-				const size_t position = i + 1;
+				const size_t position = i + win64_argument_start;
 				goes_on_stack = position >= WIN64_INT_PARAM_REGS.size();
 			} else if (sysv_aggregate.has_value()) {
 				if (sysv_aggregate->isMemory() ||
@@ -5985,7 +5982,7 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 			if (goes_on_stack) {
 				const int stack_offset = std::is_same_v<TWriterClass, ElfFileWriter>
 											 ? static_cast<int>(shadow_space + stack_arg_count * 8)
-											 : static_cast<int>(getWin64CallerOverflowOffset(i + 1));
+												 : static_cast<int>(getWin64CallerOverflowOffset(i + win64_argument_start));
 
 				if (emitWin64ArgumentCopyToStack(win64_copies, i, stack_offset)) {
 					++stack_arg_count;
@@ -6065,7 +6062,7 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 			is_reference_param ? std::nullopt : classifySysVAggregate(arg);
 
 		if constexpr (!std::is_same_v<TWriterClass, ElfFileWriter>) {
-			const size_t position = i + 1;
+			const size_t position = i + win64_argument_start;
 			if (position >= WIN64_INT_PARAM_REGS.size()) {
 				continue;
 			}
@@ -6103,6 +6100,9 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 						*key_ptr,
 						"handleConstructorCall register float arg");
 					emitFloatMovFromFrame(target_reg, param_offset, paramType == TypeCategory::Float);
+				}
+				if (actual_ctor != nullptr && actual_ctor->is_variadic()) {
+					emitMovqXmmToGpr(target_reg, getIntParamReg<TWriterClass>(position));
 				}
 				continue;
 			}
@@ -6250,6 +6250,20 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 	}
 
 	if constexpr (!std::is_same_v<TWriterClass, ElfFileWriter>) {
+		if (has_most_derived_flag) {
+			const size_t position = flag_before_arguments ? 1 : num_params + 1;
+			const bool on_stack = position >= WIN64_INT_PARAM_REGS.size();
+			const X64Register flag_reg = on_stack ? X64Register::R11 : getIntParamReg<TWriterClass>(position);
+			if (ctor_op.forwards_msvc_most_derived) {
+				const auto flag = StringTable::getOrInternStringHandle(kMsvcMostDerivedConstructorParameter);
+				emitMovFromFrameBySize(flag_reg, getVariableOffsetOrThrow(flag, "Delegating constructor ABI flag"), 32);
+			} else {
+				emitMovImm32(flag_reg, ctor_op.call_base_object_variant ? 0 : 1);
+			}
+			if (on_stack) {
+				emitStoreToRSP(textSectionData, flag_reg, static_cast<int>(getWin64CallerOverflowOffset(position)));
+			}
+		}
 		loadThisArgument();
 	}
 
@@ -8431,9 +8445,12 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 
 		// Use typed payload path
 	const auto& func_decl = instruction.getTypedPayload<FunctionDeclOp>();
-	if (func_decl.lifecycle == IrFunctionLifecycle::CodegenSyntheticTrivialConstructor &&
-		(func_decl.parameters.size() != 0 || !func_decl.is_inline || !func_decl.struct_name.isValid())) {
-		throw InternalError("Malformed codegen-synthetic trivial constructor FunctionDecl");
+	if (func_decl.lifecycle == IrFunctionLifecycle::CodegenSyntheticTrivialConstructor) {
+		const bool has_only_abi_parameter = func_decl.returns_this && func_decl.parameters.size() == 1 &&
+			func_decl.parameters.front().name == StringTable::getOrInternStringHandle(kMsvcMostDerivedConstructorParameter);
+		if ((!func_decl.parameters.empty() && !has_only_abi_parameter) || !func_decl.is_inline || !func_decl.struct_name.isValid()) {
+			throw InternalError("Malformed codegen-synthetic trivial constructor FunctionDecl");
+		}
 	}
 
 		// Use mangled name if available (for member functions like lambda operator()),
@@ -8768,6 +8785,7 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 	current_function_has_hidden_return_param_ = func_decl.has_hidden_return_param;  // Track for return statement handling
 	current_function_returns_reference_ = func_decl.returns_reference;  // Track if function returns a reference
 	current_function_returns_pointer_ = func_decl.return_pointer_depth.value > 0;  // Track if function returns a pointer
+	current_function_returns_this_ = func_decl.returns_this;
 	current_function_returns_member_pointer_ = func_decl.returns_member_pointer;
 	current_function_this_offset_ = 0;
 	if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
@@ -10004,7 +10022,11 @@ void IrToObjConverter<TWriterClass>::handleReturn(const IrInstruction& instructi
 		const auto& ret_op = instruction.getTypedPayload<ReturnOp>();
 
 			// Void return - no value to return
-		if (ret_op.reuses_return_slot && current_function_has_hidden_return_param_) {
+		if (current_function_returns_this_) {
+			const auto receiver = StringTable::getOrInternStringHandle("this");
+			spillAndInvalidateRegisterForManualOverwrite(X64Register::RAX);
+			emitMovFromFrame(X64Register::RAX, getVariableOffsetOrThrow(receiver, "Constructor ABI receiver return"));
+		} else if (ret_op.reuses_return_slot && current_function_has_hidden_return_param_) {
 			auto return_slot_it = variable_scopes.back().variables.find(StringTable::getOrInternStringHandle("__return_slot"));
 			if (return_slot_it == variable_scopes.back().variables.end()) {
 				throw InternalError("NRVO return has no hidden return slot");

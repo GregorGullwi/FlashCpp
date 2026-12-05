@@ -1188,23 +1188,28 @@ canonical declaration, owner, and argument facts for those consumers before
 removing the legacy spelling.
 
 Concrete class-template specializations use canonical COFF owners for
-non-template complete-object constructors in classes without virtual bases and
-for nonvirtual same-type assignment operators. COFF destructor bodies use
-canonical owners and encode access and virtuality. Classes with virtual bases
-split into a `??_D` complete-object entry point that destroys the shared bases
-after the `??1` base-subobject body, and definitions, direct calls, vtable
-references, throw info, and unwind cleanups share that variant selection.
-Constructor templates and constructors split for virtual bases still use the
-compatibility ABI. Polymorphic `delete` dispatches through the receiver's MSVC
-vtable deleting destructor (`??_G`/`??_E`). The vector deleting destructor handles both the scalar and array flags:
-`delete[]` through a base pointer destroys every element in reverse order and
-frees the whole allocation. Secondary vtables adjust the receiver for deleting
+non-template constructors and nonvirtual same-type assignment operators. COFF
+destructor bodies use canonical owners and encode access and virtuality. Classes
+with virtual bases split into a `??_D` complete-object entry point that destroys
+the shared bases after the `??1` base-subobject body, and definitions, direct
+calls, vtable references, throw info, and unwind cleanups share that variant selection.
+COFF constructors for classes with virtual bases emit one `??0` symbol and
+take the MSVC hidden argument that controls most-derived initialization.
+Constructor templates still use the compatibility mangling. Polymorphic
+`delete` dispatches through the receiver's MSVC vtable deleting destructor
+(`??_G`/`??_E`). The vector deleting destructor handles both the scalar and array
+flags. `delete[]` through a base pointer destroys every element in reverse order
+and frees the whole allocation. Secondary vtables adjust the receiver for deleting
 destructors and ordinary virtual functions. Virtual-base slots use a private
 thunk with the complete layout's offsets. Native `vtordisp` compatibility still
 requires the MSVC construction-time layout, and covariant returns still need
 separate return-value adjustment. An implicit derived deleting destructor can
 still use the primary base's deleting entry point and therefore omit cleanup of
 other bases and members. Non-polymorphic `delete` still calls `free` directly.
+
+A constructor on a class-template specialization can drop an explicit
+initializer for a virtual base. When the base has no default constructor, this
+can leave the specialization's constructor undefined on both COFF and ELF.
 
 A member class template such as `Owner<int>::Item<short>` can lose its user-defined
 destructor when instantiated for an automatic object. The parser skips the

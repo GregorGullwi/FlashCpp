@@ -2408,6 +2408,7 @@ void AstToIr::generateTrivialDefaultConstructors() {
 			ctor_decl_op.is_variadic = false;
 			// Trivial constructors are implicitly inline (like constructors defined inside class body)
 			ctor_decl_op.is_inline = true;
+			configureMsvcConstructorAbi(ctor_decl_op, struct_info);
 
 			auto mangleSyntheticConstructor = [&](NameMangling::ConstructorVariant variant) {
 				return StringTable::getOrInternStringHandle(NameMangling::generateMangledNameForConstructor(*type_info, nullptr, variant));
@@ -2419,8 +2420,9 @@ void AstToIr::generateTrivialDefaultConstructors() {
 			if (!generated_function_names_.insert(ctor_decl_op.mangled_name).second) {
 				continue;
 			}
-			const bool emit_base_object_variant =
-				!default_constructor.complete_object_virtual_base_initializers.empty();
+			const bool uses_most_derived_flag = NameMangling::usesMsvcMostDerivedConstructorFlag(struct_info);
+			const bool initializes_virtual_bases = !default_constructor.complete_object_virtual_base_initializers.empty();
+			const bool emit_base_object_variant = initializes_virtual_bases && !uses_most_derived_flag;
 			FunctionDeclOp base_object_ctor_decl_op;
 			if (emit_base_object_variant) {
 				base_object_ctor_decl_op = ctor_decl_op;
@@ -2432,18 +2434,24 @@ void AstToIr::generateTrivialDefaultConstructors() {
 
 			ir_.addInstruction(IrInstruction(IrOpcode::FunctionDecl, std::move(ctor_decl_op), Token()));
 
-			if (emit_base_object_variant) {
+			if (initializes_virtual_bases) {
+				const auto skip = uses_most_derived_flag ? emitMsvcMostDerivedConstructorGuard(Token{}) : StringHandle{};
 				for (const ImplicitDefaultBaseInitialization& virtual_base :
 					 default_constructor.complete_object_virtual_base_initializers) {
 					emitImplicitDefaultBaseConstructorCall(virtual_base, Token());
 				}
+				if (skip.isValid()) {
+					ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = skip}, Token()));
+				}
+			}
 
+			if (emit_base_object_variant) {
 				ConstructorCallOp base_object_call;
 				base_object_call.object = StringTable::getOrInternStringHandle("this");
 				base_object_call.call_base_object_variant = true;
 				finalizeConstructorCallOp(base_object_call, *struct_info, Token());
 				ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(base_object_call), Token()));
-				emitRuntimeDispatchStores(struct_info, type_info, type_name, Token(), true);
+				emitRuntimeDispatchStores(struct_info, type_info, type_name, Token(), VirtualBaseDispatch::Include);
 				emitVoidReturn(Token());
 				ir_.addInstruction(IrInstruction(IrOpcode::FunctionDecl, std::move(base_object_ctor_decl_op), Token()));
 			}
@@ -2452,7 +2460,9 @@ void AstToIr::generateTrivialDefaultConstructors() {
 				 default_constructor.base_object_direct_base_initializers) {
 				emitImplicitDefaultBaseConstructorCall(direct_base, Token());
 			}
-			emitRuntimeDispatchStores(struct_info, type_info, type_name, Token(), !emit_base_object_variant);
+			const auto virtual_base_dispatch = uses_most_derived_flag ? VirtualBaseDispatch::MostDerivedOnly :
+				(emit_base_object_variant ? VirtualBaseDispatch::Exclude : VirtualBaseDispatch::Include);
+			emitRuntimeDispatchStores(struct_info, type_info, type_name, Token(), virtual_base_dispatch);
 
 			// Combine bitfield default initializers into single per-unit stores
 			// (all default values are compile-time constants, so we can pre-combine them)

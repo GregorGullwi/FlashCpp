@@ -404,11 +404,7 @@ public:
 
 			if (name == class_short_name) {
 				// It is a constructor
-				return std::string(NameMangling::generateMSVCMangledNameForConstructor(
-					sig.class_name,
-					sig.parameter_types,
-					{},
-					sig.use_base_object_ctor_variant ? NameMangling::ConstructorVariant::BaseObject : NameMangling::ConstructorVariant::Complete));
+				return std::string(NameMangling::generateMSVCMangledNameForConstructor(sig.class_name, sig.parameter_types, {}));
 			}
 		}
 

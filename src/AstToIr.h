@@ -289,8 +289,11 @@ private:
 	// Emit the runtime dispatch-pointer stores (vtable or hidden virtual-base
 	// table) for a constructor body. Shared by explicit/spelled constructors and
 	// the synthetic trivial default constructor emitted after semantic analysis.
+	enum class VirtualBaseDispatch : uint8_t { Exclude, Include, MostDerivedOnly };
 	void emitRuntimeDispatchStores(const StructTypeInfo* struct_info, const TypeInfo* struct_type_info, StringHandle struct_name_for_ctor,
-		const Token& source_token, bool include_virtual_base_vptrs);
+		const Token& source_token, VirtualBaseDispatch virtual_bases);
+	void configureMsvcConstructorAbi(FunctionDeclOp& declaration, const StructTypeInfo* record);
+	StringHandle emitMsvcMostDerivedConstructorGuard(const Token& token);
 	void finalizeConstructorCallOp(
 		ConstructorCallOp& ctor_op,
 		const StructTypeInfo& target_struct_info,
