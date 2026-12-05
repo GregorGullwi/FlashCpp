@@ -1926,6 +1926,21 @@ std::string IrToObjConverter<TWriterClass>::buildDestructorMangledName(const Str
 
 template <class TWriterClass>
 std::string IrToObjConverter<TWriterClass>::buildDestructorMangledNameFromString(std::string_view class_sv) {
+	if constexpr (std::is_same_v<TWriterClass, ObjectFileWriter>) {
+		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
+			const auto owner_name = StringTable::getOrInternStringHandle(class_sv);
+			return std::string(NameMangling::generateMsvcDestructorBodyName(owner_name).view());
+		}
+	} else if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::Itanium) {
+		const auto owner_name = StringTable::getOrInternStringHandle(class_sv);
+		const TypeInfo* const owner = findTypeByName(owner_name);
+		const StructTypeInfo* const record = owner != nullptr ? owner->getStructInfo() : nullptr;
+		const StructMemberFunction* const destructor = record != nullptr ? record->findDestructor() : nullptr;
+		if (destructor != nullptr) {
+			const auto& declaration = destructor->function_decl.as<DestructorDeclarationNode>();
+			return std::string(NameMangling::generateMangledNameFromNode(declaration).view());
+		}
+	}
 	std::string class_name_str(class_sv);
 	std::string func_name = "~" + class_name_str;
 	size_t colon_pos = class_sv.rfind("::");
@@ -6211,33 +6226,7 @@ void IrToObjConverter<TWriterClass>::handleDestructorCall(const IrInstruction& i
 		emitLeaFromFrame(this_reg, object_offset);
 	}
 
-		// Generate the call instruction
-		// For nested classes, split "Outer::Inner" into class="Outer" and function="~Inner"
-	std::string function_name;
-	std::string class_name;
-	size_t last_colon_pos = struct_name.rfind("::");
-	if (last_colon_pos != std::string::npos) {
-			// Nested class: "Outer::Inner" -> class="Outer", function="~Inner"
-		class_name = std::string(struct_name.substr(0, last_colon_pos));
-		function_name = std::string("~") + std::string(struct_name.substr(last_colon_pos + 2));
-	} else {
-			// Regular class: function_name = "~ClassName", class_name = struct_name
-		function_name = std::string("~") + std::string(struct_name);
-		class_name = std::string(struct_name);
-	}
-
-	std::array<uint8_t, 5> callInst = {0xE8, 0, 0, 0, 0};
-	textSectionData.insert(textSectionData.end(), callInst.begin(), callInst.end());
-
-		// Build FunctionSignature for destructor (destructors take no parameters and return void)
-	std::vector<TypeSpecifierNode> empty_params;	 // Destructors have no parameters
-	TypeSpecifierNode void_return(TypeCategory::Void, TypeQualifier::None, 0, Token{}, CVQualifier::None);
-	ObjectFileWriter::FunctionSignature sig(void_return, empty_params);
-	sig.class_name = class_name;
-
-		// Generate the correct mangled name for the destructor
-	auto mangled_name = writer.generateMangledName(function_name, sig);
-	writer.add_relocation(textSectionData.size() - 4, mangled_name);
+	emitCall(buildDestructorMangledNameFromString(struct_name));
 
 		// Invalidate caller-saved registers (function calls clobber them)
 	regAlloc.invalidateCallerSavedRegisters();
@@ -8767,6 +8756,11 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 						}
 						if (vfunc->is_destructor) {
 							const auto& dtor_node = vfunc->function_decl.as<DestructorDeclarationNode>();
+							if constexpr (std::is_same_v<TWriterClass, ObjectFileWriter>) {
+								if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
+									return buildDestructorMangledNameFromString(dtor_node.struct_name().view());
+								}
+							}
 							return std::string(NameMangling::generateMangledNameFromNode(dtor_node).view());
 						}
 
