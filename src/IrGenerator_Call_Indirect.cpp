@@ -2246,12 +2246,14 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 					}
 				}
 
-				// Generate proper mangled name including parameter types
-				std::string_view mangled = NameMangling::generateMangledName(func_name, resolved_mangling_return_type, param_types,
-					func_for_mangling->is_variadic(), owner_info.owner_name_for_mangling, owner_info.owner_namespace_handle,
-					func_for_mangling->linkage(), func_for_mangling->is_const_member_function(), func_for_mangling->is_static(),
-					func_for_mangling->function_reference_qualifier()).view();
-				function_name = StringTable::getOrInternStringHandle(mangled);
+				if (const auto assignment = NameMangling::tryGenerateMsvcAssignmentName(*func_for_mangling); !assignment.empty()) {
+					function_name = assignment;
+				} else {
+					function_name = NameMangling::generateMangledName(func_name, resolved_mangling_return_type, param_types,
+						func_for_mangling->is_variadic(), owner_info.owner_name_for_mangling, owner_info.owner_namespace_handle,
+						func_for_mangling->linkage(), func_for_mangling->is_const_member_function(), func_for_mangling->is_static(),
+						func_for_mangling->function_reference_qualifier());
+				}
 			}
 		} else if (!function_name.isValid()) {
 			// No struct context: treat as an unqualified call (e.g. free function

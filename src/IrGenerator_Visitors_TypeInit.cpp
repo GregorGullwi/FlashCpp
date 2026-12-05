@@ -2409,29 +2409,25 @@ void AstToIr::generateTrivialDefaultConstructors() {
 			// Trivial constructors are implicitly inline (like constructors defined inside class body)
 			ctor_decl_op.is_inline = true;
 
-			// Generate mangled name for default constructor
-			// Use style-aware mangling that properly handles constructors for both MSVC and Itanium
-			std::vector<TypeSpecifierNode> empty_params; // Explicit type to avoid ambiguity
-			std::vector<std::string_view> empty_namespace_path; // Explicit type to avoid ambiguity
-
 			auto mangleSyntheticConstructor = [&](NameMangling::ConstructorVariant variant) {
-				return StringTable::getOrInternStringHandle(
-					NameMangling::generateMangledNameForConstructor(
-						type_info->name(),
-						empty_params,
-						empty_namespace_path,
-						variant));
+				return StringTable::getOrInternStringHandle(NameMangling::generateMangledNameForConstructor(*type_info, nullptr, variant));
 			};
 
-			ctor_decl_op.mangled_name =
-				mangleSyntheticConstructor(NameMangling::ConstructorVariant::Complete);
+			ctor_decl_op.mangled_name = mangleSyntheticConstructor(NameMangling::ConstructorVariant::Complete);
+			// Aliases and directly named specializations can publish separate rows for
+			// the same class. Their implicit constructors share an ABI symbol.
+			if (!generated_function_names_.insert(ctor_decl_op.mangled_name).second) {
+				continue;
+			}
 			const bool emit_base_object_variant =
 				!default_constructor.complete_object_virtual_base_initializers.empty();
 			FunctionDeclOp base_object_ctor_decl_op;
 			if (emit_base_object_variant) {
 				base_object_ctor_decl_op = ctor_decl_op;
-				base_object_ctor_decl_op.mangled_name =
-					mangleSyntheticConstructor(NameMangling::ConstructorVariant::BaseObject);
+				base_object_ctor_decl_op.mangled_name = mangleSyntheticConstructor(NameMangling::ConstructorVariant::BaseObject);
+				if (!generated_function_names_.insert(base_object_ctor_decl_op.mangled_name).second) {
+					throw InternalError("Implicit default constructor variants have inconsistent symbol ownership");
+				}
 			}
 
 			ir_.addInstruction(IrInstruction(IrOpcode::FunctionDecl, std::move(ctor_decl_op), Token()));

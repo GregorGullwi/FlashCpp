@@ -12373,7 +12373,9 @@ BinaryOperatorCallTarget SemanticAnalysis::ensureBinaryOperatorCallTarget(Binary
 	if (parameters.size() != (is_member ? 1u : 2u)) {
 		throw InternalError("binary operator call target: incorrect operand count");
 	}
-	if (function->has_mangled_name()) {
+	if (const auto assignment = NameMangling::tryGenerateMsvcAssignmentName(*function); !assignment.empty()) {
+		target.symbol = assignment;
+	} else if (function->has_mangled_name()) {
 		target.symbol = StringTable::getOrInternStringHandle(function->mangled_name());
 	} else {
 		const TypeInfo* owner_info = is_member ? tryFindCanonicalOverloadClassTypeInfo(frontend.canonicalTypes(), owner) : nullptr;

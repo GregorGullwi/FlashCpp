@@ -148,6 +148,7 @@ std::optional<ASTNode> Parser::instantiateLazyMemberFunction(
 		}
 		auto [new_ctor_node, new_ctor_ref] = emplace_node_ref<ConstructorDeclarationNode>(
 			lazy_info.identity.instantiated_owner_name, ctor_name_handle);
+		new_ctor_ref.set_access(lazy_info.access);
 		new_ctor_ref.set_lazy_member_registry_key(lazy_info.registry_key);
 		if (hasTemplateEnvironmentSnapshotBindings(lazy_info.outer_template_environment_snapshot)) {
 			new_ctor_ref.set_outer_template_bindings(lazy_info.outer_template_environment_snapshot.node);

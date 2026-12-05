@@ -5627,27 +5627,31 @@ bool IrToObjConverter<TWriterClass>::emitSameTypeCopyOrMoveConstructorCall(TypeI
 		return false;
 	}
 
-	std::vector<TypeSpecifierNode> parameter_types;
-	parameter_types.push_back(ctor_node.parameter_nodes()[0].as<DeclarationNode>().type_specifier_node());
-
-	std::string struct_name = std::string(StringTable::getStringView(type_info.name()));
-	std::string function_name;
-	std::string class_name;
-	size_t last_colon_pos = struct_name.rfind("::");
-	if (last_colon_pos != std::string::npos) {
-		function_name = struct_name.substr(last_colon_pos + 2);
-		class_name = struct_name;
+	if constexpr (std::is_same_v<TWriterClass, ObjectFileWriter>) {
+		const auto mangled_name = NameMangling::generateMangledNameForConstructor(type_info, &ctor_node, NameMangling::ConstructorVariant::Complete);
+		emitCall(std::string(mangled_name.view()));
 	} else {
-		function_name = struct_name;
-		class_name = struct_name;
+		std::vector<TypeSpecifierNode> parameter_types;
+		parameter_types.push_back(ctor_node.parameter_nodes()[0].as<DeclarationNode>().type_specifier_node());
+
+		std::string struct_name = std::string(StringTable::getStringView(type_info.name()));
+		std::string function_name;
+		std::string class_name;
+		size_t last_colon_pos = struct_name.rfind("::");
+		if (last_colon_pos != std::string::npos) {
+			function_name = struct_name.substr(last_colon_pos + 2);
+			class_name = struct_name;
+		} else {
+			function_name = struct_name;
+			class_name = struct_name;
+		}
+
+		TypeSpecifierNode void_return(TypeIndex{}.withCategory(TypeCategory::Void), 0, Token{}, CVQualifier::None, ReferenceQualifier::None);
+		ObjectFileWriter::FunctionSignature sig(void_return, parameter_types);
+		sig.class_name = class_name;
+
+		emitCall(std::string(writer.generateMangledName(function_name, sig)));
 	}
-
-	TypeSpecifierNode void_return(TypeIndex{}.withCategory(TypeCategory::Void), 0, Token{}, CVQualifier::None, ReferenceQualifier::None);
-	ObjectFileWriter::FunctionSignature sig(void_return, parameter_types);
-	sig.class_name = class_name;
-
-	std::string ctor_mangled = std::string(writer.generateMangledName(function_name, sig));
-	emitCall(ctor_mangled);
 
 	regAlloc.invalidateCallerSavedRegisters();
 	regAlloc.reset();
@@ -6138,32 +6142,22 @@ void IrToObjConverter<TWriterClass>::handleConstructorCall(const IrInstruction& 
 		loadThisArgument();
 	}
 
-		// Generate the call instruction
-		// For constructors, the function name is the last component of the class name
-		// For nested classes like "Outer::Inner", function_name="Inner" and class_name="Outer::Inner"
-	std::string_view function_name;
-	std::string_view class_name = resolved_struct_name;
-	size_t last_colon_pos = resolved_struct_name.rfind("::");
-	if (last_colon_pos != std::string::npos) {
-			// Nested class: "Outer::Inner" -> function="Inner", class="Outer::Inner" (full name)
-		function_name = resolved_struct_name.substr(last_colon_pos + 2);
-	} else {
-			// Regular class: function_name = class_name = struct_name
-		function_name = resolved_struct_name;
-	}
-
 	std::array<uint8_t, 5> callInst = {0xE8, 0, 0, 0, 0};
 	textSectionData.insert(textSectionData.end(), callInst.begin(), callInst.end());
 
-		// Build FunctionSignature for proper overload resolution
-	TypeSpecifierNode void_return(TypeCategory::Void, TypeQualifier::None, 0, Token{}, CVQualifier::None);
-	ObjectFileWriter::FunctionSignature sig(void_return, parameter_types);
-	sig.class_name = std::string(class_name);
-	sig.use_base_object_ctor_variant = ctor_op.call_base_object_variant;
-
-		// Generate the correct mangled name for this specific constructor overload
-	auto mangled_name = writer.generateMangledName(function_name, sig);
-	writer.add_relocation(textSectionData.size() - 4, mangled_name);
+	if constexpr (std::is_same_v<TWriterClass, ObjectFileWriter>) {
+		const auto variant = ctor_op.call_base_object_variant ? NameMangling::ConstructorVariant::BaseObject : NameMangling::ConstructorVariant::Complete;
+		const auto mangled_name = NameMangling::generateMangledNameForConstructor(*actual_ctor_owner_type_info, actual_ctor, variant);
+		writer.add_relocation(textSectionData.size() - 4, mangled_name.view());
+	} else {
+		const size_t last_colon_pos = resolved_struct_name.rfind("::");
+		const auto function_name = last_colon_pos == std::string_view::npos ? resolved_struct_name : resolved_struct_name.substr(last_colon_pos + 2);
+		TypeSpecifierNode void_return(TypeCategory::Void, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+		ObjectFileWriter::FunctionSignature sig(void_return, parameter_types);
+		sig.class_name = std::string(resolved_struct_name);
+		sig.use_base_object_ctor_variant = ctor_op.call_base_object_variant;
+		writer.add_relocation(textSectionData.size() - 4, writer.generateMangledName(function_name, sig));
+	}
 
 		// Invalidate caller-saved registers (function calls clobber them)
 	regAlloc.invalidateCallerSavedRegisters();
