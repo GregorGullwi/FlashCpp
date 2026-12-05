@@ -517,6 +517,18 @@ Functional-cast spelling is still classified as a static_cast conversion even
 though [expr.type.conv]/1.1 makes a single-expression functional cast
 equivalent to the corresponding C-style cast, which may perform a const_cast.
 
+## SemanticSlot value category is post-conversion, not source-expression identity
+
+`SemanticSlot::value_category` is rewritten to `PRValue` when a call argument is
+annotated with its converted parameter type (`src/SemanticAnalysis.cpp`,
+`annotateResolvedCallResultType` callers). It therefore cannot be the authority
+for an expression's own value category: reading it as the source category makes
+ordinary lvalue arguments look like prvalues. Boundary 4's expression result
+must keep the source category separate from the converted category; the first
+slice exposes `SemanticExprInfo` through `SemanticAnalysis::expressionSemantics`
+and returns it for identifiers and literals without treating the slot's
+category as authoritative. Do not extend the slot-as-authority path.
+
 ## Decltype operator overload result typing is parser-owned
 
 `get_overload_return_type` in `Parser_Expr_QualLookup.cpp` still derives a binary
