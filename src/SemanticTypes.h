@@ -1,10 +1,12 @@
 #pragma once
 #include "AstNodeTypes_TypeSystem.h"
 #include "ChunkedAnyVector.h"
+#include "FrontendIds.h"
 #include "IRTypes_Registers.h"
 #include "InlineVector.h"
 #include "TemplateTypes.h"
 #include <functional>
+#include <limits>
 #include <unordered_map>
 
 class ConstructorDeclarationNode;
@@ -68,14 +70,16 @@ struct SemanticSlot {
 	CastInfoIndex cast_info_index{};								 // 2 bytes
 	ValueCategory value_category = ValueCategory::PRValue;		   // 1 byte
 	SemanticSlotFlags flags = SemanticSlotFlags::None;			   // 1 byte
-	// Total: 8 bytes
+	// Legacy pointer-keyed bridge to a stable semantic expression result.
+	ExprId expression_result_id{};								   // 4 bytes
+	// Total: 12 bytes
 
 	bool has_cast() const { return static_cast<bool>(cast_info_index); }
 	bool has_type() const { return static_cast<bool>(type_id); }
 	bool is_empty() const { return !has_type() && !has_cast(); }
 };
 
-static_assert(sizeof(SemanticSlot) == 8, "SemanticSlot must be exactly 8 bytes");
+static_assert(sizeof(SemanticSlot) == 12, "SemanticSlot must be exactly 12 bytes");
 
 // --- Implicit cast info (stored in side table, indexed by CastInfoIndex) ---
 
@@ -237,6 +241,34 @@ struct SemanticExprInfo {
 	ValueCategory value_category = ValueCategory::PRValue;
 	SemanticExprFlags flags = SemanticExprFlags::None;
 	CastInfoIndex cast_info_index{};
+};
+
+// Stable, context-owned semantic expression results. ExprId values remain
+// valid for the FrontendContext lifetime; the legacy pointer-keyed slot only
+// bridges a syntax handle to one of these IDs.
+class SemanticExpressionResults {
+public:
+	static constexpr uint32_t kResultChunkSize = 256;
+
+	ExprId publish(const SemanticExprInfo& info) {
+		if (results_.size() == std::numeric_limits<uint32_t>::max()) {
+			throw InternalError("semantic expression result: ExprId overflow");
+		}
+		results_.push_back(info);
+		return ExprId{static_cast<uint32_t>(results_.size())};
+	}
+
+	const SemanticExprInfo& get(ExprId id) const {
+		if (!id || id.value > results_.size()) {
+			throw InternalError("semantic expression result: invalid ExprId");
+		}
+		return results_[id.value - 1u];
+	}
+
+	size_t size() const { return results_.size(); }
+
+private:
+	ChunkedVector<SemanticExprInfo, kResultChunkSize> results_;
 };
 
 // --- Conversion context (what kind of conversion site) ---
