@@ -210,14 +210,6 @@ bool isExprResultPRValue(const ExprResult& expr_result) {
 	return false;
 }
 
-bool isExprResultLValue(const ExprResult& expr_result) {
-	if (const auto* temp_var = std::get_if<TempVar>(&expr_result.value)) {
-		return getTempVarMetadata(*temp_var).category == ValueCategory::LValue;
-	}
-	return false;
-}
-
-
 [[noreturn]] void reportNoMatchingConstructor(
 	CompileContext& context,
 	StringHandle struct_name,
@@ -2491,8 +2483,9 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 		// A string literal is an array lvalue even though its lowered result does
 		// not carry lvalue metadata, so a reference bound to one must still bind
 		// the literal's address rather than the temporary's frame slot.
+		const bool initializer_is_lvalue = sema_.expressionValueCategory(ASTNode(&initializer)) == ValueCategory::LValue;
 		if (binds_reference &&
-			(isExprResultLValue(result) || std::holds_alternative<StringLiteralNode>(initializer)) &&
+			(initializer_is_lvalue || std::holds_alternative<StringLiteralNode>(initializer)) &&
 			!exprResultAlreadyHoldsRuntimeAddress(result)) {
 			result = materializeAddressResult(
 				initializer,
