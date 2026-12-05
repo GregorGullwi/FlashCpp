@@ -16,25 +16,32 @@ encoding/back references, constructor/destructor variants, and mangling from
 or MSVC byte-for-byte on a fixed corpus, be parse-order independent, and never
 use the proprietary `$hash` form or `find('$')` recovery sites.
 
-The consolidated lvalue-marker guard in the projectable conversion planner is a
-temporary 3A bridge. Value category still rides on `TypeSpecifierNode` for
-ordinary lvalue expressions; boundary 4 moves it to the semantic expression
-result and deletes that guard rather than extending it with another conversion
-tail. See boundary 4 in the
-[rearchitecture plan](2026-08-24-front-end-rearchitecture-plan.md).
+The lvalue-marker bridge in the projectable conversion planner is now confined
+to a two-argument compatibility overload: the planner takes an explicit
+`ValueCategory`, rejects an lvalue-marked by-value source, and no longer strips
+a specifier marker in its own body. Value category still rides on
+`TypeSpecifierNode` for ordinary lvalue expressions until every caller passes a
+semantic category. See boundary 4 in the
+[rearchitecture plan](2026-08-24-front-end-rearchitecture-plan.md) and the
+planner bridge in [known issues](KNOWN_ISSUES.md#conversion-planning-keeps-one-marker-stripping-bridge).
 
-IR lowering has the same bridge in three places: `isExprResultLValue` in
-`IrGenerator_Stmt_Decl.cpp` decides reference-initializer address
-materialization from `TempVar` metadata; qualified namespace-scope objects
-return a named lvalue designator while qualified static data members stay on the
-value-load path because their store lowering is not lvalue-uniform yet; and the
-reference declaration and reference-member store backends still have
-named-global LEA cases. Boundary 4's
-semantic expression result carries value category and addressability for every
-named storage form (globals, static data members, function-local statics), so
-all of them lower through one designator path. Then delete the metadata
-predicate, the scoped `lvalue_names` split in `emitQualifiedGlobalLoad`, and the
-backend global-LEA case instead of extending them.
+Boundary 4 publishes semantic expression results through a pinned `ExprId`-keyed
+arena in `FrontendContext`; the legacy pointer-keyed slot carries the ID as a
+syntax-handle bridge. The arena is append-only and its scratch rollback is not
+yet integrated, so speculative publications can leave unreferenced records; see
+[known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
+
+IR lowering retains two bridges: qualified namespace-scope objects and static
+data members still take different load paths because store lowering is not
+lvalue-uniform, and the reference declaration and reference-member store
+backends still have named-global LEA cases. The `isExprResultLValue` predicate is
+deleted, reference initialization reads semantic value category, and qualified
+static members materialize their address from the global `LValueInfo` already
+carried by the loaded temp. Boundary 4's semantic expression result must carry
+addressability for every named storage form (globals, static data members,
+function-local statics) so all lower through one designator path; then delete
+the scoped `lvalue_names` split in `emitQualifiedGlobalLoad` and the backend
+global-LEA case instead of extending them.
 
 ## Current state
 
