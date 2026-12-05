@@ -11,6 +11,7 @@
 #include "InlineVector.h"
 #include "Log.h"
 #include "ScopeRecord.h"
+#include "SemanticTypes.h"
 #include "StringTable.h"
 #include "SyntaxAstTelemetry.h"
 #include "TemplateDeclTable.h"
@@ -52,6 +53,7 @@ struct FrontendTelemetrySnapshot {
 	std::array<uint64_t, static_cast<std::size_t>(DeclKind::Count)> entity_kind_counts{};
 	uint64_t canonical_type_records = 0;
 	uint64_t dependent_expression_records = 0;
+	uint64_t semantic_expression_result_records = 0;
 	uint64_t template_declaration_records = 0;
 	uint64_t string_table_entries = 0;
 	uint64_t string_table_spelling_bytes = 0;
@@ -538,6 +540,14 @@ public:
 		return dependent_expressions_;
 	}
 
+	SemanticExpressionResults& semanticExpressionResults() {
+		return semantic_expression_results_;
+	}
+
+	const SemanticExpressionResults& semanticExpressionResults() const {
+		return semantic_expression_results_;
+	}
+
 	TemplateDeclTable& templateDecls() {
 		return template_decls_;
 	}
@@ -613,6 +623,7 @@ public:
 		snapshot.entity_kind_counts = entity_kind_counts_;
 		snapshot.canonical_type_records = canonical_types_.size();
 		snapshot.dependent_expression_records = dependent_expressions_.size();
+		snapshot.semantic_expression_result_records = semantic_expression_results_.size();
 		snapshot.template_declaration_records = template_decls_.size();
 		snapshot.string_table_entries = stringTableEntryCount();
 		snapshot.string_table_spelling_bytes = stringTableSpellingBytes();
@@ -853,6 +864,7 @@ private:
 	std::vector<BinaryOperatorCallTarget> binary_operator_calls_;
 	CanonicalTypeTable canonical_types_{semantic_accounting_};
 	DependentExpressionTable dependent_expressions_;
+	SemanticExpressionResults semantic_expression_results_;
 	TemplateDeclTable template_decls_;
 	DeclarationBuilder declaration_builder_{canonical_types_, semantic_accounting_};
 	ChunkedVector<ScopeRecord, kScopeArenaChunkSize> scope_records_;

@@ -7107,10 +7107,17 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 		buildOverloadResolutionArgType(node, nullptr);
 		if (isSemanticLeafExpression(node)) {
 			SemanticExprInfo result;
-			if (const auto slot = getSlot(static_cast<const void*>(&expr)); slot.has_value()) {
+			if (const auto slot = getSlot(key); slot.has_value()) {
 				result.type_id = slot->type_id;
 				result.value_category = slot->value_category;
 				result.cast_info_index = slot->cast_info_index;
+				if (slot->expression_result_id) {
+					result = requireFrontendContext().semanticExpressionResults().get(slot->expression_result_id);
+				} else {
+					SemanticSlot published = *slot;
+					published.expression_result_id = requireFrontendContext().semanticExpressionResults().publish(result);
+					setSlot(key, published);
+				}
 			}
 			return result;
 		}
@@ -8474,6 +8481,9 @@ SemanticExprInfo SemanticAnalysis::expressionSemantics(const ASTNode& node) {
 	SemanticExprInfo result;
 	if (!node.is<ExpressionNode>()) {
 		return result;
+	}
+	if (const auto slot = getSlot(getExpressionKey(node)); slot.has_value() && slot->expression_result_id) {
+		return requireFrontendContext().semanticExpressionResults().get(slot->expression_result_id);
 	}
 	result.type_id = inferExpressionType(node);
 	result.value_category = inferExpressionValueCategory(node);
