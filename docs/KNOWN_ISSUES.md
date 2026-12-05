@@ -1162,10 +1162,14 @@ removing the legacy spelling.
 Concrete class-template specializations use canonical COFF owners for
 non-template complete-object constructors in classes without virtual bases and
 for nonvirtual same-type assignment operators. COFF destructor bodies use
-canonical owners and encode access and virtuality for classes without virtual
-bases. Constructor templates and constructors split for virtual bases still
-use the compatibility ABI. Virtual-base destructor variants and the deleting
-destructor entry points used by MSVC vtables still need separate lowering.
+canonical owners and encode access and virtuality. Classes with virtual bases
+split into a `??_D` complete-object entry point that destroys the shared bases
+after the `??1` base-subobject body, and definitions, direct calls, vtable
+references, throw info, and unwind cleanups share that variant selection.
+Constructor templates and constructors split for virtual bases still use the
+compatibility ABI. The deleting destructor entry points (`??_G` and `??_E`)
+used by MSVC vtables still need separate lowering, so destruction dispatched
+through a vtable reaches `??_D` but does not free the storage.
 
 A member class template such as `Owner<int>::Item<short>` can lose its user-defined
 destructor when instantiated for an automatic object. The parser skips the

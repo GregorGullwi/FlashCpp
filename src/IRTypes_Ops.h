@@ -794,6 +794,8 @@ struct DestructorCallOp {
 	StringHandle struct_name;						  // Pure StringHandle
 	std::variant<StringHandle, TempVar, LocalVarId> object;		// Object instance ('this' or temp)
 	bool object_is_pointer = false;					// True if object holds a pointer (heap-allocated)
+	int base_class_offset = 0;						 // Offset to the base subobject being destroyed
+	bool call_base_object_variant = false;	 // True for base-subobject destruction; complete objects own the virtual bases
 };
 
 // Virtual function call through vtable

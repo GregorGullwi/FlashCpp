@@ -728,6 +728,9 @@ public:
 				appendLocalVarName(oss, *id, local_debug_names);
 			else if (std::holds_alternative<TempVar>(op.object))
 				oss << std::get<TempVar>(op.object).var_number;
+			if (op.base_class_offset != 0 || op.call_base_object_variant) {
+				oss << " offset=" << op.base_class_offset << " variant=" << (op.call_base_object_variant ? "base" : "complete");
+			}
 		} break;
 
 		case IrOpcode::VirtualCall: {

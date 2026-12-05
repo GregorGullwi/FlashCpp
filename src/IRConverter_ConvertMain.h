@@ -176,15 +176,15 @@ private:
 	// - if true, emit MOV (load existing address) rather than LEA (compute address of stack slot)
 	bool isPointerBaseStorage(int32_t stack_offset, TempVar temp_var = TempVar{0}) const;
 
-	// Build the mangled symbol name for the complete-object destructor of a class.
+	// Build the mangled symbol name for a destructor variant of a class.
 	// Used by handleThrow (destructor arg to __cxa_throw) and handleDestructorCall.
 	// Returns empty string when the struct has no user-defined destructor.
-	std::string buildDestructorMangledName(const StructTypeInfo& si);
+	std::string buildDestructorMangledName(const StructTypeInfo& si, NameMangling::DestructorVariant variant);
 
-	// Build the mangled name for a destructor from a class-name string view.
+	// Build the mangled name for a destructor variant from a class-name string view.
 	// Used by cleanup landing pad helpers (Phase 1 and Phase 2 stack unwinding)
 	// and by buildDestructorMangledName(StructTypeInfo).
-	std::string buildDestructorMangledNameFromString(std::string_view class_sv);
+	std::string buildDestructorMangledNameFromString(std::string_view class_sv, NameMangling::DestructorVariant variant);
 
 	// Helper function to check if a TempVar or stack offset uses indirect storage.
 	// Returns true for true references (via TempVar path) and for any indirect storage

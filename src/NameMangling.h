@@ -73,6 +73,13 @@ enum class ConstructorVariant {
 	BaseObject
 };
 
+// MSVC splits the destructor of a class with virtual bases. The complete-object
+// variant destroys the virtual bases after the base-subobject variant has run.
+enum class DestructorVariant {
+	CompleteObject,
+	BaseObject
+};
+
 // Global mangling style - managed via CompileContext::setManglingStyle()
 // Default is platform-dependent but changeable for cross-compilation
 inline ManglingStyle g_mangling_style =
@@ -4944,19 +4951,23 @@ inline MangledName generateMangledNameForDestructor(
 }
 
 // Classes without virtual bases share the destructor body between complete
-// objects and base subobjects. The deleting entry point has a separate ABI.
-inline MangledName generateMsvcDestructorBodyName(StringHandle owner_name) {
+// objects and base subobjects. With virtual bases MSVC emits a separate
+// complete-object entry point (??_D) that destroys the shared bases after the
+// base-subobject body (??1). The deleting entry points have a separate ABI.
+inline MangledName generateMsvcDestructorBodyName(StringHandle owner_name, DestructorVariant variant) {
 	const TypeInfo* const owner = findTypeByName(owner_name);
 	const StructTypeInfo* const record = owner != nullptr ? owner->getStructInfo() : nullptr;
-	const StructMemberFunction* const destructor = record != nullptr && record->virtual_bases.empty() ? record->findDestructor() : nullptr;
+	const StructMemberFunction* const destructor = record != nullptr ? record->findDestructor() : nullptr;
 	if (destructor != nullptr) {
-		const bool is_virtual = destructor->is_virtual || (!record->base_classes.empty() && hasStructVirtualDestructor(record));
+		const bool complete_object_variant = variant == DestructorVariant::CompleteObject && !record->virtual_bases.empty();
+		const bool is_virtual = !complete_object_variant && (destructor->is_virtual || (!record->base_classes.empty() && hasStructVirtualDestructor(record)));
 		const auto virtuality = is_virtual ? MsvcMemberVirtuality::Virtual : MsvcMemberVirtuality::NonVirtual;
 		StringBuilder builder;
 		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
-		if (context.tryAppendSpecialMemberHead("??1", *owner, destructor->access, ReferenceQualifier::None, CVQualifier::None,
+		const std::string_view code = complete_object_variant ? "??_D" : "??1";
+		if (context.tryAppendSpecialMemberHead(code, *owner, destructor->access, ReferenceQualifier::None, CVQualifier::None,
 			CallingConvention::Default, virtuality)) {
-			builder.append("@XZ");
+			builder.append(complete_object_variant ? "XXZ" : "@XZ");
 			return MangledName(builder.commit());
 		}
 		builder.reset();
