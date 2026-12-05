@@ -14888,6 +14888,20 @@ void SemanticAnalysis::tryAnnotateReturnConversion(const ASTNode& expr_node, con
 	if (isSameTypeConstructorCallInitialization(expr_node, *ctx.current_function_return_type_id)) {
 		return;
 	}
+	// A named object that is not a function local cannot be the NRVO candidate;
+	// returning it must run its same-type copy/move constructor. Publish the
+	// selected constructor so lowering consumes a semantic fact instead of
+	// deciding from an unqualified symbol lookup.
+	if (expr_node.is<ExpressionNode>()) {
+		if (const auto* identifier = std::get_if<IdentifierNode>(&expr_node.as<ExpressionNode>())) {
+			const CanonicalTypeId source_type_id = inferExpressionType(expr_node);
+			const bool names_local = lookupLocalType(identifier->getOrInternNameHandle()).value != 0;
+			if (!names_local && source_type_id &&
+				tryAnnotateLocalInitSameTypeConstructor(expr_node, source_type_id, *ctx.current_function_return_type_id)) {
+				return;
+			}
+		}
+	}
 	if (!tryAnnotateCopyInitConvertingConstructor(expr_node, *ctx.current_function_return_type_id, " in return statement", {})) {
 		tryAnnotateConversionByTypeId(expr_node, *ctx.current_function_return_type_id, {});
 		diagnoseScopedEnumConversion(expr_node, *ctx.current_function_return_type_id,

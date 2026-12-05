@@ -217,17 +217,12 @@ void AstToIr::visitReturnStatementNode(const ReturnStatementNode& node) {
 		// Original handling for ExpressionNode
 		assert(expr_opt->is<ExpressionNode>());
 		bool returns_nrvo_candidate = false;
-		bool returns_named_nonlocal_object = false;
 		if (current_function_has_hidden_return_param_) {
 			const auto* identifier = std::get_if<IdentifierNode>(&expr_opt->as<ExpressionNode>());
 			if (identifier != nullptr) {
 				const std::optional<ASTNode> symbol = lookupSymbol(identifier->nameHandle());
 				const LocalVarId local_id = symbol.has_value() ? localVarIdFor(*symbol, identifier->nameHandle()) : LocalVarId{};
 				returns_nrvo_candidate = local_id.value != 0 && nrvo_candidate_declarations_.has_value() && local_id == *nrvo_candidate_declarations_;
-				// Boundary 5 bridge: sema must publish the resolved declaration
-				// identity on the identifier so lowering stops deciding from a
-				// spelling-based lookup. See docs/KNOWN_ISSUES.md.
-				returns_named_nonlocal_object = local_id.value == 0;
 			}
 		}
 
@@ -429,7 +424,7 @@ void AstToIr::visitReturnStatementNode(const ReturnStatementNode& node) {
 				is_struct_type(return_category) &&
 				!currentFunctionReturnsPointer() &&
 				return_type_spec.type_index().is_valid() &&
-				(!is_struct_type(expr_category) || operands.type_index != return_type_spec.type_index() || returns_named_nonlocal_object)) {
+				(!is_struct_type(expr_category) || operands.type_index != return_type_spec.type_index())) {
 				if (const TypeInfo* target_type_info = tryGetTypeInfo(return_type_spec.type_index())) {
 					if (const StructTypeInfo* target_struct_info = target_type_info->getStructInfo()) {
 						return_requires_ctor_resolution = true;
