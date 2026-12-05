@@ -3728,7 +3728,13 @@ bool StructTypeInfo::buildVTable() {
 		finalization_error_location_ = location;
 		success = false;
 	};
-	auto findIndirectBaseVirtualFunction = [this](StringHandle function_name) -> const StructMemberFunction* {
+	// A derived destructor overrides every base destructor even though its
+	// spelling differs (~Derived vs ~Base), so virtual slots match on identity
+	// as well as on name.
+	auto virtualSlotsMatch = [](const StructMemberFunction& lhs, const StructMemberFunction& rhs) {
+		return lhs.getName() == rhs.getName() || (lhs.is_destructor && rhs.is_destructor);
+	};
+	auto findIndirectBaseVirtualFunction = [this, &virtualSlotsMatch](const StructMemberFunction& function) -> const StructMemberFunction* {
 		const StructMemberFunction* found = nullptr;
 		const StructWalkOptions options{StructWalkFlags::SkipInvalidChildren, StructWalkOrder::MembersFirst};
 		walkStructSubobjects(this, options, [&](const StructTypeInfo& current, StructWalkQueue&) {
@@ -3736,7 +3742,7 @@ bool StructTypeInfo::buildVTable() {
 				return StructWalkAction::Continue;
 			}
 			for (const StructMemberFunction* base_func : current.vtable) {
-				if (base_func != nullptr && base_func->getName() == function_name) {
+				if (base_func != nullptr && virtualSlotsMatch(*base_func, function)) {
 					found = base_func;
 					return StructWalkAction::Stop;
 				}
@@ -3771,7 +3777,7 @@ bool StructTypeInfo::buildVTable() {
 		const StructMemberFunction* base_func_ptr = nullptr;
 		for (size_t i = 0; i < vtable.size(); ++i) {
 			const StructMemberFunction* base_func = vtable[i];
-			if (base_func != nullptr && base_func->getName() == func_name) {
+			if (base_func != nullptr && virtualSlotsMatch(*base_func, func)) {
 				override_index = static_cast<int>(i);
 				base_func_ptr = base_func;
 				break;
@@ -3792,7 +3798,7 @@ bool StructTypeInfo::buildVTable() {
 
 				for (size_t base_slot = 0; base_slot < base_info->vtable.size(); ++base_slot) {
 					const StructMemberFunction* base_func = base_info->vtable[base_slot];
-					if (base_func != nullptr && base_func->getName() == func_name) {
+					if (base_func != nullptr && virtualSlotsMatch(*base_func, func)) {
 						overrides_secondary_base = true;
 						base_func_ptr = base_func;
 						secondary_vtable_index = static_cast<int32_t>(base_slot);
@@ -3842,7 +3848,7 @@ bool StructTypeInfo::buildVTable() {
 			if (any_base_potentially_incomplete) {
 				// Base class vtable may be incomplete (template base classes are deferred
 				// during parsing). Defer the check to instantiation time.
-			} else if (const StructMemberFunction* indirect_base_func = findIndirectBaseVirtualFunction(func_name)) {
+			} else if (const StructMemberFunction* indirect_base_func = findIndirectBaseVirtualFunction(func)) {
 				if (indirect_base_func->is_final) {
 					reportFinalOverrideError(func_name, memberFunctionSourceLocation(func));
 				}

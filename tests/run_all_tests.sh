@@ -218,6 +218,9 @@ for candidate in tests/test_seh_*.cpp; do
 done
 # This regression checks MSVC x64's distinct __vectorcall type encoding.
 PLATFORM_EXCLUSIONS+=" test_canonical_function_pointer_calling_convention_overload_ret0.cpp"
+# This regression pins the MSVC x64 vtable deleting-destructor path; the Itanium
+# runtime uses a separate deleting ABI that is not implemented by this slice.
+PLATFORM_EXCLUSIONS+=" test_virtual_delete_destructor_variant_ret36.cpp"
 if ! runner_validate_expected_failure_schedule "$PLATFORM_EXCLUSIONS $SUPPORT_SOURCES"; then
 	echo -e "${RED}ERROR:${NC} $RUNNER_EXPECTED_FAILURE_ERROR"
 	runner_ci_record "$CI_OUTPUT" discovery expected-failures invalid "$RUNNER_EXPECTED_FAILURE_ERROR"

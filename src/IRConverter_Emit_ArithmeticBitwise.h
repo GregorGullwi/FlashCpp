@@ -124,6 +124,19 @@ inline void emitAddRegs(std::vector<uint8_t>& textSectionData, X64Register dest_
 	textSectionData.push_back(0xC0 | (src_bits << 3) | dest_bits); // ModR/M: mod=11, reg=src, r/m=dest
 }
 
+// Emits x64 opcodes for SUB dest_reg, src_reg.
+inline void emitSubRegs(std::vector<uint8_t>& textSectionData, X64Register dest_reg, X64Register src_reg) {
+	uint8_t dest_bits = static_cast<uint8_t>(dest_reg) & 0x07;
+	uint8_t src_bits = static_cast<uint8_t>(src_reg) & 0x07;
+	bool dest_extended = static_cast<uint8_t>(dest_reg) >= static_cast<uint8_t>(X64Register::R8);
+	bool src_extended = static_cast<uint8_t>(src_reg) >= static_cast<uint8_t>(X64Register::R8);
+
+	uint8_t rex = 0x48 | (static_cast<uint8_t>(src_extended) << 2) | static_cast<uint8_t>(dest_extended);
+	textSectionData.push_back(rex);
+	textSectionData.push_back(0x29); // SUB r/m64, r64
+	textSectionData.push_back(0xC0 | (src_bits << 3) | dest_bits); // ModR/M: mod=11, reg=src, r/m=dest
+}
+
 /**
  * @brief Emits x64 opcodes for ADD reg, imm32.
  *

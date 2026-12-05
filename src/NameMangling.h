@@ -75,9 +75,12 @@ enum class ConstructorVariant {
 
 // MSVC splits the destructor of a class with virtual bases. The complete-object
 // variant destroys the virtual bases after the base-subobject variant has run.
+// The deleting variants additionally release the storage and occupy vtable slots.
 enum class DestructorVariant {
 	CompleteObject,
-	BaseObject
+	BaseObject,
+	ScalarDeleting,
+	VectorDeleting
 };
 
 // Global mangling style - managed via CompileContext::setManglingStyle()
@@ -4966,15 +4969,22 @@ inline MangledName generateMsvcDestructorBodyName(StringHandle owner_name, Destr
 	const StructTypeInfo* const record = owner != nullptr ? owner->getStructInfo() : nullptr;
 	const StructMemberFunction* const destructor = record != nullptr ? record->findDestructor() : nullptr;
 	if (destructor != nullptr) {
+		const bool deleting_variant = variant == DestructorVariant::ScalarDeleting || variant == DestructorVariant::VectorDeleting;
 		const bool complete_object_variant = variant == DestructorVariant::CompleteObject && !record->virtual_bases.empty();
-		const bool is_virtual = !complete_object_variant && (destructor->is_virtual || (!record->base_classes.empty() && hasStructVirtualDestructor(record)));
+		const bool is_virtual = !complete_object_variant &&
+			(destructor->is_virtual || (!record->base_classes.empty() && hasStructVirtualDestructor(record)));
 		const auto virtuality = is_virtual ? MsvcMemberVirtuality::Virtual : MsvcMemberVirtuality::NonVirtual;
 		StringBuilder builder;
 		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
-		const std::string_view code = complete_object_variant ? "??_D" : "??1";
+		const std::string_view code = variant == DestructorVariant::ScalarDeleting ? "??_G"
+			: (variant == DestructorVariant::VectorDeleting ? "??_E" : (complete_object_variant ? "??_D" : "??1"));
 		if (context.tryAppendSpecialMemberHead(code, *owner, destructor->access, ReferenceQualifier::None, CVQualifier::None,
 			CallingConvention::Default, virtuality)) {
-			builder.append(complete_object_variant ? "XXZ" : "@XZ");
+			if (deleting_variant) {
+				builder.append("PEAXI@Z");
+			} else {
+				builder.append(complete_object_variant ? "XXZ" : "@XZ");
+			}
 			return MangledName(builder.commit());
 		}
 		builder.reset();

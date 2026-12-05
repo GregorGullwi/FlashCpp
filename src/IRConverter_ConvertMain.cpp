@@ -6309,6 +6309,15 @@ void IrToObjConverter<TWriterClass>::handleVirtualCall(const IrInstruction& inst
 			emitLeaFromFrame(this_reg, object_offset);
 		}
 
+		if (op.adjust_to_complete_object) {
+			// A base-subobject pointer needs the most-derived object before the
+			// virtual call. The COL holds the offset from the subobject to the top.
+			emitMovRegFromMemRegSized(X64Register::RAX, this_reg, 64);
+			emitMovFromMemory(X64Register::RAX, X64Register::RAX, -static_cast<int>(sizeof(void*)), sizeof(void*));
+			emitMovFromMemory(X64Register::RAX, X64Register::RAX, static_cast<int>(sizeof(uint32_t)), sizeof(uint32_t));
+			emitSubRegs(textSectionData, this_reg, X64Register::RAX);
+		}
+
 		emitMovRegFromMemRegSized(X64Register::RAX, this_reg, 64);
 		const int vtable_offset = op.vtable_index * 8;
 		if (vtable_offset == 0) {
@@ -8762,7 +8771,7 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 							const auto& dtor_node = vfunc->function_decl.as<DestructorDeclarationNode>();
 							if constexpr (std::is_same_v<TWriterClass, ObjectFileWriter>) {
 								if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
-									return buildDestructorMangledNameFromString(dtor_node.struct_name().view(), NameMangling::DestructorVariant::CompleteObject);
+									return buildDestructorMangledNameFromString(dtor_node.struct_name().view(), NameMangling::DestructorVariant::VectorDeleting);
 								}
 							}
 							return std::string(NameMangling::generateMangledNameFromNode(dtor_node).view());
@@ -8926,7 +8935,10 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 					}
 				}
 
-				if (member_func && member_func->vtable_index >= 0) {
+				// A destructor slot holds the deleting entry point, not its body.
+			const bool is_msvc = NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC;
+			const bool is_msvc_destructor_slot = member_func != nullptr && member_func->is_destructor && is_msvc;
+			if (member_func && member_func->vtable_index >= 0 && !is_msvc_destructor_slot) {
 						// Find the vtable entry and update it with the mangled name
 					for (auto& vt : vtables_) {
 						if (vt.vtable_symbol == vtable_symbol) {

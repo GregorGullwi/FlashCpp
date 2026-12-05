@@ -1167,9 +1167,12 @@ split into a `??_D` complete-object entry point that destroys the shared bases
 after the `??1` base-subobject body, and definitions, direct calls, vtable
 references, throw info, and unwind cleanups share that variant selection.
 Constructor templates and constructors split for virtual bases still use the
-compatibility ABI. The deleting destructor entry points (`??_G` and `??_E`)
-used by MSVC vtables still need separate lowering, so destruction dispatched
-through a vtable reaches `??_D` but does not free the storage.
+compatibility ABI. Polymorphic scalar `delete` dispatches through the MSVC
+vtable deleting destructor (`??_G`/`??_E`), adjusting a base-subobject pointer
+through the COL to the most-derived object before the call, so the body and the
+storage are both released. The vector/array form of the deleting destructor is
+still scalar-only here: `delete[]` through a base pointer and secondary-vtable
+destructor thunks remain separate lowering work.
 
 A member class template such as `Owner<int>::Item<short>` can lose its user-defined
 destructor when instantiated for an automatic object. The parser skips the
