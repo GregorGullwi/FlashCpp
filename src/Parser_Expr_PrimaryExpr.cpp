@@ -973,8 +973,9 @@ ArgumentConversionInfo buildQualifiedMemberFunctionAddressArgumentConversion(
 	const std::optional<ConversionPlan> conversion = parameter_is_reference
 		? tryBuildCanonicalReferenceBindingPlan(selected_function_type, canonical_parameter_type, CanonicalReferenceBindingContext::Argument)
 		: tryBuildCanonicalProjectableConversionPlan(
-			  selected_function_type,
-			  canonical_parameter_type);
+			  byValueSource(selected_function_type),
+			  canonical_parameter_type,
+			  sourceValueCategory(selected_function_type));
 	if (!conversion.has_value() || !conversion->is_valid) {
 		return ArgumentConversionInfo::no_match();
 	}

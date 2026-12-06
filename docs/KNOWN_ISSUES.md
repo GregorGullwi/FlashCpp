@@ -517,14 +517,16 @@ Functional-cast spelling is still classified as a static_cast conversion even
 though [expr.type.conv]/1.1 makes a single-expression functional cast
 equivalent to the corresponding C-style cast, which may perform a const_cast.
 
-## Conversion planning keeps one marker-stripping bridge
+## Conversion callers still derive source category from a type marker
 
 `tryBuildCanonicalProjectableConversionPlan` now takes an explicit `ValueCategory`
-and rejects an lvalue-marked by-value source. The legacy two-argument overload in
-`src/OverloadResolution.h` still strips that marker from argument types before
-delegating, and `buildConversionPlan` supplies semantic analysis's category when
-it has an argument node. Remove the two-argument overload once every caller can
-pass a semantic category; do not reintroduce stripping in the planner body.
+and rejects an lvalue-marked by-value source; the marker-stripping overload is
+gone. Callers convert the legacy type marker with `sourceValueCategory` and
+`byValueSource` before delegating, and `buildConversionPlan` supplies semantic
+analysis's category when it has an argument node. The remaining bridge is those
+callers: each should receive a published semantic expression result instead of
+deriving category from `TypeSpecifierNode`, after which the helper functions can
+be deleted. Do not reintroduce stripping in the planner body.
 
 ## SemanticSlot value category is post-conversion, not source-expression identity
 
