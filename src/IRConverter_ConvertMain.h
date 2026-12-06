@@ -1281,6 +1281,7 @@ private:
 	std::vector<uint32_t> cleanup_funclet_lea_rbp_patches_;	// Offsets of LEA RBP,[RDX+N] in cleanup funclets, patched with the effective frame size
 	ObjectFileWriter::CleanupFuncletPrologue cleanup_funclet_prologue_;
 	std::vector<CleanupAction> pending_windows_function_cleanup_vars_;  // Function-scope cleanup actions for Windows FH3 unwind funclets
+	int32_t windows_function_cleanup_state_ = -1;  // Highest state in the function-scope cleanup prefix
 	std::vector<LocalObject> current_function_local_objects_;  // Objects with destructors
 	std::vector<UnwindMapEntry> current_function_unwind_map_;  // Unwind map for destructors
 	int current_exception_state_ = -1;  // Current exception handling state number

@@ -8292,12 +8292,13 @@ void IrToObjConverter<TWriterClass>::emitCurrentFunctionUnwind(uint32_t function
 		std::span<const uint8_t> text_bytes(textSectionData.data() + current_function_offset_, function_length);
 		writer.emitNativeVagueLinkageFunction(StringTable::getStringView(current_function_mangled_name_), text_bytes);
 		writer.add_function_exception_info(StringTable::getStringView(current_function_mangled_name_), 0, function_length, try_blocks, unwind_map, seh_try_blocks,
-			total_stack, kWindowsStackProbePrefixSize, current_function_realigns_rbp_, cleanup_funclet_prologue_);
+			total_stack, kWindowsStackProbePrefixSize, current_function_realigns_rbp_, cleanup_funclet_prologue_, windows_function_cleanup_state_);
 		writer.finishNativeComdatFunction();
 		textSectionData.resize(current_function_offset_);
 	} else {
 		writer.add_function_exception_info(StringTable::getStringView(current_function_mangled_name_), current_function_offset_, function_length, try_blocks,
-			unwind_map, seh_try_blocks, total_stack, kWindowsStackProbePrefixSize, current_function_realigns_rbp_, cleanup_funclet_prologue_);
+			unwind_map, seh_try_blocks, total_stack, kWindowsStackProbePrefixSize, current_function_realigns_rbp_, cleanup_funclet_prologue_,
+			windows_function_cleanup_state_);
 	}
 }
 
@@ -17473,14 +17474,14 @@ void IrToObjConverter<TWriterClass>::emitWindowsCleanupFuncletsAndPopulateUnwind
 		return;
 	} else {
 		current_function_unwind_map_.clear();
+		windows_function_cleanup_state_ = -1;
+		if (!current_function_mangled_name_.isValid()) {
+			return;
+		}
 		size_t cleanup_funclet_index = 0;
 
 		using Prologue = ObjectFileWriter::CleanupFuncletPrologue;
 		auto emitCleanupFunclet = [&](const CleanupAction& cleanup) -> StringHandle {
-			if (!current_function_mangled_name_.isValid()) {
-				return StringHandle();
-			}
-
 			StringBuilder sb;
 			sb.append("$unwind$").append(StringTable::getStringView(current_function_mangled_name_)).append("$").append(static_cast<uint64_t>(cleanup_funclet_index++));
 			std::string symbol_name = std::string(sb.commit());
@@ -17565,15 +17566,14 @@ void IrToObjConverter<TWriterClass>::emitWindowsCleanupFuncletsAndPopulateUnwind
 			}
 		};
 
+		// FH3 walks states above the target state. Put function-scope cleanups
+		// below every try state, with each action leading to the previous one.
+		for (const CleanupAction& cleanup : std::views::reverse(pending_windows_function_cleanup_vars_)) {
+			current_function_unwind_map_.push_back({windows_function_cleanup_state_, emitCleanupFunclet(cleanup)});
+			++windows_function_cleanup_state_;
+		}
+		pending_windows_function_cleanup_vars_.clear();
 		if (current_function_try_blocks_.empty()) {
-			if (!pending_windows_function_cleanup_vars_.empty()) {
-				current_function_unwind_map_.assign(1, UnwindMapEntry{});
-				populateCleanupChain(pending_windows_function_cleanup_vars_, 0, -1);
-				if (!current_function_unwind_map_[0].action.isValid()) {
-					current_function_unwind_map_.clear();
-				}
-			}
-			pending_windows_function_cleanup_vars_.clear();
 			return;
 		}
 
@@ -17584,7 +17584,10 @@ void IrToObjConverter<TWriterClass>::emitWindowsCleanupFuncletsAndPopulateUnwind
 		std::sort(sorted_indices.begin(), sorted_indices.end(), [&](size_t a, size_t b) {
 			uint32_t range_a = current_function_try_blocks_[a].try_end_offset - current_function_try_blocks_[a].try_start_offset;
 			uint32_t range_b = current_function_try_blocks_[b].try_end_offset - current_function_try_blocks_[b].try_start_offset;
-			return range_a < range_b;
+			if (range_a != range_b) {
+				return range_a < range_b;
+			}
+			return current_function_try_blocks_[a].try_start_offset < current_function_try_blocks_[b].try_start_offset;
 		});
 
 		std::vector<int> parent_index(sorted_indices.size(), -1);
@@ -17600,7 +17603,7 @@ void IrToObjConverter<TWriterClass>::emitWindowsCleanupFuncletsAndPopulateUnwind
 		}
 
 		std::vector<int32_t> try_low_by_sorted_index(sorted_indices.size(), -1);
-		int32_t next_state = 0;
+		int32_t next_state = windows_function_cleanup_state_ + 1;
 		for (int i = static_cast<int>(sorted_indices.size()) - 1; i >= 0; --i) {
 			try_low_by_sorted_index[i] = next_state++;
 		}
@@ -17614,46 +17617,12 @@ void IrToObjConverter<TWriterClass>::emitWindowsCleanupFuncletsAndPopulateUnwind
 			}
 		}
 
-		current_function_unwind_map_.assign(static_cast<size_t>(next_state), UnwindMapEntry{});
-
-		// Function-scope cleanups run after the dtors of every scope a throwing
-		// statement is nested in. A function with try blocks currently registers
-		// only the per-try cleanups, so an exception escaping a top-level try
-		// never destroys an object constructed before that try. Append the
-		// function-scope cleanup chain and make it the unwind tail of a top-level
-		// try that has no cleanup landing of its own: a landing is entered with
-		// the unwind target set by the runtime, so chaining function-scope dtors
-		// behind it would also destroy them on a matched same-function catch.
-		bool needs_function_cleanup_tail = false;
-		for (size_t i = 0; i < sorted_indices.size(); ++i) {
-			if (parent_index[i] < 0 && current_function_try_blocks_[sorted_indices[i]].cleanup_vars.empty()) {
-				needs_function_cleanup_tail = true;
-				break;
-			}
-		}
-
-		int32_t function_cleanup_state = -1;
-		if (needs_function_cleanup_tail && !pending_windows_function_cleanup_vars_.empty()) {
-			const int32_t function_cleanup_state_start = next_state;
-			// populateCleanupChain() appends the remaining chain states itself.
-			current_function_unwind_map_.resize(static_cast<size_t>(next_state) + 1);
-			populateCleanupChain(pending_windows_function_cleanup_vars_, function_cleanup_state_start, -1);
-			if (current_function_unwind_map_[static_cast<size_t>(function_cleanup_state_start)].action.isValid()) {
-				function_cleanup_state = function_cleanup_state_start;
-			} else {
-				current_function_unwind_map_.resize(static_cast<size_t>(next_state));
-			}
-		}
+		current_function_unwind_map_.resize(static_cast<size_t>(next_state));
 
 		for (size_t i = 0; i < sorted_indices.size(); ++i) {
 			const auto& try_block = current_function_try_blocks_[sorted_indices[i]];
 
-			int32_t to_state = -1;
-			if (parent_index[i] >= 0) {
-				to_state = try_low_by_sorted_index[parent_index[i]];
-			} else if (try_block.cleanup_vars.empty()) {
-				to_state = function_cleanup_state;
-			}
+			const int32_t to_state = parent_index[i] >= 0 ? try_low_by_sorted_index[parent_index[i]] : windows_function_cleanup_state_;
 
 			current_function_unwind_map_[static_cast<size_t>(try_low_by_sorted_index[i])].to_state = to_state;
 			for (int32_t catch_state : catch_states_by_sorted_index[i]) {
@@ -17667,8 +17636,6 @@ void IrToObjConverter<TWriterClass>::emitWindowsCleanupFuncletsAndPopulateUnwind
 			}
 			populateCleanupChain(try_cleanup_actions, try_low_by_sorted_index[i], to_state);
 		}
-
-		pending_windows_function_cleanup_vars_.clear();
 	}
 }
 
