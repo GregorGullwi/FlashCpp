@@ -1285,13 +1285,6 @@ Windows C++ cleanup funclets preserve the unwinder's nonvolatile registers
 around destructor calls. General Windows code generation can still clobber
 nonvolatile registers across calls, including calls from native code.
 
-In a class-template specialization, a constructor-template member initializer
-using `sizeof...(args)` for the constructor's function parameter pack can fail
-with `InvalidSizeofPackOperand` during class instantiation.
-Deduction for constructor parameters of the form `const Args&...` can also
-retain the call-site reference in the deduced type argument and lose the
-parameter's const qualification in the COFF symbol.
-
 A caller that sees only out-of-line constructor declarations for a class
 template can fail with `Lazy constructor ... has no definition or deferred body
 position` even when another translation unit explicitly instantiates the
