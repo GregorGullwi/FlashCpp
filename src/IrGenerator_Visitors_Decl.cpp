@@ -3502,6 +3502,132 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 	// Don't clear current_function_name_ here - let the top-level visitor manage it
 }
 
+bool AstToIr::requestCoffImplicitDestructor(const StructTypeInfo& record) {
+	if (NameMangling::g_mangling_style != NameMangling::ManglingStyle::MSVC || record.hasDestructor() || record.isDestructorDeleted() ||
+		!record.hasCompleteObjectLayout() || record.is_union || (record.has_vtable && hasStructVirtualDestructor(&record))) {
+		return false;
+	}
+	if (!record.own_type_index_) {
+		throw InternalError("Complete record has no type identity for implicit destructor emission");
+	}
+	const TypeIndex identity = *record.own_type_index_;
+	if (requested_coff_implicit_destructors_.contains(identity)) {
+		return true;
+	}
+	if (hasStructTrivialDestructor(&record)) {
+		return false;
+	}
+	requested_coff_implicit_destructors_.insert(identity);
+	pending_coff_implicit_destructors_.push_back(identity);
+	return true;
+}
+
+void AstToIr::generateCoffImplicitDestructors() {
+	const auto& canonical_types = requireFrontendContext().canonicalTypes();
+	const StringHandle receiver = StringTable::getOrInternStringHandle("this");
+	const Token token;
+	using Variant = NameMangling::DestructorVariant;
+	auto emitCall = [&](const TypeInfo& type, size_t offset, Variant variant) {
+		if (offset > static_cast<size_t>(std::numeric_limits<int>::max())) {
+			throw InternalError("Destructor subobject offset exceeds the IR range");
+		}
+		DestructorCallOp call;
+		call.struct_name = type.name();
+		call.object = receiver;
+		call.base_class_offset = static_cast<int>(offset);
+		call.call_base_object_variant = variant == Variant::BaseObject;
+		ir_.addInstruction(IrInstruction(IrOpcode::DestructorCall, std::move(call), token));
+	};
+	auto destructibleType = [&](TypeIndex index) -> const TypeInfo* {
+		const TypeInfo* type = resolveAliasTypeInfo(index).terminal_type_info;
+		const StructTypeInfo* record = type != nullptr ? type->getStructInfo() : nullptr;
+		if (record != nullptr && (record->hasDestructor() || requestCoffImplicitDestructor(*record))) {
+			return type;
+		}
+		return nullptr;
+	};
+	while (!pending_coff_implicit_destructors_.empty()) {
+		const TypeIndex identity = pending_coff_implicit_destructors_.back();
+		pending_coff_implicit_destructors_.pop_back();
+		const TypeInfo& type = getTypeInfo(identity);
+		const StructTypeInfo& record = *type.getStructInfo();
+		const bool is_noexcept = isStructNothrowDestructible(&record);
+		auto beginBody = [&](Variant variant) {
+			const StringHandle name = NameMangling::generateMsvcDestructorBodyName(type.name(), variant);
+			if (!generated_function_names_.insert(name).second) {
+				return false;
+			}
+			var_counter = TempVar(2);
+			GlobalTempVarMetadataStorage::instance().clear();
+			FunctionDeclOp declaration;
+			declaration.lifecycle = IrFunctionLifecycle::CodegenSyntheticDestructor;
+			declaration.function_name = StringTable::getOrInternStringHandle(StringBuilder().append('~').append(type.name()));
+			declaration.struct_name = type.name();
+			declaration.return_type_index = nativeTypeIndex(TypeCategory::Void);
+			declaration.linkage = Linkage::CPlusPlus;
+			declaration.is_inline = true;
+			declaration.is_noexcept = is_noexcept;
+			declaration.mangled_name = name;
+			ir_.addInstruction(IrInstruction(IrOpcode::FunctionDecl, std::move(declaration), token));
+			return true;
+		};
+		const bool split = !record.virtual_bases.empty();
+		if (split && beginBody(Variant::CompleteObject)) {
+			emitCall(type, 0, Variant::BaseObject);
+			for (auto base = record.virtual_bases.rbegin(); base != record.virtual_bases.rend(); ++base) {
+				if (const TypeInfo* base_type = destructibleType(base->type_index)) {
+					emitCall(*base_type, base->offset, Variant::BaseObject);
+				}
+			}
+			emitVoidReturn(token);
+		}
+		if (!beginBody(split ? Variant::BaseObject : Variant::CompleteObject)) {
+			continue;
+		}
+		for (auto member = record.members.rbegin(); member != record.members.rend(); ++member) {
+			if (member->is_reference() || member->pointer_depth != 0 || record.isVariantMember(*member)) {
+				continue;
+			}
+			TypeId element = member->canonical_type_id;
+			while (const auto array_element = element ? canonicalArrayElement(canonical_types, element) : std::nullopt) {
+				element = *array_element;
+			}
+			if (element && canonicalIsPointer(canonical_types, element)) {
+				continue;
+			}
+			const TypeInfo* member_type = destructibleType(member->type_index);
+			if (member_type == nullptr) {
+				continue;
+			}
+			if (!member->is_array) {
+				emitCall(*member_type, member->offset, Variant::CompleteObject);
+				continue;
+			}
+			const size_t element_size = toSizeT(member_type->getStructInfo()->sizeInBytes());
+			if (element_size == 0 || member->size % element_size != 0) {
+				throw InternalError("Destructor array member has an invalid element layout");
+			}
+			const TempVar address = var_counter.next();
+			BinaryOp offset;
+			offset.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, receiver);
+			offset.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(member->offset));
+			offset.result = address;
+			ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(offset), token));
+			const auto count = static_cast<unsigned long long>(member->size / element_size);
+			emitReverseArrayDestructors(address, count, member_type->name(), element_size, token);
+		}
+		for (auto base = record.base_classes.rbegin(); base != record.base_classes.rend(); ++base) {
+			if (base->is_virtual) {
+				continue;
+			}
+			if (const TypeInfo* base_type = destructibleType(base->type_index)) {
+				emitCall(*base_type, base->offset, Variant::BaseObject);
+			}
+		}
+		emitVoidReturn(token);
+	}
+}
+
 void AstToIr::visitDestructorDeclarationNode(const DestructorDeclarationNode& node) {
 	if (!node.is_materialized())
 		return;

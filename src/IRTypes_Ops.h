@@ -905,6 +905,7 @@ struct FunctionParam {
 enum class IrFunctionLifecycle : uint8_t {
 	SemaNormalizedAst,
 	CodegenSyntheticTrivialConstructor,
+	CodegenSyntheticDestructor,
 };
 
 struct FunctionDeclOp {

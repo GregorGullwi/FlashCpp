@@ -1207,9 +1207,11 @@ separate return-value adjustment. An implicit derived deleting destructor can
 still use the primary base's deleting entry point and therefore omit cleanup of
 other bases and members. COFF ordinary `new` and `delete` call the global MSVC
 allocation and deallocation operators. Class-specific operator lookup and
-the aligned forms still need implementation. A class with non-trivial members
-can lack an emitted implicit destructor. Heap arrays of such classes omit
-the destructor calls and the MSVC array cookie.
+the aligned forms still need implementation. Heap deletion can emit implicit
+non-virtual destructors for records with non-trivial members or bases. This
+also supplies the array cookie when allocating those records. Implicit
+destructors for automatic objects and cleanup after a throwing subobject
+destructor still need implementation.
 
 A constructor on a class-template specialization can drop an explicit
 initializer for a virtual base. When the base has no default constructor, this

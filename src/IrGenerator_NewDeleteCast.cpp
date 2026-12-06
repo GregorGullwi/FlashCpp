@@ -354,7 +354,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 					if (const auto* record = type_info->getStructInfo()) {
 						array_struct_info = record;
 						needs_ctor_loop = record->hasAnyConstructor();
-						op.needs_cookie = heapArrayNeedsCookie(*record);
+						op.needs_cookie = heapArrayNeedsCookie(*record) || requestCoffImplicitDestructor(*record);
 					}
 				}
 			}
@@ -589,21 +589,18 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 		ValueStorage::ContainsData);
 }
 
-void AstToIr::emitArrayDestructionAndDeallocation(IrValue pointer, StringHandle struct_name, size_t element_size, const Token& token) {
+void AstToIr::emitReverseArrayDestructors(IrValue pointer, IrValue count, StringHandle struct_name, size_t element_size, const Token& token) {
 	auto sizeValue = [](IrValue value) {
 		return makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, value);
 	};
-	const TempVar raw_pointer = var_counter.next();
-	ir_.addInstruction(IrInstruction(IrOpcode::Subtract, BinaryOp{
-		.lhs = sizeValue(pointer), .rhs = sizeValue(static_cast<unsigned long long>(kArrayAllocationCookieSize)), .result = raw_pointer}, token));
-
-	const TempVar count = emitDereference(TypeCategory::UnsignedLongLong, 64, 1, raw_pointer, token);
 	const TempVar index = var_counter.next();
 	ir_.addInstruction(IrInstruction(IrOpcode::Assignment, AssignmentOp{.result = index, .lhs = sizeValue(index), .rhs = sizeValue(count)}, token));
 
 	const auto loop_start = StringTable::getOrInternStringHandle(StringBuilder().append("__delete_array_start_").append(index.var_number));
 	const auto loop_body = StringTable::getOrInternStringHandle(StringBuilder().append("__delete_array_body_").append(index.var_number));
 	const auto loop_end = StringTable::getOrInternStringHandle(StringBuilder().append("__delete_array_end_").append(index.var_number));
+	// Spill values from the entry path before the label shared with the backedge.
+	ir_.addInstruction(IrInstruction(IrOpcode::Branch, BranchOp{.target_label = loop_start}, token));
 	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_start}, token));
 	ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, CondBranchOp{
 		.label_true = loop_body, .label_false = loop_end, .condition = sizeValue(index)}, token));
@@ -623,12 +620,24 @@ void AstToIr::emitArrayDestructionAndDeallocation(IrValue pointer, StringHandle 
 	ir_.addInstruction(IrInstruction(IrOpcode::Branch, BranchOp{.target_label = loop_start}, token));
 
 	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_end}, token));
+}
+
+void AstToIr::emitArrayDestructionAndDeallocation(IrValue pointer, StringHandle struct_name, size_t element_size, const Token& token) {
+	auto sizeValue = [](IrValue value) {
+		return makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, value);
+	};
+	const TempVar raw_pointer = var_counter.next();
+	const auto cookie_size = sizeValue(static_cast<unsigned long long>(kArrayAllocationCookieSize));
+	ir_.addInstruction(IrInstruction(IrOpcode::Subtract, BinaryOp{.lhs = sizeValue(pointer), .rhs = cookie_size, .result = raw_pointer}, token));
+	const TempVar count = emitDereference(TypeCategory::UnsignedLongLong, 64, 1, raw_pointer, token);
+	emitReverseArrayDestructors(pointer, count, struct_name, element_size, token);
+
 	HeapFreeOp deallocation{.pointer = raw_pointer, .form = HeapAllocationForm::Array};
 	if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
 		const TempVar size = var_counter.next();
+		const auto stride = sizeValue(static_cast<unsigned long long>(element_size));
 		ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{.lhs = sizeValue(count), .rhs = stride, .result = size}, token));
-		ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
-			.lhs = sizeValue(size), .rhs = sizeValue(static_cast<unsigned long long>(kArrayAllocationCookieSize)), .result = size}, token));
+		ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{.lhs = sizeValue(size), .rhs = cookie_size, .result = size}, token));
 		deallocation.allocation_size = size;
 	}
 	ir_.addInstruction(IrInstruction(IrOpcode::HeapFree, std::move(deallocation), token));
@@ -651,6 +660,7 @@ ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& delet
 	const StructTypeInfo* record = type != nullptr ? type->getStructInfo() : nullptr;
 	const bool uses_msvc_abi = NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC;
 	const bool is_array = deleteExpr.is_array();
+	const bool implicit_destructor = record != nullptr && requestCoffImplicitDestructor(*record);
 
 	// Keep the evaluated pointer across destructor calls, which can mutate its source.
 	TempVar pointer;
@@ -693,10 +703,10 @@ ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& delet
 		call.result = makeTypedValue(TypeCategory::Void, SizeInBits{0}, var_counter.next());
 		call.arguments.push_back(makeTypedValue(TypeCategory::Int, SizeInBits{32}, is_array ? 3ULL : 1ULL));
 		ir_.addInstruction(IrInstruction(IrOpcode::VirtualCall, std::move(call), token));
-	} else if (is_array && record != nullptr && heapArrayNeedsCookie(*record)) {
+	} else if (is_array && record != nullptr && (implicit_destructor || heapArrayNeedsCookie(*record))) {
 		emitArrayDestructionAndDeallocation(pointer, type->name(), toSizeT(record->sizeInBytes()), token);
 	} else {
-		if (!is_array && record != nullptr && record->hasDestructor()) {
+		if (!is_array && record != nullptr && (implicit_destructor || record->hasDestructor())) {
 			DestructorCallOp destructor;
 			destructor.struct_name = type->name();
 			destructor.object = pointer;

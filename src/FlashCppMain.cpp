@@ -796,6 +796,7 @@ int main_impl(int argc, char* argv[]) {
 			converter.generateDeferredInlineFunctions();
 			converter.queueOdrUsedSpecialMembers();
 		}
+		converter.generateCoffImplicitDestructors();
 
 		// Note: Template instantiations happen during parsing, not here
 	}

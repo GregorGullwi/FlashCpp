@@ -8364,6 +8364,10 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 		if ((!func_decl.parameters.empty() && !has_only_abi_parameter) || !func_decl.is_inline || !func_decl.struct_name.isValid()) {
 			throw InternalError("Malformed codegen-synthetic trivial constructor FunctionDecl");
 		}
+	} else if (func_decl.lifecycle == IrFunctionLifecycle::CodegenSyntheticDestructor) {
+		if (!func_decl.parameters.empty() || !func_decl.is_inline || !func_decl.struct_name.isValid()) {
+			throw InternalError("Malformed codegen-synthetic destructor FunctionDecl");
+		}
 	}
 
 		// Use mangled name if available (for member functions like lambda operator()),

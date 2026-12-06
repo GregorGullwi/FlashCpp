@@ -4995,17 +4995,18 @@ inline MangledName generateMsvcDestructorBodyName(StringHandle owner_name, Destr
 	const TypeInfo* const owner = findTypeByName(owner_name);
 	const StructTypeInfo* const record = owner != nullptr ? owner->getStructInfo() : nullptr;
 	const StructMemberFunction* const destructor = record != nullptr ? record->findDestructor() : nullptr;
-	if (destructor != nullptr) {
-		const bool deleting_variant = variant == DestructorVariant::ScalarDeleting || variant == DestructorVariant::VectorDeleting;
+	const bool deleting_variant = variant == DestructorVariant::ScalarDeleting || variant == DestructorVariant::VectorDeleting;
+	if (record != nullptr && (destructor != nullptr || (!deleting_variant && !hasStructTrivialDestructor(record)))) {
 		const bool complete_object_variant = variant == DestructorVariant::CompleteObject && !record->virtual_bases.empty();
-		const bool is_virtual = !complete_object_variant &&
+		const bool is_virtual = destructor != nullptr && !complete_object_variant &&
 			(destructor->is_virtual || (!record->base_classes.empty() && hasStructVirtualDestructor(record)));
 		const auto virtuality = is_virtual ? MsvcMemberVirtuality::Virtual : MsvcMemberVirtuality::NonVirtual;
+		const auto access = destructor != nullptr ? destructor->access : AccessSpecifier::Public;
 		StringBuilder builder;
 		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
 		const std::string_view code = variant == DestructorVariant::ScalarDeleting ? "??_G"
 			: (variant == DestructorVariant::VectorDeleting ? "??_E" : (complete_object_variant ? "??_D" : "??1"));
-		if (context.tryAppendSpecialMemberHead(code, *owner, destructor->access, ReferenceQualifier::None, CVQualifier::None,
+		if (context.tryAppendSpecialMemberHead(code, *owner, access, ReferenceQualifier::None, CVQualifier::None,
 			CallingConvention::Default, virtuality)) {
 			if (deleting_variant) {
 				builder.append("PEAXI@Z");
