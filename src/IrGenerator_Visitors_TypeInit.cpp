@@ -2574,7 +2574,7 @@ void AstToIr::generateTrivialDefaultConstructors() {
 							mark_member.local_id = member_flag;
 							ir_.addInstruction(IrInstruction(IrOpcode::MarkConstructed, std::move(mark_member), Token()));
 							if (needsDestructorCleanup(*member_struct_info)) {
-								registerSubobjectCleanup(type_info->name(), member_flag, owner_flag, static_cast<int>(element_offset));
+								registerSubobjectCleanup(type_info->name(), member_flag, owner_flag, static_cast<int>(element_offset), false);
 							}
 						}
 					}

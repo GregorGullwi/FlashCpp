@@ -2571,6 +2571,25 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 		const StructTypeInfo* struct_info = struct_type_info->getStructInfo();
 
 		if (struct_info) {
+			auto emitBaseConstructionWithCleanup = [&](const TypeInfo& base_type, size_t offset, auto&& emit_call) {
+				if (!track_subobject_construction) {
+					emit_call();
+					return;
+				}
+				const LocalVarId flag{next_synthetic_construction_flag_id_++};
+				LocalConstructionOp init_op;
+				init_op.local_id = flag;
+				ir_.addInstruction(IrInstruction(IrOpcode::InitLocalConstruction, std::move(init_op), node.name_token()));
+				emit_call();
+				LocalConstructionOp mark_op;
+				mark_op.local_id = flag;
+				ir_.addInstruction(IrInstruction(IrOpcode::MarkConstructed, std::move(mark_op), node.name_token()));
+				const StructTypeInfo* record = base_type.getStructInfo();
+				if (record != nullptr && needsDestructorCleanup(*record)) {
+					registerSubobjectCleanup(base_type.name(), flag, owner_flag, static_cast<int>(offset), true);
+				}
+			};
+
 			// Step 1: Call base class constructors (in declaration order)
 			for (const auto& base : struct_info->base_classes) {
 				if (has_virtual_bases && base.is_virtual) {
@@ -2641,7 +2660,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 								inner_ctor_op.resolved_constructor = inner_ctor;
 								appendConstructorCallArguments(inner_ctor_op, inner_ctor, base_init->arguments, node.name_token(), base_init);
 								finalizeConstructorCallOp(inner_ctor_op, *inner_struct_info, node.name_token());
-								ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(inner_ctor_op), node.name_token()));
+								emitBaseConstructionWithCleanup(*inner_type_info, combined_offset, [&]() { 																ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(inner_ctor_op), node.name_token())); 								});
 								handled_as_aggregate_base = true;
 								break;
 							}
@@ -2652,7 +2671,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 						appendConstructorCallArguments(ctor_op, resolved_ctor, base_init->arguments, node.name_token(), base_init);
 						finalizeConstructorCallOp(ctor_op, *base_struct_info, node.name_token());
 						// If there's an explicit initializer, generate the constructor call
-						ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token()));
+						emitBaseConstructionWithCleanup(*base_type_info, base.offset, [&]() { 												ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token())); 						});
 					}
 				}
 				// If no explicit initializer and this is NOT an implicit copy/move constructor,
@@ -2679,7 +2698,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 								fillInDefaultConstructorArguments(ctor_op, *base_struct_info);
 							}
 							finalizeConstructorCallOp(ctor_op, *base_struct_info, node.name_token());
-							ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token()));
+							emitBaseConstructionWithCleanup(*base_type_info, base.offset, [&]() { 														ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token())); 							});
 						}
 					}
 				}
@@ -3113,7 +3132,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 											ir_.addInstruction(IrInstruction(IrOpcode::MarkConstructed, std::move(mark_member), node.name_token()));
 											const StructTypeInfo* member_record = member_type_info.getStructInfo();
 											if (member_record != nullptr && needsDestructorCleanup(*member_record)) {
-												registerSubobjectCleanup(member_type_info.name(), member_flag, owner_flag, static_cast<int>(element_offset));
+												registerSubobjectCleanup(member_type_info.name(), member_flag, owner_flag, static_cast<int>(element_offset), false);
 											}
 										}
 									}
