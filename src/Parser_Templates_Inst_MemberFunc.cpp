@@ -1551,6 +1551,7 @@ std::optional<ASTNode> Parser::try_instantiate_constructor_template(
 	lazy_info.identity.original_lookup_name = materialization_source_ctor->name();
 	lazy_info.identity.kind = DeferredMemberIdentity::Kind::Constructor;
 	lazy_info.identity.is_const_method = false;
+	lazy_info.access = ctor_decl.access();
 	lazy_info.registry_key = replay_source_ctor->has_lazy_member_registry_key()
 		? replay_source_ctor->lazy_member_registry_key()
 		: LazyMemberInstantiationRegistry::makeExactKey(lazy_info.identity);
@@ -1589,8 +1590,15 @@ std::optional<ASTNode> Parser::try_instantiate_constructor_template(
 	std::optional<ASTNode> instantiated =
 		instantiateLazyMemberFunction(lazy_info, materialize_body);
 	if (instantiated.has_value() && instantiated->is<ConstructorDeclarationNode>()) {
-		instantiated->as<ConstructorDeclarationNode>()
-			.set_template_specialization_source(&ctor_decl);
+		auto& specialization = instantiated->as<ConstructorDeclarationNode>();
+		specialization.set_template_specialization_source(&ctor_decl);
+		if (materialize_body && NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
+			const TypeInfo* const owner = tryGetTypeInfo(specialization.owning_type_index());
+			if (owner == nullptr) {
+				throw InternalError("Materialized constructor template has no owning type");
+			}
+			specialization.set_mangled_name(NameMangling::generateMangledNameForConstructor(*owner, &specialization, NameMangling::ConstructorVariant::Complete).view());
+		}
 	}
 	return instantiated;
 }

@@ -5,6 +5,7 @@
 #include "IRTypes.h"
 #include "StringBuilder.h"
 #include "SymbolTable.h"
+#include "TemplateEnvironment.h"
 #include "TemplateRegistry.h"
 #include "TypeTraitEvaluator.h"
 #include "CompileError.h"
@@ -3759,38 +3760,45 @@ public:
 	// Special-member codes do not occupy a name back-reference slot.
 	bool tryAppendSpecialMemberHead(std::string_view code, const TypeInfo& owner, AccessSpecifier access, ReferenceQualifier ref, CVQualifier cv,
 		CallingConvention calling_convention, MsvcMemberVirtuality virtuality) {
-		TypeId type;
-		{
-			CanonicalTypeTransaction transaction(table_);
-			const auto imported = importCanonicalClassTypeInfo(table_, owner);
-			if (imported.status != CanonicalTypeImportStatus::Supported || !canEncode(imported.type)) {
-				return false;
-			}
-			type = imported.type;
-			transaction.commit();
+		const TypeId type = tryImportSpecialMemberOwner(owner);
+		if (!type) {
+			return false;
 		}
 		out() += code;
-		std::vector<Work> pending;
-		appendNominal(pending, type, false);
-		emitWorklist(pending);
-		const char function_class = access == AccessSpecifier::Private ? 'A' : (access == AccessSpecifier::Protected ? 'I' : 'Q');
-		out() += static_cast<char>(function_class + (virtuality == MsvcMemberVirtuality::Virtual ? 4 : 0));
-		appendMsvcThisQualifierCode(out(), ref, cv);
-		appendMsvcCallingConventionCode(out(), calling_convention);
+		appendSpecialMemberOwnerAndQualifiers(type, access, ref, cv, calling_convention, virtuality);
+		return true;
+	}
+
+	bool tryAppendConstructorTemplateHead(const TypeInfo& owner, AccessSpecifier access, std::span<const TemplateParameterNode> parameters,
+		std::span<const TemplateBindingSnapshot> bindings) {
+		if (parameters.size() != bindings.size()) {
+			return false;
+		}
+		const TypeId type = tryImportSpecialMemberOwner(owner);
+		if (!type) {
+			return false;
+		}
+
+		// The template arguments use the initially empty back-reference tables.
+		// Start fresh for the owner and signature after emitting the template-id.
+		out() += "??$?0";
+		if (!tryAppendConstructorTemplateArguments(parameters, bindings)) {
+			out().reset();
+			return false;
+		}
+		symbol_references_.names.clear();
+		symbol_references_.parameters.clear();
+		out() += '@';
+		appendSpecialMemberOwnerAndQualifiers(type, access, ReferenceQualifier::None, CVQualifier::None, CallingConvention::Default,
+			MsvcMemberVirtuality::NonVirtual);
 		return true;
 	}
 
 	bool tryAppendAdjustingThunkHead(std::string_view name, const TypeInfo& owner, AccessSpecifier access, int64_t offset,
 		ReferenceQualifier ref, CVQualifier cv, CallingConvention calling_convention) {
-		TypeId type;
-		{
-			CanonicalTypeTransaction transaction(table_);
-			const auto imported = importCanonicalClassTypeInfo(table_, owner);
-			if (imported.status != CanonicalTypeImportStatus::Supported || !canEncode(imported.type)) {
-				return false;
-			}
-			type = imported.type;
-			transaction.commit();
+		const TypeId type = tryImportSpecialMemberOwner(owner);
+		if (!type) {
+			return false;
 		}
 		if (name.empty()) {
 			out() += "??_E";
@@ -3817,18 +3825,8 @@ public:
 		// Flat parameters still use the redeclaration-adjusted qualifiers.
 		const bool adjust = use == MsvcTypeUse::Parameter && !syntax.has_ordered_declarator() && !hasCanonicalCallableShape(syntax);
 		TypeSpecifierNode normalized = normalizeTypeSpecifierForMangling(adjust ? syntax.without_top_level_cv() : syntax);
-		tryBindPublishedTypeEntity(normalized);
-		std::optional<TypeId> type;
 		plain_owner_types_.clear();
-		{
-			CanonicalTypeTransaction transaction(table_);
-			type = importSyntaxType(normalized);
-			if (type && canEncode(*type)) {
-				transaction.commit();
-			} else {
-				type.reset();
-			}
-		}
+		const auto type = tryImportEncodableSyntaxType(normalized);
 		if (!type) {
 			appendLegacySyntaxType(syntax, use);
 			return;
@@ -3868,6 +3866,59 @@ private:
 
 	BackReferences& references() {
 		return template_scopes_.empty() ? symbol_references_ : template_scopes_.back().references;
+	}
+
+	TypeId tryImportSpecialMemberOwner(const TypeInfo& owner) {
+		CanonicalTypeTransaction transaction(table_);
+		const auto imported = importCanonicalClassTypeInfo(table_, owner);
+		if (imported.status != CanonicalTypeImportStatus::Supported || !canEncode(imported.type)) {
+			return {};
+		}
+		transaction.commit();
+		return imported.type;
+	}
+
+	void appendSpecialMemberOwnerAndQualifiers(TypeId type, AccessSpecifier access, ReferenceQualifier ref, CVQualifier cv,
+		CallingConvention calling_convention, MsvcMemberVirtuality virtuality) {
+		std::vector<Work> pending;
+		appendNominal(pending, type, false);
+		emitWorklist(pending);
+		const char function_class = access == AccessSpecifier::Private ? 'A' : (access == AccessSpecifier::Protected ? 'I' : 'Q');
+		out() += static_cast<char>(function_class + (virtuality == MsvcMemberVirtuality::Virtual ? 4 : 0));
+		appendMsvcThisQualifierCode(out(), ref, cv);
+		appendMsvcCallingConventionCode(out(), calling_convention);
+	}
+
+	std::optional<TypeId> tryImportEncodableSyntaxType(TypeSpecifierNode& syntax) {
+		tryBindPublishedTypeEntity(syntax);
+		CanonicalTypeTransaction transaction(table_);
+		const auto type = importSyntaxType(syntax);
+		if (!type || !canEncode(*type)) {
+			return std::nullopt;
+		}
+		transaction.commit();
+		return type;
+	}
+
+	bool tryAppendConstructorTemplateArguments(std::span<const TemplateParameterNode> parameters, std::span<const TemplateBindingSnapshot> bindings) {
+		for (size_t i = 0; i < parameters.size(); ++i) {
+			const auto& parameter = parameters[i];
+			const auto& binding = bindings[i];
+			if (parameter.kind() != TemplateParameterKind::Type || parameter.is_variadic() || binding.name != parameter.nameHandle() ||
+				binding.kind != TemplateParameterKind::Type || binding.is_pack || binding.args.size() != 1) {
+				return false;
+			}
+			auto syntax = makeTypeSpecifierFromTemplateArgInfo(binding.args.front(), Token{});
+			if (!syntax) {
+				return false;
+			}
+			const auto type = tryImportEncodableSyntaxType(*syntax);
+			if (!type) {
+				return false;
+			}
+			encode(*type, MsvcTypeUse::TemplateArgument);
+		}
+		return true;
 	}
 
 	void appendLegacySyntaxType(const TypeSpecifierNode& syntax, MsvcTypeUse use) {
@@ -4928,17 +4979,27 @@ inline bool usesMsvcMostDerivedConstructorFlag(const StructTypeInfo* record) {
 // Use the same published owner and selected declaration for definitions and relocations.
 inline MangledName generateMangledNameForConstructor(const TypeInfo& owner, const ConstructorDeclarationNode* ctor, ConstructorVariant variant) {
 	const std::span<const ASTNode> params = ctor == nullptr ? std::span<const ASTNode>{} : ctor->parameter_nodes();
-	if (g_mangling_style == ManglingStyle::MSVC &&
-		(ctor == nullptr || (!ctor->has_template_parameters() && ctor->template_specialization_source() == nullptr))) {
+	if (g_mangling_style == ManglingStyle::MSVC && (ctor == nullptr || !ctor->has_template_parameters())) {
 		const TypeInfo* const declaring_type = ctor == nullptr ? nullptr : tryGetTypeInfo(ctor->owning_type_index());
 		const TypeInfo& mangling_owner = declaring_type != nullptr ? *declaring_type : owner;
 		const StructTypeInfo* const record = mangling_owner.getStructInfo();
-		if (record != nullptr && (mangling_owner.isTemplateInstantiation() || !record->virtual_bases.empty())) {
+		const ConstructorDeclarationNode* const source = ctor == nullptr ? nullptr : ctor->template_specialization_source();
+		if (record != nullptr && (source != nullptr || mangling_owner.isTemplateInstantiation() || !record->virtual_bases.empty())) {
 			const AccessSpecifier access = ctor != nullptr ? ctor->access() : AccessSpecifier::Public;
 			StringBuilder builder;
 			MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
-			if (context.tryAppendSpecialMemberHead("??0", mangling_owner, access, ReferenceQualifier::None, CVQualifier::None,
-				CallingConvention::Default, MsvcMemberVirtuality::NonVirtual)) {
+			bool appended;
+			if (source != nullptr) {
+				// The snapshot's innermost scope holds the constructor's own deduced
+				// arguments. The canonical owner supplies any enclosing class arguments.
+				const TemplateEnvironmentSnapshotNode* const snapshot = ctor->outer_template_environment_snapshot();
+				appended = snapshot != nullptr && context.tryAppendConstructorTemplateHead(mangling_owner, access, source->template_parameters(),
+					snapshot->bindings);
+			} else {
+				appended = context.tryAppendSpecialMemberHead("??0", mangling_owner, access, ReferenceQualifier::None, CVQualifier::None,
+					CallingConvention::Default, MsvcMemberVirtuality::NonVirtual);
+			}
+			if (appended) {
 				builder.append('@');
 				for (const auto& param : params) {
 					context.appendSyntaxType(param.as<DeclarationNode>().type_specifier_node(), MsvcTypeUse::Parameter);
