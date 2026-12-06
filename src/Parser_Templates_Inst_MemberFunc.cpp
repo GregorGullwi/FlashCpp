@@ -1563,10 +1563,11 @@ std::optional<ASTNode> Parser::try_instantiate_constructor_template(
 		outer_param_names,
 		outer_args);
 	TemplateEnvironmentSnapshot outer_parent_snapshot{materialization_source_ctor->outer_template_environment_snapshot()};
-	lazy_info.outer_template_environment_snapshot = buildTemplateEnvironmentSnapshotFromBindings(
-		template_params,
-		ctor_template_args,
-		materialization_source_ctor->has_outer_template_bindings() ? &outer_parent_snapshot : nullptr);
+	const auto* parent_snapshot = materialization_source_ctor->has_outer_template_bindings() ? &outer_parent_snapshot : nullptr;
+	lazy_info.outer_template_environment_snapshot = tryBuildDeducedTypePackSnapshot(template_params, ctor_template_args, parent_snapshot);
+	if (!hasTemplateEnvironmentSnapshotBindings(lazy_info.outer_template_environment_snapshot)) {
+		lazy_info.outer_template_environment_snapshot = buildTemplateEnvironmentSnapshotFromBindings(template_params, ctor_template_args, parent_snapshot);
+	}
 	for (StringHandle outer_name : outer_param_names) {
 		Token outer_token(Token::Type::Identifier, StringTable::getStringView(outer_name), 0, 0, 0);
 		lazy_info.template_params.push_back(TemplateParameterNode(outer_name, outer_token));

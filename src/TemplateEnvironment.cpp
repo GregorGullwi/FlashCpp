@@ -2,6 +2,7 @@
 #include "TemplateEnvironment.h"
 
 #include "ChunkedAnyVector.h"
+#include "CompileError.h"
 #include "TemplateRegistry_Pattern.h"
 #include "TemplateRegistry_Types.h"
 
@@ -347,36 +348,64 @@ size_t countTemplateEnvironmentSnapshotLegacyEntries(
 	return count;
 }
 
-} // namespace
-
-TemplateEnvironmentSnapshot buildTemplateEnvironmentSnapshot(
-	std::span<const StringHandle> param_names,
-	std::span<const TypeInfo::TemplateArgInfo> args,
+TemplateEnvironmentSnapshot publishTemplateEnvironmentSnapshot(TemplateVector<TemplateBindingSnapshot, 4>&& bindings,
 	const TemplateEnvironmentSnapshot* parent) {
-	TemplateEnvironmentSnapshot snapshot;
-	// An empty snapshot is represented by a null node pointer.
-	TemplateVector<TemplateBindingSnapshot, 4> bindings =
-		buildSnapshotBindingsForCurrentScope(param_names, args);
 	if (bindings.empty()) {
 		// Keep empty snapshots pointer-free, but preserve an existing parent chain
 		// when this scope introduces no new bindings.
-		if (parent != nullptr) {
-			snapshot = *parent;
-		}
-		return snapshot;
+		return parent != nullptr ? *parent : TemplateEnvironmentSnapshot{};
 	}
 	TemplateEnvironmentSnapshotNode& node =
 		gChunkedAnyStorage.emplace_back<TemplateEnvironmentSnapshotNode>();
 	node.parent = parent != nullptr ? parent->node : nullptr;
 	node.bindings = std::move(bindings);
-	snapshot.node = &node;
-	return snapshot;
+	return {&node};
+}
+
+} // namespace
+
+TemplateEnvironmentSnapshot buildTemplateEnvironmentSnapshot(std::span<const StringHandle> param_names, std::span<const TypeInfo::TemplateArgInfo> args,
+	const TemplateEnvironmentSnapshot* parent) {
+	return publishTemplateEnvironmentSnapshot(buildSnapshotBindingsForCurrentScope(param_names, args), parent);
 }
 
 TemplateEnvironmentSnapshot buildTemplateEnvironmentSnapshot(
 	std::span<const StringHandle> param_names,
 	std::span<const TypeInfo::TemplateArgInfo> args) {
 	return buildTemplateEnvironmentSnapshot(param_names, args, nullptr);
+}
+
+TemplateEnvironmentSnapshot tryBuildDeducedTypePackSnapshot(std::span<const TemplateParameterNode> params, std::span<const TemplateTypeArg> args,
+	const TemplateEnvironmentSnapshot* parent) {
+	if (std::ranges::count_if(params, &TemplateParameterNode::is_variadic) != 1 ||
+		std::ranges::any_of(params, [](const TemplateParameterNode& param) { return param.kind() != TemplateParameterKind::Type; })) {
+		return {};
+	}
+	const size_t fixed_count = params.size() - 1;
+	if (args.size() < fixed_count) {
+		throw InternalError("Deduced constructor template is missing a type argument");
+	}
+
+	// Successful deduction supplies a single argument for every fixed parameter.
+	// Preserve a binding for the pack even when it consumes no arguments.
+	const size_t pack_size = args.size() - fixed_count;
+	TemplateVector<TemplateBindingSnapshot, 4> bindings;
+	bindings.reserve(params.size());
+	size_t offset = 0;
+	for (const TemplateParameterNode& param : params) {
+		bindings.emplace_back();
+		auto& binding = bindings.back();
+		binding.name = param.nameHandle();
+		binding.kind = param.kind();
+		binding.is_pack = param.is_variadic();
+		const size_t count = binding.is_pack ? pack_size : 1;
+		binding.args.reserve(count);
+		for (const TemplateTypeArg& arg : args.subspan(offset, count)) {
+			binding.args.push_back(toTemplateArgInfo(arg));
+		}
+		offset += count;
+	}
+	return publishTemplateEnvironmentSnapshot(std::move(bindings), parent);
 }
 
 bool hasTemplateEnvironmentSnapshotBindings(const TemplateEnvironmentSnapshot& snapshot) {

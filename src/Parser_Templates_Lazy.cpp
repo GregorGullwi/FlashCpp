@@ -252,16 +252,21 @@ std::optional<ASTNode> Parser::instantiateLazyMemberFunction(
 		// parameters (args_0, args_1, ...) and populating pack_param_info_ so that
 		// pack expansions in initializers and the body resolve correctly.
 		size_t saved_ctor_pack_info = pack_param_info_.size();
+		auto pack_size_for_parameter = [&](size_t param_index, size_t arg_index) {
+			if (const auto* snapshot = lazy_info.outer_template_environment_snapshot.node) {
+				const auto binding = std::ranges::find(snapshot->bindings, lazy_info.template_params[param_index].nameHandle(), &TemplateBindingSnapshot::name);
+				if (binding != snapshot->bindings.end() && binding->is_pack) {
+					return binding->args.size();
+				}
+			}
+			return countTemplatePackArguments(lazy_info.template_params, lazy_info.template_args, param_index, arg_index);
+		};
 		auto template_arg_index_for_parameter = [&](size_t target_param_index) {
 			size_t arg_index = 0;
 			for (size_t param_index = 0; param_index < target_param_index; ++param_index) {
 				const TemplateParameterNode& template_param = lazy_info.template_params[param_index];
 				if (template_param.is_variadic()) {
-					arg_index += countTemplatePackArguments(
-						lazy_info.template_params,
-						lazy_info.template_args,
-						param_index,
-						arg_index);
+					arg_index += pack_size_for_parameter(param_index, arg_index);
 				} else if (arg_index < lazy_info.template_args.size()) {
 					++arg_index;
 				}
@@ -287,11 +292,7 @@ std::optional<ASTNode> Parser::instantiateLazyMemberFunction(
 					}
 					if (pack_param_index < lazy_info.template_params.size()) {
 						size_t pack_arg_index = template_arg_index_for_parameter(pack_param_index);
-						size_t pack_size = countTemplatePackArguments(
-							lazy_info.template_params,
-							lazy_info.template_args,
-							pack_param_index,
-							pack_arg_index);
+						size_t pack_size = pack_size_for_parameter(pack_param_index, pack_arg_index);
 						std::string_view orig_name = param_decl.identifier_token().value();
 						if (pack_size == 0) {
 							handled_as_pack = true;

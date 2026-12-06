@@ -1213,9 +1213,10 @@ the shared bases after the `??1` base-subobject body, and definitions, direct
 calls, vtable references, throw info, and unwind cleanups share that variant selection.
 COFF constructors for classes with virtual bases emit one `??0` symbol and
 take the MSVC hidden argument that controls most-derived initialization.
-COFF constructor templates use canonical owners and arguments for non-pack
-type template parameters. Constructor templates with other argument kinds or
-unresolved canonical types still use compatibility mangling. Polymorphic
+COFF constructor templates use canonical owners and arguments for type template
+parameters, including a single deduced type pack. Constructor templates with
+other argument kinds, unrepresented pack boundaries, or unresolved canonical
+types still use compatibility mangling. Polymorphic
 `delete` dispatches through the receiver's MSVC vtable deleting destructor
 (`??_G`/`??_E`). The vector deleting destructor handles both the scalar and array
 flags. `delete[]` through a base pointer destroys every element in reverse order
@@ -1246,6 +1247,13 @@ reference without materializing its destructor body.
 Windows C++ cleanup funclets preserve the unwinder's nonvolatile registers
 around destructor calls. General Windows code generation can still clobber
 nonvolatile registers across calls, including calls from native code.
+
+In a class-template specialization, a constructor-template member initializer
+using `sizeof...(args)` for the constructor's function parameter pack can fail
+with `InvalidSizeofPackOperand` during class instantiation.
+Deduction for constructor parameters of the form `const Args&...` can also
+retain the call-site reference in the deduced type argument and lose the
+parameter's const qualification in the COFF symbol.
 
 A caller that sees only out-of-line constructor declarations for a class
 template can fail with `Lazy constructor ... has no definition or deferred body
