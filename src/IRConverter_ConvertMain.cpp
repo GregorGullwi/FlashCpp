@@ -19,10 +19,6 @@ const TypeInfo* constructorTargetTypeInfo(const ConstructorCallOp& call) {
 }
 
 const StructMemberFunction* selectCoffSecondaryOverride(const StructTypeInfo& record, const StructMemberFunction& slot) {
-	if (slot.is_destructor) {
-		const StructMemberFunction* destructor = record.findDestructor();
-		return destructor != nullptr ? destructor : &slot;
-	}
 	const auto& base_function = slot.function_decl.as<FunctionDeclarationNode>();
 	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
 	CanonicalTypeTransaction transaction(table);
@@ -54,15 +50,6 @@ CoffSecondaryTarget selectCoffSecondaryTarget(const StructTypeInfo& complete, co
 	const int64_t offset = static_cast<int64_t>(base.offset);
 	if (const StructMemberFunction* direct = selectCoffSecondaryOverride(complete, slot); direct != &slot) {
 		return {direct, offset};
-	}
-	if (slot.is_destructor) {
-		// An implicit derived deleting entry point is not materialized yet. Preserve
-		// the primary destructor's complete-pointer convention for this case.
-		const auto primary = std::ranges::find_if(complete.vtable, [](const StructMemberFunction* member) { return member && member->is_destructor; });
-		if (primary != complete.vtable.end()) {
-			return {*primary, offset};
-		}
-		return {&slot, 0};
 	}
 	if (!base.is_virtual) {
 		return {&slot, 0};
@@ -8368,6 +8355,10 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 		if (!func_decl.parameters.empty() || !func_decl.is_inline || !func_decl.struct_name.isValid()) {
 			throw InternalError("Malformed codegen-synthetic destructor FunctionDecl");
 		}
+	} else if (func_decl.lifecycle == IrFunctionLifecycle::CodegenSyntheticDeletingDestructor) {
+		if (func_decl.parameters.size() != 1 || func_decl.parameters.front().size_in_bits.value != 32 || !func_decl.struct_name.isValid()) {
+			throw InternalError("Malformed codegen-synthetic deleting destructor FunctionDecl");
+		}
 	}
 
 		// Use mangled name if available (for member functions like lambda operator()),
@@ -8748,6 +8739,7 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 				if (!vtable_exists) {
 					const bool use_msvc_thunks = std::is_same_v<TWriterClass, ObjectFileWriter> &&
 						NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC;
+					const bool implicit_virtual_destructor = use_msvc_thunks && NameMangling::hasCoffImplicitVirtualDestructor(*struct_info);
 					const std::string_view pure_virtual_symbol = []() {
 						if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
 							return "__cxa_pure_virtual"sv;
@@ -8787,6 +8779,9 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 					auto getVirtualFunctionSymbol = [&](const StructMemberFunction* vfunc) -> std::string {
 						if (!vfunc) {
 							return {};
+						}
+						if (vfunc->is_destructor && implicit_virtual_destructor) {
+							return buildDestructorMangledNameFromString(struct_name, NameMangling::DestructorVariant::VectorDeleting);
 						}
 						if (vfunc->is_pure_virtual) {
 							return std::string(pure_virtual_symbol);
@@ -8918,7 +8913,12 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 							const StructMemberFunction* vfunc = base_struct_info->vtable[i];
 							const StructMemberFunction* selected_vfunc = vfunc;
 							int64_t adjustment = 0;
-							if (use_msvc_thunks && vfunc) {
+							if (use_msvc_thunks && vfunc && vfunc->is_destructor) {
+								if (const auto* destructor = struct_info->findDestructor()) {
+									selected_vfunc = destructor;
+								}
+								adjustment = static_cast<int64_t>(base.offset);
+							} else if (use_msvc_thunks && vfunc) {
 								const CoffSecondaryTarget target = selectCoffSecondaryTarget(*struct_info, base, *vfunc);
 								selected_vfunc = target.member;
 								adjustment = target.adjustment;
@@ -8933,7 +8933,7 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 							}
 							auto& symbol = secondary_vtable_info.function_symbols[i];
 							symbol = getVirtualFunctionSymbol(selected_vfunc);
-							if (adjustment != 0 && !selected_vfunc->is_pure_virtual) {
+							if (adjustment != 0 && (!selected_vfunc->is_pure_virtual || (selected_vfunc->is_destructor && implicit_virtual_destructor))) {
 								const auto* const function = selected_vfunc->function_decl.get_if<FunctionDeclarationNode>();
 								NameMangling::MangledName thunk;
 								if (!base.is_virtual) {

@@ -4987,6 +4987,10 @@ inline MangledName generateMangledNameForDestructor(
 	return MangledName(builder.commit());
 }
 
+inline bool hasCoffImplicitVirtualDestructor(const StructTypeInfo& record) {
+	return record.has_vtable && !record.hasDestructor() && !record.isDestructorDeleted() && hasStructVirtualDestructor(&record);
+}
+
 // Classes without virtual bases share the destructor body between complete
 // objects and base subobjects. With virtual bases MSVC emits a separate
 // complete-object entry point (??_D) that destroys the shared bases after the
@@ -4996,10 +5000,11 @@ inline MangledName generateMsvcDestructorBodyName(StringHandle owner_name, Destr
 	const StructTypeInfo* const record = owner != nullptr ? owner->getStructInfo() : nullptr;
 	const StructMemberFunction* const destructor = record != nullptr ? record->findDestructor() : nullptr;
 	const bool deleting_variant = variant == DestructorVariant::ScalarDeleting || variant == DestructorVariant::VectorDeleting;
-	if (record != nullptr && (destructor != nullptr || (!deleting_variant && !hasStructTrivialDestructor(record)))) {
+	const bool implicit_virtual = record != nullptr && destructor == nullptr && hasCoffImplicitVirtualDestructor(*record);
+	if (record != nullptr && (destructor != nullptr || implicit_virtual || (!deleting_variant && !hasStructTrivialDestructor(record)))) {
 		const bool complete_object_variant = variant == DestructorVariant::CompleteObject && !record->virtual_bases.empty();
-		const bool is_virtual = destructor != nullptr && !complete_object_variant &&
-			(destructor->is_virtual || (!record->base_classes.empty() && hasStructVirtualDestructor(record)));
+		const bool declared_virtual = destructor != nullptr && (destructor->is_virtual || (!record->base_classes.empty() && hasStructVirtualDestructor(record)));
+		const bool is_virtual = !complete_object_variant && (implicit_virtual || declared_virtual);
 		const auto virtuality = is_virtual ? MsvcMemberVirtuality::Virtual : MsvcMemberVirtuality::NonVirtual;
 		const auto access = destructor != nullptr ? destructor->access : AccessSpecifier::Public;
 		StringBuilder builder;
@@ -5025,10 +5030,11 @@ inline MangledName generateMsvcDeletingThunkName(StringHandle owner_name, int64_
 	const TypeInfo* const owner = findTypeByName(owner_name);
 	const StructTypeInfo* const record = owner != nullptr ? owner->getStructInfo() : nullptr;
 	const StructMemberFunction* const destructor = record != nullptr ? record->findDestructor() : nullptr;
-	if (destructor != nullptr) {
+	if (record != nullptr && (destructor != nullptr || hasCoffImplicitVirtualDestructor(*record))) {
+		const auto access = destructor != nullptr ? destructor->access : AccessSpecifier::Public;
 		StringBuilder builder;
 		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
-		if (context.tryAppendAdjustingThunkHead({}, *owner, destructor->access, offset, ReferenceQualifier::None, CVQualifier::None,
+		if (context.tryAppendAdjustingThunkHead({}, *owner, access, offset, ReferenceQualifier::None, CVQualifier::None,
 			CallingConvention::Default)) {
 			builder.append("PEAXI@Z");
 			return MangledName(builder.commit());

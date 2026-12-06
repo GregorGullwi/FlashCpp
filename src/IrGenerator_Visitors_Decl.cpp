@@ -3502,9 +3502,111 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 	// Don't clear current_function_name_ here - let the top-level visitor manage it
 }
 
+void AstToIr::emitCoffDeletingDestructors(StringHandle owner, const StructTypeInfo& record, DeletingDestructorLinkage linkage, const Token& token) {
+	const StringHandle this_handle = StringTable::getOrInternStringHandle("this");
+	const StringHandle flags_name = StringTable::getOrInternStringHandle("__delete_flags");
+
+	auto emitDeletingDestructor = [&](NameMangling::DestructorVariant variant) {
+		const auto mangled = StringTable::getOrInternStringHandle(NameMangling::generateMsvcDestructorBodyName(owner, variant));
+		if (!generated_function_names_.insert(mangled).second) {
+			return;
+		}
+		var_counter = TempVar(2);
+		GlobalTempVarMetadataStorage::instance().clear();
+		const auto label_id = var_counter.next().var_number;
+		FunctionDeclOp del_decl_op;
+		del_decl_op.lifecycle = IrFunctionLifecycle::CodegenSyntheticDeletingDestructor;
+		del_decl_op.function_name = StringTable::getOrInternStringHandle(StringBuilder().append("~"sv).append(owner));
+		del_decl_op.struct_name = owner;
+		del_decl_op.return_type_index = nativeTypeIndex(TypeCategory::Void);
+		del_decl_op.return_size_in_bits = SizeInBits{0};
+		del_decl_op.return_pointer_depth = PointerDepth{1};
+		del_decl_op.linkage = Linkage::CPlusPlus;
+		del_decl_op.is_inline = linkage == DeletingDestructorLinkage::Inline;
+		del_decl_op.is_variadic = false;
+		del_decl_op.mangled_name = mangled;
+		FunctionParam flags;
+		flags.name = flags_name;
+		flags.type_index = nativeTypeIndex(TypeCategory::Int);
+		flags.size_in_bits = SizeInBits{32};
+		del_decl_op.parameters.push_back(flags);
+		ir_.addInstruction(IrInstruction(IrOpcode::FunctionDecl, std::move(del_decl_op), token));
+
+		auto emitScalarBody = [&]() {
+			DestructorCallOp complete_call;
+			complete_call.struct_name = owner;
+			complete_call.object = this_handle;
+			ir_.addInstruction(IrInstruction(IrOpcode::DestructorCall, std::move(complete_call), token));
+
+			const StringHandle free_label = StringTable::getOrInternStringHandle(StringBuilder().append("__deleting_dtor_free_").append(label_id));
+			const StringHandle done_label = StringTable::getOrInternStringHandle(StringBuilder().append("__deleting_dtor_done_").append(label_id));
+			const TempVar flag_bits = var_counter.next();
+			BinaryOp and_op;
+			and_op.lhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{flags_name});
+			and_op.rhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, 1ULL);
+			and_op.result = flag_bits;
+			ir_.addInstruction(IrInstruction(IrOpcode::BitwiseAnd, std::move(and_op), token));
+			const TempVar should_delete = var_counter.next();
+			BinaryOp test_op;
+			test_op.lhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{flag_bits});
+			test_op.rhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, 0ULL);
+			test_op.result = should_delete;
+			ir_.addInstruction(IrInstruction(IrOpcode::NotEqual, std::move(test_op), token));
+			CondBranchOp branch;
+			branch.condition = makeTypedValue(TypeCategory::Bool, SizeInBits{1}, IrValue{should_delete});
+			branch.label_true = free_label;
+			branch.label_false = done_label;
+			ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(branch), token));
+			ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = free_label}, token));
+			HeapFreeOp free_op;
+			free_op.pointer = this_handle;
+			free_op.allocation_size = static_cast<unsigned long long>(record.sizeInBytes().value);
+			ir_.addInstruction(IrInstruction(IrOpcode::HeapFree, std::move(free_op), token));
+			ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = done_label}, token));
+		};
+
+		const StringHandle end_label = StringTable::getOrInternStringHandle(StringBuilder().append("__deleting_dtor_end_").append(label_id));
+		if (variant == NameMangling::DestructorVariant::VectorDeleting) {
+			const StringHandle array_label = StringTable::getOrInternStringHandle(StringBuilder().append("__deleting_dtor_array_").append(label_id));
+			const StringHandle scalar_label = StringTable::getOrInternStringHandle(StringBuilder().append("__deleting_dtor_scalar_").append(label_id));
+			const TempVar array_bits = var_counter.next();
+			BinaryOp array_and;
+			array_and.lhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{flags_name});
+			array_and.rhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, 2ULL);
+			array_and.result = array_bits;
+			ir_.addInstruction(IrInstruction(IrOpcode::BitwiseAnd, std::move(array_and), token));
+			const TempVar is_array = var_counter.next();
+			BinaryOp array_test;
+			array_test.lhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{array_bits});
+			array_test.rhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, 0ULL);
+			array_test.result = is_array;
+			ir_.addInstruction(IrInstruction(IrOpcode::NotEqual, std::move(array_test), token));
+			CondBranchOp dispatch;
+			dispatch.condition = makeTypedValue(TypeCategory::Bool, SizeInBits{1}, IrValue{is_array});
+			dispatch.label_true = array_label;
+			dispatch.label_false = scalar_label;
+			ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(dispatch), token));
+			ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = array_label}, token));
+			emitArrayDestructionAndDeallocation(this_handle, owner, toSizeT(record.sizeInBytes()), token);
+			ir_.addInstruction(IrInstruction(IrOpcode::Branch, BranchOp{.target_label = end_label}, token));
+			ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = scalar_label}, token));
+			emitScalarBody();
+		} else {
+			emitScalarBody();
+		}
+		ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = end_label}, token));
+		ReturnOp ret_op;
+		ret_op.return_value = this_handle;
+		ret_op.return_size = 64;
+		ir_.addInstruction(IrInstruction(IrOpcode::Return, std::move(ret_op), token));
+	};
+	emitDeletingDestructor(NameMangling::DestructorVariant::ScalarDeleting);
+	emitDeletingDestructor(NameMangling::DestructorVariant::VectorDeleting);
+}
+
 bool AstToIr::requestCoffImplicitDestructor(const StructTypeInfo& record) {
 	if (NameMangling::g_mangling_style != NameMangling::ManglingStyle::MSVC || record.hasDestructor() || record.isDestructorDeleted() ||
-		!record.hasCompleteObjectLayout() || record.is_union || (record.has_vtable && hasStructVirtualDestructor(&record))) {
+		!record.hasCompleteObjectLayout() || record.is_union) {
 		return false;
 	}
 	if (!record.own_type_index_) {
@@ -3523,6 +3625,24 @@ bool AstToIr::requestCoffImplicitDestructor(const StructTypeInfo& record) {
 }
 
 void AstToIr::generateCoffImplicitDestructors() {
+	if (NameMangling::g_mangling_style != NameMangling::ManglingStyle::MSVC) {
+		return;
+	}
+	// COFF emits vtables for owners with a member definition in this TU.
+	for (const IrInstruction& instruction : ir_.getInstructions()) {
+		if (instruction.getOpcode() != IrOpcode::FunctionDecl) {
+			continue;
+		}
+		const StringHandle owner = instruction.getTypedPayload<FunctionDeclOp>().struct_name;
+		if (!owner.isValid()) {
+			continue;
+		}
+		const TypeInfo* type = findTypeByName(owner);
+		const StructTypeInfo* record = type != nullptr ? type->getStructInfo() : nullptr;
+		if (record != nullptr && NameMangling::hasCoffImplicitVirtualDestructor(*record)) {
+			requestCoffImplicitDestructor(*record);
+		}
+	}
 	const auto& canonical_types = requireFrontendContext().canonicalTypes();
 	const StringHandle receiver = StringTable::getOrInternStringHandle("this");
 	const Token token;
@@ -3625,6 +3745,9 @@ void AstToIr::generateCoffImplicitDestructors() {
 			}
 		}
 		emitVoidReturn(token);
+		if (NameMangling::hasCoffImplicitVirtualDestructor(record)) {
+			emitCoffDeletingDestructors(type.name(), record, DeletingDestructorLinkage::Inline, token);
+		}
 	}
 }
 
@@ -3792,108 +3915,10 @@ void AstToIr::visitDestructorDeclarationNode(const DestructorDeclarationNode& no
 
 	symbol_table.exit_scope();
 
-	// MSVC deleting destructors occupy the vtable slot used by `delete`. They
-	// destroy the most-derived object and conditionally release its storage.
-	const bool virtual_destructor = struct_info != nullptr && struct_info->has_vtable && hasStructVirtualDestructor(struct_info);
-	if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC && virtual_destructor) {
-		const StringHandle this_handle = StringTable::getOrInternStringHandle("this");
-		const StringHandle flags_name = StringTable::getOrInternStringHandle("__delete_flags");
-		const uint64_t label_id = static_cast<uint64_t>(var_counter.next().var_number);
-
-		auto emitDeletingDestructor = [&](NameMangling::DestructorVariant variant) {
-			const auto mangled = StringTable::getOrInternStringHandle(NameMangling::generateMsvcDestructorBodyName(node.struct_name(), variant));
-			if (!generated_function_names_.insert(mangled).second) {
-				return;
-			}
-			FunctionDeclOp del_decl_op;
-			del_decl_op.function_name = StringTable::getOrInternStringHandle(StringBuilder().append("~"sv).append(node.struct_name()));
-			del_decl_op.struct_name = node.struct_name();
-			del_decl_op.return_type_index = nativeTypeIndex(TypeCategory::Void);
-			del_decl_op.return_size_in_bits = SizeInBits{0};
-			del_decl_op.return_pointer_depth = PointerDepth{1};
-			del_decl_op.linkage = Linkage::CPlusPlus;
-			del_decl_op.is_inline = deleting_dtor_is_inline;
-			del_decl_op.is_variadic = false;
-			del_decl_op.mangled_name = mangled;
-			FunctionParam flags;
-			flags.name = flags_name;
-			flags.type_index = nativeTypeIndex(TypeCategory::Int);
-			flags.size_in_bits = SizeInBits{32};
-			del_decl_op.parameters.push_back(flags);
-			ir_.addInstruction(IrInstruction(IrOpcode::FunctionDecl, std::move(del_decl_op), node.name_token()));
-			enterDestructorScope(mangled);
-
-			auto emitScalarBody = [&]() {
-				DestructorCallOp complete_call;
-				complete_call.struct_name = node.struct_name();
-				complete_call.object = this_handle;
-				ir_.addInstruction(IrInstruction(IrOpcode::DestructorCall, std::move(complete_call), node.name_token()));
-
-				const StringHandle free_label = StringTable::getOrInternStringHandle(StringBuilder().append("__deleting_dtor_free_").append(label_id));
-				const StringHandle done_label = StringTable::getOrInternStringHandle(StringBuilder().append("__deleting_dtor_done_").append(label_id));
-				const TempVar flag_bits = var_counter.next();
-				BinaryOp and_op;
-				and_op.lhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{flags_name});
-				and_op.rhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, 1ULL);
-				and_op.result = flag_bits;
-				ir_.addInstruction(IrInstruction(IrOpcode::BitwiseAnd, std::move(and_op), node.name_token()));
-				const TempVar should_delete = var_counter.next();
-				BinaryOp test_op;
-				test_op.lhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{flag_bits});
-				test_op.rhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, 0ULL);
-				test_op.result = should_delete;
-				ir_.addInstruction(IrInstruction(IrOpcode::NotEqual, std::move(test_op), node.name_token()));
-				CondBranchOp branch;
-				branch.condition = makeTypedValue(TypeCategory::Bool, SizeInBits{1}, IrValue{should_delete});
-				branch.label_true = free_label;
-				branch.label_false = done_label;
-				ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(branch), node.name_token()));
-				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = free_label}, node.name_token()));
-				HeapFreeOp free_op;
-				free_op.pointer = this_handle;
-				free_op.allocation_size = static_cast<unsigned long long>(struct_info->sizeInBytes().value);
-				ir_.addInstruction(IrInstruction(IrOpcode::HeapFree, std::move(free_op), node.name_token()));
-				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = done_label}, node.name_token()));
-			};
-
-			const StringHandle end_label = StringTable::getOrInternStringHandle(StringBuilder().append("__deleting_dtor_end_").append(label_id));
-			if (variant == NameMangling::DestructorVariant::VectorDeleting) {
-				const StringHandle array_label = StringTable::getOrInternStringHandle(StringBuilder().append("__deleting_dtor_array_").append(label_id));
-				const StringHandle scalar_label = StringTable::getOrInternStringHandle(StringBuilder().append("__deleting_dtor_scalar_").append(label_id));
-				const TempVar array_bits = var_counter.next();
-				BinaryOp array_and;
-				array_and.lhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{flags_name});
-				array_and.rhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, 2ULL);
-				array_and.result = array_bits;
-				ir_.addInstruction(IrInstruction(IrOpcode::BitwiseAnd, std::move(array_and), node.name_token()));
-				const TempVar is_array = var_counter.next();
-				BinaryOp array_test;
-				array_test.lhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{array_bits});
-				array_test.rhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, 0ULL);
-				array_test.result = is_array;
-				ir_.addInstruction(IrInstruction(IrOpcode::NotEqual, std::move(array_test), node.name_token()));
-				CondBranchOp dispatch;
-				dispatch.condition = makeTypedValue(TypeCategory::Bool, SizeInBits{1}, IrValue{is_array});
-				dispatch.label_true = array_label;
-				dispatch.label_false = scalar_label;
-				ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(dispatch), node.name_token()));
-				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = array_label}, node.name_token()));
-				emitArrayDestructionAndDeallocation(this_handle, node.struct_name(), toSizeT(struct_info->sizeInBytes()), node.name_token());
-				ir_.addInstruction(IrInstruction(IrOpcode::Branch, BranchOp{.target_label = end_label}, node.name_token()));
-				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = scalar_label}, node.name_token()));
-				emitScalarBody();
-			} else {
-				emitScalarBody();
-			}
-			ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = end_label}, node.name_token()));
-			ReturnOp ret_op;
-			ret_op.return_value = this_handle;
-			ret_op.return_size = 64;
-			ir_.addInstruction(IrInstruction(IrOpcode::Return, std::move(ret_op), node.name_token()));
-			symbol_table.exit_scope();
-		};
-		emitDeletingDestructor(NameMangling::DestructorVariant::ScalarDeleting);
-		emitDeletingDestructor(NameMangling::DestructorVariant::VectorDeleting);
+	if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC && struct_info != nullptr &&
+		struct_info->has_vtable && hasStructVirtualDestructor(struct_info)) {
+		const auto linkage = deleting_dtor_is_inline ? DeletingDestructorLinkage::Inline : DeletingDestructorLinkage::OutOfLine;
+		emitCoffDeletingDestructors(node.struct_name(), *struct_info, linkage, node.name_token());
 	}
 	// Don't clear current_function_name_ here - let the top-level visitor manage it
 }

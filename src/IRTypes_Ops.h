@@ -906,6 +906,7 @@ enum class IrFunctionLifecycle : uint8_t {
 	SemaNormalizedAst,
 	CodegenSyntheticTrivialConstructor,
 	CodegenSyntheticDestructor,
+	CodegenSyntheticDeletingDestructor,
 };
 
 struct FunctionDeclOp {

@@ -19,8 +19,22 @@ struct D : A {
 	~D() override { trace = trace * 4 + 2; }
 };
 
+struct Member {
+	~Member() { trace = trace * 4 + 2; }
+};
+
+struct Implicit : A {
+	Member member;
+};
+
 int main() {
 	V* object = new D;
 	delete object;
+	if (trace != 36) {
+		return trace;
+	}
+	trace = 0;
+	A* implicit = new Implicit;
+	delete implicit;
 	return trace;
 }

@@ -672,6 +672,8 @@ private:
 	ExprResult generateNewExpressionIr(const NewExpressionNode& newExpr);
 	ExprResult generateDeleteExpressionIr(const DeleteExpressionNode& deleteExpr);
 	bool requestCoffImplicitDestructor(const StructTypeInfo& record);
+	enum class DeletingDestructorLinkage : uint8_t { Inline, OutOfLine };
+	void emitCoffDeletingDestructors(StringHandle owner, const StructTypeInfo& record, DeletingDestructorLinkage linkage, const Token& token);
 	void emitReverseArrayDestructors(IrValue pointer, IrValue count, StringHandle struct_name, size_t element_size, const Token& token);
 	void emitArrayDestructionAndDeallocation(IrValue pointer, StringHandle struct_name, size_t element_size, const Token& token);
 	std::variant<StringHandle, TempVar, LocalVarId> extractBaseOperand(
