@@ -569,15 +569,20 @@ changing helper signatures. On this Windows host the doctest unity TU currently
 also hits a clang-cl out-of-memory failure before reaching test code, so a
 minimal MSVC translation unit is a useful API check.
 
-## Resolved operator results are not yet published as semantic results
+## Resolved operator result publication needs invalidation
 
-`decltype` now calls `SemanticAnalysis::resolveBinaryOperatorOverloadResultType`
-instead of re-resolving a member or free operator's return type in the parser.
-That query still reads the resolved declaration directly; the result is not
-published into the `ExprId` result arena, so lowering and constant evaluation
-cannot consume the selected overload's result type from one semantic fact.
-Publish it during normalization and make the parser query the published result
-when available.
+`decltype` calls `SemanticAnalysis::resolveBinaryOperatorOverloadResultType`, and
+normalization exports sema's already-inferred member/free operator result into
+the `ExprId` result arena. Type queries, including constant-evaluation and
+lowering type queries, already prefer that published type. Publication is not
+yet a durable authoritative fact: it only overwrites the result record when a
+resolved overload exists, does not explicitly invalidate an old record when
+re-normalization reaches an unresolvable state, and conversion annotation can
+orphan the slot that carries the `ExprId`. Add explicit invalidation/validity
+before deleting the declaration-based fallback or treating the record as the
+single authority. The fast-path `materializeTypeSpecifier` round-trip can also
+lose structural reference spelling and alias names for declaration-facing
+queries.
 
 ## User-defined conversion identity gaps
 

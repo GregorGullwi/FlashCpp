@@ -13,6 +13,17 @@ Box operator-(Box lhs, int rhs) {
 	return {static_cast<int>(lhs.value - rhs)};
 }
 
+template <class T>
+struct Wrapper {
+	T value;
+
+	Wrapper<T> operator*(const Wrapper& other) const {
+		return {static_cast<T>(value * other.value)};
+	}
+};
+
+using Wrapped = Wrapper<long>;
+
 int main() {
 	Box left{5};
 	Box right{3};
@@ -23,6 +34,13 @@ int main() {
 	}
 	if ((left - 2).value != 3) {
 		return 2;
+	}
+
+	Wrapped first{3};
+	Wrapped second{4};
+	static_assert(__is_same(decltype(first * second), Wrapped));
+	if ((first * second).value != 12) {
+		return 3;
 	}
 	return 0;
 }
