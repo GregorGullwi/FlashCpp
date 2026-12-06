@@ -14049,40 +14049,19 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 								}
 							}
 
-							const auto find_base_name = [&](std::span<const BaseClassSpecifier> bases) -> StringHandle {
-								for (const auto& base : bases) {
-									if (base.name == init_name || extractBaseTemplateName(base.name) == init_name) {
-										return StringTable::getOrInternStringHandle(base.name);
-									}
-									if (const TypeInfo* base_type_info = tryGetTypeInfo(base.type_index); base_type_info && base_type_info->isTemplateInstantiation()) {
-										const auto qualified_base_template_name =
-											gNamespaceRegistry.buildQualifiedIdentifier(base_type_info->sourceNamespace(), base_type_info->baseTemplateName());
-										if (StringTable::getStringView(qualified_base_template_name) == init_name) {
-											return StringTable::getOrInternStringHandle(base.name);
-										}
-									}
-								}
-								return {};
-							};
-
 							StringHandle matched_base_name;
 							if (const StructTypeInfo* constructor_owner = struct_type_info.getStructInfo()) {
-								matched_base_name = find_base_name(constructor_owner->base_classes);
+								matched_base_name = findConstructorBaseName(constructor_owner->base_classes, init_name, ConstructorBaseNameMatch::QualifiedTemplate);
 								if (!matched_base_name.isValid()) {
 									// A most-derived constructor can name an indirect virtual base.
-									const auto virtual_base_name = find_base_name(constructor_owner->virtual_bases);
+									const auto virtual_base_name = findConstructorBaseName(constructor_owner->virtual_bases, init_name, ConstructorBaseNameMatch::QualifiedTemplate);
 									if (virtual_base_name.isValid() && constructor_owner->findMember(init_name) == nullptr) {
 										matched_base_name = virtual_base_name;
 									}
 								}
 								if (!matched_base_name.isValid() && constructor_owner->has_deferred_base_classes) {
 									const auto init_name_handle = StringTable::getOrInternStringHandle(init_name);
-									for (const auto& deferred_base_entry : constructor_owner->deferred_template_bases) {
-										if (deferred_base_entry.base_template_name == init_name_handle) {
-											matched_base_name = deferred_base_entry.base_template_name;
-											break;
-										}
-									}
+									matched_base_name = findDeferredConstructorBaseName(constructor_owner->deferred_template_bases, init_name_handle);
 								}
 							}
 

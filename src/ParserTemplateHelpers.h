@@ -21,6 +21,47 @@
 #include "TemplateEnvironment.h"
 #include "TemplatePackExpansion.h"
 
+enum class ConstructorBaseNameMatch {
+	Exact,
+	Template,
+	QualifiedTemplate
+};
+
+inline StringHandle findConstructorBaseName(std::span<const BaseClassSpecifier> bases, std::string_view init_name, ConstructorBaseNameMatch match) {
+	for (const BaseClassSpecifier& base : bases) {
+		if (base.name == init_name ||
+			(match != ConstructorBaseNameMatch::Exact && extractBaseTemplateName(base.name) == init_name)) {
+			return StringTable::getOrInternStringHandle(base.name);
+		}
+		if (match == ConstructorBaseNameMatch::QualifiedTemplate) {
+			if (!base.type_index.is_valid() && base.is_deferred) {
+				continue;
+			}
+			const TypeInfo* base_type_info = tryGetTypeInfo(base.type_index);
+			if (base_type_info == nullptr) {
+				throw InternalError("Constructor base lookup is missing type metadata");
+			}
+			if (base_type_info->isTemplateInstantiation()) {
+				const auto qualified_base_name = gNamespaceRegistry.buildQualifiedIdentifier(base_type_info->sourceNamespace(), base_type_info->baseTemplateName());
+				if (StringTable::getStringView(qualified_base_name) == init_name) {
+					return StringTable::getOrInternStringHandle(base.name);
+				}
+			}
+		}
+	}
+	return {};
+}
+
+template <typename DeferredBases>
+inline StringHandle findDeferredConstructorBaseName(const DeferredBases& bases, StringHandle init_name) {
+	for (const auto& base : bases) {
+		if (base.base_template_name == init_name) {
+			return base.base_template_name;
+		}
+	}
+	return {};
+}
+
 
 // Resolve the declaration namespace for a possibly class-owned qualified name.
 // QualifiedIdentifier::fromQualifiedName treats every prefix as a namespace, but
