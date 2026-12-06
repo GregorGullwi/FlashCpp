@@ -1213,7 +1213,9 @@ the shared bases after the `??1` base-subobject body, and definitions, direct
 calls, vtable references, throw info, and unwind cleanups share that variant selection.
 COFF constructors for classes with virtual bases emit one `??0` symbol and
 take the MSVC hidden argument that controls most-derived initialization.
-Constructor templates still use the compatibility mangling. Polymorphic
+COFF constructor templates use canonical owners and arguments for non-pack
+type template parameters. Constructor templates with other argument kinds or
+unresolved canonical types still use compatibility mangling. Polymorphic
 `delete` dispatches through the receiver's MSVC vtable deleting destructor
 (`??_G`/`??_E`). The vector deleting destructor handles both the scalar and array
 flags. `delete[]` through a base pointer destroys every element in reverse order

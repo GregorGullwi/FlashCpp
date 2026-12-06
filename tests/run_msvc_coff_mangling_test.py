@@ -57,7 +57,7 @@ def main():
             expected_undefined = None
             if undefined_fixture.exists():
                 expected_undefined = sorted(undefined_fixture.read_text(encoding='ascii').splitlines(keepends=True))
-            prefixes = ('??0', '??1', '??4', '??_D', '??_G', '??_E')
+            prefixes = ('??0', '??$?0', '??1', '??4', '??_D', '??_G', '??_E')
             special_member_prefixes = tuple(prefix for prefix in prefixes if any(name.startswith(prefix) for name in expected))
             commands = {
                 'Clang': [args.clang, '--target=x86_64-pc-windows-msvc', '-fsized-deallocation'],

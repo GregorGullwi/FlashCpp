@@ -1,0 +1,6 @@
+??$?0UPayload@abi_ctor_template@@@Plain@abi_ctor_template@@QEAA@AEBUPayload@1@0@Z
+??$?0_J@?$Owner@F@abi_ctor_template@@AEAA@F_J@Z
+??$?0_J@?$Owner@H@abi_ctor_template@@AEAA@H_J@Z
+??0?$Owner@F@abi_ctor_template@@QEAA@F@Z
+??0?$Owner@H@abi_ctor_template@@QEAA@H@Z
+?use_constructor_templates@abi_ctor_template@@YA_JXZ
