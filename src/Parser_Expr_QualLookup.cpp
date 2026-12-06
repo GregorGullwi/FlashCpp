@@ -3745,6 +3745,7 @@ std::optional<TypeSpecifierNode> Parser::get_expression_type(const ASTNode& expr
 
 		// Boundary 4: semantic analysis owns the resolved overload's result type.
 		if (auto overload_return_type = semantic_analysis_.resolveBinaryOperatorOverloadResultType(
+				expr,
 				binary,
 				lhs_type_opt.has_value() ? &*lhs_type_opt : nullptr,
 				rhs_type_opt.has_value() ? &*rhs_type_opt : nullptr);

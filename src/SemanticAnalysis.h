@@ -256,8 +256,8 @@ public:
 	SemanticExprInfo expressionSemantics(const ASTNode& node);
 	ValueCategory expressionValueCategory(const ASTNode& node) { return inferExpressionValueCategory(node); }
 	std::optional<SemanticBinaryOperationFacts> getPublishedBinaryOperationFacts(const ExpressionNode& node) const;
-	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultType(const BinaryOperatorNode& binary,
-		const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
+	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultType(const ExpressionNode& expression_node,
+		const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
 	bool isParserAttached() const { return parser_ != nullptr; }
 	bool hasPostParseNormalizationStarted() const;
 	bool hasPostParseNormalizationCompleted() const;
@@ -770,6 +770,9 @@ private:
 	bool tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
 		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type);
 	void publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
+	void publishResolvedBinaryOperatorResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
+	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultTypeFromDeclaration(const BinaryOperatorNode& binary,
+		const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
 	bool tryAnnotateLocalInitSameTypeConstructor(const ASTNode& expr_node, CanonicalTypeId init_type_id, CanonicalTypeId target_type_id);
 	bool isSameTypeConstructorCallInitialization(const ASTNode& expr_node,
 												 CanonicalTypeId target_type_id);

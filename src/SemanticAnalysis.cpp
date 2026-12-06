@@ -7150,6 +7150,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 			}
 			if (const auto* binary_expression = std::get_if<BinaryOperatorNode>(&expr)) {
 				publishBinaryOperationFacts(expr, *binary_expression);
+				publishResolvedBinaryOperatorResult(expr, *binary_expression);
 			}
 			return result;
 		}
@@ -15013,6 +15014,25 @@ void SemanticAnalysis::tryAnnotateReturnConversion(const ASTNode& expr_node, con
 }
 
 std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBinaryOperatorOverloadResultType(
+	const ExpressionNode& expression_node,
+	const BinaryOperatorNode& binary,
+	const TypeSpecifierNode* lhs_type,
+	const TypeSpecifierNode* rhs_type) const {
+	if (std::get_if<BinaryOperatorNode>(&expression_node) != &binary) {
+		throw InternalError("binary operator result query: expression node and operator do not match");
+	}
+	const auto slot = getSlot(static_cast<const void*>(&expression_node));
+	if (slot.has_value() && slot->expression_result_id) {
+		const SemanticExprInfo& published =
+			requireFrontendContext().semanticExpressionResults().get(slot->expression_result_id);
+		if (published.type_id) {
+			return materializeTypeSpecifier(type_context_.get(published.type_id));
+		}
+	}
+	return resolveBinaryOperatorOverloadResultTypeFromDeclaration(binary, lhs_type, rhs_type);
+}
+
+std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBinaryOperatorOverloadResultTypeFromDeclaration(
 	const BinaryOperatorNode& binary,
 	const TypeSpecifierNode* lhs_type,
 	const TypeSpecifierNode* rhs_type) const {
@@ -15050,6 +15070,23 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBinaryOperatorOverload
 		return return_type;
 	}
 	return std::nullopt;
+}
+
+void SemanticAnalysis::publishResolvedBinaryOperatorResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op) {
+	const auto slot = getSlot(static_cast<const void*>(&node));
+	if (!slot.has_value() || !slot->expression_result_id || !slot->type_id) {
+		return;
+	}
+	if (!bin_op.has_resolved_member_operator_overload() && !bin_op.has_resolved_free_function_operator_overload()) {
+		return;
+	}
+	// Export the result sema already inferred from the selected overload. Do not
+	// re-resolve the declaration here: inferExpressionType and the call-target
+	// path own self-reference, auto returns, and canonical owner substitution.
+	SemanticExprInfo& published = requireFrontendContext().semanticExpressionResults().getMutable(slot->expression_result_id);
+	published.type_id = slot->type_id;
+	published.value_category = inferExpressionValueCategory(ASTNode(&node));
+	published.cast_info_index = {};
 }
 
 // --- Binary operation facts ---
