@@ -1009,15 +1009,43 @@ void AstToIr::registerVariableWithDestructor(VariableKey variable_key, StringHan
 	}
 }
 
-void AstToIr::registerSubobjectCleanup(StringHandle struct_name, LocalVarId constructor_flag, LocalVarId owner_flag, int offset, bool base_object_variant) {
+LocalVarId AstToIr::trackConstructorObject(const Token& token) {
+	const LocalVarId flag{next_synthetic_construction_flag_id_++};
+	ir_.addInstruction(IrInstruction(IrOpcode::InitLocalConstruction, LocalConstructionOp{.local_id = flag}, token));
+	return flag;
+}
+
+void AstToIr::markConstructorObjectConstructed(LocalVarId flag, const Token& token) {
+	ir_.addInstruction(IrInstruction(IrOpcode::MarkConstructed, LocalConstructionOp{.local_id = flag}, token));
+}
+
+void AstToIr::finishTrackedConstructor(LocalVarId owner_flag, const Token& token) {
+	markConstructorObjectConstructed(owner_flag, token);
+	emitVoidReturn(token);
+	emitPendingFunctionCleanupLP(token);
+}
+
+void AstToIr::emitTrackedSubobjectConstruction(ConstructorCallOp&& call, const TypeInfo& type, LocalVarId owner_flag, ConstructorSubobject subobject,
+	const Token& token) {
+	const StructTypeInfo* record = type.getStructInfo();
+	if (record == nullptr || !needsDestructorCleanup(*record)) {
+		ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(call), token));
+		return;
+	}
+
+	const auto flag = trackConstructorObject(token);
+	const int offset = call.base_class_offset;
+	ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(call), token));
+	markConstructorObjectConstructed(flag, token);
+
 	CleanupAction action;
-	action.struct_name = struct_name;
+	action.struct_name = type.name();
 	action.variable_key = StringTable::getOrInternStringHandle("this");
-	action.construction_flag_id = constructor_flag;
+	action.construction_flag_id = flag;
 	action.skip_if_constructed_id = owner_flag;
 	action.base_class_offset = offset;
 	action.object_is_pointer = true;
-	action.call_base_object_variant = base_object_variant;
+	action.call_base_object_variant = subobject == ConstructorSubobject::Base;
 	pending_subobject_cleanup_actions_.push_back(std::move(action));
 }
 

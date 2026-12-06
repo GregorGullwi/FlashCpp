@@ -285,9 +285,7 @@ private:
 		ExpressionContext context,
 		const Token& source_token);
 	void fillInDefaultConstructorArguments(ConstructorCallOp& ctor_op, const StructTypeInfo& struct_info);
-	void emitImplicitDefaultBaseConstructorCall(
-		const ImplicitDefaultBaseInitialization& initialization,
-		const Token& source_token);
+	void emitImplicitDefaultBaseConstructorCall(const ImplicitDefaultBaseInitialization& initialization, LocalVarId owner_flag, const Token& source_token);
 	// Emit the runtime dispatch-pointer stores (vtable or hidden virtual-base
 	// table) for a constructor body. Shared by explicit/spelled constructors and
 	// the synthetic trivial default constructor emitted after semantic analysis.
@@ -359,7 +357,7 @@ private:
 	// Stores captured vars in pending_function_cleanup_vars_ for later LP emission.
 	void exitFunctionScope();
 
-	// Emits FunctionCleanupLP if local or return-slot cleanup actions are pending.
+	// Emits FunctionCleanupLP if cleanup actions or typed catch handlers are pending.
 	// Must be called AFTER the function's return instruction.
 	void emitPendingFunctionCleanupLP(const Token& token);
 	// Registers the hidden return-slot object as an unwind cleanup action. The
@@ -369,7 +367,12 @@ private:
 
 	void registerVariableWithDestructor(VariableKey variable_key, StringHandle struct_name);
 	void registerVariableWithDestructor(VariableKey variable_key, StringHandle struct_name, DestructorSkip skip);
-	void registerSubobjectCleanup(StringHandle struct_name, LocalVarId constructor_flag, LocalVarId owner_flag, int offset, bool base_object_variant);
+	enum class ConstructorSubobject : uint8_t { Base, Member };
+	LocalVarId trackConstructorObject(const Token& token);
+	void markConstructorObjectConstructed(LocalVarId flag, const Token& token);
+	void finishTrackedConstructor(LocalVarId owner_flag, const Token& token);
+	void emitTrackedSubobjectConstruction(ConstructorCallOp&& call, const TypeInfo& type, LocalVarId owner_flag, ConstructorSubobject subobject,
+		const Token& token);
 	void registerFullExpressionTempDestructor(StringHandle struct_name,
 											  std::variant<StringHandle, TempVar, LocalVarId> object,
 											  bool object_is_pointer = false);
