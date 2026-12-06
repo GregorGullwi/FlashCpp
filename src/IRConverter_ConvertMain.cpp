@@ -2018,15 +2018,22 @@ std::string IrToObjConverter<TWriterClass>::buildDestructorMangledNameFromString
 			const auto owner_name = StringTable::getOrInternStringHandle(class_sv);
 			return std::string(NameMangling::generateMsvcDestructorBodyName(owner_name, variant).view());
 		}
-	} else if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::Itanium) {
+	}
+	if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::Itanium) {
 		const auto owner_name = StringTable::getOrInternStringHandle(class_sv);
 		const TypeInfo* const owner = findTypeByName(owner_name);
 		const StructTypeInfo* const record = owner != nullptr ? owner->getStructInfo() : nullptr;
 		const StructMemberFunction* const destructor = record != nullptr ? record->findDestructor() : nullptr;
+		// A class without virtual bases shares one body between complete and
+		// base destruction; only split classes publish a distinct D2 symbol.
+		const bool split = record != nullptr && !record->virtual_bases.empty();
+		const auto effective_variant = variant == NameMangling::DestructorVariant::BaseObject && !split
+			? NameMangling::DestructorVariant::CompleteObject : variant;
 		if (destructor != nullptr) {
 			const auto& declaration = destructor->function_decl.as<DestructorDeclarationNode>();
-			return std::string(NameMangling::generateDestructorVariantName(declaration, variant).view());
+			return std::string(NameMangling::generateDestructorVariantName(declaration, effective_variant).view());
 		}
+		return std::string(NameMangling::generateImplicitDestructorName(owner_name, effective_variant).view());
 	}
 	std::string class_name_str(class_sv);
 	std::string func_name = "~" + class_name_str;
@@ -8631,7 +8638,10 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 	}
 
 	StackVariableScope& var_scope = variable_scopes.emplace_back();
-	const auto func_stack_space = calculateFunctionStackSpace(func_name_str, var_scope, param_count);
+	// Stack spans are keyed by mangled name because split constructor variants
+	// share one unmangled function name but have distinct bodies and flags.
+	const std::string stack_span_name = mangled_handle.isValid() ? std::string(mangled) : func_name_str;
+	const auto func_stack_space = calculateFunctionStackSpace(stack_span_name, var_scope, param_count);
 
 		// TempVars are now pre-counted in calculateFunctionStackSpace, include them in total
 		// Also include outgoing_args_space for function calls made from this function
@@ -17432,6 +17442,14 @@ void IrToObjConverter<TWriterClass>::emitInlineDestructorCall(const CleanupActio
 		emitCmpFrameImm32(flag_it->second, 0);
 		skip_destructor_patch = emitJumpIfZeroRel32Placeholder();
 	}
+	const auto owner_flag_it = cleanup_action.skip_if_constructed_id.value != 0
+		? construction_flag_offsets_.find(cleanup_action.skip_if_constructed_id.value)
+		: construction_flag_offsets_.end();
+	std::optional<uint32_t> owner_constructed_patch;
+	if (owner_flag_it != construction_flag_offsets_.end()) {
+		emitCmpFrameImm32(owner_flag_it->second, 0);
+		owner_constructed_patch = emitJumpIfNonZeroRel32Placeholder();
+	}
 
 	X64Register this_reg = getIntParamReg<TWriterClass>(0);
 	if (cleanup_action.is_hidden_return_slot) {
@@ -17449,21 +17467,27 @@ void IrToObjConverter<TWriterClass>::emitInlineDestructorCall(const CleanupActio
 						   : std::string_view("<local id>")));
 			return;
 		}
-		if (nrvo_local_offsets_.contains(var_info->offset)) {
-			// An NRVO local lives in the caller's hidden return slot; the frame
-			// slot only holds its address.
+		if (cleanup_action.object_is_pointer || nrvo_local_offsets_.contains(var_info->offset)) {
 			emitMovFromFrame(this_reg, var_info->offset);
 		} else {
 			emitLeaFromFrame(this_reg, var_info->offset);
 		}
+		if (cleanup_action.base_class_offset != 0) {
+			emitAddImmToReg(textSectionData, this_reg, cleanup_action.base_class_offset);
+		}
 	}
 
-		// Build mangled destructor name using the shared helper
-	auto mangled_name = buildDestructorMangledNameFromString(StringTable::getStringView(struct_name_h), NameMangling::DestructorVariant::CompleteObject);
+	const auto variant = cleanup_action.call_base_object_variant
+		? NameMangling::DestructorVariant::BaseObject
+		: NameMangling::DestructorVariant::CompleteObject;
+	auto mangled_name = buildDestructorMangledNameFromString(StringTable::getStringView(struct_name_h), variant);
 	emitCall(mangled_name);
 	regAlloc.invalidateCallerSavedRegisters();
 	if (flag_it != construction_flag_offsets_.end()) {
 		emitMovDwordImmToFrame(flag_it->second, 0);
+	}
+	if (owner_constructed_patch.has_value()) {
+		patchRel32(*owner_constructed_patch, static_cast<uint32_t>(textSectionData.size()));
 	}
 	if (skip_destructor_patch.has_value()) {
 		patchRel32(*skip_destructor_patch, static_cast<uint32_t>(textSectionData.size()));
@@ -17692,6 +17716,18 @@ uint32_t IrToObjConverter<TWriterClass>::emitJumpIfZeroRel32Placeholder() {
 	textSectionData.push_back(0x00);
 	textSectionData.push_back(0x00);
 
+	return patch_position;
+}
+
+template <class TWriterClass>
+uint32_t IrToObjConverter<TWriterClass>::emitJumpIfNonZeroRel32Placeholder() {
+	textSectionData.push_back(0x0F); // Two-byte opcode prefix
+	textSectionData.push_back(0x85); // JNZ rel32
+
+	uint32_t patch_position = static_cast<uint32_t>(textSectionData.size());
+	for (int i = 0; i < 4; ++i) {
+		textSectionData.push_back(0x00);
+	}
 	return patch_position;
 }
 

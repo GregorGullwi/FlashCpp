@@ -6,7 +6,7 @@ struct TrivialMember {
 };
 
 struct NontrivialDestructor {
-	~NontrivialDestructor();
+	~NontrivialDestructor() {}
 };
 
 struct DeletedDestructor {
@@ -19,7 +19,7 @@ private:
 };
 
 struct ThrowingDestructor {
-	~ThrowingDestructor() noexcept(false);
+	~ThrowingDestructor() noexcept(false) {}
 };
 
 struct TrivialHolder {

@@ -871,7 +871,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 	// id is assigned below (for locals) after this lambda is constructed, so it
 	// must be captured by reference.
 	auto register_destructor_if_needed = [this, &local_var_id, &destructor_skip](const TypeInfo* type_info) {
-		if (!type_info || !type_info->getStructInfo() || !type_info->getStructInfo()->hasDestructor()) {
+		if (!type_info || !type_info->getStructInfo() || !needsDestructorCleanup(*type_info->getStructInfo())) {
 			return;
 		}
 		registerVariableWithDestructor(VariableKey{local_var_id}, type_info->name(), destructor_skip);
@@ -2317,7 +2317,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 		}
 		const TypeInfo* type_info = tryGetTypeInfo(type_node.type_index());
 		const StructTypeInfo* struct_info = type_info != nullptr ? type_info->getStructInfo() : nullptr;
-		if (struct_info != nullptr && struct_info->hasDestructor()) {
+		if (struct_info != nullptr && needsDestructorCleanup(*struct_info)) {
 			startConstructionTracking();
 		}
 		return ResultDestination{
@@ -2336,7 +2336,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 		type_node.category() == TypeCategory::Struct && runtime_pointer_depth == 0 &&
 		!type_node.is_reference() && !type_node.is_rvalue_reference()) {
 		const TypeInfo* type_info = tryGetTypeInfo(type_node.type_index());
-		if (type_info != nullptr && type_info->getStructInfo() != nullptr && type_info->getStructInfo()->hasDestructor()) {
+		if (type_info != nullptr && type_info->getStructInfo() != nullptr && needsDestructorCleanup(*type_info->getStructInfo())) {
 			startConstructionTracking();
 		}
 	}
@@ -2729,7 +2729,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 									{});
 							}
 
-							if (struct_info.hasDestructor()) {
+							if (needsDestructorCleanup(struct_info)) {
 								startConstructionTracking();
 							}
 
@@ -3313,7 +3313,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 							}
 
 							// Register for destructor if needed
-							if (struct_info.hasDestructor()) {
+							if (needsDestructorCleanup(struct_info)) {
 								registerVariableWithDestructor(VariableKey{local_var_id}, type_info->name(), destructor_skip);
 							}
 							emitMarkConstructed(decl.identifier_token());
@@ -3980,7 +3980,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 						{});
 				}
 
-				if (type_info->getStructInfo()->hasDestructor()) {
+				if (needsDestructorCleanup(*type_info->getStructInfo())) {
 					startConstructionTracking();
 				}
 
@@ -4231,7 +4231,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 								});
 
 								// Register for destructor if needed
-								if (type_info->getStructInfo()->hasDestructor()) {
+								if (needsDestructorCleanup(*type_info->getStructInfo())) {
 									registerVariableWithDestructor(VariableKey{local_var_id}, type_info->name(), destructor_skip);
 								}
 							}
@@ -4852,7 +4852,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 			}
 
 				// If this struct has a destructor, register it for automatic cleanup
-			if (type_info->getStructInfo() && type_info->getStructInfo()->hasDestructor()) {
+			if (type_info->getStructInfo() && needsDestructorCleanup(*type_info->getStructInfo())) {
 				registerVariableWithDestructor(VariableKey{local_var_id}, type_info->name(), destructor_skip);
 			}
 			emitMarkConstructed(node.declaration().identifier_token());

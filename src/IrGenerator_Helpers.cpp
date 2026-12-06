@@ -948,8 +948,10 @@ void AstToIr::emitPendingFunctionCleanupLP(const Token& token) {
 	//     that must be resolved by handleFunctionCleanupLP().  On Windows, the
 	//     ElfCatchNoMatch handler is a no-op, but emitting an extra FunctionCleanupLP
 	//     with empty cleanup actions is also a no-op there (early return in the handler).
-	if (pending_function_cleanup_vars_.empty() && pending_return_slot_cleanup_actions_.empty() && !function_has_typed_catch_)
+	if (pending_function_cleanup_vars_.empty() && pending_return_slot_cleanup_actions_.empty() &&
+		pending_subobject_cleanup_actions_.empty() && !function_has_typed_catch_) {
 		return;
+	}
 
 	FunctionCleanupLPOp cleanup_op;
 	cleanup_op.cleanup_actions = std::move(pending_function_cleanup_vars_);
@@ -959,6 +961,12 @@ void AstToIr::emitPendingFunctionCleanupLP(const Token& token) {
 		cleanup_op.cleanup_actions.push_back(std::move(action));
 	}
 	pending_return_slot_cleanup_actions_.clear();
+	// Subobject cleanups are registered in construction order; unwind runs them
+	// in reverse. They are skipped once the owning object is fully constructed.
+	for (auto it = pending_subobject_cleanup_actions_.rbegin(); it != pending_subobject_cleanup_actions_.rend(); ++it) {
+		cleanup_op.cleanup_actions.push_back(*it);
+	}
+	pending_subobject_cleanup_actions_.clear();
 	ir_.addInstruction(IrInstruction(IrOpcode::FunctionCleanupLP, std::move(cleanup_op), token));
 	function_has_typed_catch_ = false;
 }
@@ -966,7 +974,7 @@ void AstToIr::emitPendingFunctionCleanupLP(const Token& token) {
 void AstToIr::registerHiddenReturnSlotCleanup(const Token& token) {
 	const TypeInfo* type_info = tryGetTypeInfo(current_function_return_type_index_);
 	const StructTypeInfo* struct_info = type_info != nullptr ? type_info->getStructInfo() : nullptr;
-	if (struct_info == nullptr || !struct_info->hasDestructor()) {
+	if (struct_info == nullptr || !needsDestructorCleanup(*struct_info)) {
 		return;
 	}
 	// The flag starts zeroed and is set only after the result construction
@@ -999,6 +1007,17 @@ void AstToIr::registerVariableWithDestructor(VariableKey variable_key, StringHan
 		}
 		scope_stack_.back().push_back({variable_key, struct_name, skip});
 	}
+}
+
+void AstToIr::registerSubobjectCleanup(StringHandle struct_name, LocalVarId constructor_flag, LocalVarId owner_flag, int offset) {
+	CleanupAction action;
+	action.struct_name = struct_name;
+	action.variable_key = StringTable::getOrInternStringHandle("this");
+	action.construction_flag_id = constructor_flag;
+	action.skip_if_constructed_id = owner_flag;
+	action.base_class_offset = offset;
+	action.object_is_pointer = true;
+	pending_subobject_cleanup_actions_.push_back(std::move(action));
 }
 
 void AstToIr::registerFullExpressionTempDestructor(StringHandle struct_name,

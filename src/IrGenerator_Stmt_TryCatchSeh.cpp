@@ -189,7 +189,7 @@ void AstToIr::visitTryStatementNode(const TryStatementNode& node) {
 					if (!type_node.is_reference() && type_node.category() == TypeCategory::Struct && type_index.is_valid()) {
 						if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
 							const StructTypeInfo* struct_info = type_info->getStructInfo();
-							if (struct_info && struct_info->hasDestructor()) {
+							if (struct_info && needsDestructorCleanup(*struct_info)) {
 								registerVariableWithDestructor(
 									VariableKey{exception_local_id},
 									type_info->name());

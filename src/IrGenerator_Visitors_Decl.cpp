@@ -2510,6 +2510,16 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 
 	enterConstructorScope(base_ctor_mangled_name);
 
+	// Split virtual-base constructors have two bodies sharing one unmangled
+	// name; their construction flags cannot be reserved reliably yet.
+	const bool track_subobject_construction = !emit_split_ctor_variants;
+	const LocalVarId owner_flag{track_subobject_construction ? LocalVarId{next_synthetic_construction_flag_id_++} : LocalVarId{}};
+	if (track_subobject_construction) {
+		LocalConstructionOp init_owner;
+		init_owner.local_id = owner_flag;
+		ir_.addInstruction(IrInstruction(IrOpcode::InitLocalConstruction, std::move(init_owner), node.name_token()));
+	}
+
 	// C++11 Delegating constructor: if present, ONLY call the target constructor
 	// No base class or member initialization should happen
 	if (node.delegating_initializer().has_value()) {
@@ -3085,14 +3095,27 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 										const size_t element_offset = member.offset + element_index * element_stride;
 										assert(element_offset <= static_cast<size_t>(std::numeric_limits<int>::max()) &&
 											"Member offset exceeds int range");
-										ConstructorCallOp ctor_op;
-										ctor_op.object = StringTable::getOrInternStringHandle("this");
-										ctor_op.base_class_offset = static_cast<int>(element_offset);
-										if (member_type_info.getStructInfo()) {
-											fillInDefaultConstructorArguments(ctor_op, *member_type_info.getStructInfo());
-											finalizeConstructorCallOp(ctor_op, *member_type_info.getStructInfo(), node.name_token());
+										if (track_subobject_construction) {
+											const LocalVarId member_flag{next_synthetic_construction_flag_id_++};
+											LocalConstructionOp init_member;
+											init_member.local_id = member_flag;
+											ir_.addInstruction(IrInstruction(IrOpcode::InitLocalConstruction, std::move(init_member), node.name_token()));
+											ConstructorCallOp ctor_op;
+											ctor_op.object = StringTable::getOrInternStringHandle("this");
+											ctor_op.base_class_offset = static_cast<int>(element_offset);
+											if (member_type_info.getStructInfo()) {
+												fillInDefaultConstructorArguments(ctor_op, *member_type_info.getStructInfo());
+												finalizeConstructorCallOp(ctor_op, *member_type_info.getStructInfo(), node.name_token());
+											}
+											ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token()));
+											LocalConstructionOp mark_member;
+											mark_member.local_id = member_flag;
+											ir_.addInstruction(IrInstruction(IrOpcode::MarkConstructed, std::move(mark_member), node.name_token()));
+											const StructTypeInfo* member_record = member_type_info.getStructInfo();
+											if (member_record != nullptr && needsDestructorCleanup(*member_record)) {
+												registerSubobjectCleanup(member_type_info.name(), member_flag, owner_flag, static_cast<int>(element_offset));
+											}
 										}
-										ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token()));
 									}
 									continue;  // Skip the MemberStore since constructor handles initialization
 								} else {
@@ -3514,10 +3537,17 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 		visit(statement);
 	});
 
+	if (track_subobject_construction) {
+		LocalConstructionOp mark_owner;
+		mark_owner.local_id = owner_flag;
+		ir_.addInstruction(IrInstruction(IrOpcode::MarkConstructed, std::move(mark_owner), node.name_token()));
+	}
+
 	// Add implicit return for constructor (constructors don't have explicit return statements)
 	emitVoidReturn(node.name_token());
 
 	symbol_table.exit_scope();
+	emitPendingFunctionCleanupLP(node.name_token());
 	// Don't clear current_function_name_ here - let the top-level visitor manage it
 }
 
@@ -3623,30 +3653,30 @@ void AstToIr::emitCoffDeletingDestructors(StringHandle owner, const StructTypeIn
 	emitDeletingDestructor(NameMangling::DestructorVariant::VectorDeleting);
 }
 
-bool AstToIr::requestCoffImplicitDestructor(const StructTypeInfo& record) {
-	if (NameMangling::g_mangling_style != NameMangling::ManglingStyle::MSVC || record.hasDestructor() || record.isDestructorDeleted() ||
-		!record.hasCompleteObjectLayout() || record.is_union) {
+bool AstToIr::requestImplicitDestructor(const StructTypeInfo& record) {
+	if (record.hasDestructor() || record.isDestructorDeleted() || !record.hasCompleteObjectLayout() || record.is_union) {
 		return false;
 	}
 	if (!record.own_type_index_) {
 		throw InternalError("Complete record has no type identity for implicit destructor emission");
 	}
 	const TypeIndex identity = *record.own_type_index_;
-	if (requested_coff_implicit_destructors_.contains(identity)) {
+	if (requested_implicit_destructors_.contains(identity)) {
 		return true;
 	}
 	if (hasStructTrivialDestructor(&record)) {
 		return false;
 	}
-	requested_coff_implicit_destructors_.insert(identity);
-	pending_coff_implicit_destructors_.push_back(identity);
+	requested_implicit_destructors_.insert(identity);
+	pending_implicit_destructors_.push_back(identity);
 	return true;
 }
 
-void AstToIr::generateCoffImplicitDestructors() {
-	if (NameMangling::g_mangling_style != NameMangling::ManglingStyle::MSVC) {
-		return;
-	}
+bool AstToIr::needsDestructorCleanup(const StructTypeInfo& record) {
+	return record.hasDestructor() || requestImplicitDestructor(record);
+}
+
+void AstToIr::generateImplicitDestructors() {
 	// COFF emits vtables for owners with a member definition in this TU.
 	for (const IrInstruction& instruction : ir_.getInstructions()) {
 		if (instruction.getOpcode() != IrOpcode::FunctionDecl) {
@@ -3659,7 +3689,7 @@ void AstToIr::generateCoffImplicitDestructors() {
 		const TypeInfo* type = findTypeByName(owner);
 		const StructTypeInfo* record = type != nullptr ? type->getStructInfo() : nullptr;
 		if (record != nullptr && NameMangling::hasCoffImplicitVirtualDestructor(*record)) {
-			requestCoffImplicitDestructor(*record);
+			requestImplicitDestructor(*record);
 		}
 	}
 	const auto& canonical_types = requireFrontendContext().canonicalTypes();
@@ -3680,19 +3710,19 @@ void AstToIr::generateCoffImplicitDestructors() {
 	auto destructibleType = [&](TypeIndex index) -> const TypeInfo* {
 		const TypeInfo* type = resolveAliasTypeInfo(index).terminal_type_info;
 		const StructTypeInfo* record = type != nullptr ? type->getStructInfo() : nullptr;
-		if (record != nullptr && (record->hasDestructor() || requestCoffImplicitDestructor(*record))) {
+		if (record != nullptr && (record->hasDestructor() || requestImplicitDestructor(*record))) {
 			return type;
 		}
 		return nullptr;
 	};
-	while (!pending_coff_implicit_destructors_.empty()) {
-		const TypeIndex identity = pending_coff_implicit_destructors_.back();
-		pending_coff_implicit_destructors_.pop_back();
+	while (!pending_implicit_destructors_.empty()) {
+		const TypeIndex identity = pending_implicit_destructors_.back();
+		pending_implicit_destructors_.pop_back();
 		const TypeInfo& type = getTypeInfo(identity);
 		const StructTypeInfo& record = *type.getStructInfo();
 		const bool is_noexcept = isStructNothrowDestructible(&record);
 		auto beginBody = [&](Variant variant) {
-			const StringHandle name = NameMangling::generateMsvcDestructorBodyName(type.name(), variant);
+			const StringHandle name = StringTable::getOrInternStringHandle(NameMangling::generateImplicitDestructorName(type.name(), variant));
 			if (!generated_function_names_.insert(name).second) {
 				return false;
 			}
@@ -3764,7 +3794,7 @@ void AstToIr::generateCoffImplicitDestructors() {
 			}
 		}
 		emitVoidReturn(token);
-		if (NameMangling::hasCoffImplicitVirtualDestructor(record)) {
+		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC && NameMangling::hasCoffImplicitVirtualDestructor(record)) {
 			emitCoffDeletingDestructors(type.name(), record, DeletingDestructorLinkage::Inline, token);
 		}
 	}

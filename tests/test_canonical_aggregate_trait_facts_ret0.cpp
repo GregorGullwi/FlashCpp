@@ -7,7 +7,7 @@ struct TrivialLeaf {
 };
 
 struct NontrivialDestructor {
-	~NontrivialDestructor();
+	~NontrivialDestructor() {}
 };
 
 template<typename T>

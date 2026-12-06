@@ -2434,6 +2434,14 @@ void AstToIr::generateTrivialDefaultConstructors() {
 
 			ir_.addInstruction(IrInstruction(IrOpcode::FunctionDecl, std::move(ctor_decl_op), Token()));
 
+			const bool track_subobject_construction = !emit_base_object_variant;
+			const LocalVarId owner_flag{track_subobject_construction ? LocalVarId{next_synthetic_construction_flag_id_++} : LocalVarId{}};
+			if (track_subobject_construction) {
+				LocalConstructionOp init_owner;
+				init_owner.local_id = owner_flag;
+				ir_.addInstruction(IrInstruction(IrOpcode::InitLocalConstruction, std::move(init_owner), Token()));
+			}
+
 			if (initializes_virtual_bases) {
 				const auto skip = uses_most_derived_flag ? emitMsvcMostDerivedConstructorGuard(Token{}) : StringHandle{};
 				for (const ImplicitDefaultBaseInitialization& virtual_base :
@@ -2548,15 +2556,27 @@ void AstToIr::generateTrivialDefaultConstructors() {
 							member.offset + element_index * initialization.element_stride;
 						assert(element_offset <= static_cast<size_t>(std::numeric_limits<int>::max()) &&
 							"Member offset exceeds int range");
-						ConstructorCallOp ctor_op;
-						ctor_op.object = StringTable::getOrInternStringHandle("this");
-						ctor_op.base_class_offset = static_cast<int>(element_offset);
-						fillInDefaultConstructorArguments(ctor_op, *member_struct_info);
-						queueConstructorDefinition(
-							getTypeInfo(member.type_index),
-							ctor_op.resolved_constructor);
-						finalizeConstructorCallOp(ctor_op, *member_struct_info, Token());
-						ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
+						if (track_subobject_construction) {
+							const LocalVarId member_flag{next_synthetic_construction_flag_id_++};
+							LocalConstructionOp init_member;
+							init_member.local_id = member_flag;
+							ir_.addInstruction(IrInstruction(IrOpcode::InitLocalConstruction, std::move(init_member), Token()));
+							ConstructorCallOp ctor_op;
+							ctor_op.object = StringTable::getOrInternStringHandle("this");
+							ctor_op.base_class_offset = static_cast<int>(element_offset);
+							fillInDefaultConstructorArguments(ctor_op, *member_struct_info);
+							queueConstructorDefinition(
+								getTypeInfo(member.type_index),
+								ctor_op.resolved_constructor);
+							finalizeConstructorCallOp(ctor_op, *member_struct_info, Token());
+							ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
+							LocalConstructionOp mark_member;
+							mark_member.local_id = member_flag;
+							ir_.addInstruction(IrInstruction(IrOpcode::MarkConstructed, std::move(mark_member), Token()));
+							if (needsDestructorCleanup(*member_struct_info)) {
+								registerSubobjectCleanup(type_info->name(), member_flag, owner_flag, static_cast<int>(element_offset));
+							}
+						}
 					}
 					continue;
 				}
@@ -2604,6 +2624,12 @@ void AstToIr::generateTrivialDefaultConstructors() {
 			}
 
 			current_struct_name_ = saved_struct_name;
+
+			if (track_subobject_construction) {
+				LocalConstructionOp mark_owner;
+				mark_owner.local_id = owner_flag;
+				ir_.addInstruction(IrInstruction(IrOpcode::MarkConstructed, std::move(mark_owner), Token()));
+			}
 
 			// Emit return
 			emitVoidReturn(Token());

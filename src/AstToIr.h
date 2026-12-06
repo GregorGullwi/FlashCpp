@@ -100,7 +100,7 @@ public:
 	void generateCollectedLambdas();
 
 	void generateCollectedLocalStructMembers();
-	void generateCoffImplicitDestructors();
+	void generateImplicitDestructors();
 
 	void generateDeferredMemberFunctions();
 
@@ -369,6 +369,7 @@ private:
 
 	void registerVariableWithDestructor(VariableKey variable_key, StringHandle struct_name);
 	void registerVariableWithDestructor(VariableKey variable_key, StringHandle struct_name, DestructorSkip skip);
+	void registerSubobjectCleanup(StringHandle struct_name, LocalVarId constructor_flag, LocalVarId owner_flag, int offset);
 	void registerFullExpressionTempDestructor(StringHandle struct_name,
 											  std::variant<StringHandle, TempVar, LocalVarId> object,
 											  bool object_is_pointer = false);
@@ -387,6 +388,7 @@ private:
 	// Phase 2 capture state: vars captured by exitFunctionScope() awaiting LP emission
 	std::vector<CleanupAction> pending_function_cleanup_vars_;
 	std::vector<CleanupAction> pending_return_slot_cleanup_actions_;
+	std::vector<CleanupAction> pending_subobject_cleanup_actions_;
 	uint32_t next_synthetic_construction_flag_id_ = 0x80000000u;
 	std::vector<FullExpressionTempDestructorInfo> pending_full_expression_temp_dtors_;
 	TemplateVector<CatchScopeContext, 4> catch_scope_stack_;
@@ -671,7 +673,8 @@ private:
 	ExprResult generateTypeTraitIr(const TypeTraitExprNode& traitNode);
 	ExprResult generateNewExpressionIr(const NewExpressionNode& newExpr);
 	ExprResult generateDeleteExpressionIr(const DeleteExpressionNode& deleteExpr);
-	bool requestCoffImplicitDestructor(const StructTypeInfo& record);
+	bool requestImplicitDestructor(const StructTypeInfo& record);
+	bool needsDestructorCleanup(const StructTypeInfo& record);
 	enum class DeletingDestructorLinkage : uint8_t { Inline, OutOfLine };
 	void emitCoffDeletingDestructors(StringHandle owner, const StructTypeInfo& record, DeletingDestructorLinkage linkage, const Token& token);
 	void emitReverseArrayDestructors(IrValue pointer, IrValue count, StringHandle struct_name, size_t element_size, const Token& token);
@@ -1842,8 +1845,8 @@ private:
 	// Key: mangled function name - prevents generating the same function body multiple times
 	// Phase 4: Using StringHandle
 	std::unordered_set<StringHandle> generated_function_names_;
-	std::vector<TypeIndex> pending_coff_implicit_destructors_;
-	TypeIndexSet requested_coff_implicit_destructors_;
+	std::vector<TypeIndex> pending_implicit_destructors_;
+	TypeIndexSet requested_implicit_destructors_;
 
 	// Member-function-pointer descriptors already emitted in this translation unit.
 	std::unordered_set<StringHandle> emitted_member_function_pointer_descriptors_;
