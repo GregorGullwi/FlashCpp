@@ -3739,53 +3739,16 @@ std::optional<TypeSpecifierNode> Parser::get_expression_type(const ASTNode& expr
 		auto lhs_type_opt = get_expression_type(binary.get_lhs());
 		auto rhs_type_opt = get_expression_type(binary.get_rhs());
 
-		auto get_overload_return_type = [&]() -> std::optional<TypeSpecifierNode> {
-			if (binary.has_resolved_member_operator_overload()) {
-				const StructMemberFunction* member_overload = binary.resolved_member_operator_overload();
-				if (!member_overload || !member_overload->function_decl.is<FunctionDeclarationNode>()) {
-					return std::nullopt;
-				}
-
-				const auto& type_node = member_overload->function_decl.as<FunctionDeclarationNode>().decl_node().type_node();
-				if (!type_node.is<TypeSpecifierNode>()) {
-					return std::nullopt;
-				}
-
-				TypeSpecifierNode return_type = type_node.as<TypeSpecifierNode>();
-				if (lhs_type_opt.has_value() && lhs_type_opt->type_index().is_valid()) {
-					return_type = resolveBinaryOperatorTypeForSelfReference(return_type, lhs_type_opt->type_index());
-				}
-				return return_type;
-			}
-
-			if (binary.has_resolved_free_function_operator_overload()) {
-				const FunctionDeclarationNode* free_function_overload = binary.resolved_free_function_operator_overload();
-				if (!free_function_overload) {
-					return std::nullopt;
-				}
-
-				const ASTNode& type_node = free_function_overload->decl_node().type_node();
-				if (!type_node.is<TypeSpecifierNode>()) {
-					return std::nullopt;
-				}
-				TypeSpecifierNode return_type = type_node.as<TypeSpecifierNode>();
-				if (lhs_type_opt.has_value() && lhs_type_opt->type_index().is_valid()) {
-					return_type = resolveBinaryOperatorTypeForSelfReference(return_type, lhs_type_opt->type_index());
-				}
-				if (rhs_type_opt.has_value() && rhs_type_opt->type_index().is_valid()) {
-					return_type = resolveBinaryOperatorTypeForSelfReference(return_type, rhs_type_opt->type_index());
-				}
-				return return_type;
-			}
-
-			return std::nullopt;
-		};
-
 		if (binary.has_ambiguous_operator_overload()) {
 			return std::nullopt;
 		}
 
-		if (auto overload_return_type = get_overload_return_type(); overload_return_type.has_value()) {
+		// Boundary 4: semantic analysis owns the resolved overload's result type.
+		if (auto overload_return_type = semantic_analysis_.resolveBinaryOperatorOverloadResultType(
+				binary,
+				lhs_type_opt.has_value() ? &*lhs_type_opt : nullptr,
+				rhs_type_opt.has_value() ? &*rhs_type_opt : nullptr);
+			overload_return_type.has_value()) {
 			return *overload_return_type;
 		}
 

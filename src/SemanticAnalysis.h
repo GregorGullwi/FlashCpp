@@ -256,6 +256,8 @@ public:
 	SemanticExprInfo expressionSemantics(const ASTNode& node);
 	ValueCategory expressionValueCategory(const ASTNode& node) { return inferExpressionValueCategory(node); }
 	std::optional<SemanticBinaryOperationFacts> getPublishedBinaryOperationFacts(const ExpressionNode& node) const;
+	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultType(const BinaryOperatorNode& binary,
+		const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
 	bool isParserAttached() const { return parser_ != nullptr; }
 	bool hasPostParseNormalizationStarted() const;
 	bool hasPostParseNormalizationCompleted() const;
