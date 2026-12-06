@@ -3212,7 +3212,7 @@ std::optional<ExprResult> AstToIr::tryApplySemaCallArgReferenceBinding(ExprResul
 			return;
 		}
 		const StructTypeInfo* struct_info = type_info->getStructInfo();
-		if (!struct_info || !struct_info->hasDestructor()) {
+		if (!struct_info || !needsDestructorCleanup(*struct_info)) {
 			return;
 		}
 		if (const auto* temp_var = std::get_if<TempVar>(&value_result.value)) {

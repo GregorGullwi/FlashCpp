@@ -960,6 +960,7 @@ private:
 	void emitLeaLabelAddress(X64Register destination_register, StringHandle target_label);
 
 	uint32_t emitJumpIfZeroRel32Placeholder();
+	uint32_t emitJumpIfNonZeroRel32Placeholder();
 
 	uint32_t emitSubRSPImm32Placeholder();
 

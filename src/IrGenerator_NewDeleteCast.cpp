@@ -357,7 +357,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 					if (const auto* record = type_info->getStructInfo()) {
 						array_struct_info = record;
 						needs_ctor_loop = record->hasAnyConstructor();
-						op.needs_cookie = heapArrayNeedsCookie(*record) || requestCoffImplicitDestructor(*record);
+						op.needs_cookie = heapArrayNeedsCookie(*record) || requestImplicitDestructor(*record);
 					}
 				}
 			}
@@ -749,7 +749,7 @@ ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& delet
 		call.arguments.push_back(makeTypedValue(TypeCategory::Int, SizeInBits{32}, is_array ? 3ULL : 1ULL));
 		ir_.addInstruction(IrInstruction(IrOpcode::VirtualCall, std::move(call), token));
 	} else {
-		const bool implicit_destructor = record != nullptr && requestCoffImplicitDestructor(*record);
+		const bool implicit_destructor = record != nullptr && requestImplicitDestructor(*record);
 		if (is_array && record != nullptr && (implicit_destructor || heapArrayNeedsCookie(*record))) {
 			emitArrayDestructionAndDeallocation(pointer, type->name(), toSizeT(record->sizeInBytes()), token);
 			ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = done}, token));

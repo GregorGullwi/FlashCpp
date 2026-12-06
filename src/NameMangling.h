@@ -5084,6 +5084,29 @@ inline MangledName generateItaniumDestructorVariantName(const DestructorDeclarat
 	return MangledName(builder.commit());
 }
 
+// Implicit destructors have no AST node. Encode their D1/D2 variants directly
+// for Itanium and reuse the canonical COFF destructor encoder otherwise.
+inline MangledName generateImplicitDestructorName(StringHandle owner, DestructorVariant variant) {
+	if (g_mangling_style == ManglingStyle::Itanium) {
+		const std::string_view owner_view = StringTable::getStringView(owner);
+		const size_t separator = owner_view.rfind("::");
+		const std::string_view class_name = separator == std::string_view::npos ? owner_view : owner_view.substr(separator + 2);
+		const std::string_view dtor_name = StringBuilder().append("~"sv).append(class_name).commit();
+		TypeSpecifierNode return_type(TypeCategory::Void, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+		const std::span<const TypeSpecifierNode> params;
+		StringBuilder builder;
+		ItaniumManglingCtx ctx(builder);
+		if (owner.isValid()) {
+			populateSubstitutionsFromClassContext(ctx, owner, {});
+		}
+		const std::string_view marker = variant == DestructorVariant::BaseObject ? "D2" : "D1";
+		generateItaniumMangledName(ctx, dtor_name, return_type, params, false, owner, {}, false,
+			ReferenceQualifier::None, ConstructorVariant::Complete, marker);
+		return MangledName(builder.commit());
+	}
+	return generateMsvcDestructorBodyName(owner, variant);
+}
+
 inline MangledName generateDestructorVariantName(
 	const DestructorDeclarationNode& dtor_node, DestructorVariant variant, std::span<const std::string_view> namespace_path) {
 	if (g_mangling_style == ManglingStyle::Itanium) {

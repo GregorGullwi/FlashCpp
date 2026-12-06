@@ -1235,6 +1235,12 @@ struct CleanupAction {
 	VariableKey variable_key;
 	bool is_hidden_return_slot = false;
 	LocalVarId construction_flag_id;
+	// Subobject cleanup inside a constructor uses `this` as a pointer plus a
+	// published offset, and is skipped once the owning object is fully built.
+	int base_class_offset = 0;
+	bool object_is_pointer = false;
+	bool call_base_object_variant = false;
+	LocalVarId skip_if_constructed_id{};
 };
 
 // Function-level cleanup landing pad (ELF/Linux only)

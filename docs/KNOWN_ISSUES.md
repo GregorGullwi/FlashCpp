@@ -1231,10 +1231,11 @@ emission repeatedly scans the symbol table while resolving relocations,
 which can slow compilation of deep polymorphic hierarchies. COFF ordinary
 `new` and `delete` call the global MSVC allocation and deallocation operators.
 Class-specific operator lookup and the aligned forms still need implementation.
-Heap deletion can emit implicit destructors for records with non-trivial members
-or bases. This also supplies the array cookie when allocating those records. Implicit
-destructors for automatic objects and cleanup after a throwing subobject
-destructor still need implementation.
+Heap deletion, automatic objects, and cleanup after a throwing subobject
+constructor all emit implicit destructors for records with non-trivial members or
+bases. Cleanup during a throwing constructor currently tracks default-constructed
+members; base subobjects completed before a later throw are still left to the
+owner's destructor.
 
 A constructor on a class-template specialization can drop an explicit
 initializer for a virtual base. When the base has no default constructor, this
