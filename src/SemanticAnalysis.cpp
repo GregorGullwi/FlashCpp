@@ -6540,7 +6540,8 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 		const ExpressionNode& expr = expression_node.as<ExpressionNode>();
 		return std::holds_alternative<IdentifierNode>(expr) || std::holds_alternative<QualifiedIdentifierNode>(expr) ||
 			std::holds_alternative<StringLiteralNode>(expr) || std::holds_alternative<NumericLiteralNode>(expr) ||
-			std::holds_alternative<BoolLiteralNode>(expr) || std::holds_alternative<BinaryOperatorNode>(expr);
+			std::holds_alternative<BoolLiteralNode>(expr) || std::holds_alternative<BinaryOperatorNode>(expr) ||
+			std::holds_alternative<UnaryOperatorNode>(expr) || std::holds_alternative<TernaryOperatorNode>(expr);
 	};
 	stats_.expressions_visited++;
 
@@ -8111,6 +8112,20 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 	TypeSpecifierNode type;
 	bool has_resolved_static_member_type = false;
 	const ExpressionNode& expr = node.as<ExpressionNode>();
+	ValueCategory result_category = slot->value_category;
+	const bool uses_published_result =
+		std::holds_alternative<BinaryOperatorNode>(expr) ||
+		std::holds_alternative<UnaryOperatorNode>(expr) ||
+		std::holds_alternative<TernaryOperatorNode>(expr);
+	if (uses_published_result && slot->expression_result_id) {
+		const SemanticExprInfo& published =
+			requireFrontendContext().semanticExpressionResults().get(slot->expression_result_id);
+		if (published.type_id) {
+			type = materializeTypeSpecifier(type_context_.get(published.type_id));
+			result_category = published.value_category;
+			has_resolved_static_member_type = true;
+		}
+	}
 	const QualifiedIdentifierNode* qualified_identifier =
 		std::get_if<QualifiedIdentifierNode>(&expr);
 	if (qualified_identifier != nullptr) {
@@ -8128,7 +8143,7 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 	if (!has_resolved_static_member_type) {
 		type = materializeTypeSpecifier(type_context_.get(slot->type_id));
 	}
-	switch (slot->value_category) {
+	switch (result_category) {
 		case ValueCategory::LValue:
 			type.set_reference_qualifier(ReferenceQualifier::LValueReference);
 			break;
