@@ -314,9 +314,8 @@ std::optional<ASTNode> Parser::instantiateLazyMemberFunction(
 										sub_type.add_pointer_level(ptr_cv);
 									}
 								} else {
-									for (const auto& pl : param_type_spec.pointer_levels()) {
+									for (const auto& pl : param_type_spec.pointer_levels())
 										sub_type.add_pointer_level(pl.cv_qualifier);
-									}
 								}
 								sub_type.set_reference_qualifier(
 									collapseReferenceQualifiers(
