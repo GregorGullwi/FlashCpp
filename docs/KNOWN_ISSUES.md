@@ -576,15 +576,16 @@ normalization exports sema's already-inferred member/free operator result into
 the `ExprId` result arena with an `IsOperatorResultPublished` flag. Losing the
 overload or its type clears that flag, and `setSlot` refreshes the published
 general fact and clears the flag whenever a slot mutation changes type, value
-category, or cast info. Only the decltype result query checks the flag; the
-general type query and `expressionSemantics` still read the published type
-without it, which is intentional because unary/ternary records are unflagged.
+category, or cast info. A separate `IsResultPublished` flag marks every published
+expression result; it is cleared when the slot loses its type and is checked by
+the general type query and `expressionSemantics`. The decltype result query keeps
+the selected declaration's spelling and reference shape; it does not compare
+against the published canonical type because alias, auto-return, and owner-based
+self-reference paths legitimately produce different canonical shapes.
 
 Fresh-slot conversion annotations can still orphan the slot that carries the
-`ExprId`, leaving an unreachable arena record, and the fast-path
-`materializeTypeSpecifier` round-trip can lose structural reference spelling and
-alias names for declaration-facing queries. Extend the validity model to those
-paths before treating the record as the single authority and deleting the
+`ExprId`, leaving an unreachable arena record. Extend the validity model to that
+path before treating the record as the single authority and deleting the
 declaration-based fallback.
 
 ## User-defined conversion identity gaps
@@ -1080,6 +1081,16 @@ all template overloads for `_Seek_to` failed, followed by codegen diagnostics in
 the MSVC `view_interface` implementation because `operator==` is unavailable.
 These are generic constrained iterator/member lookup and operator-materialization
 gaps; the compiler does not special-case those library names.
+
+## constexpr template operator calls crash during evaluation
+
+A `static_assert` over a constexpr call chain through a class template's
+`constexpr operator+` and a constexpr function template taking the operator
+result by value fails with `Fatal error: Bad optional access`. The same snippet
+fails on unmodified `main` and on the boundary-4 result stack, so this is
+pre-existing and unrelated to declaration-facing operator result publication.
+The fault appears to be in constant evaluation of the rewritten template call,
+not in `decltype` or type publication.
 
 ## Non-standard layout/constexpr acceptance gaps tracked as compatibility tests
 These tests are intentionally kept in compatibility form so the current FlashCpp

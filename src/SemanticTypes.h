@@ -235,6 +235,7 @@ enum class SemanticExprFlags : uint8_t {
 	IsConstantEvaluated = 1 << 1,
 	IsOverloadSet = 1 << 2,
 	IsOperatorResultPublished = 1 << 3,
+	IsResultPublished = 1 << 4,
 };
 
 inline SemanticExprFlags operator|(SemanticExprFlags a, SemanticExprFlags b) {
@@ -293,6 +294,20 @@ public:
 			throw InternalError("semantic expression result: invalid ExprId");
 		}
 		return results_[id.value - 1u];
+	}
+
+	const SemanticExprInfo* find(ExprId id) const {
+		if (!id || id.value > results_.size()) {
+			return nullptr;
+		}
+		return &results_[id.value - 1u];
+	}
+
+	SemanticExprInfo* findMutable(ExprId id) {
+		if (!id || id.value > results_.size()) {
+			return nullptr;
+		}
+		return &results_[id.value - 1u];
 	}
 
 	size_t size() const { return results_.size(); }

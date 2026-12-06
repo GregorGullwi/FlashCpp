@@ -24,6 +24,14 @@ struct Wrapper {
 
 using Wrapped = Wrapper<long>;
 
+struct AutoBox {
+	int value;
+
+	auto operator+(const AutoBox& other) const {
+		return value + other.value;
+	}
+};
+
 int takeBox(Box value) {
 	return value.value;
 }
@@ -50,6 +58,13 @@ int main() {
 	// published result must survive that slot mutation.
 	if (takeBox(left + right) != 8) {
 		return 4;
+	}
+
+	AutoBox deduced_a{3};
+	AutoBox deduced_b{4};
+	static_assert(__is_same(decltype(deduced_a + deduced_b), int));
+	if ((deduced_a + deduced_b) != 7) {
+		return 5;
 	}
 	return 0;
 }
