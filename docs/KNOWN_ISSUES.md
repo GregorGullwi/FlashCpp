@@ -1205,7 +1205,11 @@ thunk with the complete layout's offsets. Native `vtordisp` compatibility still
 requires the MSVC construction-time layout, and covariant returns still need
 separate return-value adjustment. An implicit derived deleting destructor can
 still use the primary base's deleting entry point and therefore omit cleanup of
-other bases and members. Non-polymorphic `delete` still calls `free` directly.
+other bases and members. COFF ordinary `new` and `delete` call the global MSVC
+allocation and deallocation operators. Class-specific operator lookup and
+the aligned forms still need implementation. A class with non-trivial members
+can lack an emitted implicit destructor. Heap arrays of such classes omit
+the destructor calls and the MSVC array cookie.
 
 A constructor on a class-template specialization can drop an explicit
 initializer for a virtual base. When the base has no default constructor, this

@@ -3739,7 +3739,17 @@ public:
 			}
 			return;
 		}
-		appendName(name);
+		if (namespaces.empty() && name == "operator new") {
+			out() += "?2";
+		} else if (namespaces.empty() && name == "operator delete") {
+			out() += "?3";
+		} else if (namespaces.empty() && name == "operator new[]") {
+			out() += "?_U";
+		} else if (namespaces.empty() && name == "operator delete[]") {
+			out() += "?_V";
+		} else {
+			appendName(name);
+		}
 		for (auto it = namespaces.rbegin(); it != namespaces.rend(); ++it) {
 			appendName(*it);
 		}

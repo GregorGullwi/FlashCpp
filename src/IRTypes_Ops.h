@@ -1106,6 +1106,8 @@ struct HeapAllocOp {
 	TypeCategory opType() const { return type_index.category(); }
 };
 
+inline constexpr int kArrayAllocationCookieSize = 8;
+
 // Heap array allocation (new[] operator)
 struct HeapAllocArrayOp {
 	TempVar result;				// Result pointer variable
@@ -1117,15 +1119,13 @@ struct HeapAllocArrayOp {
 	TypeCategory opType() const { return type_index.category(); }
 };
 
-// Heap free (delete operator)
-struct HeapFreeOp {
-	IrValue pointer;			 // Pointer to free (TempVar or string_view)
-};
+enum class HeapAllocationForm : uint8_t { Scalar, Array };
 
-// Heap array free (delete[] operator)
-struct HeapFreeArrayOp {
-	IrValue pointer;			 // Pointer to free (TempVar or string_view)
-	bool has_cookie = false;	 // If true, pointer is past a cookie; free pointer-8
+// Deallocate the original allocation address, including any array cookie.
+struct HeapFreeOp {
+	IrValue pointer;
+	std::variant<unsigned long long, TempVar> allocation_size{0ULL}; // Zero selects unsized deallocation.
+	HeapAllocationForm form = HeapAllocationForm::Scalar;
 };
 
 // Placement new operator

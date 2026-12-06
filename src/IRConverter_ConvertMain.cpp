@@ -508,9 +508,6 @@ void IrToObjConverter<TWriterClass>::convert(const Ir& ir, const std::string_vie
 			case IrOpcode::HeapFree:
 				handleHeapFree(instruction);
 				break;
-			case IrOpcode::HeapFreeArray:
-				handleHeapFreeArray(instruction);
-				break;
 			case IrOpcode::PlacementNew:
 				handlePlacementNew(instruction);
 				break;
@@ -3682,7 +3679,7 @@ uint64_t IrToObjConverter<TWriterClass>::bitfieldMask(size_t width) {
 }
 
 template <class TWriterClass>
-void IrToObjConverter<TWriterClass>::emitCall(const std::string& symbol_name) {
+void IrToObjConverter<TWriterClass>::emitCall(std::string_view symbol_name) {
 	textSectionData.push_back(0xE8); // CALL rel32
 	size_t relocation_offset = textSectionData.size();
 	textSectionData.push_back(0x00);
@@ -6680,17 +6677,9 @@ void IrToObjConverter<TWriterClass>::handleHeapAlloc(const IrInstruction& instru
 
 	flushAllDirtyRegisters();
 
-		// Call malloc(size)
-		// Use platform-correct first parameter register (RDI on Linux, RCX on Windows)
 	constexpr X64Register alloc_param_reg = getIntParamReg<TWriterClass>(0);
-
-		// Move size into first parameter register
 	emitMovImm64(alloc_param_reg, static_cast<uint64_t>(op.size_in_bytes));
-
-		// Call malloc
-	std::array<uint8_t, 5> callInst = {0xE8, 0, 0, 0, 0};
-	textSectionData.insert(textSectionData.end(), callInst.begin(), callInst.end());
-	writer.add_relocation(textSectionData.size() - 4, "malloc");
+	emitCall(std::is_same_v<TWriterClass, ObjectFileWriter> ? "??2@YAPEAX_K@Z" : "malloc");
 
 		// Invalidate caller-saved registers (function calls clobber them)
 	regAlloc.invalidateCallerSavedRegisters();
@@ -6757,27 +6746,12 @@ void IrToObjConverter<TWriterClass>::handleHeapAllocArray(const IrInstruction& i
 	}
 
 	if (op.needs_cookie) {
-			// Add 8 bytes for the array count cookie: ADD RAX, 8
-		textSectionData.push_back(0x48); // REX.W
-		textSectionData.push_back(0x83); // ADD r/m64, imm8
-		textSectionData.push_back(0xC0); // ModR/M: RAX
-		textSectionData.push_back(0x08); // imm8 = 8
+		emitAddImmToReg(textSectionData, X64Register::RAX, kArrayAllocationCookieSize);
 	}
 
-		// Move result to first parameter register for malloc
-		// Use platform-correct register (RDI on Linux, RCX on Windows)
 	constexpr X64Register alloc_param_reg = getIntParamReg<TWriterClass>(0);
 	emitMovRegReg(alloc_param_reg, X64Register::RAX);
-
-		// Save count in RCX/RSI before clobbering it with the malloc call
-		// We'll need it to store in the cookie after malloc returns.
-		// Save count operand to a second parameter register (not clobbered by malloc result).
-		// We reload the count after malloc since RAX is the only volatile we care about here.
-
-		// Call malloc
-	std::array<uint8_t, 5> callInst = {0xE8, 0, 0, 0, 0};
-	textSectionData.insert(textSectionData.end(), callInst.begin(), callInst.end());
-	writer.add_relocation(textSectionData.size() - 4, "malloc");
+	emitCall(std::is_same_v<TWriterClass, ObjectFileWriter> ? "??_U@YAPEAX_K@Z" : "malloc");
 
 		// Invalidate caller-saved registers (function calls clobber them)
 	regAlloc.invalidateCallerSavedRegisters();
@@ -6801,11 +6775,7 @@ void IrToObjConverter<TWriterClass>::handleHeapAllocArray(const IrInstruction& i
 		}
 			// MOV QWORD PTR [RAX], count_reg
 		emitStoreToMemory(textSectionData, count_reg, X64Register::RAX, 0, 8);
-			// Advance RAX past the cookie: ADD RAX, 8
-		textSectionData.push_back(0x48); // REX.W
-		textSectionData.push_back(0x83); // ADD r/m64, imm8
-		textSectionData.push_back(0xC0); // ModR/M: RAX
-		textSectionData.push_back(0x08); // imm8 = 8
+		emitAddImmToReg(textSectionData, X64Register::RAX, kArrayAllocationCookieSize);
 	}
 
 		// Result is in RAX (user pointer, past cookie if applicable)
@@ -6822,92 +6792,35 @@ void IrToObjConverter<TWriterClass>::handleHeapAllocArray(const IrInstruction& i
 template <class TWriterClass>
 void IrToObjConverter<TWriterClass>::handleHeapFree(const IrInstruction& instruction) {
 	const HeapFreeOp& op = instruction.getTypedPayload<HeapFreeOp>();
-
 	flushAllDirtyRegisters();
 
-		// Get the pointer offset (from either TempVar or identifier)
-	int ptr_offset = 0;
-	if (const auto* temp_var = std::get_if<TempVar>(&op.pointer)) {
-		TempVar ptr_var = *temp_var;
-		ptr_offset = getStackOffsetFromTempVar(ptr_var);
-	} else if (std::holds_alternative<StringHandle>(op.pointer) || std::holds_alternative<LocalVarId>(op.pointer)) {
-		const VariableInfo* ptr_info = findVariableInfo(variableKeyOf(op.pointer).value());
-		if (ptr_info == nullptr) {
-			throw InternalError("Variable not found in scope");
-			return;
-		}
-		ptr_offset = ptr_info->offset;
+	constexpr X64Register pointer_reg = getIntParamReg<TWriterClass>(0);
+	if (const auto* pointer = std::get_if<TempVar>(&op.pointer)) {
+		emitMovFromFrame(pointer_reg, getStackOffsetFromTempVar(*pointer));
+	} else if (const auto key = variableKeyOf(op.pointer)) {
+		emitMovFromFrame(pointer_reg, getVariableOffsetOrThrow(*key, "Heap deallocation pointer"));
 	} else {
-		throw InternalError("HeapFree pointer must be TempVar or std::string_view");
-		return;
+		throw InternalError("Heap deallocation requires a materialized pointer");
 	}
 
-		// Load pointer from stack into first parameter register for free
-		// Use platform-correct register (RDI on Linux, RCX on Windows)
-	constexpr X64Register free_param_reg = getIntParamReg<TWriterClass>(0);
-	emitMovFromFrame(free_param_reg, ptr_offset);
-
-		// Call free
-	std::array<uint8_t, 5> callInst = {0xE8, 0, 0, 0, 0};
-	textSectionData.insert(textSectionData.end(), callInst.begin(), callInst.end());
-	writer.add_relocation(textSectionData.size() - 4, "free");
-
-		// Invalidate caller-saved registers (function calls clobber them)
-	regAlloc.invalidateCallerSavedRegisters();
-
-	regAlloc.reset();
-}
-
-template <class TWriterClass>
-void IrToObjConverter<TWriterClass>::handleHeapFreeArray(const IrInstruction& instruction) {
-	const HeapFreeArrayOp& op = instruction.getTypedPayload<HeapFreeArrayOp>();
-
-	flushAllDirtyRegisters();
-
-		// Get the pointer offset (from either TempVar or identifier)
-	int ptr_offset = 0;
-	if (const auto* temp_var = std::get_if<TempVar>(&op.pointer)) {
-		TempVar ptr_var = *temp_var;
-		ptr_offset = getStackOffsetFromTempVar(ptr_var);
-	} else if (std::holds_alternative<StringHandle>(op.pointer) || std::holds_alternative<LocalVarId>(op.pointer)) {
-		const VariableInfo* ptr_info = findVariableInfo(variableKeyOf(op.pointer).value());
-		if (ptr_info == nullptr) {
-			throw InternalError("Variable not found in scope");
-			return;
+	if constexpr (std::is_same_v<TWriterClass, ObjectFileWriter>) {
+		constexpr X64Register size_reg = getIntParamReg<TWriterClass>(1);
+		bool sized = false;
+		if (const auto* size_temp = std::get_if<TempVar>(&op.allocation_size)) {
+			emitMovFromFrame(size_reg, getStackOffsetFromTempVar(*size_temp));
+			sized = true;
+		} else if (const auto size = std::get<unsigned long long>(op.allocation_size); size != 0) {
+			emitMovImm64(size_reg, size);
+			sized = true;
 		}
-		ptr_offset = ptr_info->offset;
+		if (op.form == HeapAllocationForm::Array) {
+			emitCall(sized ? "??_V@YAXPEAX_K@Z" : "??_V@YAXPEAX@Z");
+		} else {
+			emitCall(sized ? "??3@YAXPEAX_K@Z" : "??3@YAXPEAX@Z");
+		}
 	} else {
-		throw InternalError("HeapFreeArray pointer must be TempVar or std::string_view");
-		return;
+		emitCall("free");
 	}
-
-		// Load pointer from stack into first parameter register for free
-		// Use platform-correct register (RDI on Linux, RCX on Windows)
-	constexpr X64Register free_param_reg = getIntParamReg<TWriterClass>(0);
-	emitMovFromFrame(free_param_reg, ptr_offset);
-
-	if (op.has_cookie) {
-			// Adjust pointer back past the cookie: SUB free_param_reg, 8
-		uint8_t rex = 0x48;
-		uint8_t rm = static_cast<uint8_t>(free_param_reg);
-		if (rm >= 8) {
-			rex |= 0x01;
-			rm &= 0x07;
-		}
-		textSectionData.push_back(rex);
-		textSectionData.push_back(0x83);			 // SUB r/m64, imm8
-		textSectionData.push_back(0xE8 | rm);	  // ModR/M: mod=11 /5 rm=reg
-		textSectionData.push_back(0x08);			 // imm8 = 8
-	}
-
-		// Call free
-	std::array<uint8_t, 5> callInst = {0xE8, 0, 0, 0, 0};
-	textSectionData.insert(textSectionData.end(), callInst.begin(), callInst.end());
-	writer.add_relocation(textSectionData.size() - 4, "free");
-
-		// Invalidate caller-saved registers (function calls clobber them)
-	regAlloc.invalidateCallerSavedRegisters();
-
 	regAlloc.reset();
 }
 

@@ -353,7 +353,7 @@ private:
 	static uint64_t bitfieldMask(size_t width);
 
 	// Helper to emit CALL instruction with relocation
-	void emitCall(const std::string& symbol_name);
+	void emitCall(std::string_view symbol_name);
 
 	// Helper to emit MOV reg, reg
 	void emitMovRegReg(X64Register dest, X64Register src);
@@ -525,7 +525,6 @@ private:
 
 	void handleHeapFree(const IrInstruction& instruction);
 
-	void handleHeapFreeArray(const IrInstruction& instruction);
 
 	void handlePlacementNew(const IrInstruction& instruction);
 

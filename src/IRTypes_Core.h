@@ -162,8 +162,7 @@ enum class IrOpcode : int_fast16_t {
 	// Heap allocation/deallocation (new/delete)
 	HeapAlloc,	   // new Type or new Type(args)
 	HeapAllocArray,	// new Type[size]
-	HeapFree,		  // delete ptr
-	HeapFreeArray,   // delete[] ptr
+	HeapFree,		  // delete ptr or delete[] ptr
 	PlacementNew,	  // new (address) Type or new (address) Type(args)
 	// RTTI operations
 	Typeid,			// typeid(expr) or typeid(Type) - returns pointer to type_info

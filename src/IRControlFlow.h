@@ -166,7 +166,6 @@ public:
 			case IrOpcode::HeapAlloc:
 			case IrOpcode::HeapAllocArray:
 			case IrOpcode::HeapFree:
-			case IrOpcode::HeapFreeArray:
 			case IrOpcode::DynamicCast:
 			case IrOpcode::Typeid:
 				edges[2] = exception_target;

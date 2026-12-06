@@ -819,17 +819,7 @@ public:
 		case IrOpcode::HeapFree: {
 			// heap_free %ptr
 			const HeapFreeOp& op = getTypedPayload<HeapFreeOp>();
-			oss << "heap_free ";
-			if (const auto* temp_var = std::get_if<TempVar>(&op.pointer))
-				oss << '%' << temp_var->var_number;
-			else if (std::holds_alternative<StringHandle>(op.pointer))
-				oss << '%' << StringTable::getStringView(std::get<StringHandle>(op.pointer));
-		} break;
-
-		case IrOpcode::HeapFreeArray: {
-			// heap_free_array %ptr
-			const HeapFreeArrayOp& op = getTypedPayload<HeapFreeArrayOp>();
-			oss << "heap_free_array ";
+			oss << (op.form == HeapAllocationForm::Array ? "heap_free_array " : "heap_free ");
 			if (const auto* temp_var = std::get_if<TempVar>(&op.pointer))
 				oss << '%' << temp_var->var_number;
 			else if (std::holds_alternative<StringHandle>(op.pointer))

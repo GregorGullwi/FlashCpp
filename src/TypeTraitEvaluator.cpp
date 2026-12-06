@@ -3129,6 +3129,13 @@ bool isStructNothrowDestructible(const StructTypeInfo* struct_info) {
 	return isStructNothrowDestructibleImpl(struct_info, true);
 }
 
+bool hasStructTrivialDestructor(const StructTypeInfo* struct_info) {
+	if (const auto fact = tryPublishedRecordTraitFact(struct_info, CanonicalRecordFacts::HasTrivialDestructor)) {
+		return *fact;
+	}
+	return isStructHasTrivialDestructorImpl(struct_info);
+}
+
 bool hasStructVirtualDestructor(const StructTypeInfo* struct_info) {
 	if (const std::optional<bool> fact = tryPublishedRecordTraitFact(struct_info, CanonicalRecordFacts::HasVirtualDestructor); fact.has_value()) {
 		return *fact;
