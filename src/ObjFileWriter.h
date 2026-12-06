@@ -576,7 +576,10 @@ public:
 	// --- Method declarations (ObjFileWriter_EH.cpp) ---
 	void build_seh_scope_table(std::vector<char>& xdata, uint32_t function_start, std::span<const SehTryBlockInfo> seh_try_blocks, std::vector<ScopeTableReloc>& scope_relocs);
 	void ensure_type_descriptor(const std::string& type_name);
-	void build_cpp_exception_metadata(std::vector<char>& xdata, uint32_t xdata_offset, uint32_t function_start, uint32_t function_size, std::string_view mangled_name, std::span<const TryBlockInfo> try_blocks, std::span<const UnwindMapEntryInfo> unwind_map, uint32_t effective_frame_size, uint32_t stack_frame_size, uint32_t cpp_funcinfo_rva_field_offset, bool has_cpp_funcinfo_rva_field, uint32_t& cpp_funcinfo_local_offset_out, std::vector<uint32_t>& cpp_xdata_rva_field_offsets, std::vector<uint32_t>& cpp_text_rva_field_offsets);
+	void build_cpp_exception_metadata(std::vector<char>& xdata, uint32_t xdata_offset, uint32_t function_start, uint32_t function_size,
+		std::string_view mangled_name, std::span<const TryBlockInfo> try_blocks, std::span<const UnwindMapEntryInfo> unwind_map, int32_t function_cleanup_state,
+		uint32_t effective_frame_size, uint32_t stack_frame_size, uint32_t cpp_funcinfo_rva_field_offset, bool has_cpp_funcinfo_rva_field,
+		uint32_t& cpp_funcinfo_local_offset_out, std::vector<uint32_t>& cpp_xdata_rva_field_offsets, std::vector<uint32_t>& cpp_text_rva_field_offsets);
 	void emit_exception_relocations(uint32_t xdata_offset, uint32_t handler_rva_offset, bool is_seh, bool is_cpp, std::span<const ScopeTableReloc> scope_relocs, std::span<const uint32_t> cpp_xdata_rva_field_offsets, std::span<const uint32_t> cpp_text_rva_field_offsets);
 	void build_pdata_entries(uint32_t function_start, uint32_t function_size, std::string_view mangled_name, std::span<const TryBlockInfo> try_blocks,
 		std::span<const UnwindMapEntryInfo> unwind_map, bool is_cpp, uint32_t xdata_offset, const UnwindCodeResult& unwind_info,
@@ -585,7 +588,7 @@ public:
 	// --- Method declarations (ObjFileWriter_RTTI.cpp) ---
 	void add_function_exception_info(std::string_view mangled_name, uint32_t function_start, uint32_t function_size, std::span<const TryBlockInfo> try_blocks,
 		std::span<const UnwindMapEntryInfo> unwind_map, std::span<const SehTryBlockInfo> seh_try_blocks, uint32_t stack_frame_size,
-		uint8_t prologue_prefix_size, bool realigns_rbp, const CleanupFuncletPrologue& cleanup_prologue);
+		uint8_t prologue_prefix_size, bool realigns_rbp, const CleanupFuncletPrologue& cleanup_prologue, int32_t function_cleanup_state);
 	void finalize_debug_info();
 	std::string_view add_string_literal(std::string_view str_content);
 	void add_global_variable_data(std::string_view var_name, size_t size_in_bytes, bool is_initialized, std::span<const char> init_data, bool is_rodata, bool is_selectany, bool has_absolute_relocation);

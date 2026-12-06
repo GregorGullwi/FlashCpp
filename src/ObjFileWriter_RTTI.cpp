@@ -115,7 +115,7 @@ std::string_view ObjectFileWriter::msvcBuiltinTypeCode(TypeCategory cat) {
 
 void ObjectFileWriter::add_function_exception_info(std::string_view mangled_name, uint32_t function_start, uint32_t function_size,
 	std::span<const TryBlockInfo> try_blocks, std::span<const UnwindMapEntryInfo> unwind_map, std::span<const SehTryBlockInfo> seh_try_blocks,
-	uint32_t stack_frame_size, uint8_t prologue_prefix_size, bool realigns_rbp, const CleanupFuncletPrologue& cleanup_prologue) {
+	uint32_t stack_frame_size, uint8_t prologue_prefix_size, bool realigns_rbp, const CleanupFuncletPrologue& cleanup_prologue, int32_t function_cleanup_state) {
 	// Check if exception info has already been added for this function
 	for (const auto& existing : added_exception_functions_) {
 		if (existing == mangled_name) {
@@ -199,12 +199,9 @@ void ObjectFileWriter::add_function_exception_info(std::string_view mangled_name
 
 	// Build C++ FuncInfo and associated metadata
 	if (is_cpp) {
-		build_cpp_exception_metadata(xdata, xdata_offset, function_start, function_size,
-									 mangled_name, try_blocks, unwind_map,
-									 effective_frame_size, stack_frame_size,
-									 cpp_funcinfo_rva_field_offset, has_cpp_funcinfo_rva_field,
-									 cpp_funcinfo_local_offset,
-									 cpp_xdata_rva_field_offsets, cpp_text_rva_field_offsets);
+		build_cpp_exception_metadata(xdata, xdata_offset, function_start, function_size, mangled_name, try_blocks, unwind_map, function_cleanup_state,
+			effective_frame_size, stack_frame_size, cpp_funcinfo_rva_field_offset, has_cpp_funcinfo_rva_field, cpp_funcinfo_local_offset,
+			cpp_xdata_rva_field_offsets, cpp_text_rva_field_offsets);
 	}
 
 	// Add the XDATA to the section

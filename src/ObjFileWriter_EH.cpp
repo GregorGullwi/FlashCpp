@@ -92,17 +92,10 @@ void ObjectFileWriter::ensure_type_descriptor(const std::string& type_name) {
 	get_or_create_type_descriptor_for_spelling(type_name);
 }
 
-void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, uint32_t xdata_offset,
-													uint32_t function_start, uint32_t function_size,
-													std::string_view mangled_name,
-													std::span<const TryBlockInfo> try_blocks,
-													std::span<const UnwindMapEntryInfo> unwind_map,
-													uint32_t effective_frame_size, [[maybe_unused]] uint32_t stack_frame_size,
-													uint32_t cpp_funcinfo_rva_field_offset,
-													bool has_cpp_funcinfo_rva_field,
-													uint32_t& cpp_funcinfo_local_offset_out,
-													std::vector<uint32_t>& cpp_xdata_rva_field_offsets,
-													std::vector<uint32_t>& cpp_text_rva_field_offsets) {
+void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, uint32_t xdata_offset, uint32_t function_start, uint32_t function_size,
+	std::string_view mangled_name, std::span<const TryBlockInfo> try_blocks, std::span<const UnwindMapEntryInfo> unwind_map, int32_t function_cleanup_state,
+	uint32_t effective_frame_size, [[maybe_unused]] uint32_t stack_frame_size, uint32_t cpp_funcinfo_rva_field_offset, bool has_cpp_funcinfo_rva_field,
+	uint32_t& cpp_funcinfo_local_offset_out, std::vector<uint32_t>& cpp_xdata_rva_field_offsets, std::vector<uint32_t>& cpp_text_rva_field_offsets) {
 	// Add FuncInfo structure for C++ exception handling
 	// This contains information about try blocks and catch handlers
 	// FuncInfo structure (simplified):
@@ -170,11 +163,12 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 	}
 
 	// Reconstruct the IR state numbering first. The IR currently uses:
+	//   - function-scope cleanup states, ending at function_cleanup_state
 	//   - one try state per try block (outermost-first numbering)
 	//   - catch states after all try states
 	//   - extra cleanup chain states appended after that when needed
 	std::vector<int32_t> old_try_state_by_sorted_index(sorted_try_blocks.size(), -1);
-	int32_t next_old_state = 0;
+	int32_t next_old_state = function_cleanup_state + 1;
 	for (int i = static_cast<int>(sorted_try_blocks.size()) - 1; i >= 0; --i) {
 		old_try_state_by_sorted_index[i] = next_old_state++;
 	}
@@ -227,7 +221,7 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 	std::vector<int32_t> landing_state_by_sorted_index(sorted_try_blocks.size(), -1);
 	std::vector<int32_t> try_low_by_sorted_index(sorted_try_blocks.size(), -1);
 	std::vector<std::vector<int32_t>> catch_states_by_sorted_index(sorted_try_blocks.size());
-	int32_t next_state = 0;
+	int32_t next_state = function_cleanup_state + 1;
 
 	auto assign_emitted_states = [&](auto&& self, size_t try_index) -> void {
 		if (has_cleanup_landing_by_sorted_index[try_index]) {
@@ -251,6 +245,9 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 	}
 
 	std::vector<int32_t> state_remap(unwind_map.size(), -1);
+	for (int32_t state = 0; state <= function_cleanup_state; ++state) {
+		state_remap[static_cast<size_t>(state)] = state;
+	}
 	for (size_t i = 0; i < sorted_try_blocks.size(); ++i) {
 		int32_t old_try_state = old_try_state_by_sorted_index[i];
 		if (old_try_state >= 0 && static_cast<size_t>(old_try_state) < state_remap.size()) {
@@ -323,6 +320,13 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 			}
 		}
 	}
+	auto enclosing_state = [&](size_t index) {
+		if (parent_index[index] >= 0) {
+			return try_state_layout[parent_index[index]].active_try_state;
+		}
+		const int32_t catch_state = enclosing_catch_state_by_sorted_index[index];
+		return catch_state >= 0 ? catch_state : function_cleanup_state;
+	};
 
 	// Third pass: adjust outer try's tryHigh to encompass nested states
 	for (size_t i = 0; i < try_state_layout.size(); i++) {
@@ -449,16 +453,13 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 
 	// Build proper unwind map with state chaining for nested try/catch.
 	// For each state, determine toState: the state to unwind to (parent state).
-	// - synthesized landing state → parent try's active state, or -1 if top-level
+	// - synthesized landing state → enclosing state, including function cleanup at top level
 	// - try_low state → landing state when present, otherwise parent try's active state
 	// - catch states → landing state when present, otherwise parent try's active state
 	std::vector<int32_t> computed_to_state(max_state, -1);
 	for (size_t i = 0; i < try_state_layout.size(); i++) {
 		const auto& layout = try_state_layout[i];
-		int32_t parent_active_try_state = enclosing_catch_state_by_sorted_index[i];
-		if (parent_index[i] >= 0) {
-			parent_active_try_state = try_state_layout[parent_index[i]].active_try_state;
-		}
+		const int32_t parent_active_try_state = enclosing_state(i);
 		if (layout.landing_state >= 0 && layout.landing_state < static_cast<int32_t>(max_state)) {
 			computed_to_state[layout.landing_state] = parent_active_try_state;
 		}
@@ -491,6 +492,9 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 
 	if (!unwind_map.empty()) {
 		for (size_t old_state = 0; old_state < unwind_map.size(); ++old_state) {
+			if (unwind_map[old_state].action.empty()) {
+				continue;
+			}
 			int32_t new_state = remap_old_state(static_cast<int32_t>(old_state));
 			if (new_state < 0 || static_cast<uint32_t>(new_state) >= unwind_entry_count) {
 				continue;
@@ -522,7 +526,7 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 
 		for (size_t i = 0; i < try_state_layout.size(); ++i) {
 			const auto& layout = try_state_layout[i];
-			int32_t parent_old_try_state = -1;
+			int32_t parent_old_try_state = function_cleanup_state;
 			if (parent_index[i] >= 0) {
 				parent_old_try_state = try_state_layout[parent_index[i]].old_try_state;
 			}
@@ -532,13 +536,6 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 				int32_t cleanup_tail_new_state = remap_old_state(cleanup_tail_old_state);
 				if (cleanup_tail_new_state >= 0 && static_cast<uint32_t>(cleanup_tail_new_state) < unwind_entry_count) {
 					emitted_unwind_map[static_cast<size_t>(cleanup_tail_new_state)].to_state = layout.landing_state;
-				}
-			}
-
-			int32_t catch_unwind_target = layout.has_cleanup_landing ? layout.landing_state : computed_to_state[layout.active_try_state];
-			for (const auto& catch_binding : layout.catches) {
-				if (catch_binding.catch_state >= 0 && static_cast<uint32_t>(catch_binding.catch_state) < unwind_entry_count) {
-					emitted_unwind_map[static_cast<size_t>(catch_binding.catch_state)].to_state = catch_unwind_target;
 				}
 			}
 		}
@@ -744,7 +741,7 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 
 	std::vector<IpStateEntry> ip_to_state_entries;
 	ip_to_state_entries.reserve(sorted_try_blocks.size() * 4 + 2);
-	ip_to_state_entries.push_back({function_start, -1});
+	ip_to_state_entries.push_back({function_start, function_cleanup_state});
 	uint32_t first_cleanup_funclet_rva = function_start + function_size;
 	for (const auto& entry : unwind_map) {
 		if (entry.action.empty()) {
@@ -756,11 +753,8 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 		}
 		first_cleanup_funclet_rva = std::min(first_cleanup_funclet_rva, action_symbol->get_value());
 	}
-	if (sorted_try_blocks.empty() && !unwind_map.empty()) {
-		ip_to_state_entries.push_back({function_start, 0});
-		if (first_cleanup_funclet_rva > function_start && first_cleanup_funclet_rva < function_start + function_size) {
-			ip_to_state_entries.push_back({first_cleanup_funclet_rva, -1});
-		}
+	if (first_cleanup_funclet_rva > function_start && first_cleanup_funclet_rva < function_start + function_size) {
+		ip_to_state_entries.push_back({first_cleanup_funclet_rva, -1});
 	}
 
 	for (size_t i = 0; i < sorted_try_blocks.size(); ++i) {
@@ -771,12 +765,7 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 		if (try_end_ip < function_size) {
 			try_end_ip += 1;
 		}
-		// After this try ends, determine if we're still inside a parent try block.
-		// If so, transition to the parent's try_low state; otherwise transition to -1.
-		int32_t post_try_state = enclosing_catch_state_by_sorted_index[i];
-		if (parent_index[i] >= 0) {
-			post_try_state = try_state_layout[parent_index[i]].active_try_state;
-		}
+		const int32_t post_try_state = enclosing_state(i);
 		ip_to_state_entries.push_back({function_start + try_end_ip, post_try_state});
 
 			// MSVC FH3 also maps same-function catches in the parent FuncInfo's ip2state map.
@@ -1234,7 +1223,7 @@ void ObjectFileWriter::build_pdata_entries(uint32_t function_start, uint32_t fun
 											 funclet_end_rel - funclet_start_rel,
 											 funclet_metadata_name,
 											 funclet_try_blocks,
-											 {},
+											 {}, -1,
 											 effective_frame_size,
 											 0,
 											 catch_funcinfo_rva_local,
