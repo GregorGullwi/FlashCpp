@@ -90,7 +90,7 @@ ExprResult AstToIr::visitExpressionNode(const ExpressionNode& exprNode,
 	if (context == ExpressionContext::ReferenceBinding && !std::holds_alternative<IdentifierNode>(exprNode)) {
 		context = ExpressionContext::LValueAddress;
 	}
-	return std::visit([this, context](const auto& expr) -> ExprResult {
+	return std::visit([this, context, &exprNode](const auto& expr) -> ExprResult {
 		using T = std::decay_t<decltype(expr)>;
 		if constexpr (std::is_same_v<T, IdentifierNode>) {
 			if (const std::optional<ASTNode> symbol =
@@ -166,7 +166,7 @@ ExprResult AstToIr::visitExpressionNode(const ExpressionNode& exprNode,
 					}
 				}
 			}
-			ExprResult result = generateBinaryOperatorIr(expr);
+			ExprResult result = generateBinaryOperatorIr(expr, exprNode);
 			if (context == ExpressionContext::LValueAddress) {
 				return materializeAddressResult(expr, std::move(result), expr.get_token());
 			}

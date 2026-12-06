@@ -538,14 +538,20 @@ slice exposes `SemanticExprInfo` through `SemanticAnalysis::expressionSemantics`
 and returns it for identifiers and literals without treating the slot's
 category as authoritative. Do not extend the slot-as-authority path.
 
-## Binary result lowering still has a local common-type bridge
+## Binary lowering still has a local common-type bridge
 
-Semantic analysis now publishes builtin binary result categories in the `ExprId`
-result arena, and AST-to-IR prefers that published category. The local
-`computeBinaryCommonTypeInfo` remains for operands whose result sema cannot
-publish, notably `Struct` and `Invalid`. Remove it once every builtin binary
-result is published; it must not re-decide promotions or usual arithmetic
-conversions for operands that already have a published result.
+Semantic analysis publishes a `SemanticBinaryOperationFacts` record alongside
+the expression result: the operand common type is kept distinct from the result
+type, because [expr.arith.conv], [expr.shift], [expr.ass], and the
+comparison/logical rules choose them differently. AST-to-IR now prefers the
+published operand common type. The local `computeBinaryCommonTypeInfo` remains
+for pointer, struct, assignment, comma, spaceship, and overloaded forms that do
+not publish facts, and for synthesized nodes without a slot. Remove it once
+every operand conversion fact is published; it must not re-decide promotions or
+usual arithmetic conversions for operands that already have a published type.
+
+Compound assignment still publishes no back-conversion fact, so lowering keeps
+its local operation and back-conversion selection for those operators.
 
 ## Decltype operator overload result typing is parser-owned
 

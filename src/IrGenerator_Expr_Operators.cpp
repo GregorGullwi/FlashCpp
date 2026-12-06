@@ -1975,7 +1975,7 @@ ExprResult AstToIr::generateLogicalOperatorIr(const BinaryOperatorNode& binaryOp
 	return makeExprResult(nativeTypeIndex(TypeCategory::Bool), SizeInBits{8}, IrOperand{result_var}, PointerDepth{}, ValueStorage::ContainsData);
 }
 
-ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOperatorNode) {
+ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOperatorNode, const ExpressionNode& expression_node) {
 	const auto& op = binaryOperatorNode.op();
 
 	// Special handling for comma operator
@@ -4380,11 +4380,12 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 									rhsCat,
 									is_shift_op);
 	TypeCategory commonType = commonTypeInfo.commonType;
-	// Boundary 4: prefer the result type published by semantic analysis. The
-	// local computation stays as the bridge for operands sema cannot publish.
-	if (const auto published = sema_.getPublishedExpressionTypeCategory(ASTNode(&binaryOperatorNode));
-		published.has_value() && *published != TypeCategory::Struct && *published != TypeCategory::Invalid) {
-		commonType = *published;
+	// Boundary 4: use the operand conversion type published by sema. It is
+	// distinct from the expression result type (bool for comparisons, promoted
+	// LHS for shifts, LHS for assignment), so the result must not drive this.
+	if (const auto facts = sema_.getPublishedBinaryOperationFacts(expression_node);
+		facts.has_value() && facts->operand_common_type) {
+		commonType = sema_.typeContext().get(facts->operand_common_type).category();
 	}
 	const bool either_operand_is_floating_point =
 		is_floating_point_type(lhsCat) || is_floating_point_type(rhsCat);

@@ -548,6 +548,14 @@ public:
 		return semantic_expression_results_;
 	}
 
+	SemanticBinaryOperationFactsTable& binaryOperationFacts() {
+		return binary_operation_facts_;
+	}
+
+	const SemanticBinaryOperationFactsTable& binaryOperationFacts() const {
+		return binary_operation_facts_;
+	}
+
 	TemplateDeclTable& templateDecls() {
 		return template_decls_;
 	}
@@ -865,6 +873,7 @@ private:
 	CanonicalTypeTable canonical_types_{semantic_accounting_};
 	DependentExpressionTable dependent_expressions_;
 	SemanticExpressionResults semantic_expression_results_;
+	SemanticBinaryOperationFactsTable binary_operation_facts_;
 	TemplateDeclTable template_decls_;
 	DeclarationBuilder declaration_builder_{canonical_types_, semantic_accounting_};
 	ChunkedVector<ScopeRecord, kScopeArenaChunkSize> scope_records_;

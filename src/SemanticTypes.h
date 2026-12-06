@@ -243,6 +243,17 @@ struct SemanticExprInfo {
 	CastInfoIndex cast_info_index{};
 };
 
+// Grammar facts for a binary expression, distinct from its result type.
+// [expr.arith.conv] and [expr.shift] determine operand conversion types;
+// [expr.ass], [expr.comma], and the logical/comparison rules determine the
+// result type separately.
+struct SemanticBinaryOperationFacts {
+	CanonicalTypeId operand_common_type{};
+	CanonicalTypeId lhs_conversion_type{};
+	CanonicalTypeId rhs_conversion_type{};
+	CanonicalTypeId result_type{};
+};
+
 // Stable, context-owned semantic expression results. ExprId values remain
 // valid for the FrontendContext lifetime; the legacy pointer-keyed slot only
 // bridges a syntax handle to one of these IDs.
@@ -265,10 +276,46 @@ public:
 		return results_[id.value - 1u];
 	}
 
+	SemanticExprInfo& getMutable(ExprId id) {
+		if (!id || id.value > results_.size()) {
+			throw InternalError("semantic expression result: invalid ExprId");
+		}
+		return results_[id.value - 1u];
+	}
+
 	size_t size() const { return results_.size(); }
 
 private:
 	ChunkedVector<SemanticExprInfo, kResultChunkSize> results_;
+};
+
+// One facts record per published expression ExprId, allocated on first use.
+class SemanticBinaryOperationFactsTable {
+public:
+	SemanticBinaryOperationFacts& getOrCreate(ExprId id) {
+		if (!id) {
+			throw InternalError("semantic binary operation facts: invalid ExprId");
+		}
+		return facts_[id.value];
+	}
+
+	const SemanticBinaryOperationFacts* find(ExprId id) const {
+		if (!id) {
+			return nullptr;
+		}
+		const auto it = facts_.find(id.value);
+		if (it == facts_.end() || !it->second.operand_common_type) {
+			return nullptr;
+		}
+		return &it->second;
+	}
+
+	size_t size() const { return facts_.size(); }
+
+private:
+	// ExprId is global across all semantic expression results, so binary facts
+	// are sparse rather than dense by construction.
+	std::unordered_map<uint32_t, SemanticBinaryOperationFacts> facts_;
 };
 
 // --- Conversion context (what kind of conversion site) ---
