@@ -1,0 +1,28 @@
+// Boundary 4: a resolved binary operator's result type comes from semantic
+// analysis, including a member operator whose return type names its own class
+// and a free operator with a self-referencing parameter.
+struct Box {
+	int value;
+
+	Box operator+(const Box& other) const {
+		return {static_cast<int>(value + other.value)};
+	}
+};
+
+Box operator-(Box lhs, int rhs) {
+	return {static_cast<int>(lhs.value - rhs)};
+}
+
+int main() {
+	Box left{5};
+	Box right{3};
+	static_assert(__is_same(decltype(left + right), Box));
+	static_assert(__is_same(decltype(left - 2), Box));
+	if ((left + right).value != 8) {
+		return 1;
+	}
+	if ((left - 2).value != 3) {
+		return 2;
+	}
+	return 0;
+}

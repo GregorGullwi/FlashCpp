@@ -557,14 +557,15 @@ is published and consumed, including compound-assignment back-conversion, and
 make the `SemanticExprInfo` result arena the authority for expression results
 rather than a write-only side table.
 
-## Decltype operator overload result typing is parser-owned
+## Resolved operator results are not yet published as semantic results
 
-`get_overload_return_type` in `Parser_Expr_QualLookup.cpp` still derives a binary
-operator's result type by reading the resolved member or free declaration's
-return type and resolving self-references. The direct re-resolution workaround is
-gone now that canonical operator lookup handles specialized aliases, but the
-proper owner remains semantics (boundary 4): sema should publish the resolved
-expression type and the parser should only consume it.
+`decltype` now calls `SemanticAnalysis::resolveBinaryOperatorOverloadResultType`
+instead of re-resolving a member or free operator's return type in the parser.
+That query still reads the resolved declaration directly; the result is not
+published into the `ExprId` result arena, so lowering and constant evaluation
+cannot consume the selected overload's result type from one semantic fact.
+Publish it during normalization and make the parser query the published result
+when available.
 
 ## User-defined conversion identity gaps
 

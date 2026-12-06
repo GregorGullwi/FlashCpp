@@ -14940,6 +14940,46 @@ void SemanticAnalysis::tryAnnotateReturnConversion(const ASTNode& expr_node, con
 	}
 }
 
+std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBinaryOperatorOverloadResultType(
+	const BinaryOperatorNode& binary,
+	const TypeSpecifierNode* lhs_type,
+	const TypeSpecifierNode* rhs_type) const {
+	if (binary.has_resolved_member_operator_overload()) {
+		const StructMemberFunction* member_overload = binary.resolved_member_operator_overload();
+		if (member_overload == nullptr || !member_overload->function_decl.is<FunctionDeclarationNode>()) {
+			return std::nullopt;
+		}
+		const ASTNode& type_node = member_overload->function_decl.as<FunctionDeclarationNode>().decl_node().type_node();
+		if (!type_node.is<TypeSpecifierNode>()) {
+			return std::nullopt;
+		}
+		TypeSpecifierNode return_type = type_node.as<TypeSpecifierNode>();
+		if (lhs_type != nullptr && lhs_type->type_index().is_valid()) {
+			return_type = resolveBinaryOperatorTypeForSelfReference(return_type, lhs_type->type_index());
+		}
+		return return_type;
+	}
+	if (binary.has_resolved_free_function_operator_overload()) {
+		const FunctionDeclarationNode* free_overload = binary.resolved_free_function_operator_overload();
+		if (free_overload == nullptr) {
+			return std::nullopt;
+		}
+		const ASTNode& type_node = free_overload->decl_node().type_node();
+		if (!type_node.is<TypeSpecifierNode>()) {
+			return std::nullopt;
+		}
+		TypeSpecifierNode return_type = type_node.as<TypeSpecifierNode>();
+		if (lhs_type != nullptr && lhs_type->type_index().is_valid()) {
+			return_type = resolveBinaryOperatorTypeForSelfReference(return_type, lhs_type->type_index());
+		}
+		if (rhs_type != nullptr && rhs_type->type_index().is_valid()) {
+			return_type = resolveBinaryOperatorTypeForSelfReference(return_type, rhs_type->type_index());
+		}
+		return return_type;
+	}
+	return std::nullopt;
+}
+
 // --- Binary operation facts ---
 
 void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op) {
