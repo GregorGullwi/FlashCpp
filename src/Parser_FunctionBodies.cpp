@@ -276,24 +276,19 @@ ParseResult Parser::parse_delayed_function_body(DelayedFunctionBody& delayed, st
 						}
 					};
 					if (delayed.struct_node) {
-						for (const auto& base : delayed.struct_node->base_classes()) {
-							if (base.name == init_name) {
-								is_base_init = true;
-								// Phase 7B: Intern base class name and use StringHandle overload
-								StringHandle base_name_handle = StringTable::getOrInternStringHandle(init_name);
-								delayed.ctor_node->add_base_initializer(base_name_handle, std::move(init_args));
-								break;
-							}
+						StringHandle matched_base_name = findConstructorBaseName(delayed.struct_node->base_classes(), init_name, ConstructorBaseNameMatch::Exact);
+						if (matched_base_name.isValid()) {
+							is_base_init = true;
+							delayed.ctor_node->add_base_initializer(matched_base_name, std::move(init_args));
 						}
 						// Also check deferred template base classes (e.g., Base<T> in template<T> struct Derived : Base<T>)
 						if (!is_base_init) {
 							StringHandle init_name_handle = StringTable::getOrInternStringHandle(init_name);
-							for (const auto& deferred_base : delayed.struct_node->deferred_template_base_classes()) {
-								if (deferred_base.base_template_name == init_name_handle) {
-									is_base_init = true;
-									delayed.ctor_node->add_base_initializer(init_name_handle, std::move(init_args));
-									break;
-								}
+							StringHandle deferred_base_name = findDeferredConstructorBaseName(
+								delayed.struct_node->deferred_template_base_classes(), init_name_handle);
+							if (deferred_base_name.isValid()) {
+								is_base_init = true;
+								delayed.ctor_node->add_base_initializer(deferred_base_name, std::move(init_args));
 							}
 						}
 						if (!is_base_init && isReachableVirtualBaseInitializer(delayed_struct_info, init_name)) {
@@ -303,25 +298,16 @@ ParseResult Parser::parse_delayed_function_body(DelayedFunctionBody& delayed, st
 						}
 					} else if (delayed_struct_info != nullptr) {
 						StringHandle init_name_handle = StringTable::getOrInternStringHandle(init_name);
-						for (const auto& base : delayed_struct_info->base_classes) {
-							std::string_view base_name = base.name;
-							if (base_name == init_name || extractBaseTemplateName(base_name) == init_name) {
-								is_base_init = true;
-								delayed.ctor_node->add_base_initializer(
-									StringTable::getOrInternStringHandle(base_name),
-									std::move(init_args));
-								break;
-							}
+						StringHandle matched_base_name = findConstructorBaseName(delayed_struct_info->base_classes, init_name, ConstructorBaseNameMatch::Template);
+						if (matched_base_name.isValid()) {
+							is_base_init = true;
+							delayed.ctor_node->add_base_initializer(matched_base_name, std::move(init_args));
 						}
 						if (!is_base_init && delayed_struct_info->has_deferred_base_classes) {
-							for (const auto& deferred_base_entry : delayed_struct_info->deferred_template_bases) {
-								if (deferred_base_entry.base_template_name == init_name_handle) {
-									is_base_init = true;
-									delayed.ctor_node->add_base_initializer(
-										deferred_base_entry.base_template_name,
-										std::move(init_args));
-									break;
-								}
+							StringHandle deferred_base_name = findDeferredConstructorBaseName(delayed_struct_info->deferred_template_bases, init_name_handle);
+							if (deferred_base_name.isValid()) {
+								is_base_init = true;
+								delayed.ctor_node->add_base_initializer(deferred_base_name, std::move(init_args));
 							}
 						}
 						if (!is_base_init && isReachableVirtualBaseInitializer(delayed_struct_info, init_name)) {
