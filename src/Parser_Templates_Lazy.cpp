@@ -301,13 +301,23 @@ std::optional<ASTNode> Parser::instantiateLazyMemberFunction(
 								const TemplateTypeArg& elem = lazy_info.template_args[pack_arg_index + pi];
 								TypeCategory elem_type = elem.typeEnum();
 								TypeIndex elem_type_index = elem.type_index;
+								const CVQualifier element_cv = static_cast<CVQualifier>(
+									static_cast<uint8_t>(param_type_spec.cv_qualifier()) |
+									static_cast<uint8_t>(elem.cv_qualifier));
 								TypeSpecifierNode sub_type(
 									elem_type, param_type_spec.qualifier(),
 									get_type_size_bits(elem_type),
-									param_decl.identifier_token(), elem.cv_qualifier);
+									param_decl.identifier_token(), element_cv);
 								sub_type.set_type_index(elem_type_index);
-								for (const auto& pl : param_type_spec.pointer_levels())
-									sub_type.add_pointer_level(pl.cv_qualifier);
+								if (!elem.pointer_cv_qualifiers.empty()) {
+									for (CVQualifier ptr_cv : elem.pointer_cv_qualifiers) {
+										sub_type.add_pointer_level(ptr_cv);
+									}
+								} else {
+									for (const auto& pl : param_type_spec.pointer_levels()) {
+										sub_type.add_pointer_level(pl.cv_qualifier);
+									}
+								}
 								sub_type.set_reference_qualifier(
 									collapseReferenceQualifiers(
 										elem.ref_qualifier,

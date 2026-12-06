@@ -2175,6 +2175,7 @@ std::optional<Parser::CallArgDeductionInfo> Parser::buildDeductionMapFromCallArg
 				}
 				deduction_info.function_pack_template_param_name = pack_type_name;
 				deduction_info.function_pack_element_type_index = fp_type.type_index();
+				deduction_info.function_pack_element_pattern = fp_type;
 			}
 			continue;
 		}
@@ -2835,11 +2836,16 @@ bool Parser::materializeTemplateFunctionParameters(
 				isForwardingReferenceParameter(orig_param_type, template_params);
 			while (arg_type_index < arg_types->size()) {
 				const TypeSpecifierNode& arg_type = (*arg_types)[arg_type_index];
+				const CVQualifier materialized_cv = orig_param_type.reference_qualifier() == ReferenceQualifier::None
+					? CVQualifier::None
+					: static_cast<CVQualifier>(
+						static_cast<uint8_t>(orig_param_type.cv_qualifier()) |
+						static_cast<uint8_t>(arg_type.cv_qualifier()));
 				ASTNode param_type = emplace_node<TypeSpecifierNode>(
 					arg_type.type(),
 					arg_type.qualifier(),
 					arg_type.size_in_bits(),
-					Token(), CVQualifier::None);
+					Token(), materialized_cv);
 				param_type.as<TypeSpecifierNode>().set_type_index(arg_type.type_index());
 				if (is_forwarding_reference) {
 					if (arg_type.is_lvalue_reference()) {
@@ -5359,6 +5365,31 @@ std::optional<TemplateArgumentVector> Parser::deduceTemplateArgsFromCall(
 					}
 					if (!pushed) {
 						TemplateTypeArg pack_arg = TemplateTypeArg::makeTypeSpecifier(ca_type);
+						const auto* pattern = deduction_info.function_pack_element_pattern
+							? &*deduction_info.function_pack_element_pattern : nullptr;
+						if (pattern != nullptr) {
+							// Reuse the direct-parameter rules: by-value packs strip the
+							// argument's cv/ref wrapper, `const T&` binds T to the referred
+							// type, and forwarding references collapse lvalue arguments.
+							if (pattern->reference_qualifier() == ReferenceQualifier::None) {
+								pack_arg.ref_qualifier = ReferenceQualifier::None;
+								pack_arg.cv_qualifier = CVQualifier::None;
+							} else if (pattern->reference_qualifier() == ReferenceQualifier::LValueReference) {
+								pack_arg.ref_qualifier = ReferenceQualifier::None;
+								const auto argument_cv = static_cast<uint8_t>(pack_arg.cv_qualifier);
+								const auto parameter_cv = static_cast<uint8_t>(pattern->cv_qualifier());
+								pack_arg.cv_qualifier = static_cast<CVQualifier>(argument_cv & ~parameter_cv);
+							} else if (isForwardingReferenceParameter(*pattern, template_params)) {
+								pack_arg.ref_qualifier = ca_type.is_lvalue_reference()
+									? ReferenceQualifier::LValueReference : ReferenceQualifier::None;
+								pack_arg.cv_qualifier = ca_type.cv_qualifier();
+							} else {
+								pack_arg.ref_qualifier = ReferenceQualifier::None;
+								const auto argument_cv = static_cast<uint8_t>(pack_arg.cv_qualifier);
+								const auto parameter_cv = static_cast<uint8_t>(pattern->cv_qualifier());
+								pack_arg.cv_qualifier = static_cast<CVQualifier>(argument_cv & ~parameter_cv);
+							}
+						}
 						pack_arg.is_pack = true;
 						template_args.push_back(std::move(pack_arg));
 					}

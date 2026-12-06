@@ -1,9 +1,12 @@
-??$?0$$VF@DefaultedPack@abi_ctor_template@@QEAA@_J@Z
 ??$?0$$V@?$OwnerPack@F@abi_ctor_template@@QEAA@F@Z
 ??$?0$$V@PlainPack@abi_ctor_template@@QEAA@_J@Z
+??$?0$$VF@DefaultedPack@abi_ctor_template@@QEAA@_J@Z
+??$?0AEAFAEA_J@ForwardingPack@abi_ctor_template@@QEAA@HAEAFAEA_J@Z
 ??$?0D@?$OwnerPack@F@abi_ctor_template@@QEAA@FD@Z
 ??$?0D_J@?$OwnerPack@F@abi_ctor_template@@QEAA@FD_J@Z
 ??$?0F@PlainPack@abi_ctor_template@@QEAA@_JF@Z
+??$?0F_J@ConstReferences@abi_ctor_template@@QEAA@HAEBFAEB_J@Z
+??$?0F_J@ForwardingPack@abi_ctor_template@@QEAA@H$$QEAF$$QEA_J@Z
 ??$?0F_J@PlainPack@abi_ctor_template@@QEAA@_JF0@Z
 ??$?0HF@DefaultedPack@abi_ctor_template@@QEAA@_JH@Z
 ??$?0UPayload@abi_ctor_template@@@Plain@abi_ctor_template@@QEAA@AEBUPayload@1@0@Z
@@ -11,5 +14,6 @@
 ??$?0_J@?$Owner@H@abi_ctor_template@@AEAA@H_J@Z
 ??0?$Owner@F@abi_ctor_template@@QEAA@F@Z
 ??0?$Owner@H@abi_ctor_template@@QEAA@H@Z
+?use_const_reference_packs@abi_ctor_template@@YA_JAEAF_J@Z
 ?use_constructor_packs@abi_ctor_template@@YA_JXZ
 ?use_constructor_templates@abi_ctor_template@@YA_JXZ

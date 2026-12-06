@@ -43,6 +43,20 @@ struct DefaultedPack {
 	DefaultedPack(long long value, Args...) : number(value) {}
 };
 
+struct ConstReferences {
+	long long number;
+
+	template<class... Args>
+	ConstReferences(int value, const Args&...) : number(value) {}
+};
+
+struct ForwardingPack {
+	long long number;
+
+	template<class... Args>
+	ForwardingPack(int value, Args&&...) : number(value) {}
+};
+
 long long use_constructor_templates() {
 	const Payload first{3};
 	const Payload second{5};
@@ -50,6 +64,14 @@ long long use_constructor_templates() {
 	Owner<short> narrow(static_cast<short>(6));
 	Owner<int> wide(16);
 	return plain.number + narrow.number + wide.number;
+}
+
+long long use_const_reference_packs(short& first, long long second) {
+	ConstReferences mixed(0, first, second);
+	ConstReferences temporary(0, static_cast<short>(3), 4LL);
+	ForwardingPack forwarded(0, first, second);
+	ForwardingPack moved(0, static_cast<short>(5), 6LL);
+	return mixed.number + temporary.number + forwarded.number + moved.number;
 }
 
 long long use_constructor_packs() {

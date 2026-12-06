@@ -2412,6 +2412,9 @@ private:
 		// template arguments (e.g. Ts→int) from pack call arguments (e.g. Box<int>) rather
 		// than deducing the outer type (Box<int>) directly.
 		TypeIndex function_pack_element_type_index;
+		// The original declarator of the function-parameter pack, retained so pack
+		// elements can be deduced against `const T&`, `T&&`, or by-value patterns.
+		std::optional<TypeSpecifierNode> function_pack_element_pattern;
 		std::unordered_set<StringHandle, StringHash, StringEqual> positional_deducible_param_names;
 	};
 	static void collectDependentTemplateParamNamesFromType(
