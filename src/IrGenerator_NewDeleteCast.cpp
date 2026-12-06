@@ -1,6 +1,7 @@
 #include "Parser.h"
 #include "IrGenerator.h"
 #include "BuiltinListInitNarrowing.h"
+#include "CanonicalShapeQueries.h"
 #include "SemanticAnalysis.h"
 
 namespace {
@@ -41,6 +42,10 @@ constexpr bool isIntegralConversionType(TypeCategory category) {
 		{});
 }
 
+bool heapArrayNeedsCookie(const StructTypeInfo& record) {
+	return record.hasDestructor() && (NameMangling::g_mangling_style != NameMangling::ManglingStyle::MSVC || !hasStructTrivialDestructor(&record));
+}
+
 } // namespace
 
 ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
@@ -50,15 +55,15 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 	}
 
 	const TypeSpecifierNode& type_spec = newExpr.type_node().as<TypeSpecifierNode>();
-	TypeCategory type_cat = type_spec.category();
 	const TypeCategory allocated_type_enum = type_spec.type();
-	int size_in_bits = static_cast<int>(type_spec.size_in_bits());
-	int pointer_depth = static_cast<int>(type_spec.runtime_pointer_depth());
+	const int pointer_depth = static_cast<int>(type_spec.runtime_pointer_depth());
+	const int size_in_bits = pointer_depth > 0 ? POINTER_SIZE_BITS : static_cast<int>(type_spec.size_in_bits());
+	const bool constructs_record = type_spec.category() == TypeCategory::Struct && pointer_depth == 0;
 
-		// Create a temporary variable for the result (pointer to allocated memory)
+	// Create a temporary variable for the result (pointer to allocated memory)
 	TempVar result_var = var_counter.next();
 	auto emit_scalar_new_initializer = [&](TempVar pointer_var) {
-		if (type_cat == TypeCategory::Struct) {
+		if (constructs_record) {
 			return;
 		}
 
@@ -202,10 +207,10 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 			{});
 	};
 
-		// Check if this is an array allocation (with or without placement)
+	// Check if this is an array allocation (with or without placement)
 	if (newExpr.is_array()) {
-			// Array allocation: new Type[size] or placement array: new (addr) Type[size]
-			// Evaluate the size expression
+		// Array allocation: new Type[size] or placement array: new (addr) Type[size]
+		// Evaluate the size expression
 		if (!newExpr.size_expr().has_value()) {
 			FLASH_LOG(Codegen, Error, "Array new without size expression");
 			return ExprResult{};
@@ -217,10 +222,10 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 
 		ExprResult size_operands = visitExpressionNode(newExpr.size_expr()->as<ExpressionNode>());
 
-			// Check if this is placement array new
+		// Check if this is placement array new
 		if (newExpr.placement_address().has_value()) {
-				// Placement array new: new (address) Type[size]
-				// Check that placement_address is an ExpressionNode
+			// Placement array new: new (address) Type[size]
+			// Check that placement_address is an ExpressionNode
 			if (!newExpr.placement_address()->is<ExpressionNode>()) {
 				FLASH_LOG(Codegen, Error, "Placement address is not an ExpressionNode");
 				return ExprResult{};
@@ -228,43 +233,43 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 
 			ExprResult address_operands = visitExpressionNode(newExpr.placement_address()->as<ExpressionNode>());
 
-				// Create PlacementNewOp for array
+			// Create PlacementNewOp for array
 			PlacementNewOp op;
 			op.result = result_var;
 			op.type_index = TypeIndex(type_spec.type_index().index(), allocated_type_enum);
 			op.size_in_bytes = size_in_bits / 8;
 			op.pointer_depth = PointerDepth{pointer_depth};
-				// Convert IrOperand to IrValue
+			// Convert IrOperand to IrValue
 			op.address = toIrValue(address_operands.value);
 
 			ir_.addInstruction(IrInstruction(IrOpcode::PlacementNew, std::move(op), Token()));
 
-				// Handle array initializers for placement new arrays
-				// Initialize each array element with the provided initializers
+			// Handle array initializers for placement new arrays
+			// Initialize each array element with the provided initializers
 			const auto& array_inits = newExpr.constructor_args();
 			if (array_inits.size() > 0) {
-					// For struct types, call constructor for each element
-				if (type_cat == TypeCategory::Struct) {
+				// For struct types, call constructor for each element
+				if (constructs_record) {
 					TypeIndex type_index = type_spec.type_index();
 					if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
 						if (type_info->getStructInfo()) {
 							const StructTypeInfo* struct_info = type_info->getStructInfo();
 							size_t element_size = toSizeT(struct_info->sizeInBytes());
 
-								// Generate initialization for each element
+							// Generate initialization for each element
 							for (size_t i = 0; i < array_inits.size(); ++i) {
 								const ASTNode& init = array_inits[i];
 
-									// Skip if the initializer is not supported
+								// Skip if the initializer is not supported
 								if (!init.is<InitializerListNode>() && !init.is<ExpressionNode>()) {
 									FLASH_LOG(Codegen, Warning, "Unsupported array initializer type, skipping element ", i);
 									continue;
 								}
 
-									// Calculate offset for this element: base_pointer + i * element_size
+								// Calculate offset for this element: base_pointer + i * element_size
 								TempVar element_ptr = var_counter.next();
 
-									// Generate: element_ptr = result_var + (i * element_size)
+								// Generate: element_ptr = result_var + (i * element_size)
 								BinaryOp offset_op{
 									.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, result_var),
 									.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(i * element_size)),
@@ -272,11 +277,11 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 								};
 								ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(offset_op), Token()));
 
-									// Check if initializer is a brace initializer list
+								// Check if initializer is a brace initializer list
 								if (init.is<InitializerListNode>()) {
 									const InitializerListNode& init_list = init.as<InitializerListNode>();
 
-										// If struct has a constructor, call it with initializer list elements
+									// If struct has a constructor, call it with initializer list elements
 									if (struct_info->hasAnyConstructor()) {
 										ConstructorCallOp ctor_op;
 										ctor_op.object = element_ptr;
@@ -293,7 +298,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 										ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
 									}
 								} else if (init.is<ExpressionNode>()) {
-										// Handle direct expression initializer
+									// Handle direct expression initializer
 									FLASH_LOG(Codegen, Warning, "Array element initialized with expression, not initializer list");
 								} else {
 									FLASH_LOG(Codegen, Warning, "Unexpected array initializer type");
@@ -302,17 +307,17 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 						}
 					}
 				} else {
-						// For primitive types, initialize each element
+					// For primitive types, initialize each element
 					size_t element_size = size_in_bits / 8;
 
 					for (size_t i = 0; i < array_inits.size(); ++i) {
 						const ASTNode& init = array_inits[i];
 
 						if (init.is<ExpressionNode>()) {
-								// Calculate offset for this element
+							// Calculate offset for this element
 							TempVar element_ptr = var_counter.next();
 
-								// Generate: element_ptr = result_var + (i * element_size)
+							// Generate: element_ptr = result_var + (i * element_size)
 							BinaryOp offset_op{
 								.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, result_var),
 								.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(i * element_size)),
@@ -320,7 +325,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 							};
 							ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(offset_op), Token()));
 
-								// Evaluate the initializer expression
+							// Evaluate the initializer expression
 							ExprResult init_operands = visitExpressionNode(init.as<ExpressionNode>());
 							TypedValue init_value = toTypedValue(init_operands);
 							emitDereferenceStore(init_value, allocated_type_enum, size_in_bits, element_ptr, Token());
@@ -329,37 +334,38 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 				}
 			}
 		} else {
-				// Regular heap-allocated array: new Type[size]
-				// Create HeapAllocArrayOp
+			// Regular heap-allocated array: new Type[size]
+			// Create HeapAllocArrayOp
 			HeapAllocArrayOp op;
 			op.result = result_var;
 			op.type_index = TypeIndex(type_spec.type_index().index(), allocated_type_enum);
 			op.size_in_bytes = size_in_bits / 8;
 			op.pointer_depth = PointerDepth{pointer_depth};
-				// Convert IrOperand to IrValue for count
-			IrValue count_value = op.count = toIrValue(size_operands.value);
+			// Convert IrOperand to IrValue for count
+			const auto count = generateTypeConversion(size_operands, size_operands.category(), TypeCategory::UnsignedLongLong, Token());
+			IrValue count_value = op.count = toIrValue(count.value);
 
-				// Check if struct type needs a cookie (has destructor)
+			// Check if struct type needs a cookie (has destructor)
 			bool needs_ctor_loop = false;
 			const StructTypeInfo* array_struct_info = nullptr;
-			if (type_cat == TypeCategory::Struct) {
+			if (constructs_record) {
 				TypeIndex type_index = type_spec.type_index();
 				if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
-					if (type_info->getStructInfo() && type_info->getStructInfo()->hasAnyConstructor()) {
-						array_struct_info = type_info->getStructInfo();
-						needs_ctor_loop = true;
-						op.needs_cookie = type_info->getStructInfo()->hasDestructor();
+					if (const auto* record = type_info->getStructInfo()) {
+						array_struct_info = record;
+						needs_ctor_loop = record->hasAnyConstructor();
+						op.needs_cookie = heapArrayNeedsCookie(*record);
 					}
 				}
 			}
 
 			ir_.addInstruction(IrInstruction(IrOpcode::HeapAllocArray, std::move(op), Token()));
 
-				// Handle array initializers for heap-allocated arrays
+			// Handle array initializers for heap-allocated arrays
 			const auto& array_inits = newExpr.constructor_args();
 			if (array_inits.size() > 0) {
-					// For struct types, call constructor for each element
-				if (type_cat == TypeCategory::Struct) {
+				// For struct types, call constructor for each element
+				if (constructs_record) {
 					TypeIndex type_index = type_spec.type_index();
 					if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
 						if (type_info->getStructInfo()) {
@@ -369,7 +375,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 							for (size_t i = 0; i < array_inits.size(); ++i) {
 								const ASTNode& init = array_inits[i];
 
-									// Skip if the initializer is not supported
+								// Skip if the initializer is not supported
 								if (!init.is<InitializerListNode>() && !init.is<ExpressionNode>()) {
 									FLASH_LOG(Codegen, Warning, "Unsupported array initializer type in heap array, skipping element ", i);
 									continue;
@@ -403,7 +409,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 						}
 					}
 				} else {
-						// For primitive types, initialize each element
+					// For primitive types, initialize each element
 					size_t element_size = size_in_bits / 8;
 					for (size_t i = 0; i < array_inits.size(); ++i) {
 						const ASTNode& init = array_inits[i];
@@ -423,7 +429,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 					}
 				}
 			} else if (needs_ctor_loop && array_struct_info) {
-					// No explicit initializers: emit a loop calling the default constructor for each element
+				// No explicit initializers: emit a loop calling the default constructor for each element
 				static size_t new_array_counter = 0;
 				size_t loop_id = new_array_counter++;
 				size_t elem_sz = toSizeT(array_struct_info->sizeInBytes());
@@ -431,7 +437,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 				auto loop_start = StringTable::createStringHandle(StringBuilder().append("new_arr_start_").append(loop_id));
 				auto loop_end = StringTable::createStringHandle(StringBuilder().append("new_arr_end_").append(loop_id));
 
-					// i_var = 0
+				// i_var = 0
 				TempVar i_var = var_counter.next();
 				ir_.addInstruction(IrInstruction(IrOpcode::Assignment, AssignmentOp{
 																		   .result = i_var,
@@ -442,7 +448,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 
 				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_start}, Token()));
 
-					// cmp = (i_var < count)
+				// cmp = (i_var < count)
 				TempVar cmp_var = var_counter.next();
 				ir_.addInstruction(IrInstruction(IrOpcode::UnsignedLessThan, BinaryOp{
 																				 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
@@ -455,14 +461,14 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 				cond.label_true = loop_start;  // placeholder - will immediately follow with body inline
 				cond.label_false = loop_end;
 				cond.condition = makeTypedValue(TypeCategory::Bool, SizeInBits{1}, cmp_var);
-					// We use a body label right after the branch
+				// We use a body label right after the branch
 				auto loop_body = StringTable::createStringHandle(StringBuilder().append("new_arr_body_").append(loop_id));
 				cond.label_true = loop_body;
 				ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(cond), Token()));
 
 				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_body}, Token()));
 
-					// offset_var = i_var * elem_sz
+				// offset_var = i_var * elem_sz
 				TempVar offset_var = var_counter.next();
 				ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{
 																		 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
@@ -471,7 +477,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 																	 },
 												 Token()));
 
-					// elem_ptr = result_var + offset_var
+				// elem_ptr = result_var + offset_var
 				TempVar elem_ptr = var_counter.next();
 				ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
 																	.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, result_var),
@@ -480,7 +486,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 																},
 												 Token()));
 
-					// Call default constructor
+				// Call default constructor
 				ConstructorCallOp ctor_op;
 				ctor_op.object = elem_ptr;
 				ctor_op.is_heap_allocated = true;
@@ -488,7 +494,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 				finalizeConstructorCallOp(ctor_op, *array_struct_info, Token());
 				ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
 
-					// i_var = i_var + 1  (write back to same TempVar slot)
+				// i_var = i_var + 1  (write back to same TempVar slot)
 				ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
 																	.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
 																	.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 1ULL),
@@ -501,27 +507,27 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 			}
 		}
 	} else if (newExpr.placement_address().has_value()) {
-			// Single object placement new: new (address) Type or new (address) Type(args)
-			// Evaluate the placement address expression
+		// Single object placement new: new (address) Type or new (address) Type(args)
+		// Evaluate the placement address expression
 		ExprResult address_operands = visitExpressionNode(newExpr.placement_address()->as<ExpressionNode>());
 
-			// Create PlacementNewOp
+		// Create PlacementNewOp
 		PlacementNewOp op;
 		op.result = result_var;
 		op.type_index = TypeIndex(type_spec.type_index().index(), allocated_type_enum);
 		op.size_in_bytes = size_in_bits / 8;
 		op.pointer_depth = PointerDepth{pointer_depth};
-			// Convert IrOperand to IrValue
+		// Convert IrOperand to IrValue
 		op.address = toIrValue(address_operands.value);
 
 		ir_.addInstruction(IrInstruction(IrOpcode::PlacementNew, std::move(op), Token()));
 
-			// If this is a struct type with a constructor, generate constructor call
-		if (type_cat == TypeCategory::Struct) {
+		// If this is a struct type with a constructor, generate constructor call
+		if (constructs_record) {
 			TypeIndex type_index = type_spec.type_index();
 			if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
 					if (type_info->getStructInfo()) {
-						// Check if this is an abstract class
+					// Check if this is an abstract class
 					if (type_info->getStructInfo()->is_abstract) {
 						throw makeStructuredCompileError(
 							context_->diagnostics(),
@@ -539,7 +545,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 
 		emit_scalar_new_initializer(result_var);
 	} else {
-			// Single object allocation: new Type or new Type(args)
+		// Single object allocation: new Type or new Type(args)
 		HeapAllocOp op;
 		op.result = result_var;
 		op.type_index = TypeIndex(type_spec.type_index().index(), allocated_type_enum);
@@ -548,12 +554,12 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 
 		ir_.addInstruction(IrInstruction(IrOpcode::HeapAlloc, std::move(op), Token()));
 
-			// If this is a struct type with a constructor, generate constructor call
-		if (type_cat == TypeCategory::Struct) {
+		// If this is a struct type with a constructor, generate constructor call
+		if (constructs_record) {
 			TypeIndex type_index = type_spec.type_index();
 			if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
 				if (type_info->getStructInfo()) {
-						// Check if this is an abstract class
+					// Check if this is an abstract class
 					if (type_info->getStructInfo()->is_abstract) {
 						throw makeStructuredCompileError(
 							context_->diagnostics(),
@@ -572,9 +578,9 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 		emit_scalar_new_initializer(result_var);
 	}
 
-		// Return the pointer value produced by operator new / placement new.
-		// Preserve the pointee type identity (including struct type_index) and add
-		// one level of indirection to the allocated type's existing pointer depth.
+	// Return the pointer value produced by operator new / placement new.
+	// Preserve the pointee type identity (including struct type_index) and add
+	// one level of indirection to the allocated type's existing pointer depth.
 	return makeExprResult(
 		type_spec.type_index().withCategory(allocated_type_enum),
 		SizeInBits{POINTER_SIZE_BITS},
@@ -583,211 +589,131 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 		ValueStorage::ContainsData);
 }
 
+void AstToIr::emitArrayDestructionAndDeallocation(IrValue pointer, StringHandle struct_name, size_t element_size, const Token& token) {
+	auto sizeValue = [](IrValue value) {
+		return makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, value);
+	};
+	const TempVar raw_pointer = var_counter.next();
+	ir_.addInstruction(IrInstruction(IrOpcode::Subtract, BinaryOp{
+		.lhs = sizeValue(pointer), .rhs = sizeValue(static_cast<unsigned long long>(kArrayAllocationCookieSize)), .result = raw_pointer}, token));
+
+	const TempVar count = emitDereference(TypeCategory::UnsignedLongLong, 64, 1, raw_pointer, token);
+	const TempVar index = var_counter.next();
+	ir_.addInstruction(IrInstruction(IrOpcode::Assignment, AssignmentOp{.result = index, .lhs = sizeValue(index), .rhs = sizeValue(count)}, token));
+
+	const auto loop_start = StringTable::getOrInternStringHandle(StringBuilder().append("__delete_array_start_").append(index.var_number));
+	const auto loop_body = StringTable::getOrInternStringHandle(StringBuilder().append("__delete_array_body_").append(index.var_number));
+	const auto loop_end = StringTable::getOrInternStringHandle(StringBuilder().append("__delete_array_end_").append(index.var_number));
+	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_start}, token));
+	ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, CondBranchOp{
+		.label_true = loop_body, .label_false = loop_end, .condition = sizeValue(index)}, token));
+
+	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_body}, token));
+	ir_.addInstruction(IrInstruction(IrOpcode::Subtract, BinaryOp{.lhs = sizeValue(index), .rhs = sizeValue(1ULL), .result = index}, token));
+	const TempVar offset = var_counter.next();
+	const auto stride = sizeValue(static_cast<unsigned long long>(element_size));
+	ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{.lhs = sizeValue(index), .rhs = stride, .result = offset}, token));
+	const TempVar element = var_counter.next();
+	ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{.lhs = sizeValue(pointer), .rhs = sizeValue(offset), .result = element}, token));
+	DestructorCallOp destructor;
+	destructor.struct_name = struct_name;
+	destructor.object = element;
+	destructor.object_is_pointer = true;
+	ir_.addInstruction(IrInstruction(IrOpcode::DestructorCall, std::move(destructor), token));
+	ir_.addInstruction(IrInstruction(IrOpcode::Branch, BranchOp{.target_label = loop_start}, token));
+
+	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_end}, token));
+	HeapFreeOp deallocation{.pointer = raw_pointer, .form = HeapAllocationForm::Array};
+	if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
+		const TempVar size = var_counter.next();
+		ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{.lhs = sizeValue(count), .rhs = stride, .result = size}, token));
+		ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
+			.lhs = sizeValue(size), .rhs = sizeValue(static_cast<unsigned long long>(kArrayAllocationCookieSize)), .result = size}, token));
+		deallocation.allocation_size = size;
+	}
+	ir_.addInstruction(IrInstruction(IrOpcode::HeapFree, std::move(deallocation), token));
+}
+
 ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& deleteExpr) {
-		// Evaluate the expression to get the pointer to delete
-	ExprResult ptr_operands = visitExpressionNode(deleteExpr.expr().as<ExpressionNode>());
+	const Token token;
+	const ASTNode& expression = deleteExpr.expr();
+	const ExprResult operand = visitExpressionNode(expression.as<ExpressionNode>());
+	const IrValue operand_value = toIrValue(operand.value);
+	if (const auto* immediate = std::get_if<unsigned long long>(&operand_value); immediate != nullptr && *immediate == 0) {
+		return ExprResult{};
+	}
 
-		// Get the pointer type
-	TypeCategory ptr_type = ptr_operands.category();
+	const auto& canonical_types = requireFrontendContext().canonicalTypes();
+	const TypeId pointer_type = sema_.getExpressionStructuralTypeId(expression);
+	const auto pointee = pointer_type ? canonicalPointee(canonical_types, pointer_type) : std::nullopt;
+	const bool points_to_pointer = pointee ? canonicalIsPointer(canonical_types, *pointee) : operand.pointer_depth.value > 1;
+	const TypeInfo* type = points_to_pointer ? nullptr : tryGetTypeInfo(operand.type_index);
+	const StructTypeInfo* record = type != nullptr ? type->getStructInfo() : nullptr;
+	const bool uses_msvc_abi = NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC;
+	const bool is_array = deleteExpr.is_array();
 
-		// Convert IrOperand to IrValue
-	IrValue ptr_value = toIrValue(ptr_operands.value);
+	// Keep the evaluated pointer across destructor calls, which can mutate its source.
+	TempVar pointer;
+	if (operand.storage == ValueStorage::ContainsAddress) {
+		pointer = emitDereference(TypeCategory::UnsignedLongLong, 64, 1, operand_value, token);
+	} else if (const auto* temporary = std::get_if<TempVar>(&operand_value)) {
+		pointer = *temporary;
+	} else {
+		pointer = var_counter.next();
+		const auto erased_pointer_type = nativeTypeIndex(TypeCategory::Void);
+		const auto lhs = makeTypedValue(erased_pointer_type, SizeInBits{64}, pointer, PointerDepth{1});
+		const auto rhs = makeTypedValue(erased_pointer_type, SizeInBits{64}, operand_value, PointerDepth{1});
+		ir_.addInstruction(IrInstruction(IrOpcode::Assignment, AssignmentOp{.result = pointer, .lhs = lhs, .rhs = rhs}, token));
+	}
 
-	auto virtualDestructorSlot = [](const StructTypeInfo& info) {
-		for (size_t slot = 0; slot < info.vtable.size(); ++slot) {
-			if (info.vtable[slot] != nullptr && info.vtable[slot]->is_destructor) {
-				return static_cast<int>(slot);
-			}
-		}
-		return -1;
-	};
-	auto emitVirtualDeletingCall = [&](const StructTypeInfo& info, unsigned long long flags) {
-		VirtualCallOp vcall_op;
-		if (const auto* temp_var = std::get_if<TempVar>(&ptr_value)) {
-			vcall_op.object = *temp_var;
-		} else if (const auto* string = std::get_if<StringHandle>(&ptr_value)) {
-			vcall_op.object = *string;
-		} else if (const auto* local_id = std::get_if<LocalVarId>(&ptr_value)) {
-			vcall_op.object = *local_id;
-		} else {
-			throw InternalError("Polymorphic delete requires an addressable pointer");
-		}
-		vcall_op.is_pointer_access = true;
-		vcall_op.object_type_index = ptr_operands.type_index;
-		vcall_op.object_size = static_cast<int>(info.sizeInBytes().value);
-		vcall_op.vtable_index = virtualDestructorSlot(info);
-		vcall_op.result.setType(TypeCategory::Void);
-		vcall_op.result.ir_type = IrType::Void;
-		vcall_op.result.size_in_bits = SizeInBits{0};
-		vcall_op.result.value = var_counter.next();
-		vcall_op.arguments.push_back(makeTypedValue(TypeCategory::Int, SizeInBits{32}, flags));
-		ir_.addInstruction(IrInstruction(IrOpcode::VirtualCall, std::move(vcall_op), Token()));
-	};
+	const auto label_id = var_counter.next().var_number;
+	const auto destroy = StringTable::getOrInternStringHandle(StringBuilder().append("__delete_nonnull_").append(label_id));
+	const auto done = StringTable::getOrInternStringHandle(StringBuilder().append("__delete_done_").append(label_id));
+	ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, CondBranchOp{
+		.label_true = destroy, .label_false = done, .condition = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, pointer)}, token));
+	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = destroy}, token));
 
-		// A polymorphic scalar delete dispatches through the vtable's deleting
-		// destructor, which destroys the most-derived object and frees it.
-	bool dispatched_to_deleting_destructor = false;
-	if (ptr_type == TypeCategory::Struct && !deleteExpr.is_array() &&
-		(ptr_operands.type_index.is_valid())) {
-			// type_idx_val == 0 means no type information (invalid/non-struct pointer)
-		if (const TypeInfo* type_info = tryGetTypeInfo(ptr_operands.type_index)) {
-			const StructTypeInfo* struct_info = type_info->getStructInfo();
-			if (struct_info && struct_info->hasDestructor() && struct_info->has_vtable && virtualDestructorSlot(*struct_info) >= 0 &&
-				NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
-				emitVirtualDeletingCall(*struct_info, 1ULL);
-				dispatched_to_deleting_destructor = true;
-			}
-			if (struct_info && struct_info->hasDestructor() && !dispatched_to_deleting_destructor) {
-				DestructorCallOp dtor_op;
-				dtor_op.struct_name = type_info->name();
-				dtor_op.object_is_pointer = true;
-				bool has_object = true;
-				if (const auto* temp_var = std::get_if<TempVar>(&ptr_value)) {
-					dtor_op.object = *temp_var;
-				} else if (const auto* string = std::get_if<StringHandle>(&ptr_value)) {
-					dtor_op.object = *string;
-				} else if (const auto* local_id = std::get_if<LocalVarId>(&ptr_value)) {
-					dtor_op.object = *local_id;
-				} else {
-						// ptr_value is a literal (unsigned long long or double) - skip destructor call
-					has_object = false;
-				}
-				if (has_object) {
-					ir_.addInstruction(IrInstruction(IrOpcode::DestructorCall, std::move(dtor_op), Token()));
-				}
+	int deleting_destructor_slot = -1;
+	if (uses_msvc_abi && record != nullptr && record->has_vtable && record->hasDestructor()) {
+		for (size_t slot = 0; slot < record->vtable.size(); ++slot) {
+			if (record->vtable[slot] != nullptr && record->vtable[slot]->is_destructor) {
+				deleting_destructor_slot = static_cast<int>(slot);
+				break;
 			}
 		}
 	}
 
-	if (deleteExpr.is_array()) {
-			// A polymorphic array delete dispatches to the vector deleting
-			// destructor with the array flag instead of the frontend element loop.
-		bool dispatched_vector_delete = false;
-		if (ptr_type == TypeCategory::Struct && ptr_operands.type_index.is_valid()) {
-			if (const TypeInfo* type_info = tryGetTypeInfo(ptr_operands.type_index)) {
-				const StructTypeInfo* struct_info = type_info->getStructInfo();
-				if (struct_info && struct_info->hasDestructor() && struct_info->has_vtable && virtualDestructorSlot(*struct_info) >= 0 &&
-					NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
-					emitVirtualDeletingCall(*struct_info, 3ULL);
-					dispatched_vector_delete = true;
-				}
+	if (deleting_destructor_slot >= 0) {
+		VirtualCallOp call;
+		call.object = pointer;
+		call.is_pointer_access = true;
+		call.object_type_index = operand.type_index;
+		call.object_size = static_cast<int>(record->sizeInBytes().value);
+		call.vtable_index = deleting_destructor_slot;
+		call.result = makeTypedValue(TypeCategory::Void, SizeInBits{0}, var_counter.next());
+		call.arguments.push_back(makeTypedValue(TypeCategory::Int, SizeInBits{32}, is_array ? 3ULL : 1ULL));
+		ir_.addInstruction(IrInstruction(IrOpcode::VirtualCall, std::move(call), token));
+	} else if (is_array && record != nullptr && heapArrayNeedsCookie(*record)) {
+		emitArrayDestructionAndDeallocation(pointer, type->name(), toSizeT(record->sizeInBytes()), token);
+	} else {
+		if (!is_array && record != nullptr && record->hasDestructor()) {
+			DestructorCallOp destructor;
+			destructor.struct_name = type->name();
+			destructor.object = pointer;
+			destructor.object_is_pointer = true;
+			ir_.addInstruction(IrInstruction(IrOpcode::DestructorCall, std::move(destructor), token));
+		}
+		HeapFreeOp deallocation{.pointer = pointer, .form = is_array ? HeapAllocationForm::Array : HeapAllocationForm::Scalar};
+		if (uses_msvc_abi && !is_array) {
+			if (record != nullptr && record->hasCompleteObjectLayout()) {
+				deallocation.allocation_size = static_cast<unsigned long long>(record->sizeInBytes().value);
+			} else if (pointee) {
+				deallocation.allocation_size = static_cast<unsigned long long>(tryGetCanonicalObjectSizeBytes(canonical_types, *pointee).value_or(0));
 			}
 		}
-			// Otherwise call destructor for each element if the type has one, using cookie
-		bool has_dtor_loop = false;
-		if (!dispatched_vector_delete && ptr_type == TypeCategory::Struct &&
-			(ptr_operands.type_index.is_valid())) {
-			if (const TypeInfo* type_info = tryGetTypeInfo(ptr_operands.type_index)) {
-				const StructTypeInfo* struct_info = type_info->getStructInfo();
-				if (struct_info && struct_info->hasDestructor()) {
-					has_dtor_loop = true;
-					size_t elem_sz = toSizeT(struct_info->sizeInBytes());
-
-						// Read count from cookie: raw_ptr = ptr - 8
-					TempVar raw_ptr = var_counter.next();
-					ir_.addInstruction(IrInstruction(IrOpcode::Subtract, BinaryOp{
-																			 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, ptr_value),
-																			 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 8ULL),
-																			 .result = raw_ptr,
-																		 },
-													 Token()));
-
-						// count_var = *raw_ptr  (load 64-bit cookie)
-					TempVar count_var = var_counter.next();
-					ir_.addInstruction(IrInstruction(IrOpcode::Dereference, DereferenceOp{
-																				.result = count_var,
-																				.pointer = makeTypedValue(nativeTypeIndex(TypeCategory::UnsignedLongLong), SizeInBits{64}, raw_ptr, PointerDepth{1}),
-																			},
-													 Token()));
-
-						// Emit reverse-order destructor loop: i = count-1 down to 0
-					static size_t del_array_counter = 0;
-					size_t loop_id = del_array_counter++;
-
-					auto loop_start = StringTable::createStringHandle(StringBuilder().append("del_arr_start_").append(loop_id));
-					auto loop_body = StringTable::createStringHandle(StringBuilder().append("del_arr_body_").append(loop_id));
-					auto loop_end = StringTable::createStringHandle(StringBuilder().append("del_arr_end_").append(loop_id));
-
-						// i_var = count_var  (will decrement before use, so start at count)
-					TempVar i_var = var_counter.next();
-					ir_.addInstruction(IrInstruction(IrOpcode::Assignment, AssignmentOp{
-																			   .result = i_var,
-																			   .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																			   .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, count_var),
-																		   },
-													 Token()));
-
-					ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_start}, Token()));
-
-						// if i_var == 0 goto loop_end
-					TempVar cmp_var = var_counter.next();
-					ir_.addInstruction(IrInstruction(IrOpcode::NotEqual, BinaryOp{
-																			 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																			 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 0ULL),
-																			 .result = cmp_var,
-																		 },
-													 Token()));
-					CondBranchOp cond;
-					cond.label_true = loop_body;
-					cond.label_false = loop_end;
-					cond.condition = makeTypedValue(TypeCategory::Bool, SizeInBits{1}, cmp_var);
-					ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(cond), Token()));
-
-					ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_body}, Token()));
-
-						// i_var = i_var - 1  (decrement first, so index runs count-1..0)
-					ir_.addInstruction(IrInstruction(IrOpcode::Subtract, BinaryOp{
-																			 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																			 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 1ULL),
-																			 .result = i_var,
-																		 },
-													 Token()));
-
-						// elem_ptr = ptr + i_var * elem_sz
-					TempVar offset_var = var_counter.next();
-					ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{
-																			 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																			 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(elem_sz)),
-																			 .result = offset_var,
-																		 },
-													 Token()));
-					TempVar elem_ptr = var_counter.next();
-					ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
-																		.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, ptr_value),
-																		.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, offset_var),
-																		.result = elem_ptr,
-																	},
-													 Token()));
-
-					DestructorCallOp dtor_op;
-					dtor_op.struct_name = type_info->name();
-					dtor_op.object = elem_ptr;
-					dtor_op.object_is_pointer = true;
-					ir_.addInstruction(IrInstruction(IrOpcode::DestructorCall, std::move(dtor_op), Token()));
-
-					ir_.addInstruction(IrInstruction(IrOpcode::Branch, BranchOp{.target_label = loop_start}, Token()));
-					ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_end}, Token()));
-
-						// Free using the raw (cookie) pointer — raw_ptr already points to start of allocation
-					HeapFreeArrayOp free_op;
-					free_op.pointer = raw_ptr;
-					free_op.has_cookie = false;
-					ir_.addInstruction(IrInstruction(IrOpcode::HeapFreeArray, std::move(free_op), Token()));
-				}
-			}
-		}
-		if (!has_dtor_loop && !dispatched_vector_delete) {
-			HeapFreeArrayOp op;
-			op.pointer = ptr_value;
-			ir_.addInstruction(IrInstruction(IrOpcode::HeapFreeArray, std::move(op), Token()));
-		}
-	} else if (!dispatched_to_deleting_destructor) {
-		HeapFreeOp op;
-		op.pointer = ptr_value;
-		ir_.addInstruction(IrInstruction(IrOpcode::HeapFree, std::move(op), Token()));
+		ir_.addInstruction(IrInstruction(IrOpcode::HeapFree, std::move(deallocation), token));
 	}
-
-		// delete is a statement, not an expression, so return empty
+	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = done}, token));
 	return ExprResult{};
 }
 

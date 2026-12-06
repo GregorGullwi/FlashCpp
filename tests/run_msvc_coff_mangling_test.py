@@ -53,10 +53,14 @@ def main():
         for stem in stems:
             fixture = CORPUS / f'{stem}.cpp'
             expected = sorted((CORPUS / f'{stem}.txt').read_text(encoding='ascii').splitlines(keepends=True))
+            undefined_fixture = fixture.with_suffix('.undefined')
+            expected_undefined = None
+            if undefined_fixture.exists():
+                expected_undefined = sorted(undefined_fixture.read_text(encoding='ascii').splitlines(keepends=True))
             prefixes = ('??0', '??1', '??4', '??_D', '??_G', '??_E')
             special_member_prefixes = tuple(prefix for prefix in prefixes if any(name.startswith(prefix) for name in expected))
             commands = {
-                'Clang': [args.clang, '--target=x86_64-pc-windows-msvc'],
+                'Clang': [args.clang, '--target=x86_64-pc-windows-msvc', '-fsized-deallocation'],
                 'FlashCpp': [args.compiler.resolve(), '--log-level=1'],
             }
             for compiler, command in commands.items():
@@ -67,6 +71,10 @@ def main():
                     return result.returncode
                 actual = [name + '\n' for name in defined_functions(args.nm, obj, special_member_prefixes, set(expected))]
                 passed &= compare(expected, actual, f'{stem} ({compiler})')
+                if expected_undefined is not None:
+                    listing = subprocess.check_output([args.nm, '--undefined-only', obj], text=True)
+                    undefined = sorted(line.split()[-1] + '\n' for line in listing.splitlines())
+                    passed &= compare(expected_undefined, undefined, f'{stem} undefined ({compiler})')
             print(f'{stem}: checked {len(expected)} decorated COFF functions against Clang')
     return 0 if passed else 1
 

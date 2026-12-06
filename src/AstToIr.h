@@ -669,6 +669,7 @@ private:
 	ExprResult generateTypeTraitIr(const TypeTraitExprNode& traitNode);
 	ExprResult generateNewExpressionIr(const NewExpressionNode& newExpr);
 	ExprResult generateDeleteExpressionIr(const DeleteExpressionNode& deleteExpr);
+	void emitArrayDestructionAndDeallocation(IrValue pointer, StringHandle struct_name, size_t element_size, const Token& token);
 	std::variant<StringHandle, TempVar, LocalVarId> extractBaseOperand(
 		const ExprResult& expr_operands,
 		TempVar fallback_var,

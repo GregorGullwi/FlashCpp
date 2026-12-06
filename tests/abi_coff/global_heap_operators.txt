@@ -1,0 +1,5 @@
+?allocate_array@abi_global_heap_operators@@YAPEAHI@Z
+?allocate_scalar@abi_global_heap_operators@@YAPEAHXZ
+?release_array@abi_global_heap_operators@@YAXPEAH@Z
+?release_items@abi_global_heap_operators@@YAXPEAUItem@1@@Z
+?release_scalar@abi_global_heap_operators@@YAXPEAH@Z
