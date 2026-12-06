@@ -569,20 +569,23 @@ changing helper signatures. On this Windows host the doctest unity TU currently
 also hits a clang-cl out-of-memory failure before reaching test code, so a
 minimal MSVC translation unit is a useful API check.
 
-## Resolved operator result publication needs invalidation
+## Resolved operator result publication still has orphaned records
 
 `decltype` calls `SemanticAnalysis::resolveBinaryOperatorOverloadResultType`, and
 normalization exports sema's already-inferred member/free operator result into
-the `ExprId` result arena. Type queries, including constant-evaluation and
-lowering type queries, already prefer that published type. Publication is not
-yet a durable authoritative fact: it only overwrites the result record when a
-resolved overload exists, does not explicitly invalidate an old record when
-re-normalization reaches an unresolvable state, and conversion annotation can
-orphan the slot that carries the `ExprId`. Add explicit invalidation/validity
-before deleting the declaration-based fallback or treating the record as the
-single authority. The fast-path `materializeTypeSpecifier` round-trip can also
-lose structural reference spelling and alias names for declaration-facing
-queries.
+the `ExprId` result arena with an `IsOperatorResultPublished` flag. Losing the
+overload or its type clears that flag, and `setSlot` refreshes the published
+general fact and clears the flag whenever a slot mutation changes type, value
+category, or cast info. Only the decltype result query checks the flag; the
+general type query and `expressionSemantics` still read the published type
+without it, which is intentional because unary/ternary records are unflagged.
+
+Fresh-slot conversion annotations can still orphan the slot that carries the
+`ExprId`, leaving an unreachable arena record, and the fast-path
+`materializeTypeSpecifier` round-trip can lose structural reference spelling and
+alias names for declaration-facing queries. Extend the validity model to those
+paths before treating the record as the single authority and deleting the
+declaration-based fallback.
 
 ## User-defined conversion identity gaps
 

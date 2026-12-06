@@ -24,6 +24,10 @@ struct Wrapper {
 
 using Wrapped = Wrapper<long>;
 
+int takeBox(Box value) {
+	return value.value;
+}
+
 int main() {
 	Box left{5};
 	Box right{3};
@@ -41,6 +45,11 @@ int main() {
 	static_assert(__is_same(decltype(first * second), Wrapped));
 	if ((first * second).value != 12) {
 		return 3;
+	}
+	// A by-value call annotates the operator result after normalization; the
+	// published result must survive that slot mutation.
+	if (takeBox(left + right) != 8) {
+		return 4;
 	}
 	return 0;
 }

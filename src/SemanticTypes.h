@@ -234,7 +234,20 @@ enum class SemanticExprFlags : uint8_t {
 	IsDependent = 1 << 0,
 	IsConstantEvaluated = 1 << 1,
 	IsOverloadSet = 1 << 2,
+	IsOperatorResultPublished = 1 << 3,
 };
+
+inline SemanticExprFlags operator|(SemanticExprFlags a, SemanticExprFlags b) {
+	return static_cast<SemanticExprFlags>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
+}
+
+inline bool hasFlag(SemanticExprFlags flags, SemanticExprFlags flag) {
+	return (static_cast<uint8_t>(flags) & static_cast<uint8_t>(flag)) != 0;
+}
+
+inline SemanticExprFlags clearFlag(SemanticExprFlags flags, SemanticExprFlags flag) {
+	return static_cast<SemanticExprFlags>(static_cast<uint8_t>(flags) & ~static_cast<uint8_t>(flag));
+}
 
 struct SemanticExprInfo {
 	CanonicalTypeId type_id{};

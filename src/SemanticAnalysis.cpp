@@ -10914,6 +10914,19 @@ std::optional<SemanticAnalysis::ResolvedMemberAccessObjectInfo> SemanticAnalysis
 }
 
 void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
+	if (slot.expression_result_id) {
+		SemanticExprInfo& published = requireFrontendContext().semanticExpressionResults().getMutable(slot.expression_result_id);
+		if (published.type_id != slot.type_id || published.cast_info_index != slot.cast_info_index ||
+			published.value_category != slot.value_category) {
+			// Conversion annotation or re-normalization changed the source of the
+			// published result. Refresh the general fact and drop operator-result
+			// authority; publishResolvedBinaryOperatorResult restores it if valid.
+			published.type_id = slot.type_id;
+			published.cast_info_index = slot.cast_info_index;
+			published.value_category = slot.value_category;
+			published.flags = clearFlag(published.flags, SemanticExprFlags::IsOperatorResultPublished);
+		}
+	}
 	semantic_slots_[key] = slot;
 }
 
@@ -15025,7 +15038,7 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBinaryOperatorOverload
 	if (slot.has_value() && slot->expression_result_id) {
 		const SemanticExprInfo& published =
 			requireFrontendContext().semanticExpressionResults().get(slot->expression_result_id);
-		if (published.type_id) {
+		if (published.type_id && hasFlag(published.flags, SemanticExprFlags::IsOperatorResultPublished)) {
 			return materializeTypeSpecifier(type_context_.get(published.type_id));
 		}
 	}
@@ -15074,19 +15087,28 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBinaryOperatorOverload
 
 void SemanticAnalysis::publishResolvedBinaryOperatorResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op) {
 	const auto slot = getSlot(static_cast<const void*>(&node));
-	if (!slot.has_value() || !slot->expression_result_id || !slot->type_id) {
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return;
+	}
+	SemanticExprInfo& published = requireFrontendContext().semanticExpressionResults().getMutable(slot->expression_result_id);
+	auto invalidate = [&]() {
+		published.flags = clearFlag(published.flags, SemanticExprFlags::IsOperatorResultPublished);
+	};
+	if (!slot->type_id) {
+		invalidate();
 		return;
 	}
 	if (!bin_op.has_resolved_member_operator_overload() && !bin_op.has_resolved_free_function_operator_overload()) {
+		invalidate();
 		return;
 	}
 	// Export the result sema already inferred from the selected overload. Do not
 	// re-resolve the declaration here: inferExpressionType and the call-target
 	// path own self-reference, auto returns, and canonical owner substitution.
-	SemanticExprInfo& published = requireFrontendContext().semanticExpressionResults().getMutable(slot->expression_result_id);
 	published.type_id = slot->type_id;
 	published.value_category = inferExpressionValueCategory(ASTNode(&node));
 	published.cast_info_index = {};
+	published.flags = published.flags | SemanticExprFlags::IsOperatorResultPublished;
 }
 
 // --- Binary operation facts ---
