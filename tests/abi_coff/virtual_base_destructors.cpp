@@ -19,6 +19,14 @@ struct Diamond : Left, Right {
 	~Diamond() { bottom = 4; }
 };
 
+struct Implicit : virtual Root {
+	int value;
+};
+
+void release_implicit(Implicit* object) {
+	delete object;
+}
+
 int use_virtual_base_destructors() {
 	Diamond complete;
 	Left base;

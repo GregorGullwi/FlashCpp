@@ -1,8 +1,11 @@
 ??1Diamond@abi_vdtor@@QEAA@XZ
+??1Implicit@abi_vdtor@@QEAA@XZ
 ??1Left@abi_vdtor@@QEAA@XZ
 ??1Right@abi_vdtor@@QEAA@XZ
 ??1Root@abi_vdtor@@QEAA@XZ
 ??_DDiamond@abi_vdtor@@QEAAXXZ
+??_DImplicit@abi_vdtor@@QEAAXXZ
 ??_DLeft@abi_vdtor@@QEAAXXZ
 ??_DRight@abi_vdtor@@QEAAXXZ
+?release_implicit@abi_vdtor@@YAXPEAUImplicit@1@@Z
 ?use_virtual_base_destructors@abi_vdtor@@YAHXZ

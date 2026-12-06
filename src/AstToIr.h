@@ -6,6 +6,7 @@
 #include "CanonicalArrayDecay.h"
 #include "AggregateInitialization.h"
 #include "CanonicalShapeTelemetry.h"
+#include "TypeVisitSets.h"
 
 // Forward-declare to avoid pulling SemanticAnalysis.h into every TU that includes AstToIr.h
 class SemanticAnalysis;
@@ -99,6 +100,7 @@ public:
 	void generateCollectedLambdas();
 
 	void generateCollectedLocalStructMembers();
+	void generateCoffImplicitDestructors();
 
 	void generateDeferredMemberFunctions();
 
@@ -669,6 +671,8 @@ private:
 	ExprResult generateTypeTraitIr(const TypeTraitExprNode& traitNode);
 	ExprResult generateNewExpressionIr(const NewExpressionNode& newExpr);
 	ExprResult generateDeleteExpressionIr(const DeleteExpressionNode& deleteExpr);
+	bool requestCoffImplicitDestructor(const StructTypeInfo& record);
+	void emitReverseArrayDestructors(IrValue pointer, IrValue count, StringHandle struct_name, size_t element_size, const Token& token);
 	void emitArrayDestructionAndDeallocation(IrValue pointer, StringHandle struct_name, size_t element_size, const Token& token);
 	std::variant<StringHandle, TempVar, LocalVarId> extractBaseOperand(
 		const ExprResult& expr_operands,
@@ -1836,6 +1840,8 @@ private:
 	// Key: mangled function name - prevents generating the same function body multiple times
 	// Phase 4: Using StringHandle
 	std::unordered_set<StringHandle> generated_function_names_;
+	std::vector<TypeIndex> pending_coff_implicit_destructors_;
+	TypeIndexSet requested_coff_implicit_destructors_;
 
 	// Member-function-pointer descriptors already emitted in this translation unit.
 	std::unordered_set<StringHandle> emitted_member_function_pointer_descriptors_;

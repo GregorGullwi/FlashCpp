@@ -24,6 +24,15 @@ struct Derived : Dynamic<short> {
 	~Derived() { *trace += 3; }
 };
 
+template<class T>
+struct Wrapper {
+	Value<T> value;
+};
+
+void release_wrapper(Wrapper<short>* value) {
+	delete value;
+}
+
 int use_destructors() {
 	int trace = 0;
 	{
