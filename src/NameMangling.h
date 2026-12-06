@@ -3904,19 +3904,27 @@ private:
 		for (size_t i = 0; i < parameters.size(); ++i) {
 			const auto& parameter = parameters[i];
 			const auto& binding = bindings[i];
-			if (parameter.kind() != TemplateParameterKind::Type || parameter.is_variadic() || binding.name != parameter.nameHandle() ||
-				binding.kind != TemplateParameterKind::Type || binding.is_pack || binding.args.size() != 1) {
+			if (parameter.kind() != TemplateParameterKind::Type || binding.name != parameter.nameHandle() || binding.kind != TemplateParameterKind::Type ||
+				binding.is_pack != parameter.is_variadic() || (!binding.is_pack && binding.args.size() != 1)) {
 				return false;
 			}
-			auto syntax = makeTypeSpecifierFromTemplateArgInfo(binding.args.front(), Token{});
-			if (!syntax) {
-				return false;
+			if (binding.is_pack && i > 0 && bindings[i - 1].is_pack) {
+				out() += "$$Z";
 			}
-			const auto type = tryImportEncodableSyntaxType(*syntax);
-			if (!type) {
-				return false;
+			if (binding.args.empty()) {
+				out() += "$$V";
 			}
-			encode(*type, MsvcTypeUse::TemplateArgument);
+			for (const auto& arg : binding.args) {
+				auto syntax = makeTypeSpecifierFromTemplateArgInfo(arg, Token{});
+				if (!syntax) {
+					return false;
+				}
+				const auto type = tryImportEncodableSyntaxType(*syntax);
+				if (!type) {
+					return false;
+				}
+				encode(*type, MsvcTypeUse::TemplateArgument);
+			}
 		}
 		return true;
 	}

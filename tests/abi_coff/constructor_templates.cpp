@@ -21,6 +21,28 @@ private:
 	Owner(T narrow, U wide) : number(narrow + wide) {}
 };
 
+struct PlainPack {
+	long long number;
+
+	template<class... Args>
+	PlainPack(long long value, Args...) : number(value) {}
+};
+
+template<class T>
+struct OwnerPack {
+	long long number;
+
+	template<class... Args>
+	OwnerPack(T value, Args...) : number(value) {}
+};
+
+struct DefaultedPack {
+	long long number;
+
+	template<class... Args, class Tag = short>
+	DefaultedPack(long long value, Args...) : number(value) {}
+};
+
 long long use_constructor_templates() {
 	const Payload first{3};
 	const Payload second{5};
@@ -28,5 +50,17 @@ long long use_constructor_templates() {
 	Owner<short> narrow(static_cast<short>(6));
 	Owner<int> wide(16);
 	return plain.number + narrow.number + wide.number;
+}
+
+long long use_constructor_packs() {
+	PlainPack first(1LL);
+	PlainPack second(2LL, static_cast<short>(3));
+	PlainPack third(3LL, static_cast<short>(4), 5LL);
+	OwnerPack<short> fourth(static_cast<short>(6));
+	OwnerPack<short> fifth(static_cast<short>(7), 'a');
+	OwnerPack<short> sixth(static_cast<short>(8), 'b', 9LL);
+	DefaultedPack empty(10LL);
+	DefaultedPack nonempty(11LL, 12);
+	return first.number + second.number + third.number + fourth.number + fifth.number + sixth.number + empty.number + nonempty.number;
 }
 }
