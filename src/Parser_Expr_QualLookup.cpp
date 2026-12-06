@@ -3753,6 +3753,15 @@ std::optional<TypeSpecifierNode> Parser::get_expression_type(const ASTNode& expr
 			return *overload_return_type;
 		}
 
+		// Boundary 4: sema owns the built-in assignment/comma result type.
+		if (auto builtin_result = semantic_analysis_.resolveBuiltinAssignmentOrCommaResultType(
+				binary,
+				lhs_type_opt.has_value() ? &*lhs_type_opt : nullptr,
+				rhs_type_opt.has_value() ? &*rhs_type_opt : nullptr);
+			builtin_result.has_value()) {
+			return *builtin_result;
+		}
+
 		// [expr.comma]: the result is the right operand, including its type.
 		if (binary.op() == ",") {
 			return rhs_type_opt;

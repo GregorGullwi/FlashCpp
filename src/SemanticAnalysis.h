@@ -258,6 +258,8 @@ public:
 	std::optional<SemanticBinaryOperationFacts> getPublishedBinaryOperationFacts(const ExpressionNode& node) const;
 	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultType(const ExpressionNode& expression_node,
 		const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
+	std::optional<TypeSpecifierNode> resolveBuiltinAssignmentOrCommaResultType(const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type,
+		const TypeSpecifierNode* rhs_type) const;
 	bool isParserAttached() const { return parser_ != nullptr; }
 	bool hasPostParseNormalizationStarted() const;
 	bool hasPostParseNormalizationCompleted() const;

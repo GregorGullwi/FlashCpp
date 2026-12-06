@@ -15155,6 +15155,30 @@ void SemanticAnalysis::publishResolvedBinaryOperatorResult(const ExpressionNode&
 	published.flags = published.flags | SemanticExprFlags::IsOperatorResultPublished;
 }
 
+std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBuiltinAssignmentOrCommaResultType(
+	const BinaryOperatorNode& binary,
+	const TypeSpecifierNode* lhs_type,
+	const TypeSpecifierNode* rhs_type) const {
+	if (binary.has_resolved_operator_overload() || binary.has_ambiguous_operator_overload()) {
+		return std::nullopt;
+	}
+	// This is a type query used during parsing, not an error check. Invalid
+	// assignment shapes (const/void/array LHS, mismatched compound operands)
+	// intentionally still receive the structural result type so decltype and
+	// deduction can continue; the evaluated form is diagnosed during
+	// normalization, which owns modifiable-lvalue and conversion checks.
+	const std::string_view op = binary.op();
+	if (op == ",") {
+		// [expr.comma]/1: the type and value category are those of the RHS.
+		return rhs_type != nullptr ? std::optional<TypeSpecifierNode>(*rhs_type) : std::nullopt;
+	}
+	if (tok::isAssignmentOp(op)) {
+		// [expr.ass]/1: the result is an lvalue referring to the LHS.
+		return lhs_type != nullptr ? std::optional<TypeSpecifierNode>(*lhs_type) : std::nullopt;
+	}
+	return std::nullopt;
+}
+
 // --- Binary operation facts ---
 
 void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op) {

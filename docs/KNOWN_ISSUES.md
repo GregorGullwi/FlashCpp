@@ -569,6 +569,17 @@ changing helper signatures. On this Windows host the doctest unity TU currently
 also hits a clang-cl out-of-memory failure before reaching test code, so a
 minimal MSVC translation unit is a useful API check.
 
+## Assignment/init still has two parallel ownership paths
+
+Built-in assignment and comma result types now come from semantic analysis, but
+forwarding-reference deduction in `src/Parser_FunctionHeaders.cpp` still calls
+the parser's `expressionValueCategoryQualifier` for assignment/comma arguments.
+Same-type copy/move constructor selection for a non-prvalue initializer is also
+still derived from a `TypeSpecifierNode` marker in IR; sema publishes a selected
+constructor only for xvalues. Feed sema categories to forwarding deduction and
+publish the selected constructor for all non-prvalue same-type initializers
+before removing those paths.
+
 ## Resolved operator result publication still has orphaned records
 
 `decltype` calls `SemanticAnalysis::resolveBinaryOperatorOverloadResultType`, and
