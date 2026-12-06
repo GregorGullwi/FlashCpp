@@ -423,10 +423,9 @@ bool AstToIr::collectStaticVptrRelocations(const StructTypeInfo& struct_info, st
 	// rejected, not expanded, and a resolved pointer keeps alias-chasing
 	// identical to resolveToConcreteStructTypeInfo.
 	// A non-virtual primary chain at offset zero shares the object's primary
-	// vptr. Each further direct polymorphic base needs a secondary-vtable
-	// relocation at its own offset. Deeper levels may only continue through
-	// offset-zero chains, because secondary symbols are published for the
-	// complete object's direct bases only.
+	// vptr. Every other polymorphic base, including indirect ones, needs a
+	// secondary-vtable relocation at its cumulative offset. The complete object
+	// publishes those tables for the whole non-virtual base chain.
 	const StructWalkOptions options{
 		StructWalkFlags::ManualChildEdges | StructWalkFlags::SkipInvalidChildren,
 		StructWalkOrder::MembersFirst};
@@ -453,7 +452,7 @@ bool AstToIr::collectStaticVptrRelocations(const StructTypeInfo& struct_info, st
 				}
 			}
 			for (const BaseClassSpecifier& base : current.base_classes) {
-				if (base.is_virtual || (&current != &struct_info && base.offset != 0)) {
+				if (base.is_virtual) {
 					eligible = false;
 					return StructWalkAction::Stop;
 				}
