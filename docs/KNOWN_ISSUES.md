@@ -559,6 +559,16 @@ is published and consumed, including compound-assignment back-conversion, and
 make the `SemanticExprInfo` result arena the authority for expression results
 rather than a write-only side table.
 
+## Native doctest target is not covered by the primary CI
+
+The host-native unit tests in `tests/FlashCppTest/FlashCppTest.vcxproj` call
+compiler helpers directly, so a helper API change can break them while the
+source-level runner stays green: the primary CI workflows build the compiler and
+run the source tests, not the doctest binary. Keep those call sites in sync when
+changing helper signatures. On this Windows host the doctest unity TU currently
+also hits a clang-cl out-of-memory failure before reaching test code, so a
+minimal MSVC translation unit is a useful API check.
+
 ## Resolved operator results are not yet published as semantic results
 
 `decltype` now calls `SemanticAnalysis::resolveBinaryOperatorOverloadResultType`
