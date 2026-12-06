@@ -1,6 +1,26 @@
 // IRConverter_Emit_FloatSIMD.h - Floating-point and SIMD emit helper functions (free functions)
 // Part of IRConverter.h unity build - do not add #pragma once
 
+enum class XmmMemoryDirection : uint8_t { Load, Store };
+
+inline void emitMovdqu(std::vector<uint8_t>& text, X64Register xmm, X64Register base, int32_t offset, XmmMemoryDirection direction) {
+	assert(xmm >= X64Register::XMM0 && xmm <= X64Register::XMM15);
+	assert(base <= X64Register::R15);
+	const uint8_t xmm_bits = xmm_modrm_bits(xmm);
+	const uint8_t rex = REX_BASE | (xmm_bits >= 8 ? 0x04 : 0) | (base >= X64Register::R8 ? 0x01 : 0);
+	std::array<uint8_t, 10> bytes;
+	uint8_t* end = bytes.data();
+	*end++ = 0xF3;
+	if (rex != REX_BASE) {
+		*end++ = rex;
+	}
+	*end++ = 0x0F;
+	*end++ = direction == XmmMemoryDirection::Load ? 0x6F : 0x7F;
+	size_t size = static_cast<size_t>(end - bytes.data());
+	encodeRegisterBaseMemoryOperand(end, size, xmm_bits & 0x07, base, offset);
+	text.insert(text.end(), bytes.data(), end);
+}
+
 /**
  * @brief Emits floating-point load from address in a register.
  * Loads from [addr_reg] into xmm_dest using MOVSD (double) or MOVSS (float).

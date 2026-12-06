@@ -313,7 +313,6 @@ private:
 
 	// Helper to emit MOVDQU (unaligned 128-bit move) from XMM register to frame
 	// Used for saving full XMM registers in variadic function register save areas
-	void emitMovdquToFrame(X64Register xmm_src, int32_t offset);
 
 	// Helper to emit MOV DWORD PTR [reg + offset], imm32
 	void emitMovDwordPtrImmToRegOffset(X64Register base_reg, int32_t offset, uint32_t imm32);
@@ -1280,6 +1279,7 @@ private:
 	uint32_t eh_prologue_extra_sub_rsp_offset_ = 0;	// Offset of the post-SEH-frame SUB RSP imm32 in C++ EH prologue, patched with any extra stack allocation
 	std::vector<uint32_t> catch_funclet_lea_rbp_patches_;  // Offsets of LEA RBP,[RDX+N] in catch funclets, patched with the effective frame size
 	std::vector<uint32_t> cleanup_funclet_lea_rbp_patches_;	// Offsets of LEA RBP,[RDX+N] in cleanup funclets, patched with the effective frame size
+	ObjectFileWriter::CleanupFuncletPrologue cleanup_funclet_prologue_;
 	std::vector<CleanupAction> pending_windows_function_cleanup_vars_;  // Function-scope cleanup actions for Windows FH3 unwind funclets
 	std::vector<LocalObject> current_function_local_objects_;  // Objects with destructors
 	std::vector<UnwindMapEntry> current_function_unwind_map_;  // Unwind map for destructors

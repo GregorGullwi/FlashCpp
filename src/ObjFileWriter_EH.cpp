@@ -919,13 +919,9 @@ void ObjectFileWriter::emit_exception_relocations(uint32_t xdata_offset, uint32_
 	}
 }
 
-void ObjectFileWriter::build_pdata_entries(uint32_t function_start, uint32_t function_size,
-										   std::string_view mangled_name,
-										   std::span<const TryBlockInfo> try_blocks,
-										   std::span<const UnwindMapEntryInfo> unwind_map,
-										   bool is_cpp, uint32_t xdata_offset,
-										   const ObjectFileWriter::UnwindCodeResult& unwind_info,
-										   uint32_t cpp_funcinfo_local_offset) {
+void ObjectFileWriter::build_pdata_entries(uint32_t function_start, uint32_t function_size, std::string_view mangled_name,
+	std::span<const TryBlockInfo> try_blocks, std::span<const UnwindMapEntryInfo> unwind_map, bool is_cpp, uint32_t xdata_offset,
+	const UnwindCodeResult& unwind_info, uint32_t cpp_funcinfo_local_offset, const CleanupFuncletPrologue& cleanup_prologue) {
 	auto resolve_funclet_start = [](const CatchHandlerInfo& handler) -> uint32_t {
 		return handler.funclet_entry_offset != 0 ? handler.funclet_entry_offset : handler.handler_offset;
 	};
@@ -1376,24 +1372,44 @@ void ObjectFileWriter::build_pdata_entries(uint32_t function_start, uint32_t fun
 			}
 		}
 
-		for (const auto& cleanup_range : cleanup_funclet_ranges) {
-			std::vector<char> cleanup_xdata = {
-				static_cast<char>(0x01),
-				static_cast<char>(0x06),
-				static_cast<char>(0x02),
-				static_cast<char>(0x00),
-				static_cast<char>(0x06),
-				static_cast<char>(0x32),
-				static_cast<char>(0x02),
-				static_cast<char>(0x50)};
+		if (!cleanup_funclet_ranges.empty()) {
+			using Prologue = CleanupFuncletPrologue;
+			constexpr uint8_t push_nonvol = 0;
+			constexpr uint8_t alloc_large = 1;
+			constexpr uint8_t save_xmm128 = 8;
+			constexpr uint8_t slot_count = Prologue::saved_gprs.size() + 2 + 2 * Prologue::saved_xmm_count;
+			static_assert(slot_count % 2 == 0);
+			assert(cleanup_prologue.allocation_end != 0);
 
-			auto xdata_section_curr = unwindXdataSection();
-			uint32_t cleanup_xdata_offset = static_cast<uint32_t>(xdata_section_curr->get_data_size());
-			add_data(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(cleanup_xdata.data()), cleanup_xdata.size()), SectionType::XDATA);
+			// UNWIND_INFO version 1, without a language handler or a frame register.
+			std::array<uint8_t, 4 + 2 * slot_count> cleanup_xdata = {1, cleanup_prologue.xmm_save_ends.back(), slot_count, 0};
+			uint8_t* out = cleanup_xdata.data() + 4;
+			auto appendCode = [&](uint8_t end_offset, uint8_t operation, uint8_t info) {
+				*out++ = end_offset;
+				*out++ = static_cast<uint8_t>((info << 4) | operation);
+			};
+			auto appendOperand = [&](uint16_t operand) {
+				*out++ = static_cast<uint8_t>(operand);
+				*out++ = static_cast<uint8_t>(operand >> 8);
+			};
+
+			// Unwind operations are listed in descending prologue offset order.
+			for (size_t i = Prologue::saved_xmm_count; i-- > 0;) {
+				appendCode(cleanup_prologue.xmm_save_ends[i], save_xmm128, static_cast<uint8_t>(Prologue::first_saved_xmm + i));
+				appendOperand(static_cast<uint16_t>(Prologue::xmmSaveOffset(i) / Prologue::xmm_save_size));
+			}
+			appendCode(cleanup_prologue.allocation_end, alloc_large, 0);
+			appendOperand(Prologue::stack_size / 8);
+			for (size_t i = Prologue::saved_gprs.size(); i-- > 0;) {
+				appendCode(cleanup_prologue.push_ends[i], push_nonvol, static_cast<uint8_t>(Prologue::saved_gprs[i]));
+			}
+
+			const uint32_t cleanup_xdata_offset = static_cast<uint32_t>(unwindXdataSection()->get_data_size());
+			add_data(cleanup_xdata, SectionType::XDATA);
 			recordFunctionXdataRange(mangled_name, cleanup_xdata_offset, static_cast<uint32_t>(cleanup_xdata.size()));
-			pending_pdata_entries.push_back({function_start + cleanup_range.start,
-											 function_start + cleanup_range.end,
-											 cleanup_xdata_offset});
+			for (const auto& cleanup_range : cleanup_funclet_ranges) {
+				pending_pdata_entries.push_back({function_start + cleanup_range.start, function_start + cleanup_range.end, cleanup_xdata_offset});
+			}
 		}
 	}
 
