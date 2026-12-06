@@ -14049,38 +14049,36 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 								}
 							}
 
-							// Determine if this is a base class or member initializer
-							bool is_base_init = false;
-							StringHandle matched_base_name;
-							StringHandle init_name_handle = StringTable::getOrInternStringHandle(init_name);
-							if (struct_type_info.getStructInfo()) {
-								// Check if this is a base class by looking at the struct's base classes
-								for (const auto& base : struct_type_info.getStructInfo()->base_classes) {
-									std::string_view base_name = base.name;
-									bool base_names_match =
-										(base_name == init_name || extractBaseTemplateName(base_name) == init_name);
-									if (!base_names_match) {
-										if (const TypeInfo* base_type_info = tryGetTypeInfo(base.type_index);
-											base_type_info && base_type_info->isTemplateInstantiation()) {
-											StringHandle qualified_base_template_name =
-												gNamespaceRegistry.buildQualifiedIdentifier(
-													base_type_info->sourceNamespace(),
-													base_type_info->baseTemplateName());
-											base_names_match =
-												StringTable::getStringView(qualified_base_template_name) == init_name;
+							const auto find_base_name = [&](std::span<const BaseClassSpecifier> bases) -> StringHandle {
+								for (const auto& base : bases) {
+									if (base.name == init_name || extractBaseTemplateName(base.name) == init_name) {
+										return StringTable::getOrInternStringHandle(base.name);
+									}
+									if (const TypeInfo* base_type_info = tryGetTypeInfo(base.type_index); base_type_info && base_type_info->isTemplateInstantiation()) {
+										const auto qualified_base_template_name =
+											gNamespaceRegistry.buildQualifiedIdentifier(base_type_info->sourceNamespace(), base_type_info->baseTemplateName());
+										if (StringTable::getStringView(qualified_base_template_name) == init_name) {
+											return StringTable::getOrInternStringHandle(base.name);
 										}
 									}
-									if (base_names_match) {
-										is_base_init = true;
-										matched_base_name = StringTable::getOrInternStringHandle(base_name);
-										break;
+								}
+								return {};
+							};
+
+							StringHandle matched_base_name;
+							if (const StructTypeInfo* constructor_owner = struct_type_info.getStructInfo()) {
+								matched_base_name = find_base_name(constructor_owner->base_classes);
+								if (!matched_base_name.isValid()) {
+									// A most-derived constructor can name an indirect virtual base.
+									const auto virtual_base_name = find_base_name(constructor_owner->virtual_bases);
+									if (virtual_base_name.isValid() && constructor_owner->findMember(init_name) == nullptr) {
+										matched_base_name = virtual_base_name;
 									}
 								}
-
-								if (!is_base_init && struct_type_info.getStructInfo()->has_deferred_base_classes) {
-									for (const auto& deferred_base_entry : struct_type_info.getStructInfo()->deferred_template_bases) {
+								if (!matched_base_name.isValid() && constructor_owner->has_deferred_base_classes) {
+									const auto init_name_handle = StringTable::getOrInternStringHandle(init_name);
+									for (const auto& deferred_base_entry : constructor_owner->deferred_template_bases) {
 										if (deferred_base_entry.base_template_name == init_name_handle) {
-											is_base_init = true;
 											matched_base_name = deferred_base_entry.base_template_name;
 											break;
 										}
@@ -14088,11 +14086,9 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 								}
 							}
 
-							if (is_base_init) {
+							if (matched_base_name.isValid()) {
 								ctor.add_base_initializer(matched_base_name, std::move(substituted_args));
-							}
-
-							if (!is_base_init) {
+							} else {
 								auto make_initializer_list = [&](InitializerListNode::InitializationStyle style) -> ASTNode {
 									auto [init_list_node, init_list_ref] = create_node_ref(InitializerListNode(style));
 									for (const auto& arg : substituted_args) {

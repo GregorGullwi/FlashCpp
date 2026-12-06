@@ -1251,10 +1251,6 @@ members. Itanium's complete-object and base-object constructor bodies each own
 their cleanup actions. The MSVC constructor tracks virtual bases only when it
 initializes the complete object.
 
-A constructor on a class-template specialization can drop an explicit
-initializer for a virtual base. When the base has no default constructor, this
-can leave the specialization's constructor undefined on both COFF and ELF.
-
 A member class template such as `Owner<int>::Item<short>` can lose its user-defined
 destructor when instantiated for an automatic object. The parser skips the
 destructor body during pattern parsing, and the instantiation path can omit
