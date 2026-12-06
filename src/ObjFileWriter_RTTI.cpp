@@ -113,7 +113,9 @@ std::string_view ObjectFileWriter::msvcBuiltinTypeCode(TypeCategory cat) {
 	}
 }
 
-void ObjectFileWriter::add_function_exception_info(std::string_view mangled_name, uint32_t function_start, uint32_t function_size, std::span<const TryBlockInfo> try_blocks, std::span<const UnwindMapEntryInfo> unwind_map, std::span<const SehTryBlockInfo> seh_try_blocks, uint32_t stack_frame_size, uint8_t prologue_prefix_size, bool realigns_rbp) {
+void ObjectFileWriter::add_function_exception_info(std::string_view mangled_name, uint32_t function_start, uint32_t function_size,
+	std::span<const TryBlockInfo> try_blocks, std::span<const UnwindMapEntryInfo> unwind_map, std::span<const SehTryBlockInfo> seh_try_blocks,
+	uint32_t stack_frame_size, uint8_t prologue_prefix_size, bool realigns_rbp, const CleanupFuncletPrologue& cleanup_prologue) {
 	// Check if exception info has already been added for this function
 	for (const auto& existing : added_exception_functions_) {
 		if (existing == mangled_name) {
@@ -214,8 +216,8 @@ void ObjectFileWriter::add_function_exception_info(std::string_view mangled_name
 							   scope_relocs, cpp_xdata_rva_field_offsets, cpp_text_rva_field_offsets);
 
 	// Build and emit PDATA entries
-	build_pdata_entries(function_start, function_size, mangled_name, try_blocks, unwind_map,
-						is_cpp, xdata_offset, unwind_info, cpp_funcinfo_local_offset);
+	build_pdata_entries(function_start, function_size, mangled_name, try_blocks, unwind_map, is_cpp, xdata_offset, unwind_info,
+		cpp_funcinfo_local_offset, cleanup_prologue);
 }
 
 void ObjectFileWriter::finalize_debug_info() {

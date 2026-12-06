@@ -3370,36 +3370,6 @@ void IrToObjConverter<TWriterClass>::emitFloatMovRegToReg(X64Register xmm_dest, 
 }
 
 template <class TWriterClass>
-void IrToObjConverter<TWriterClass>::emitMovdquToFrame(X64Register xmm_src, int32_t offset) {
-		// Assert that xmm_src is actually an XMM register (16-31 for XMM0-XMM15)
-	assert(static_cast<uint8_t>(xmm_src) >= 16 && static_cast<uint8_t>(xmm_src) < 32 &&
-		   "emitMovdquToFrame requires XMM register (XMM0-XMM15)");
-	uint8_t xmm_idx = xmm_modrm_bits(xmm_src);
-
-		// MOVDQU [RBP + offset], xmm: F3 0F 7F /r
-	textSectionData.push_back(0xF3);	 // movdqu prefix
-	if (xmm_idx >= 8) {
-		textSectionData.push_back(0x44);	 // REX.R for XMM8-15
-	}
-	textSectionData.push_back(0x0F);
-	textSectionData.push_back(0x7F);	 // movdqu [mem], xmm
-
-		// Encode [RBP + offset]
-	if (offset >= -128 && offset <= 127) {
-		uint8_t modrm = 0x45 | ((xmm_idx & 0x07) << 3);	// Mod=01, Reg=XMM, R/M=101 (RBP)
-		textSectionData.push_back(modrm);
-		textSectionData.push_back(static_cast<uint8_t>(offset));
-	} else {
-		uint8_t modrm = 0x85 | ((xmm_idx & 0x07) << 3);	// Mod=10, Reg=XMM, R/M=101 (RBP)
-		textSectionData.push_back(modrm);
-		textSectionData.push_back((offset >> 0) & 0xFF);
-		textSectionData.push_back((offset >> 8) & 0xFF);
-		textSectionData.push_back((offset >> 16) & 0xFF);
-		textSectionData.push_back((offset >> 24) & 0xFF);
-	}
-}
-
-template <class TWriterClass>
 void IrToObjConverter<TWriterClass>::emitMovDwordPtrImmToRegOffset(X64Register base_reg, int32_t offset, uint32_t imm32) {
 		// Assert that base_reg is NOT an XMM register
 	assert(static_cast<uint8_t>(base_reg) < 16 &&
@@ -8277,6 +8247,7 @@ void IrToObjConverter<TWriterClass>::resetFunctionState() {
 	eh_prologue_extra_sub_rsp_offset_ = 0;
 	catch_funclet_lea_rbp_patches_.clear();
 	cleanup_funclet_lea_rbp_patches_.clear();
+	cleanup_funclet_prologue_ = {};
 	pending_windows_function_cleanup_vars_.clear();
 	loop_context_stack_.clear();
 	inside_catch_handler_ = false;
@@ -8320,11 +8291,13 @@ void IrToObjConverter<TWriterClass>::emitCurrentFunctionUnwind(uint32_t function
 		flushPendingGlobalRelocationsForCurrentFunction(current_function_offset_, function_length);
 		std::span<const uint8_t> text_bytes(textSectionData.data() + current_function_offset_, function_length);
 		writer.emitNativeVagueLinkageFunction(StringTable::getStringView(current_function_mangled_name_), text_bytes);
-		writer.add_function_exception_info(StringTable::getStringView(current_function_mangled_name_), 0, function_length, try_blocks, unwind_map, seh_try_blocks, total_stack, kWindowsStackProbePrefixSize, current_function_realigns_rbp_);
+		writer.add_function_exception_info(StringTable::getStringView(current_function_mangled_name_), 0, function_length, try_blocks, unwind_map, seh_try_blocks,
+			total_stack, kWindowsStackProbePrefixSize, current_function_realigns_rbp_, cleanup_funclet_prologue_);
 		writer.finishNativeComdatFunction();
 		textSectionData.resize(current_function_offset_);
 	} else {
-		writer.add_function_exception_info(StringTable::getStringView(current_function_mangled_name_), current_function_offset_, function_length, try_blocks, unwind_map, seh_try_blocks, total_stack, kWindowsStackProbePrefixSize, current_function_realigns_rbp_);
+		writer.add_function_exception_info(StringTable::getStringView(current_function_mangled_name_), current_function_offset_, function_length, try_blocks,
+			unwind_map, seh_try_blocks, total_stack, kWindowsStackProbePrefixSize, current_function_realigns_rbp_, cleanup_funclet_prologue_);
 	}
 }
 
@@ -9762,7 +9735,7 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 			for (size_t i = 0; i < FLOAT_REG_COUNT; ++i) {
 				X64Register xmm_reg = static_cast<X64Register>(static_cast<int>(X64Register::XMM0) + i);
 				int32_t offset = reg_save_area_base + INT_REG_AREA_SIZE + static_cast<int32_t>(i * 16);
-				emitMovdquToFrame(xmm_reg, offset);
+				emitMovdqu(textSectionData, xmm_reg, X64Register::RBP, offset, XmmMemoryDirection::Store);
 			}
 
 				// Register special variables for va_list structure and register save area
@@ -17502,35 +17475,52 @@ void IrToObjConverter<TWriterClass>::emitWindowsCleanupFuncletsAndPopulateUnwind
 		current_function_unwind_map_.clear();
 		size_t cleanup_funclet_index = 0;
 
-		auto emitCleanupFunclet = [&](std::span<const CleanupAction> cleanup_vars) -> StringHandle {
-			if (cleanup_vars.empty() || !current_function_mangled_name_.isValid()) {
+		using Prologue = ObjectFileWriter::CleanupFuncletPrologue;
+		auto emitCleanupFunclet = [&](const CleanupAction& cleanup) -> StringHandle {
+			if (!current_function_mangled_name_.isValid()) {
 				return StringHandle();
 			}
 
 			StringBuilder sb;
-			sb.append("$unwind$")
-				.append(StringTable::getStringView(current_function_mangled_name_))
-				.append("$")
-				.append(static_cast<uint64_t>(cleanup_funclet_index++));
+			sb.append("$unwind$").append(StringTable::getStringView(current_function_mangled_name_)).append("$").append(static_cast<uint64_t>(cleanup_funclet_index++));
 			std::string symbol_name = std::string(sb.commit());
 			StringHandle symbol_handle = StringTable::getOrInternStringHandle(symbol_name);
 
-			uint32_t funclet_offset = static_cast<uint32_t>(textSectionData.size()) - current_function_offset_;
-			writer.add_static_text_symbol(symbol_name, current_function_offset_ + funclet_offset);
+			const size_t funclet_start = textSectionData.size();
+			writer.add_static_text_symbol(symbol_name, static_cast<uint32_t>(funclet_start));
+			auto instructionEnd = [&] {
+				const size_t offset = textSectionData.size() - funclet_start;
+				assert(offset <= UINT8_MAX);
+				return static_cast<uint8_t>(offset);
+			};
+			auto savedXmm = [](size_t index) {
+				return static_cast<X64Register>(static_cast<uint8_t>(X64Register::XMM0) + Prologue::first_saved_xmm + index);
+			};
 
-			emitPushReg(X64Register::RBP);
-			emitSubRSP(32);
-					// Cleanup funclets receive the parent establisher frame in RDX.
-					// Reconstruct the parent RBP so frame-relative local offsets match the
-					// parent function's normal codegen.
-			emitFuncletLeaRbpFromRdx(cleanup_funclet_lea_rbp_patches_);
-
-			for (const auto& cv : cleanup_vars) {
-				emitInlineDestructorCall(cv);
+			// Generated destructor bodies can use nonvolatile registers as scratch.
+			// Preserve the unwinder's register state across the destructor call.
+			for (size_t i = 0; i < Prologue::saved_gprs.size(); ++i) {
+				emitPushReg(Prologue::saved_gprs[i]);
+				cleanup_funclet_prologue_.push_ends[i] = instructionEnd();
+			}
+			emitAddImmToReg(textSectionData, X64Register::RSP, -Prologue::stack_size);
+			cleanup_funclet_prologue_.allocation_end = instructionEnd();
+			for (size_t i = 0; i < Prologue::saved_xmm_count; ++i) {
+				emitMovdqu(textSectionData, savedXmm(i), X64Register::RSP, Prologue::xmmSaveOffset(i), XmmMemoryDirection::Store);
+				cleanup_funclet_prologue_.xmm_save_ends[i] = instructionEnd();
 			}
 
-			emitAddRSP(32);
-			emitPopReg(X64Register::RBP);
+			// Reconstruct the parent RBP from the establisher frame in RDX.
+			emitFuncletLeaRbpFromRdx(cleanup_funclet_lea_rbp_patches_);
+			emitInlineDestructorCall(cleanup);
+
+			for (size_t i = 0; i < Prologue::saved_xmm_count; ++i) {
+				emitMovdqu(textSectionData, savedXmm(i), X64Register::RSP, Prologue::xmmSaveOffset(i), XmmMemoryDirection::Load);
+			}
+			emitAddImmToReg(textSectionData, X64Register::RSP, Prologue::stack_size);
+			for (auto reg : std::views::reverse(Prologue::saved_gprs)) {
+				emitPopReg(reg);
+			}
 			emitRet();
 			funclet_keeps_unaligned_rbp_ = false;
 			return symbol_handle;
@@ -17549,9 +17539,7 @@ void IrToObjConverter<TWriterClass>::emitWindowsCleanupFuncletsAndPopulateUnwind
 			std::vector<StringHandle> actions;
 			actions.reserve(cleanup_vars.size());
 			for (const auto& cleanup_var : cleanup_vars) {
-				std::vector<CleanupAction> single_cleanup_var;
-				single_cleanup_var.push_back(cleanup_var);
-				actions.push_back(emitCleanupFunclet(single_cleanup_var));
+				actions.push_back(emitCleanupFunclet(cleanup_var));
 			}
 
 			if (actions.empty() || !actions.front().isValid()) {

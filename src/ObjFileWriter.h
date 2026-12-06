@@ -534,6 +534,25 @@ public:
 		uint32_t effective_frame_size;
 	};
 
+	struct CleanupFuncletPrologue {
+		static constexpr std::array saved_gprs = {X64Register::RBP, X64Register::RBX, X64Register::RSI, X64Register::RDI,
+			X64Register::R12, X64Register::R13, X64Register::R14, X64Register::R15};
+		static constexpr uint8_t first_saved_xmm = 6;
+		static constexpr size_t saved_xmm_count = 16 - first_saved_xmm;
+		static constexpr int32_t shadow_space = 32;
+		static constexpr int32_t xmm_save_size = 16;
+		// Eight pushes leave RSP eight bytes off a 16-byte boundary on entry.
+		static constexpr int32_t stack_size = shadow_space + saved_xmm_count * xmm_save_size + 8;
+
+		static constexpr int32_t xmmSaveOffset(size_t index) {
+			return shadow_space + static_cast<int32_t>(index) * xmm_save_size;
+		}
+
+		std::array<uint8_t, saved_gprs.size()> push_ends{};
+		uint8_t allocation_end = 0;
+		std::array<uint8_t, saved_xmm_count> xmm_save_ends{};
+	};
+
 	struct ScopeTableReloc {
 		uint32_t begin_offset;
 		uint32_t end_offset;
@@ -559,10 +578,14 @@ public:
 	void ensure_type_descriptor(const std::string& type_name);
 	void build_cpp_exception_metadata(std::vector<char>& xdata, uint32_t xdata_offset, uint32_t function_start, uint32_t function_size, std::string_view mangled_name, std::span<const TryBlockInfo> try_blocks, std::span<const UnwindMapEntryInfo> unwind_map, uint32_t effective_frame_size, uint32_t stack_frame_size, uint32_t cpp_funcinfo_rva_field_offset, bool has_cpp_funcinfo_rva_field, uint32_t& cpp_funcinfo_local_offset_out, std::vector<uint32_t>& cpp_xdata_rva_field_offsets, std::vector<uint32_t>& cpp_text_rva_field_offsets);
 	void emit_exception_relocations(uint32_t xdata_offset, uint32_t handler_rva_offset, bool is_seh, bool is_cpp, std::span<const ScopeTableReloc> scope_relocs, std::span<const uint32_t> cpp_xdata_rva_field_offsets, std::span<const uint32_t> cpp_text_rva_field_offsets);
-	void build_pdata_entries(uint32_t function_start, uint32_t function_size, std::string_view mangled_name, std::span<const TryBlockInfo> try_blocks, std::span<const UnwindMapEntryInfo> unwind_map, bool is_cpp, uint32_t xdata_offset, const UnwindCodeResult& unwind_info, uint32_t cpp_funcinfo_local_offset);
+	void build_pdata_entries(uint32_t function_start, uint32_t function_size, std::string_view mangled_name, std::span<const TryBlockInfo> try_blocks,
+		std::span<const UnwindMapEntryInfo> unwind_map, bool is_cpp, uint32_t xdata_offset, const UnwindCodeResult& unwind_info,
+		uint32_t cpp_funcinfo_local_offset, const CleanupFuncletPrologue& cleanup_prologue);
 
 	// --- Method declarations (ObjFileWriter_RTTI.cpp) ---
-	void add_function_exception_info(std::string_view mangled_name, uint32_t function_start, uint32_t function_size, std::span<const TryBlockInfo> try_blocks, std::span<const UnwindMapEntryInfo> unwind_map, std::span<const SehTryBlockInfo> seh_try_blocks, uint32_t stack_frame_size, uint8_t prologue_prefix_size, bool realigns_rbp);
+	void add_function_exception_info(std::string_view mangled_name, uint32_t function_start, uint32_t function_size, std::span<const TryBlockInfo> try_blocks,
+		std::span<const UnwindMapEntryInfo> unwind_map, std::span<const SehTryBlockInfo> seh_try_blocks, uint32_t stack_frame_size,
+		uint8_t prologue_prefix_size, bool realigns_rbp, const CleanupFuncletPrologue& cleanup_prologue);
 	void finalize_debug_info();
 	std::string_view add_string_literal(std::string_view str_content);
 	void add_global_variable_data(std::string_view var_name, size_t size_in_bytes, bool is_initialized, std::span<const char> init_data, bool is_rodata, bool is_selectany, bool has_absolute_relocation);

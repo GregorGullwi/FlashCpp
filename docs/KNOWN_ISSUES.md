@@ -1255,10 +1255,9 @@ Member class templates still need selection among constrained prospective
 destructors. A deeply nested chain of type aliases can also emit a cleanup
 reference without materializing its destructor body.
 
-A Windows destructor called during unwinding can crash when it dereferences a
-pointer to another local in the enclosing function. This also reproduces with
-a plain class and an explicit constructor. A destructor that updates a global
-works in the same unwind path.
+Windows C++ cleanup funclets preserve the unwinder's nonvolatile registers
+around destructor calls. General Windows code generation can still clobber
+nonvolatile registers across calls, including calls from native code.
 
 A caller that sees only out-of-line constructor declarations for a class
 template can fail with `Lazy constructor ... has no definition or deferred body
