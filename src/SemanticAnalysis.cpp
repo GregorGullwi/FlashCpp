@@ -7112,15 +7112,22 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				result.type_id = slot->type_id;
 				result.value_category = slot->value_category;
 				result.cast_info_index = slot->cast_info_index;
+				result.flags = result.flags | SemanticExprFlags::IsResultPublished;
 				auto& results = requireFrontendContext().semanticExpressionResults();
-				if (slot->expression_result_id) {
+				SemanticExprInfo* existing = results.findMutable(slot->expression_result_id);
+				if (existing != nullptr) {
 					// Re-normalization (template substitution, generic replay) can
 					// change the result; refresh the published record in place.
-					results.getMutable(slot->expression_result_id) = result;
+					*existing = result;
 				} else {
 					SemanticSlot published = *slot;
 					published.expression_result_id = results.publish(result);
 					setSlot(key, published);
+				}
+			} else if (slot->expression_result_id) {
+				if (SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().findMutable(slot->expression_result_id);
+					published != nullptr) {
+					published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
 				}
 			}
 			if (const auto* binary_expression = std::get_if<BinaryOperatorNode>(&expr)) {
@@ -8119,11 +8126,11 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 		std::holds_alternative<UnaryOperatorNode>(expr) ||
 		std::holds_alternative<TernaryOperatorNode>(expr);
 	if (uses_published_result && slot->expression_result_id) {
-		const SemanticExprInfo& published =
-			requireFrontendContext().semanticExpressionResults().get(slot->expression_result_id);
-		if (published.type_id) {
-			type = materializeTypeSpecifier(type_context_.get(published.type_id));
-			result_category = published.value_category;
+		const SemanticExprInfo* published =
+			requireFrontendContext().semanticExpressionResults().find(slot->expression_result_id);
+		if (published != nullptr && published->type_id && hasFlag(published->flags, SemanticExprFlags::IsResultPublished)) {
+			type = materializeTypeSpecifier(type_context_.get(published->type_id));
+			result_category = published->value_category;
 			has_resolved_static_member_type = true;
 		}
 	}
@@ -8505,7 +8512,10 @@ SemanticExprInfo SemanticAnalysis::expressionSemantics(const ASTNode& node) {
 		return result;
 	}
 	if (const auto slot = getSlot(getExpressionKey(node)); slot.has_value() && slot->expression_result_id) {
-		return requireFrontendContext().semanticExpressionResults().get(slot->expression_result_id);
+		const SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().find(slot->expression_result_id);
+		if (published != nullptr && hasFlag(published->flags, SemanticExprFlags::IsResultPublished)) {
+			return *published;
+		}
 	}
 	result.type_id = inferExpressionType(node);
 	result.value_category = inferExpressionValueCategory(node);
@@ -10890,16 +10900,23 @@ std::optional<SemanticAnalysis::ResolvedMemberAccessObjectInfo> SemanticAnalysis
 
 void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
 	if (slot.expression_result_id) {
-		SemanticExprInfo& published = requireFrontendContext().semanticExpressionResults().getMutable(slot.expression_result_id);
-		if (published.type_id != slot.type_id || published.cast_info_index != slot.cast_info_index ||
-			published.value_category != slot.value_category) {
+		SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().findMutable(slot.expression_result_id);
+		if (published == nullptr) {
+			semantic_slots_[key] = slot;
+			return;
+		}
+		if (!slot.has_type()) {
+			published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
+		}
+		if (published->type_id != slot.type_id || published->cast_info_index != slot.cast_info_index ||
+			published->value_category != slot.value_category) {
 			// Conversion annotation or re-normalization changed the source of the
 			// published result. Refresh the general fact and drop operator-result
 			// authority; publishResolvedBinaryOperatorResult restores it if valid.
-			published.type_id = slot.type_id;
-			published.cast_info_index = slot.cast_info_index;
-			published.value_category = slot.value_category;
-			published.flags = clearFlag(published.flags, SemanticExprFlags::IsOperatorResultPublished);
+			published->type_id = slot.type_id;
+			published->cast_info_index = slot.cast_info_index;
+			published->value_category = slot.value_category;
+			published->flags = clearFlag(published->flags, SemanticExprFlags::IsOperatorResultPublished);
 		}
 	}
 	semantic_slots_[key] = slot;
@@ -14962,15 +14979,23 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBinaryOperatorOverload
 	if (std::get_if<BinaryOperatorNode>(&expression_node) != &binary) {
 		throw InternalError("binary operator result query: expression node and operator do not match");
 	}
+	const auto declaration_result = resolveBinaryOperatorOverloadResultTypeFromDeclaration(binary, lhs_type, rhs_type);
+	if (declaration_result.has_value()) {
+		// Keep the selected declaration's TypeSpecifierNode so decltype retains
+		// alias spelling and reference shape. The published canonical type is
+		// intentionally not compared here: alias, auto-return, and owner-based
+		// self-reference paths legitimately produce different canonical shapes.
+		return declaration_result;
+	}
 	const auto slot = getSlot(static_cast<const void*>(&expression_node));
 	if (slot.has_value() && slot->expression_result_id) {
-		const SemanticExprInfo& published =
-			requireFrontendContext().semanticExpressionResults().get(slot->expression_result_id);
-		if (published.type_id && hasFlag(published.flags, SemanticExprFlags::IsOperatorResultPublished)) {
-			return materializeTypeSpecifier(type_context_.get(published.type_id));
+		const SemanticExprInfo* published =
+			requireFrontendContext().semanticExpressionResults().find(slot->expression_result_id);
+		if (published != nullptr && published->type_id && hasFlag(published->flags, SemanticExprFlags::IsOperatorResultPublished)) {
+			return materializeTypeSpecifier(type_context_.get(published->type_id));
 		}
 	}
-	return resolveBinaryOperatorOverloadResultTypeFromDeclaration(binary, lhs_type, rhs_type);
+	return std::nullopt;
 }
 
 std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBinaryOperatorOverloadResultTypeFromDeclaration(
@@ -15018,7 +15043,11 @@ void SemanticAnalysis::publishResolvedBinaryOperatorResult(const ExpressionNode&
 	if (!slot.has_value() || !slot->expression_result_id) {
 		return;
 	}
-	SemanticExprInfo& published = requireFrontendContext().semanticExpressionResults().getMutable(slot->expression_result_id);
+	SemanticExprInfo* found = requireFrontendContext().semanticExpressionResults().findMutable(slot->expression_result_id);
+	if (found == nullptr) {
+		return;
+	}
+	SemanticExprInfo& published = *found;
 	auto invalidate = [&]() {
 		published.flags = clearFlag(published.flags, SemanticExprFlags::IsOperatorResultPublished);
 	};
