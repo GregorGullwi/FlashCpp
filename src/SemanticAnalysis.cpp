@@ -14392,40 +14392,39 @@ void SemanticAnalysis::markOdrUsedClassDestructor(const TypeInfo* info) {
 	if (owner == nullptr) {
 		return;
 	}
-	const StructTypeInfo* current = owner->getStructInfo();
-	std::vector<const StructTypeInfo*> pending;
-	StructInfoSet visited;
+	const StructWalkOptions options{StructWalkFlags::ManualChildEdges | StructWalkFlags::SkipInvalidChildren, StructWalkOrder::MembersFirst};
 	auto& registry = LazyMemberInstantiationRegistry::getInstance();
-	while (true) {
-		if (visited.insert(current) && !current->isDestructorDeleted()) {
-			if (const auto* member = current->findDestructor()) {
-				const auto& destructor = member->function_decl.as<DestructorDeclarationNode>();
-				if (destructor.has_lazy_member_registry_key() && !destructor.is_materialized()) {
-					registry.markOdrUsed(LazyMemberKey::exact(current->name, destructor));
-				}
-			}
-			for (const auto& base : current->base_classes) {
-				if (const auto* base_info = tryGetStructTypeInfo(base.type_index)) {
-					pending.push_back(base_info);
-				}
-			}
-			if (!current->is_union) {
-				for (const auto& member : current->members) {
-					if (member.pointer_depth != 0 || member.is_reference() || member.anonymous_union_group_index.has_value()) {
-						continue;
-					}
-					if (const auto* subobject = tryGetStructTypeInfo(member.type_index)) {
-						pending.push_back(subobject);
-					}
-				}
+	walkStructSubobjects(owner->getStructInfo(), options, [&](const StructTypeInfo& current, StructWalkQueue& queue) {
+		if (current.isDestructorDeleted()) {
+			return StructWalkAction::SkipSubtree;
+		}
+		if (const auto* member = current.findDestructor()) {
+			const auto& destructor = member->function_decl.as<DestructorDeclarationNode>();
+			if (destructor.has_lazy_member_registry_key() && !destructor.is_materialized()) {
+				registry.markOdrUsed(LazyMemberKey::exact(current.name, destructor));
 			}
 		}
-		if (pending.empty()) {
-			return;
+		for (const auto& base : current.base_classes) {
+			if (base.is_deferred && !base.type_index.is_valid()) {
+				continue;
+			}
+			const auto* base_info = tryGetStructTypeInfo(base.type_index);
+			if (base_info == nullptr && tryGetTypeInfo(base.type_index) == nullptr) {
+				throw InternalError("Destructor base lookup is missing type metadata");
+			}
+			// A registered base type can still be waiting for its layout during normalization.
+			queue.enqueue(base_info);
 		}
-		current = pending.back();
-		pending.pop_back();
-	}
+		if (!current.is_union) {
+			for (const auto& member : current.members) {
+				if (member.pointer_depth != 0 || member.is_reference() || member.anonymous_union_group_index.has_value()) {
+					continue;
+				}
+				queue.enqueue(tryGetStructTypeInfo(member.type_index));
+			}
+		}
+		return StructWalkAction::Continue;
+	});
 }
 
 void SemanticAnalysis::markOdrUsedImplicitSpecialMember(const StructTypeInfo& struct_info, const ConstructorDeclarationNode& ctor) {
