@@ -4342,6 +4342,9 @@ public:	// Public methods for template instantiation
 	// operand under a specialization's arguments and set the effective value.
 	void materializeInstantiatedDestructorNoexcept(DestructorDeclarationNode& target, const DestructorDeclarationNode& pattern,
 		std::span<const TemplateParameterNode> template_params, std::span<const TemplateTypeArg> template_args);
+	ASTNode instantiateClassTemplateDestructor(const StructMemberFunctionDecl& member, const StructDeclarationNode& pattern_owner, const TypeInfo& owner,
+		std::span<const TemplateParameterNode> params, std::span<const TemplateTypeArg> args);
+	ASTNode materializeDeferredDestructor(const LazyMemberFunctionInfo& lazy_info, TypeIndex owner_type_index);
 
 	// Helper to substitute template parameters in lazy member function/constructor/destructor bodies
 	// Uses the stored outer template environment snapshot from lazy_info

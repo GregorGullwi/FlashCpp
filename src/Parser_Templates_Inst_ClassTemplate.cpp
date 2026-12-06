@@ -3479,6 +3479,9 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			}
 
 			StructTypeInfo* struct_info = &struct_type_info.emplaceStructInfo(instantiated_name, pattern_struct.default_access(), pattern_struct.is_union(), spec_decl_ns);
+			if (pattern_struct.hasDeletedDestructor()) {
+				struct_info->markDestructorDeleted();
+			}
 
 			// Handle base classes from the pattern
 			// Base classes need to be instantiated with concrete template arguments
@@ -3791,11 +3794,10 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 					struct_info->addConstructor(new_ctor_node, mem_func.access);
 					registerSourceMemberStructInfoIndex(struct_info_member_identity_maps, mem_func.function_declaration, struct_info->member_functions.size() - 1);
 				} else if (mem_func.is_destructor) {
-					// Handle destructor
-					struct_info->addDestructor(
-						mem_func.function_declaration,
-						mem_func.access,
-						mem_func.is_virtual);
+					const ASTNode destructor = instantiateClassTemplateDestructor(mem_func, pattern_struct, struct_type_info,
+						effective_member_copy_template_params, effective_member_copy_template_args);
+					struct_info->addDestructor(destructor, mem_func.access, mem_func.is_virtual);
+					registerSourceMemberStructInfoIndex(struct_info_member_identity_maps, mem_func.function_declaration, struct_info->member_functions.size() - 1);
 				} else if (mem_func.function_declaration.is<TemplateFunctionDeclarationNode>()) {
 					// Member function template (e.g., template<typename _Up, typename... _Args> void construct(...))
 					// Add as-is without return type substitution - the template will handle it when instantiated
@@ -5168,8 +5170,13 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 					}
 				}
 				} else if (mem_func.is_destructor) {
-					// Handle destructor
-					instantiated_struct_ref.add_destructor(mem_func.function_declaration, mem_func.access, mem_func.is_virtual);
+					const auto index = findStructInfoIndexBySourceMemberIdentity(struct_info_member_identity_maps, mem_func.function_declaration);
+					if (!index || *index >= struct_info->member_functions.size()) {
+						throw InternalError("Missing instantiated destructor on partial specialization");
+					}
+					const ASTNode destructor = struct_info->member_functions[*index].function_decl;
+					instantiated_struct_ref.add_destructor(destructor, mem_func.access, mem_func.is_virtual);
+					registerSourceMemberStubIdentity(source_member_identity_maps, mem_func.function_declaration, destructor);
 				} else if (mem_func.function_declaration.is<TemplateFunctionDeclarationNode>()) {
 					const TemplateFunctionDeclarationNode& template_func =
 						mem_func.function_declaration.as<TemplateFunctionDeclarationNode>();
@@ -7485,6 +7492,9 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 
 	// Create StructTypeInfo in the cold arena
 	StructTypeInfo* struct_info = &struct_type_info.emplaceStructInfo(instantiated_name, AccessSpecifier::Public, class_decl.is_union(), decl_ns);
+	if (class_decl.hasDeletedDestructor()) {
+		struct_info->markDestructorDeleted();
+	}
 
 	// Handle base classes from the primary template
 	// Base classes need to be instantiated with concrete template arguments
@@ -12557,82 +12567,10 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				}
 			}
 		} else if (mem_func.function_declaration.is<DestructorDeclarationNode>()) {
-			const DestructorDeclarationNode& dtor_decl = mem_func.function_declaration.as<DestructorDeclarationNode>();
-
-			// NOTE: Destructors are ALWAYS eagerly instantiated (not lazy)
-			// because they're needed for object destruction
-
-			// EAGER INSTANTIATION PATH (original code)
-			if (dtor_decl.is_materialized()) {
-				try {
-					ASTNode substituted_body = substituteTemplateParameters(
-						*dtor_decl.get_definition(),
-						template_params,
-						template_args_to_use,
-						struct_type_info.registeredTypeIndex().withCategory(TypeCategory::Struct),
-						true);
-
-					// Create a new destructor declaration with substituted body
-					StringHandle specialized_dtor_name = StringTable::getOrInternStringHandle(StringBuilder()
-																								  .append("~")
-																								  .append(instantiated_name));
-					auto [new_dtor_node, new_dtor_ref] = emplace_node_ref<DestructorDeclarationNode>(
-						instantiated_name,
-						specialized_dtor_name);
-					setOuterTemplateBindingsFromParams(new_dtor_ref, template_params, template_args_to_use);
-
-					materializeInstantiatedDestructorNoexcept(new_dtor_ref, dtor_decl, template_params, template_args_to_use);
-
-					new_dtor_ref.set_is_inline(dtor_decl.is_inline());
-					new_dtor_ref.set_is_constexpr(dtor_decl.is_constexpr());
-					new_dtor_ref.set_definition(substituted_body);
-
-					// Add the substituted destructor to the instantiated struct
-					instantiated_struct_ref.add_destructor(new_dtor_node, mem_func.access);
-
-					// Also add to struct_info so hasDestructor() returns true during codegen
-					struct_info_ptr->addDestructor(new_dtor_node, mem_func.access, mem_func.is_virtual);
-
-					// Slice 3: record destructor-with-definition stub.
-					registerSourceMemberStubIdentity(
-						source_member_identity_maps,
-						mem_func.function_declaration,
-						new_dtor_node);
-				} catch (const std::exception& e) {
-					FLASH_LOG(Templates, Error, "Exception during template parameter substitution for destructor ",
-							  dtor_decl.name(), ": ", e.what());
-					throw;
-				} catch (...) {
-					FLASH_LOG(Templates, Error, "Unknown exception during template parameter substitution for destructor ",
-							  dtor_decl.name());
-					throw;
-				}
-			} else {
-				// Destructor body is deferred (not yet materialized): create a new stub
-				// that carries the template-body position so the deferred body replay can
-				// find and re-parse it with concrete template arguments.
-				StringHandle specialized_dtor_name = StringTable::getOrInternStringHandle(StringBuilder()
-																							  .append("~")
-																							  .append(instantiated_name));
-				auto [new_dtor_node, new_dtor_ref] = emplace_node_ref<DestructorDeclarationNode>(
-					instantiated_name,
-					specialized_dtor_name);
-				setOuterTemplateBindingsFromParams(new_dtor_ref, template_params, template_args_to_use);
-				materializeInstantiatedDestructorNoexcept(new_dtor_ref, dtor_decl, template_params, template_args_to_use);
-				new_dtor_ref.set_is_inline(dtor_decl.is_inline());
-				new_dtor_ref.set_is_constexpr(dtor_decl.is_constexpr());
-				if (dtor_decl.has_template_body_position()) {
-					new_dtor_ref.set_template_body_position(dtor_decl.template_body_position());
-				}
-
-				instantiated_struct_ref.add_destructor(new_dtor_node, mem_func.access);
-				struct_info_ptr->addDestructor(new_dtor_node, mem_func.access, mem_func.is_virtual);
-				// Slice 3: record the deferred stub so the deferred-body replay can find it.
-				registerSourceMemberStubIdentity(
-					source_member_identity_maps,
-					mem_func.function_declaration,
-					new_dtor_node);
-			}
+			const ASTNode destructor = instantiateClassTemplateDestructor(mem_func, class_decl, struct_type_info, template_params, template_args_to_use);
+			instantiated_struct_ref.add_destructor(destructor, mem_func.access, mem_func.is_virtual);
+			struct_info_ptr->addDestructor(destructor, mem_func.access, mem_func.is_virtual);
+			registerSourceMemberStubIdentity(source_member_identity_maps, mem_func.function_declaration, destructor);
 		} else if (mem_func.function_declaration.is<TemplateFunctionDeclarationNode>()) {
 			// Member template functions need outer template parameters substituted
 			// while keeping inner template parameters (e.g., auto → _T0) unchanged.

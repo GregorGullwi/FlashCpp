@@ -6242,8 +6242,7 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 	// Shared tail helper: after all leading/trailing specifiers and the optional
 	// member-initializer-list have been consumed, skip any trailing `requires`
 	// clause and then the function body (`try{...}`, `{...}`, `= default;`,
-	// `= delete;`, or a bare `;`).  Used by both the constructor and destructor
-	// skip lambdas to avoid duplicating this logic.
+	// `= delete;`, or a bare `;`).
 	auto skipMemberTemplateFunctionTail = [&]() {
 		if (peek() == "requires"_tok) {
 			skip_trailing_requires_clause();
@@ -6297,41 +6296,55 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 		return ParseResult::error("Expected static member function body, requires-clause, '= default', '= delete', or ';'", current_token_);
 	};
 
-	// Skip a member struct template destructor (~Name(...)) entirely, including
-	// any trailing noexcept/override/final/requires, and the body or
-	// `= default` / `= delete`.  Destructors are re-parsed during instantiation
-	// alongside other members; just consume tokens here.
-	auto skipMemberStructTemplateDestructor = [&]() {
-		if (!consume("~"_tok)) {
-			return;
+	// Parse the declaration while deferring the body until the specialization is complete.
+	auto parseMemberTemplateDestructor = [&](StructDeclarationNode& owner, std::string_view simple_name, AccessSpecifier member_access,
+		FlashCpp::MemberLeadingSpecifiers leading_specs) -> ParseResult {
+		advance(); // consume '~'
+		const Token name = advance();
+		if (!name.kind().is_identifier() || name.value() != simple_name) {
+			return ParseResult::error("Expected struct name after '~' in destructor", name);
 		}
-		// Consume the name identifier (expected to match the struct/simple name; we
-		// still advance regardless so recovery is well-defined on malformed input).
-		if (peek().is_identifier()) {
-			advance();
+		if (!consume("("_tok) || !consume(")"_tok)) {
+			return ParseResult::error("Expected empty parameter list after destructor name", peek_info());
 		}
-		if (peek() == "("_tok) {
-			skip_balanced_parens();
+		FlashCpp::MemberQualifiers qualifiers;
+		FlashCpp::FunctionSpecifiers specs;
+		auto result = parse_function_trailing_specifiers(qualifiers, specs);
+		if (result.is_error()) {
+			return result;
 		}
-		// Skip trailing specifiers (noexcept, override, final) up to the body,
-		// `=`, `;`, or a trailing `requires` clause.
-		int angle_depth = 0;
-		while (!peek().is_eof()) {
-			auto tk = peek();
-			if (angle_depth == 0 &&
-				(tk == "{"_tok || tk == "try"_tok || tk == ";"_tok || tk == "="_tok || tk == "requires"_tok)) {
-				break;
+		if (specs.has_trailing_requires_clause) {
+			// Prospective destructor selection needs the associated constraints.
+			skipMemberTemplateFunctionTail();
+			return ParseResult::success();
+		}
+		if (specs.is_deleted()) {
+			if (!consume(";"_tok)) {
+				return ParseResult::error("Expected ';' after deleted destructor", peek_info());
 			}
-			if (tk == "("_tok) {
-				skip_balanced_parens();
-			} else if (tk == "<"_tok || tk == ">"_tok || tk == ">>"_tok) {
-				update_angle_depth(tk, angle_depth);
-				advance();
-			} else {
-				advance();
-			}
+			owner.markDestructorDeleted();
+			return ParseResult::success();
 		}
-		skipMemberTemplateFunctionTail();
+		auto [node, destructor] = emplace_node_ref<DestructorDeclarationNode>(owner.name(), name.handle());
+		destructor.set_is_constexpr(leading_specs & FlashCpp::MLS_Constexpr);
+		destructor.set_is_inline(leading_specs & FlashCpp::MLS_Inline);
+		applyParsedDestructorNoexcept(destructor, specs);
+		if (specs.is_defaulted()) {
+			if (!consume(";"_tok)) {
+				return ParseResult::error("Expected ';' after defaulted destructor", peek_info());
+			}
+			destructor.set_was_defaulted_on_first_declaration(true);
+			destructor.set_is_inline(true);
+			destructor.set_definition(emplace_node<BlockNode>());
+		} else if (peek() == "{"_tok || peek() == "try"_tok) {
+			destructor.set_is_inline(true);
+			destructor.set_template_body_position(save_token_position());
+			skip_function_body();
+		} else if (!consume(";"_tok)) {
+			return ParseResult::error("Expected destructor body or ';'", peek_info());
+		}
+		owner.add_destructor(node, member_access, (leading_specs & FlashCpp::MLS_Virtual) || specs.is_override || specs.is_final || specs.is_pure_virtual());
+		return ParseResult::success();
 	};
 
 	// Expect '>' to close template parameter list
@@ -6982,17 +6995,9 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 			// This ensures specifiers like constexpr, inline, static aren't lost for non-constructor members
 			SaveHandle member_saved_pos = save_token_position();
 
-			// Handle specifiers before checking for constructor
-			// Use parse_declaration_specifiers for common keywords, then check explicit separately
-			[[maybe_unused]] auto member_specs = parse_declaration_specifiers();
-
-			// Handle 'explicit' keyword separately (constructor-specific, not in parse_declaration_specifiers)
-			// Retain dependent explicit(condition) operands for constructor instantiation.
-			bool is_member_explicit = false;
 			ExprId member_explicit_condition{};
-			if (peek() == "explicit"_tok) {
-				is_member_explicit = parseExplicitSpecifier(member_explicit_condition);
-			}
+			const auto member_specs = parse_member_leading_specifiers(&member_explicit_condition);
+			const bool is_member_explicit = member_specs & FlashCpp::MLS_Explicit;
 
 			// Check for constructor (identifier matching struct name followed by '(')
 			// For member struct templates, struct_name is the simple name (e.g., "_Int")
@@ -7033,7 +7038,7 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 					}
 					constructor_ref.set_explicit(is_member_explicit);
 					constructor_ref.set_explicit_condition(member_explicit_condition);
-					constructor_ref.set_constexpr(member_specs.is_constexpr());
+					constructor_ref.set_constexpr(member_specs & FlashCpp::MLS_Constexpr);
 					applyParsedNoexcept(constructor_ref, constructor_specs);
 					if (constructor_specs.is_deleted()) {
 						if (!consume(";"_tok)) {
@@ -7092,11 +7097,10 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 					restore_token_position(member_saved_pos);
 				}
 			} else if (!peek().is_eof() && peek() == "~"_tok) {
-				// Destructor in a member struct template (partial specialization) body.
-				// Skip it here; destructors are re-parsed during instantiation.
 				discard_saved_token(member_saved_pos);
-				FLASH_LOG_FORMAT(Parser, Debug, "parse_member_struct_template: Skipping destructor for {}", struct_name);
-				skipMemberStructTemplateDestructor();
+				if (auto result = parseMemberTemplateDestructor(member_struct_ref, struct_name, current_access, member_specs); result.is_error()) {
+					return result;
+				}
 				continue;
 			} else {
 				// Not starting with struct name - restore position to BEFORE specifiers
@@ -7659,17 +7663,9 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 		// This ensures specifiers like constexpr, inline, static aren't lost for non-constructor members
 		SaveHandle member_saved_pos2 = save_token_position();
 
-		// Handle specifiers before checking for constructor
-		// Use parse_declaration_specifiers for common keywords, then check explicit separately
-		[[maybe_unused]] auto member_specs2 = parse_declaration_specifiers();
-
-		// Handle 'explicit' keyword separately (constructor-specific, not in parse_declaration_specifiers)
-		// Retain dependent explicit(condition) operands for constructor instantiation.
-		bool is_member_explicit2 = false;
 		ExprId member_explicit_condition2{};
-		if (peek() == "explicit"_tok) {
-			is_member_explicit2 = parseExplicitSpecifier(member_explicit_condition2);
-		}
+		const auto member_specs2 = parse_member_leading_specifiers(&member_explicit_condition2);
+		const bool is_member_explicit2 = member_specs2 & FlashCpp::MLS_Explicit;
 
 		// Check for constructor (identifier matching struct name followed by '(')
 		// For member struct templates, struct_name is the simple name (e.g., "_Int")
@@ -7709,7 +7705,7 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 				}
 				constructor_ref.set_explicit(is_member_explicit2);
 				constructor_ref.set_explicit_condition(member_explicit_condition2);
-				constructor_ref.set_constexpr(member_specs2.is_constexpr());
+				constructor_ref.set_constexpr(member_specs2 & FlashCpp::MLS_Constexpr);
 				applyParsedNoexcept(constructor_ref, constructor_specs);
 				if (constructor_specs.is_deleted()) {
 					if (!consume(";"_tok)) {
@@ -7750,11 +7746,10 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 				restore_token_position(member_saved_pos2);
 			}
 		} else if (!peek().is_eof() && peek() == "~"_tok) {
-			// Destructor in a member struct template (primary) body.
-			// Skip it here; destructors are re-parsed during instantiation.
 			discard_saved_token(member_saved_pos2);
-			FLASH_LOG_FORMAT(Parser, Debug, "parse_member_struct_template (primary): Skipping destructor for {}", struct_name);
-			skipMemberStructTemplateDestructor();
+			if (auto result = parseMemberTemplateDestructor(member_struct_ref, struct_name, current_access, member_specs2); result.is_error()) {
+				return result;
+			}
 			continue;
 		} else {
 			// Not starting with struct name - restore position to BEFORE specifiers

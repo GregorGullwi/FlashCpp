@@ -1251,11 +1251,9 @@ members. Itanium's complete-object and base-object constructor bodies each own
 their cleanup actions. The MSVC constructor tracks virtual bases only when it
 initializes the complete object.
 
-A member class template such as `Owner<int>::Item<short>` can lose its user-defined
-destructor when instantiated for an automatic object. The parser skips the
-destructor body during pattern parsing, and the instantiation path can omit
-both the definition and its cleanup call. A deeply nested chain of type aliases
-can also emit a cleanup reference without materializing its destructor body.
+Member class templates still need selection among constrained prospective
+destructors. A deeply nested chain of type aliases can also emit a cleanup
+reference without materializing its destructor body.
 
 A Windows destructor called during unwinding can crash when it dereferences a
 pointer to another local in the enclosing function. This also reproduces with

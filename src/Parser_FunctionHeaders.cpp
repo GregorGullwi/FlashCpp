@@ -935,6 +935,7 @@ ParseResult Parser::parse_function_trailing_specifiers(
 		// Pattern: func() noexcept requires constraint { }
 		// Also handles: requires requires { expr } (nested requires expression)
 		if (token.kind() == "requires"_tok) {
+			out_specs.has_trailing_requires_clause = true;
 			advance(); // consume 'requires'
 
 			// Skip the constraint expression by counting balanced brackets/parens

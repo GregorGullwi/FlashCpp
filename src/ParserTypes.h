@@ -106,6 +106,7 @@ struct FunctionSpecifiers {
 	bool is_final = false;
 	DefinitionSpecifier definition = DefinitionSpecifier::None;
 	bool is_noexcept = false;
+	bool has_trailing_requires_clause = false;
 	std::optional<ExpressionHandle> noexcept_expr;  // For noexcept(expr)
 	SourceLocation noexcept_keyword_location{};  // Location of the noexcept/throw keyword for diagnostics
 	bool is_implicit = false;	  // Compiler-generated (implicit copy ctor, operator=, etc.)
