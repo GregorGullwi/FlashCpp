@@ -538,6 +538,15 @@ slice exposes `SemanticExprInfo` through `SemanticAnalysis::expressionSemantics`
 and returns it for identifiers and literals without treating the slot's
 category as authoritative. Do not extend the slot-as-authority path.
 
+## Binary result lowering still has a local common-type bridge
+
+Semantic analysis now publishes builtin binary result categories in the `ExprId`
+result arena, and AST-to-IR prefers that published category. The local
+`computeBinaryCommonTypeInfo` remains for operands whose result sema cannot
+publish, notably `Struct` and `Invalid`. Remove it once every builtin binary
+result is published; it must not re-decide promotions or usual arithmetic
+conversions for operands that already have a published result.
+
 ## Decltype operator overload result typing is parser-owned
 
 `get_overload_return_type` in `Parser_Expr_QualLookup.cpp` still derives a binary
