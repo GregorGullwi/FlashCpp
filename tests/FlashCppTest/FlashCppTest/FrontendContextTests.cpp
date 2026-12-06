@@ -15,6 +15,14 @@
 #include "ScratchTransactionParserFixture.h"
 #include "doctest.h"
 
+namespace {
+// The planner now requires an explicit value category; test call sites keep the
+// two-argument form and convert the legacy type marker explicitly.
+std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(const TypeSpecifierNode& from, const TypeSpecifierNode& to) {
+	return ::tryBuildCanonicalProjectableConversionPlan(byValueSource(from), to, sourceValueCategory(from));
+}
+}
+
 #if defined(_WIN32) && defined(_DEBUG)
 namespace {
 
