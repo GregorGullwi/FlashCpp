@@ -14929,30 +14929,46 @@ void SemanticAnalysis::tryAnnotateReturnConversion(const ASTNode& expr_node, con
 
 void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op) {
 	const auto slot = getSlot(static_cast<const void*>(&node));
-	if (!slot.has_value() || !slot->expression_result_id || !slot->has_type()) {
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return;
+	}
+	const ExprId id = slot->expression_result_id;
+	auto& facts_table = requireFrontendContext().binaryOperationFacts();
+	// Re-normalization can change the operator shape. An early return must
+	// invalidate facts published for the previous shape.
+	auto clear = [&]() { facts_table.erase(id); };
+	if (!slot->has_type()) {
+		clear();
 		return;
 	}
 	const std::string_view op = bin_op.op();
-	// Assignment, comma, spaceship, and overloaded operators have their own
-	// result rules; compound assignment also needs a separate back-conversion.
-	if (tok::isAssignmentOp(op) || op == "," || op == "<=>" || bin_op.has_resolved_operator_overload()) {
+	// Assignment, comma, spaceship, logical operators, and overloaded operators
+	// have their own result rules; compound assignment also needs a separate
+	// back-conversion fact.
+	if (tok::isAssignmentOp(op) || tok::isLogicalOp(op) || op == "," || op == "<=>" ||
+		bin_op.has_resolved_operator_overload()) {
+		clear();
 		return;
 	}
 	const CanonicalTypeId lhs_id = inferExpressionType(bin_op.get_lhs());
 	const CanonicalTypeId rhs_id = inferExpressionType(bin_op.get_rhs());
 	if (!lhs_id || !rhs_id) {
+		clear();
 		return;
 	}
 	const CanonicalTypeDesc& lhs_desc = type_context_.get(lhs_id);
 	const CanonicalTypeDesc& rhs_desc = type_context_.get(rhs_id);
 	if (!lhs_desc.type_index.is_valid() || !rhs_desc.type_index.is_valid() ||
 		lhs_desc.category() == TypeCategory::Struct || rhs_desc.category() == TypeCategory::Struct ||
-		lhs_desc.category() == TypeCategory::Invalid || rhs_desc.category() == TypeCategory::Invalid) {
+		lhs_desc.category() == TypeCategory::Invalid || rhs_desc.category() == TypeCategory::Invalid ||
+		isPlaceholderAutoType(lhs_desc.category()) || isPlaceholderAutoType(rhs_desc.category())) {
+		clear();
 		return;
 	}
 	// Restrict facts to published builtin/enum operands. Pointer and array
 	// shapes have their own conversion rules and stay on the existing path.
 	if (!lhs_desc.structural_type_id || !rhs_desc.structural_type_id) {
+		clear();
 		return;
 	}
 	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
@@ -14961,6 +14977,7 @@ void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, c
 		return kind == CanonicalTypeKind::Builtin || kind == CanonicalTypeKind::Enum;
 	};
 	if (!is_scalar_operand(lhs_desc.structural_type_id) || !is_scalar_operand(rhs_desc.structural_type_id)) {
+		clear();
 		return;
 	}
 	auto promotedCategory = [&](const CanonicalTypeDesc& desc) {
@@ -14971,19 +14988,19 @@ void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, c
 	const bool is_shift = tok::isShiftOp(op);
 	const TypeCategory common = is_shift ? promoted_lhs : get_common_type(promoted_lhs, promoted_rhs);
 	if (common == TypeCategory::Invalid) {
+		clear();
 		return;
 	}
-	auto internCategory = [&](TypeCategory category) {
-		CanonicalTypeDesc desc;
-		desc.type_index = nativeTypeIndex(category);
-		return type_context_.intern(desc);
-	};
+	CanonicalTypeDesc common_desc;
+	common_desc.type_index = nativeTypeIndex(common);
 	SemanticBinaryOperationFacts facts;
-	facts.operand_common_type = internCategory(common);
-	facts.lhs_conversion_type = internCategory(is_shift ? promoted_lhs : common);
-	facts.rhs_conversion_type = internCategory(is_shift ? promoted_rhs : common);
-	facts.result_type = slot->type_id;
-	requireFrontendContext().binaryOperationFacts().getOrCreate(slot->expression_result_id) = facts;
+	facts.operand_common_type = type_context_.intern(common_desc);
+	if (is_shift) {
+		CanonicalTypeDesc rhs_desc_promoted;
+		rhs_desc_promoted.type_index = nativeTypeIndex(promoted_rhs);
+		facts.rhs_conversion_type = type_context_.intern(rhs_desc_promoted);
+	}
+	facts_table.getOrCreate(id) = facts;
 }
 
 std::optional<SemanticBinaryOperationFacts> SemanticAnalysis::getPublishedBinaryOperationFacts(const ExpressionNode& node) const {

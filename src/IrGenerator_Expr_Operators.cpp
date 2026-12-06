@@ -4383,9 +4383,9 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 	// Boundary 4: use the operand conversion type published by sema. It is
 	// distinct from the expression result type (bool for comparisons, promoted
 	// LHS for shifts, LHS for assignment), so the result must not drive this.
-	if (const auto facts = sema_.getPublishedBinaryOperationFacts(expression_node);
-		facts.has_value() && facts->operand_common_type) {
-		commonType = sema_.typeContext().get(facts->operand_common_type).category();
+	const auto published_facts = sema_.getPublishedBinaryOperationFacts(expression_node);
+	if (published_facts.has_value() && published_facts->operand_common_type) {
+		commonType = sema_.typeContext().get(published_facts->operand_common_type).category();
 	}
 	const bool either_operand_is_floating_point =
 		is_floating_point_type(lhsCat) || is_floating_point_type(rhsCat);
@@ -4456,7 +4456,9 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 	// (e.g. short→int) — never widen to commonType (which is the promoted LHS type).
 	// Phase 15: if sema missed the promotion and it's needed, assert.
 	if (is_shift_op) {
-		const TypeCategory promoted_rhs = promote_integer_type(commonTypeInfo.rhsCategory);
+		const TypeCategory promoted_rhs = published_facts.has_value() && published_facts->rhs_conversion_type
+			? sema_.typeContext().get(published_facts->rhs_conversion_type).category()
+			: promote_integer_type(commonTypeInfo.rhsCategory);
 		if (rhsCat != promoted_rhs) {
 			if (!tryGlobalSemaConv(rhsExprResult, binaryOperatorNode.get_rhs())) {
 				if (sema_normalized_current_function_ &&
