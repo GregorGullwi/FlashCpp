@@ -2516,6 +2516,34 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		out.push_back(substituteTemplateParameters(arg, tmpl_params, tmpl_args));
 	};
 
+	// A constructor template's own function parameter pack is not bound while
+	// the enclosing class template is instantiated. Leave such initializers for
+	// the constructor specialization, which has the deduced pack size.
+	auto hasDeferredFunctionPackSizeof = [&](const ASTNode& expr, const ConstructorDeclarationNode& ctor) {
+		bool found = false;
+		RebindStaticMemberAst::visitASTUntil(expr, [&](const ASTNode& node) {
+			if (!node.is<SizeofPackNode>()) {
+				return false;
+			}
+			const auto pack_name = node.as<SizeofPackNode>().pack_name();
+			for (const ASTNode& param : ctor.parameter_nodes()) {
+				if (!param.is<DeclarationNode>()) {
+					continue;
+				}
+				const DeclarationNode& decl = param.as<DeclarationNode>();
+				if (!decl.is_parameter_pack()) {
+					continue;
+				}
+				if (decl.identifier_token().value() == pack_name) {
+					found = true;
+					return true;
+				}
+			}
+			return false;
+		});
+		return found;
+	};
+
 	// Helper: substitute and copy all constructor initializers (member, base, delegating)
 	// from an original ConstructorDeclarationNode to a new one.
 	auto substituteAndCopyInitializers = [&](
@@ -2525,7 +2553,11 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 											 const auto& tmpl_args,
 											 std::span<const PackParamInfo> function_pack_infos) {
 		for (const auto& [name, expr] : orig_ctor.member_initializers()) {
-			new_ctor.add_member_initializer(name, substituteTemplateParameters(expr, tmpl_params, tmpl_args));
+			if (orig_ctor.has_template_parameters() && hasDeferredFunctionPackSizeof(expr, orig_ctor)) {
+				new_ctor.add_member_initializer(name, expr);
+			} else {
+				new_ctor.add_member_initializer(name, substituteTemplateParameters(expr, tmpl_params, tmpl_args));
+			}
 		}
 		for (const auto& init : orig_ctor.base_initializers()) {
 			std::vector<ASTNode> substituted_args;
