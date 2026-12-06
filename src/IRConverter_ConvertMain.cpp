@@ -8958,14 +8958,50 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 					};
 
 					vtables_.push_back(vtable_info);
-					for (const auto& base : struct_info->base_classes) {
-						if (!base.is_virtual) {
-							registerSecondaryVTable(base);
+				struct PendingSecondaryBase {
+					BaseClassSpecifier specifier;
+					const StructTypeInfo* owner = nullptr;
+				};
+				std::vector<PendingSecondaryBase> pending_bases;
+				std::vector<std::pair<TypeIndex, size_t>> visited_bases;
+				auto resolvePendingOwner = [&](TypeIndex type_index) {
+					const TypeInfo* type_info = tryGetTypeInfo(type_index);
+					return type_info != nullptr ? type_info->getStructInfo() : nullptr;
+				};
+				for (const auto& base : struct_info->base_classes) {
+					pending_bases.push_back({base, resolvePendingOwner(base.type_index)});
+				}
+				for (const auto& virtual_base : struct_info->virtual_bases) {
+					pending_bases.push_back({virtual_base, resolvePendingOwner(virtual_base.type_index)});
+				}
+				while (!pending_bases.empty()) {
+					PendingSecondaryBase current = std::move(pending_bases.back());
+					pending_bases.pop_back();
+					const bool visited = std::ranges::any_of(visited_bases, [&](const auto& entry) {
+						return entry.first == current.specifier.type_index && entry.second == current.specifier.offset;
+					});
+					if (visited) {
+						continue;
+					}
+					visited_bases.push_back({current.specifier.type_index, current.specifier.offset});
+					registerSecondaryVTable(current.specifier);
+					if (current.owner == nullptr) {
+						continue;
+					}
+					for (const auto& child : current.owner->base_classes) {
+						if (child.is_virtual || child.is_deferred) {
+							continue;
 						}
+						const TypeInfo* child_type_info = tryGetTypeInfo(child.type_index);
+						const StructTypeInfo* child_struct_info = child_type_info ? child_type_info->getStructInfo() : nullptr;
+						if (child_struct_info == nullptr) {
+							continue;
+						}
+						BaseClassSpecifier nested(child);
+						nested.offset = current.specifier.offset + child.offset;
+						pending_bases.push_back({nested, child_struct_info});
 					}
-					for (const auto& virtual_base : struct_info->virtual_bases) {
-						registerSecondaryVTable(virtual_base);
-					}
+				}
 				}
 
 					// Check if this function is virtual and add it to the vtable

@@ -2124,6 +2124,25 @@ void AstToIr::emitRuntimeDispatchStores(const StructTypeInfo* struct_info, const
 		}
 	}
 
+	// Indirect secondary bases are initialized by their own base constructor
+	// with that base's vtable. Re-point them at the complete object's copy.
+	std::vector<size_t> stored_offsets{0};
+	for (const BaseClassSpecifier& base : struct_info->base_classes) {
+		if (!base.is_virtual) {
+			stored_offsets.push_back(base.offset);
+		}
+	}
+	for (const VptrSite& site : vptr_sites) {
+		const bool virtual_base_site = std::ranges::any_of(struct_info->virtual_bases, [&](const BaseClassSpecifier& base) {
+			return base.offset == site.offset;
+		});
+		if (virtual_base_site || std::ranges::find(stored_offsets, site.offset) != stored_offsets.end()) {
+			continue;
+		}
+		addDispatchStore(static_cast<int64_t>(site.offset), site.symbol, StringHandle{}, {});
+		stored_offsets.push_back(site.offset);
+	}
+
 	if (include_virtual_base_vptrs) {
 		StringHandle skip;
 		for (const auto& virtual_base : struct_info->virtual_bases) {

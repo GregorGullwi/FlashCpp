@@ -353,6 +353,9 @@ std::vector<AstToIr::VptrSite> AstToIr::collectPolymorphicVptrSites(const Struct
 		if (offset > static_cast<size_t>(std::numeric_limits<uint32_t>::max())) {
 			throw InternalError("Secondary vtable offset exceeds the relocation offset range");
 		}
+		if (std::ranges::any_of(sites, [&](const VptrSite& site) { return site.offset == offset; })) {
+			return;
+		}
 		sites.push_back(VptrSite{static_cast<uint32_t>(offset),
 			NameMangling::generateSecondaryVTableSymbol(complete_name_view,
 				StringTable::getStringView(base_type_info.name()), offset)});
@@ -360,13 +363,44 @@ std::vector<AstToIr::VptrSite> AstToIr::collectPolymorphicVptrSites(const Struct
 	if (struct_info.has_vtable) {
 		sites.push_back(VptrSite{0, StringTable::getOrInternStringHandle(struct_info.vtable_symbol)});
 	}
+	// A secondary base of a base is still a subobject of the complete object.
+	// Walk the non-virtual base chain with cumulative offsets so the complete
+	// object publishes its own secondary vtable symbol for every such subobject.
+	struct PendingVptrBase {
+		const TypeInfo* type;
+		size_t offset;
+	};
+	std::vector<PendingVptrBase> pending;
+	std::vector<std::pair<const TypeInfo*, size_t>> visited;
 	for (const BaseClassSpecifier& base : struct_info.base_classes) {
 		if (base.is_virtual) {
 			continue;
 		}
 		const TypeInfo* base_type_info = resolveToConcreteStructTypeInfo(base.type_index);
 		if (base_type_info != nullptr) {
-			addSite(base.offset, *base_type_info);
+			pending.push_back({base_type_info, base.offset});
+		}
+	}
+	while (!pending.empty()) {
+		const PendingVptrBase current = pending.back();
+		pending.pop_back();
+		if (std::ranges::any_of(visited, [&](const auto& entry) { return entry.first == current.type && entry.second == current.offset; })) {
+			continue;
+		}
+		visited.push_back({current.type, current.offset});
+		addSite(current.offset, *current.type);
+		const StructTypeInfo* current_struct = current.type->getStructInfo();
+		if (current_struct == nullptr) {
+			continue;
+		}
+		for (const BaseClassSpecifier& base : current_struct->base_classes) {
+			if (base.is_virtual) {
+				continue;
+			}
+			const TypeInfo* base_type_info = resolveToConcreteStructTypeInfo(base.type_index);
+			if (base_type_info != nullptr) {
+				pending.push_back({base_type_info, current.offset + base.offset});
+			}
 		}
 	}
 	if (include_virtual_bases) {

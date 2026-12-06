@@ -27,4 +27,15 @@ Derived* make() { return new Derived; }
 Implicit* make_implicit() {
 	return new Implicit;
 }
+
+struct Middle : First, Second {
+	int middle;
+};
+
+struct Deep : Middle {
+	int deep;
+};
+
+Deep* make_deep() { return new Deep; }
+void use_deep_secondary(Second* object) { delete object; }
 }
