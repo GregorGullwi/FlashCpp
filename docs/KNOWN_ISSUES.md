@@ -541,17 +541,21 @@ category as authoritative. Do not extend the slot-as-authority path.
 ## Binary lowering still has a local common-type bridge
 
 Semantic analysis publishes a `SemanticBinaryOperationFacts` record alongside
-the expression result: the operand common type is kept distinct from the result
-type, because [expr.arith.conv], [expr.shift], [expr.ass], and the
-comparison/logical rules choose them differently. AST-to-IR now prefers the
-published operand common type. The local `computeBinaryCommonTypeInfo` remains
-for pointer, struct, assignment, comma, spaceship, and overloaded forms that do
-not publish facts, and for synthesized nodes without a slot. Remove it once
-every operand conversion fact is published; it must not re-decide promotions or
-usual arithmetic conversions for operands that already have a published type.
+the expression result: the operand common type from [expr.arith.conv] is kept
+distinct from the result type, and [expr.shift] publishes an independent RHS
+promotion type. Logical operators (`&&`, `||`) are deliberately unpublished
+because [expr.log.and]/[expr.log.or] use contextual conversion to `bool`, not
+usual arithmetic conversions. AST-to-IR now prefers the published common type
+and the published shift-RHS type.
 
-Compound assignment still publishes no back-conversion fact, so lowering keeps
-its local operation and back-conversion selection for those operators.
+The local `computeBinaryCommonTypeInfo` is still called unconditionally and
+still drives floating/bitwise diagnostics, compound-assignment operation and
+back-conversion, and the Phase 15 fail-closed fallbacks. It remains the bridge
+for pointer, struct, assignment, compound assignment, logical, comma, spaceship,
+overloaded, and synthesized forms. Remove it once every operand conversion fact
+is published and consumed, including compound-assignment back-conversion, and
+make the `SemanticExprInfo` result arena the authority for expression results
+rather than a write-only side table.
 
 ## Decltype operator overload result typing is parser-owned
 

@@ -249,9 +249,8 @@ struct SemanticExprInfo {
 // result type separately.
 struct SemanticBinaryOperationFacts {
 	CanonicalTypeId operand_common_type{};
-	CanonicalTypeId lhs_conversion_type{};
+	// [expr.shift] promotes the RHS independently of the result type.
 	CanonicalTypeId rhs_conversion_type{};
-	CanonicalTypeId result_type{};
 };
 
 // Stable, context-owned semantic expression results. ExprId values remain
@@ -310,11 +309,19 @@ public:
 		return &it->second;
 	}
 
+	void erase(ExprId id) {
+		if (id) {
+			facts_.erase(id.value);
+		}
+	}
+
 	size_t size() const { return facts_.size(); }
 
 private:
 	// ExprId is global across all semantic expression results, so binary facts
-	// are sparse rather than dense by construction.
+	// are sparse rather than dense by construction. A map avoids allocating a
+	// dense vector over every unrelated expression's ID; the value is trivially
+	// copyable and nodes are stable across growth.
 	std::unordered_map<uint32_t, SemanticBinaryOperationFacts> facts_;
 };
 

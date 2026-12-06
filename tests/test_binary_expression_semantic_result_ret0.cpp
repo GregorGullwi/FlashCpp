@@ -1,6 +1,8 @@
-// Boundary 4: lowering must use the binary operator result type published by
-// semantic analysis, including integral promotion, usual arithmetic
-// conversions, shift promotion, and comparison results.
+// Boundary 4 guard: lowering must not treat the expression result type as the
+// operand conversion type. Comparisons produce bool, shifts promote operands
+// independently, and narrow character operands promote to int. This passes on
+// the base compiler too; it protects against the result-as-common-type
+// regression rather than proving ownership has moved.
 template <class T>
 T addValues(T lhs, T rhs) {
 	return lhs + rhs;
