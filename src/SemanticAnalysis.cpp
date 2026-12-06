@@ -2929,21 +2929,6 @@ ValueCategory ParserSemanticServices::getExpressionValueCategory(const ASTNode& 
 	return owner_->expressionValueCategory(node);
 }
 
-std::optional<TypeCategory> SemanticAnalysis::getPublishedExpressionTypeCategory(const ASTNode& node) const {
-	if (!node.is<ExpressionNode>()) {
-		return std::nullopt;
-	}
-	const auto slot = getSlot(static_cast<const void*>(&node.as<ExpressionNode>()));
-	if (!slot.has_value() || !slot->expression_result_id) {
-		return std::nullopt;
-	}
-	const SemanticExprInfo& published = requireFrontendContext().semanticExpressionResults().get(slot->expression_result_id);
-	if (!published.type_id) {
-		return std::nullopt;
-	}
-	return type_context_.get(published.type_id).category();
-}
-
 TypeSpecifierNode ParserSemanticServices::applyDecltypeAutoReturnValueCategory(
 	const ASTNode& expression,
 	TypeSpecifierNode type) {
@@ -7122,17 +7107,23 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 		buildOverloadResolutionArgType(node, nullptr);
 		if (shouldPublishSemanticExpression(node)) {
 			SemanticExprInfo result;
-			if (const auto slot = getSlot(key); slot.has_value()) {
+			if (const auto slot = getSlot(key); slot.has_value() && slot->has_type()) {
 				result.type_id = slot->type_id;
 				result.value_category = slot->value_category;
 				result.cast_info_index = slot->cast_info_index;
+				auto& results = requireFrontendContext().semanticExpressionResults();
 				if (slot->expression_result_id) {
-					result = requireFrontendContext().semanticExpressionResults().get(slot->expression_result_id);
+					// Re-normalization (template substitution, generic replay) can
+					// change the result; refresh the published record in place.
+					results.getMutable(slot->expression_result_id) = result;
 				} else {
 					SemanticSlot published = *slot;
-					published.expression_result_id = requireFrontendContext().semanticExpressionResults().publish(result);
+					published.expression_result_id = results.publish(result);
 					setSlot(key, published);
 				}
+			}
+			if (const auto* binary_expression = std::get_if<BinaryOperatorNode>(&expr)) {
+				publishBinaryOperationFacts(expr, *binary_expression);
 			}
 			return result;
 		}
@@ -14932,6 +14923,76 @@ void SemanticAnalysis::tryAnnotateReturnConversion(const ASTNode& expr_node, con
 		diagnoseScopedEnumConversion(expr_node, *ctx.current_function_return_type_id,
 										 " in return statement");
 	}
+}
+
+// --- Binary operation facts ---
+
+void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op) {
+	const auto slot = getSlot(static_cast<const void*>(&node));
+	if (!slot.has_value() || !slot->expression_result_id || !slot->has_type()) {
+		return;
+	}
+	const std::string_view op = bin_op.op();
+	// Assignment, comma, spaceship, and overloaded operators have their own
+	// result rules; compound assignment also needs a separate back-conversion.
+	if (tok::isAssignmentOp(op) || op == "," || op == "<=>" || bin_op.has_resolved_operator_overload()) {
+		return;
+	}
+	const CanonicalTypeId lhs_id = inferExpressionType(bin_op.get_lhs());
+	const CanonicalTypeId rhs_id = inferExpressionType(bin_op.get_rhs());
+	if (!lhs_id || !rhs_id) {
+		return;
+	}
+	const CanonicalTypeDesc& lhs_desc = type_context_.get(lhs_id);
+	const CanonicalTypeDesc& rhs_desc = type_context_.get(rhs_id);
+	if (!lhs_desc.type_index.is_valid() || !rhs_desc.type_index.is_valid() ||
+		lhs_desc.category() == TypeCategory::Struct || rhs_desc.category() == TypeCategory::Struct ||
+		lhs_desc.category() == TypeCategory::Invalid || rhs_desc.category() == TypeCategory::Invalid) {
+		return;
+	}
+	// Restrict facts to published builtin/enum operands. Pointer and array
+	// shapes have their own conversion rules and stay on the existing path.
+	if (!lhs_desc.structural_type_id || !rhs_desc.structural_type_id) {
+		return;
+	}
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	auto is_scalar_operand = [&](TypeId type_id) {
+		const CanonicalTypeKind kind = nodeUnderQualifiersAndReferences(table, type_id).kind;
+		return kind == CanonicalTypeKind::Builtin || kind == CanonicalTypeKind::Enum;
+	};
+	if (!is_scalar_operand(lhs_desc.structural_type_id) || !is_scalar_operand(rhs_desc.structural_type_id)) {
+		return;
+	}
+	auto promotedCategory = [&](const CanonicalTypeDesc& desc) {
+		return promote_integer_type(resolveEnumUnderlyingTypeCategory(desc.type_index));
+	};
+	const TypeCategory promoted_lhs = promotedCategory(lhs_desc);
+	const TypeCategory promoted_rhs = promotedCategory(rhs_desc);
+	const bool is_shift = tok::isShiftOp(op);
+	const TypeCategory common = is_shift ? promoted_lhs : get_common_type(promoted_lhs, promoted_rhs);
+	if (common == TypeCategory::Invalid) {
+		return;
+	}
+	auto internCategory = [&](TypeCategory category) {
+		CanonicalTypeDesc desc;
+		desc.type_index = nativeTypeIndex(category);
+		return type_context_.intern(desc);
+	};
+	SemanticBinaryOperationFacts facts;
+	facts.operand_common_type = internCategory(common);
+	facts.lhs_conversion_type = internCategory(is_shift ? promoted_lhs : common);
+	facts.rhs_conversion_type = internCategory(is_shift ? promoted_rhs : common);
+	facts.result_type = slot->type_id;
+	requireFrontendContext().binaryOperationFacts().getOrCreate(slot->expression_result_id) = facts;
+}
+
+std::optional<SemanticBinaryOperationFacts> SemanticAnalysis::getPublishedBinaryOperationFacts(const ExpressionNode& node) const {
+	const auto slot = getSlot(static_cast<const void*>(&node));
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return std::nullopt;
+	}
+	const SemanticBinaryOperationFacts* facts = requireFrontendContext().binaryOperationFacts().find(slot->expression_result_id);
+	return facts != nullptr ? std::optional<SemanticBinaryOperationFacts>(*facts) : std::nullopt;
 }
 
 // --- Binary operand conversion annotation ---

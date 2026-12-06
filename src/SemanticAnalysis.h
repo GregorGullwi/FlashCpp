@@ -254,8 +254,8 @@ public:
 	ArgumentConversionInfo buildCallArgumentConversion(const TypeSpecifierNode& argument_type, const TypeSpecifierNode& parameter_type,
 		const ASTNode* argument_node);
 	SemanticExprInfo expressionSemantics(const ASTNode& node);
-	std::optional<TypeCategory> getPublishedExpressionTypeCategory(const ASTNode& node) const;
 	ValueCategory expressionValueCategory(const ASTNode& node) { return inferExpressionValueCategory(node); }
+	std::optional<SemanticBinaryOperationFacts> getPublishedBinaryOperationFacts(const ExpressionNode& node) const;
 	bool isParserAttached() const { return parser_ != nullptr; }
 	bool hasPostParseNormalizationStarted() const;
 	bool hasPostParseNormalizationCompleted() const;
@@ -765,6 +765,7 @@ private:
 	// plain object copy that the existing by-value ABI already performs.
 	bool tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
 		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type);
+	void publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
 	bool tryAnnotateLocalInitSameTypeConstructor(const ASTNode& expr_node, CanonicalTypeId init_type_id, CanonicalTypeId target_type_id);
 	bool isSameTypeConstructorCallInitialization(const ASTNode& expr_node,
 												 CanonicalTypeId target_type_id);
