@@ -1203,9 +1203,10 @@ and frees the whole allocation. Secondary vtables adjust the receiver for deleti
 destructors and ordinary virtual functions. Virtual-base slots use a private
 thunk with the complete layout's offsets. Native `vtordisp` compatibility still
 requires the MSVC construction-time layout, and covariant returns still need
-separate return-value adjustment. Primary, direct secondary, and virtual-base
-slots select the implicit derived deleting destructor. Non-virtual secondary
-vptrs below the direct bases still need most-derived tables. COFF vtable
+separate return-value adjustment. Primary, direct secondary, indirect
+non-virtual secondary, and virtual-base slots select the implicit derived
+deleting destructor with the cumulative base offset. Static initialization of
+deeper subobjects still uses the direct-base path. COFF vtable
 emission repeatedly scans the symbol table while resolving relocations,
 which can slow compilation of deep polymorphic hierarchies. COFF ordinary
 `new` and `delete` call the global MSVC allocation and deallocation operators.

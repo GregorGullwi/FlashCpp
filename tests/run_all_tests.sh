@@ -223,6 +223,8 @@ PLATFORM_EXCLUSIONS+=" test_canonical_function_pointer_calling_convention_overlo
 PLATFORM_EXCLUSIONS+=" test_virtual_delete_destructor_variant_ret36.cpp"
 PLATFORM_EXCLUSIONS+=" test_virtual_array_delete_destructor_variant_ret102.cpp"
 PLATFORM_EXCLUSIONS+=" test_secondary_base_virtual_delete_ret57.cpp"
+# This regression pins the MSVC secondary-vtable deleting thunk and sized operator delete.
+PLATFORM_EXCLUSIONS+=" test_indirect_secondary_delete_ret54.cpp"
 PLATFORM_EXCLUSIONS+=" test_secondary_base_virtual_thunk_ret42.cpp test_virtual_base_secondary_thunk_ret42.cpp"
 PLATFORM_EXCLUSIONS+=" test_secondary_virtual_thunk_hidden_return_ret42.cpp"
 PLATFORM_EXCLUSIONS+=" test_coff_inherited_deleting_thunk_ret42.cpp test_inherited_virtual_base_secondary_thunk_ret42.cpp"
