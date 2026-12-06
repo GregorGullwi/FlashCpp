@@ -369,7 +369,7 @@ private:
 
 	void registerVariableWithDestructor(VariableKey variable_key, StringHandle struct_name);
 	void registerVariableWithDestructor(VariableKey variable_key, StringHandle struct_name, DestructorSkip skip);
-	void registerSubobjectCleanup(StringHandle struct_name, LocalVarId constructor_flag, LocalVarId owner_flag, int offset);
+	void registerSubobjectCleanup(StringHandle struct_name, LocalVarId constructor_flag, LocalVarId owner_flag, int offset, bool base_object_variant);
 	void registerFullExpressionTempDestructor(StringHandle struct_name,
 											  std::variant<StringHandle, TempVar, LocalVarId> object,
 											  bool object_is_pointer = false);

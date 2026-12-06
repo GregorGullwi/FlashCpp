@@ -1009,7 +1009,7 @@ void AstToIr::registerVariableWithDestructor(VariableKey variable_key, StringHan
 	}
 }
 
-void AstToIr::registerSubobjectCleanup(StringHandle struct_name, LocalVarId constructor_flag, LocalVarId owner_flag, int offset) {
+void AstToIr::registerSubobjectCleanup(StringHandle struct_name, LocalVarId constructor_flag, LocalVarId owner_flag, int offset, bool base_object_variant) {
 	CleanupAction action;
 	action.struct_name = struct_name;
 	action.variable_key = StringTable::getOrInternStringHandle("this");
@@ -1017,6 +1017,7 @@ void AstToIr::registerSubobjectCleanup(StringHandle struct_name, LocalVarId cons
 	action.skip_if_constructed_id = owner_flag;
 	action.base_class_offset = offset;
 	action.object_is_pointer = true;
+	action.call_base_object_variant = base_object_variant;
 	pending_subobject_cleanup_actions_.push_back(std::move(action));
 }
 

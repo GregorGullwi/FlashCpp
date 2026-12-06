@@ -1233,9 +1233,9 @@ which can slow compilation of deep polymorphic hierarchies. COFF ordinary
 Class-specific operator lookup and the aligned forms still need implementation.
 Heap deletion, automatic objects, and cleanup after a throwing subobject
 constructor all emit implicit destructors for records with non-trivial members or
-bases. Cleanup during a throwing constructor currently tracks default-constructed
-members; base subobjects completed before a later throw are still left to the
-owner's destructor.
+bases. Cleanup during a throwing constructor tracks default-constructed members
+and base subobjects; split virtual-base constructors still skip per-subobject
+cleanup because their two bodies share one unmangled name.
 
 A constructor on a class-template specialization can drop an explicit
 initializer for a virtual base. When the base has no default constructor, this
