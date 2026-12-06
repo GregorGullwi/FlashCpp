@@ -254,6 +254,7 @@ public:
 	ArgumentConversionInfo buildCallArgumentConversion(const TypeSpecifierNode& argument_type, const TypeSpecifierNode& parameter_type,
 		const ASTNode* argument_node);
 	SemanticExprInfo expressionSemantics(const ASTNode& node);
+	std::optional<TypeCategory> getPublishedExpressionTypeCategory(const ASTNode& node) const;
 	ValueCategory expressionValueCategory(const ASTNode& node) { return inferExpressionValueCategory(node); }
 	bool isParserAttached() const { return parser_ != nullptr; }
 	bool hasPostParseNormalizationStarted() const;

@@ -2929,6 +2929,21 @@ ValueCategory ParserSemanticServices::getExpressionValueCategory(const ASTNode& 
 	return owner_->expressionValueCategory(node);
 }
 
+std::optional<TypeCategory> SemanticAnalysis::getPublishedExpressionTypeCategory(const ASTNode& node) const {
+	if (!node.is<ExpressionNode>()) {
+		return std::nullopt;
+	}
+	const auto slot = getSlot(static_cast<const void*>(&node.as<ExpressionNode>()));
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return std::nullopt;
+	}
+	const SemanticExprInfo& published = requireFrontendContext().semanticExpressionResults().get(slot->expression_result_id);
+	if (!published.type_id) {
+		return std::nullopt;
+	}
+	return type_context_.get(published.type_id).category();
+}
+
 TypeSpecifierNode ParserSemanticServices::applyDecltypeAutoReturnValueCategory(
 	const ASTNode& expression,
 	TypeSpecifierNode type) {
@@ -6533,14 +6548,14 @@ void SemanticAnalysis::normalizeUnevaluatedOperand(ASTNode node, const SemanticC
 SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const SemanticContext& ctx) {
 	if (!node.has_value())
 		return {};
-	auto isSemanticLeafExpression = [](const ASTNode& leaf_node) {
-		if (!leaf_node.is<ExpressionNode>()) {
+	auto shouldPublishSemanticExpression = [](const ASTNode& expression_node) {
+		if (!expression_node.is<ExpressionNode>()) {
 			return false;
 		}
-		const ExpressionNode& leaf_expr = leaf_node.as<ExpressionNode>();
-		return std::holds_alternative<IdentifierNode>(leaf_expr) || std::holds_alternative<QualifiedIdentifierNode>(leaf_expr) ||
-			std::holds_alternative<StringLiteralNode>(leaf_expr) || std::holds_alternative<NumericLiteralNode>(leaf_expr) ||
-			std::holds_alternative<BoolLiteralNode>(leaf_expr);
+		const ExpressionNode& expr = expression_node.as<ExpressionNode>();
+		return std::holds_alternative<IdentifierNode>(expr) || std::holds_alternative<QualifiedIdentifierNode>(expr) ||
+			std::holds_alternative<StringLiteralNode>(expr) || std::holds_alternative<NumericLiteralNode>(expr) ||
+			std::holds_alternative<BoolLiteralNode>(expr) || std::holds_alternative<BinaryOperatorNode>(expr);
 	};
 	stats_.expressions_visited++;
 
@@ -7105,7 +7120,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 			}
 		}
 		buildOverloadResolutionArgType(node, nullptr);
-		if (isSemanticLeafExpression(node)) {
+		if (shouldPublishSemanticExpression(node)) {
 			SemanticExprInfo result;
 			if (const auto slot = getSlot(key); slot.has_value()) {
 				result.type_id = slot->type_id;

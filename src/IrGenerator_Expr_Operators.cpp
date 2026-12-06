@@ -4380,6 +4380,12 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 									rhsCat,
 									is_shift_op);
 	TypeCategory commonType = commonTypeInfo.commonType;
+	// Boundary 4: prefer the result type published by semantic analysis. The
+	// local computation stays as the bridge for operands sema cannot publish.
+	if (const auto published = sema_.getPublishedExpressionTypeCategory(ASTNode(&binaryOperatorNode));
+		published.has_value() && *published != TypeCategory::Struct && *published != TypeCategory::Invalid) {
+		commonType = *published;
+	}
 	const bool either_operand_is_floating_point =
 		is_floating_point_type(lhsCat) || is_floating_point_type(rhsCat);
 	if (is_shift_op &&
