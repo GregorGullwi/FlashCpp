@@ -18,9 +18,52 @@ struct Derived : First, Second {
 	~Derived() override { trace = trace * 4 + 3; }
 };
 
+struct Member {
+	~Member() { trace = trace * 4 + 3; }
+};
+
+struct ImplicitDerived : First, Second {
+	Member member;
+};
+
+struct Pure {
+	virtual ~Pure() = 0;
+};
+
+Pure::~Pure() { trace = trace * 4 + 1; }
+
+struct Concrete : Pure {
+	Member member;
+};
+
+struct Primary {
+	virtual int value() { return 0; }
+};
+
+struct OnlySecondary : Primary, Second {
+	Member member;
+};
+
 int main() {
 	Derived* object = new Derived;
 	Second* base = object;
 	delete base;
-	return trace;
+	if (trace != 57) {
+		return trace;
+	}
+	trace = 0;
+	Second* implicit = new ImplicitDerived;
+	delete implicit;
+	if (trace != 57) {
+		return trace;
+	}
+	trace = 0;
+	Pure* pure = new Concrete;
+	delete pure;
+	if (trace != 13) {
+		return 1;
+	}
+	trace = 0;
+	delete new OnlySecondary;
+	return trace == 14 ? 57 : 2;
 }

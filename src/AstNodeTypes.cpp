@@ -3914,6 +3914,9 @@ void StructTypeInfo::updateAbstractFlag() {
 	// Check if any function in the vtable is pure virtual
 	for (const auto* func : vtable) {
 		if (func && func->is_pure_virtual) {
+			if (func->is_destructor && NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC && !hasDestructor()) {
+				continue;
+			}
 			is_abstract = true;
 			break;
 		}

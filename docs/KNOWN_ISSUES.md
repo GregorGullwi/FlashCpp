@@ -1203,13 +1203,15 @@ and frees the whole allocation. Secondary vtables adjust the receiver for deleti
 destructors and ordinary virtual functions. Virtual-base slots use a private
 thunk with the complete layout's offsets. Native `vtordisp` compatibility still
 requires the MSVC construction-time layout, and covariant returns still need
-separate return-value adjustment. An implicit derived deleting destructor can
-still use the primary base's deleting entry point and therefore omit cleanup of
-other bases and members. COFF ordinary `new` and `delete` call the global MSVC
-allocation and deallocation operators. Class-specific operator lookup and
-the aligned forms still need implementation. Heap deletion can emit implicit
-non-virtual destructors for records with non-trivial members or bases. This
-also supplies the array cookie when allocating those records. Implicit
+separate return-value adjustment. Primary, direct secondary, and virtual-base
+slots select the implicit derived deleting destructor. Non-virtual secondary
+vptrs below the direct bases still need most-derived tables. COFF vtable
+emission repeatedly scans the symbol table while resolving relocations,
+which can slow compilation of deep polymorphic hierarchies. COFF ordinary
+`new` and `delete` call the global MSVC allocation and deallocation operators.
+Class-specific operator lookup and the aligned forms still need implementation.
+Heap deletion can emit implicit destructors for records with non-trivial members
+or bases. This also supplies the array cookie when allocating those records. Implicit
 destructors for automatic objects and cleanup after a throwing subobject
 destructor still need implementation.
 

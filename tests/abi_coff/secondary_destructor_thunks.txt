@@ -1,9 +1,13 @@
 ??1Derived@abi_thunk@@UEAA@XZ
 ??1First@abi_thunk@@UEAA@XZ
+??1Implicit@abi_thunk@@UEAA@XZ
 ??1Second@abi_thunk@@UEAA@XZ
 ??_EDerived@abi_thunk@@WBA@EAAPEAXI@Z
+??_EImplicit@abi_thunk@@WBA@EAAPEAXI@Z
 ??_GDerived@abi_thunk@@UEAAPEAXI@Z
 ??_GFirst@abi_thunk@@UEAAPEAXI@Z
+??_GImplicit@abi_thunk@@UEAAPEAXI@Z
 ??_GSecond@abi_thunk@@UEAAPEAXI@Z
 ?make@abi_thunk@@YAPEAUDerived@1@XZ
+?make_implicit@abi_thunk@@YAPEAUImplicit@1@XZ
 ?use_secondary_destructor@abi_thunk@@YAXPEAUSecond@1@@Z

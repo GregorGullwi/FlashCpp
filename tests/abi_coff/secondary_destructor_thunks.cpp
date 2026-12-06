@@ -14,10 +14,17 @@ struct Derived : First, Second {
 	~Derived() override;
 };
 
+struct Implicit : First, Second {
+	int value;
+};
+
 First::~First() {}
 Second::~Second() {}
 Derived::~Derived() {}
 
 void use_secondary_destructor(Second* object) { delete object; }
 Derived* make() { return new Derived; }
+Implicit* make_implicit() {
+	return new Implicit;
+}
 }

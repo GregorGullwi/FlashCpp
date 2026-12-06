@@ -43,7 +43,10 @@ constexpr bool isIntegralConversionType(TypeCategory category) {
 }
 
 bool heapArrayNeedsCookie(const StructTypeInfo& record) {
-	return record.hasDestructor() && (NameMangling::g_mangling_style != NameMangling::ManglingStyle::MSVC || !hasStructTrivialDestructor(&record));
+	if (NameMangling::g_mangling_style != NameMangling::ManglingStyle::MSVC) {
+		return record.hasDestructor();
+	}
+	return (record.has_vtable && hasStructVirtualDestructor(&record)) || (record.hasDestructor() && !hasStructTrivialDestructor(&record));
 }
 
 } // namespace
@@ -652,7 +655,7 @@ ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& delet
 		return ExprResult{};
 	}
 
-	const auto& canonical_types = requireFrontendContext().canonicalTypes();
+	auto& canonical_types = requireFrontendContext().canonicalTypes();
 	const TypeId pointer_type = sema_.getExpressionStructuralTypeId(expression);
 	const auto pointee = pointer_type ? canonicalPointee(canonical_types, pointer_type) : std::nullopt;
 	const bool points_to_pointer = pointee ? canonicalIsPointer(canonical_types, *pointee) : operand.pointer_depth.value > 1;
@@ -660,7 +663,6 @@ ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& delet
 	const StructTypeInfo* record = type != nullptr ? type->getStructInfo() : nullptr;
 	const bool uses_msvc_abi = NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC;
 	const bool is_array = deleteExpr.is_array();
-	const bool implicit_destructor = record != nullptr && requestCoffImplicitDestructor(*record);
 
 	// Keep the evaluated pointer across destructor calls, which can mutate its source.
 	TempVar pointer;
@@ -683,13 +685,31 @@ ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& delet
 		.label_true = destroy, .label_false = done, .condition = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, pointer)}, token));
 	ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = destroy}, token));
 
+	auto findDestructorSlot = [](const StructTypeInfo& owner) {
+		const auto slot = std::ranges::find_if(owner.vtable, [](const StructMemberFunction* member) { return member && member->is_destructor; });
+		return slot != owner.vtable.end() ? static_cast<int>(slot - owner.vtable.begin()) : -1;
+	};
 	int deleting_destructor_slot = -1;
-	if (uses_msvc_abi && record != nullptr && record->has_vtable && record->hasDestructor()) {
-		for (size_t slot = 0; slot < record->vtable.size(); ++slot) {
-			if (record->vtable[slot] != nullptr && record->vtable[slot]->is_destructor) {
-				deleting_destructor_slot = static_cast<int>(slot);
-				break;
+	const BaseClassSpecifier* receiver_base = nullptr;
+	if (uses_msvc_abi && record != nullptr && record->has_vtable) {
+		deleting_destructor_slot = findDestructorSlot(*record);
+		auto findBaseSlot = [&](const auto& bases, bool is_virtual) {
+			for (const BaseClassSpecifier& base : bases) {
+				if (base.is_virtual != is_virtual || base.is_deferred) {
+					continue;
+				}
+				const StructTypeInfo* base_record = tryGetStructTypeInfo(base.type_index);
+				if (base_record != nullptr && (deleting_destructor_slot = findDestructorSlot(*base_record)) >= 0) {
+					receiver_base = &base;
+					return;
+				}
 			}
+		};
+		if (deleting_destructor_slot < 0) {
+			findBaseSlot(record->base_classes, false);
+		}
+		if (deleting_destructor_slot < 0) {
+			findBaseSlot(record->virtual_bases, true);
 		}
 	}
 
@@ -698,14 +718,43 @@ ExprResult AstToIr::generateDeleteExpressionIr(const DeleteExpressionNode& delet
 		call.object = pointer;
 		call.is_pointer_access = true;
 		call.object_type_index = operand.type_index;
+		if (receiver_base != nullptr) {
+			call.object_type_index = receiver_base->type_index;
+			if (receiver_base->is_virtual) {
+				const auto index = tryFindPublishedVirtualBaseIndex(canonical_types, operand.type_index, receiver_base->type_index);
+				if (!index) {
+					throw InternalError("Virtual deleting destructor requires a published base offset");
+				}
+				const TempVar adjusted = var_counter.next();
+				VirtualBaseAdjustOp adjust;
+				adjust.result = adjusted;
+				adjust.source = pointer;
+				adjust.source_type_index = operand.type_index;
+				adjust.target_type_index = receiver_base->type_index;
+				adjust.virtual_base_index = *index;
+				adjust.base_resolution = VirtualBaseAdjustOp::BaseResolution::MemberReceiver;
+				ir_.addInstruction(IrInstruction(IrOpcode::VirtualBaseAdjust, std::move(adjust), token));
+				call.object = adjusted;
+			} else if (receiver_base->offset != 0) {
+				const TempVar adjusted = var_counter.next();
+				const auto address = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, pointer);
+				const auto offset = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(receiver_base->offset));
+				ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{.lhs = address, .rhs = offset, .result = adjusted}, token));
+				call.object = adjusted;
+			}
+		}
 		call.object_size = static_cast<int>(record->sizeInBytes().value);
 		call.vtable_index = deleting_destructor_slot;
 		call.result = makeTypedValue(TypeCategory::Void, SizeInBits{0}, var_counter.next());
 		call.arguments.push_back(makeTypedValue(TypeCategory::Int, SizeInBits{32}, is_array ? 3ULL : 1ULL));
 		ir_.addInstruction(IrInstruction(IrOpcode::VirtualCall, std::move(call), token));
-	} else if (is_array && record != nullptr && (implicit_destructor || heapArrayNeedsCookie(*record))) {
-		emitArrayDestructionAndDeallocation(pointer, type->name(), toSizeT(record->sizeInBytes()), token);
 	} else {
+		const bool implicit_destructor = record != nullptr && requestCoffImplicitDestructor(*record);
+		if (is_array && record != nullptr && (implicit_destructor || heapArrayNeedsCookie(*record))) {
+			emitArrayDestructionAndDeallocation(pointer, type->name(), toSizeT(record->sizeInBytes()), token);
+			ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = done}, token));
+			return ExprResult{};
+		}
 		if (!is_array && record != nullptr && (implicit_destructor || record->hasDestructor())) {
 			DestructorCallOp destructor;
 			destructor.struct_name = type->name();
