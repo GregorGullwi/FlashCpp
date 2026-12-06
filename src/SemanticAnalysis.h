@@ -755,6 +755,8 @@ private:
 	TypeId canonicalOwnerTypeIdForDeclaration(const FunctionDeclarationNode& function);
 	void recordOdrUsedSpecialMember(TypeId owner_type_id, const StructTypeInfo& struct_info, SpecialMemberKind kind, ASTNode declaration);
 	void markOdrUsedImplicitSpecialMember(const StructTypeInfo& struct_info, const ConstructorDeclarationNode& ctor);
+	void markOdrUsedObjectDestructor(const TypeSpecifierNode& type);
+	void markOdrUsedClassDestructor(const TypeInfo* info);
 	void markOdrUsedImplicitAssignment(TypeId owner_type_id, const StructMemberFunction& assignment);
 	void markOdrUsedSameTypeConstructor(const StructTypeInfo& struct_info, bool prefer_move);
 	bool tryAnnotateCopyInitConvertingConstructor(const ASTNode& expr_node,

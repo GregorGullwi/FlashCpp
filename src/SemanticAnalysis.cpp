@@ -4622,6 +4622,9 @@ void SemanticAnalysis::normalizeTopLevelNode(const ASTNode& node) {
 	} else if (node.is<VariableDeclarationNode>()) {
 		auto& var = node.as<VariableDeclarationNode>();
 		const auto& init = var.initializer();
+		if (var.storage_class() != StorageClass::Extern || init.has_value()) {
+			markOdrUsedObjectDestructor(var.declaration().type_specifier_node());
+		}
 		if (init.has_value()) {
 			SemanticContext ctx;
 			pushScope();
@@ -5689,6 +5692,9 @@ void SemanticAnalysis::normalizeStatement(const ASTNode& node, const SemanticCon
 			TypeSpecifierNode declared_type = vtype.as<TypeSpecifierNode>();
 			applyDeclarationArrayBoundsToTypeSpec(decl, declared_type, *this);
 			decl_type_id = canonicalizeType(declared_type);
+			if (var.storage_class() != StorageClass::Extern || var.initializer().has_value()) {
+				markOdrUsedObjectDestructor(declared_type);
+			}
 			const StringHandle vname = decl.identifier_token().handle();
 			if (vname.isValid())
 				addLocalType(vname, decl_type_id);
@@ -6764,6 +6770,9 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 					annotateExpressionTypeSlot(node, result_type_id, inferExpressionValueCategory(node));
 				}
 			} else if constexpr (std::is_same_v<T, ConstructorCallNode>) {
+				if (!hasFlag(ctx.flags, SemanticContextFlags::UnevaluatedOperand)) {
+					markOdrUsedObjectDestructor(e.type_node());
+				}
 				if (const InitializerListNode* initializer = e.aggregateInitializer()) {
 					normalizeExpression(ASTNode(initializer), ctx);
 					const TypeInfo* type_info = tryGetTypeInfo(e.type_node().type_index());
@@ -6936,8 +6945,24 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 					normalizeExpression(arg, ctx);
 				}
 				tryAnnotateNewExpressionConstructorArgConversions(e);
+				if (e.is_array() && !hasFlag(ctx.flags, SemanticContextFlags::UnevaluatedOperand) && e.type_node().template is<TypeSpecifierNode>()) {
+					markOdrUsedObjectDestructor(e.type_node().template as<TypeSpecifierNode>());
+				}
 			} else if constexpr (std::is_same_v<T, DeleteExpressionNode>) {
 				normalizeExpression(e.expr(), ctx);
+				if (!hasFlag(ctx.flags, SemanticContextFlags::UnevaluatedOperand)) {
+					if (const auto pointer = inferExpressionType(e.expr())) {
+						const auto& descriptor = type_context_.get(pointer);
+						if (descriptor.structural_type_id) {
+							auto& types = requireFrontendContext().canonicalTypes();
+							const auto pointer_node = nodeUnderQualifiersAndReferences(types, descriptor.structural_type_id);
+							if (pointer_node.kind == CanonicalTypeKind::Pointer &&
+								isCanonicalClassTypeKind(nodeUnderQualifiersAndReferences(types, pointer_node.child).kind)) {
+								markOdrUsedClassDestructor(tryGetTypeInfo(descriptor.type_index));
+							}
+						}
+					}
+				}
 			} else if constexpr (std::is_same_v<T, StaticCastNode>) {
 				normalizeExpression(e.expr(), ctx);
 				checkStaticCastQualificationConversion(e);
@@ -14353,6 +14378,54 @@ void SemanticAnalysis::recordOdrUsedSpecialMember(TypeId owner_type_id, const St
 	entry.namespace_handle = struct_info.namespace_handle;
 	entry.declaration = std::move(declaration);
 	odr_used_special_members_.push_back(std::move(entry));
+}
+
+void SemanticAnalysis::markOdrUsedObjectDestructor(const TypeSpecifierNode& type) {
+	if ((type.category() == TypeCategory::Struct || type.category() == TypeCategory::UserDefined) &&
+		type.runtime_pointer_depth() == 0 && type.reference_qualifier() == ReferenceQualifier::None) {
+		markOdrUsedClassDestructor(tryGetTypeInfo(type.type_index()));
+	}
+}
+
+void SemanticAnalysis::markOdrUsedClassDestructor(const TypeInfo* info) {
+	const auto* owner = tryResolveStructOwnerTypeInfo(info);
+	if (owner == nullptr) {
+		return;
+	}
+	const StructTypeInfo* current = owner->getStructInfo();
+	std::vector<const StructTypeInfo*> pending;
+	StructInfoSet visited;
+	auto& registry = LazyMemberInstantiationRegistry::getInstance();
+	while (true) {
+		if (visited.insert(current) && !current->isDestructorDeleted()) {
+			if (const auto* member = current->findDestructor()) {
+				const auto& destructor = member->function_decl.as<DestructorDeclarationNode>();
+				if (destructor.has_lazy_member_registry_key() && !destructor.is_materialized()) {
+					registry.markOdrUsed(LazyMemberKey::exact(current->name, destructor));
+				}
+			}
+			for (const auto& base : current->base_classes) {
+				if (const auto* base_info = tryGetStructTypeInfo(base.type_index)) {
+					pending.push_back(base_info);
+				}
+			}
+			if (!current->is_union) {
+				for (const auto& member : current->members) {
+					if (member.pointer_depth != 0 || member.is_reference() || member.anonymous_union_group_index.has_value()) {
+						continue;
+					}
+					if (const auto* subobject = tryGetStructTypeInfo(member.type_index)) {
+						pending.push_back(subobject);
+					}
+				}
+			}
+		}
+		if (pending.empty()) {
+			return;
+		}
+		current = pending.back();
+		pending.pop_back();
+	}
 }
 
 void SemanticAnalysis::markOdrUsedImplicitSpecialMember(const StructTypeInfo& struct_info, const ConstructorDeclarationNode& ctor) {

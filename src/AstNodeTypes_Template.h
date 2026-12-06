@@ -1988,6 +1988,11 @@ public:
 	bool has_deleted_default_constructor() const { return has_deleted_default_constructor_; }
 	bool has_deleted_copy_constructor() const { return has_deleted_copy_constructor_; }
 	bool has_deleted_move_constructor() const { return has_deleted_move_constructor_; }
+	bool hasDeletedDestructor() const { return has_deleted_destructor_; }
+	void markDestructorDeleted() {
+		journalStructDeclarationRewrite(*this);
+		has_deleted_destructor_ = true;
+	}
 
 	DeletedConstructorFlags deletedSpecialMemberFlags() const {
 		DeletedConstructorFlags flags = DeletedConstructorFlags::None;
@@ -2206,6 +2211,7 @@ private:
 	bool has_deleted_default_constructor_ : 1 = false;  // Track deleted default constructor
 	bool has_deleted_copy_constructor_ : 1 = false;		// Track deleted copy constructor
 	bool has_deleted_move_constructor_ : 1 = false;		// Track deleted move constructor
+	bool has_deleted_destructor_ : 1 = false;
 	TemplateDeclId partial_specialization_environment_;
 	std::vector<DeferredStaticAssert> deferred_static_asserts_;	// Static_asserts deferred during template definition
 	const TemplateEnvironmentSnapshotNode* outer_template_environment_snapshot_node_{};

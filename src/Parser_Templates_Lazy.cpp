@@ -110,6 +110,75 @@ std::optional<ASTNode> Parser::instantiateLazyMemberIfNeeded(const LazyMemberKey
 	return instantiated;
 }
 
+ASTNode Parser::instantiateClassTemplateDestructor(const StructMemberFunctionDecl& member, const StructDeclarationNode& pattern_owner,
+	const TypeInfo& owner, std::span<const TemplateParameterNode> params, std::span<const TemplateTypeArg> args) {
+	const auto& pattern = member.function_declaration.as<DestructorDeclarationNode>();
+	const auto name = StringTable::getOrInternStringHandle(StringBuilder().append('~').append(owner.name()).commit());
+	auto [node, destructor] = emplace_node_ref<DestructorDeclarationNode>(owner.name(), name);
+	setOuterTemplateBindingsFromParams(destructor, params, args);
+	materializeInstantiatedDestructorNoexcept(destructor, pattern, params, args);
+	destructor.set_is_inline(pattern.is_inline());
+	destructor.set_is_constexpr(pattern.is_constexpr());
+	destructor.set_was_defaulted_on_first_declaration(pattern.was_defaulted_on_first_declaration());
+	if (pattern.is_materialized()) {
+		destructor.set_definition(substituteTemplateParameters(*pattern.get_definition(), params, args,
+			owner.registeredTypeIndex().withCategory(TypeCategory::Struct), true));
+	} else if (pattern.has_template_body_position()) {
+		destructor.set_template_body_position(pattern.template_body_position());
+		if (shouldCommitTemplateInstantiationArtifacts()) {
+			auto lazy_info = buildLazyNestedMemberFunctionInfo(member, pattern_owner.name(), owner.name(), name,
+				member.is_constructor, member.is_destructor, params, args, nullptr);
+			lazy_info.identity.original_member_node = node;
+			lazy_info.identity.pattern_owner_struct_node = &pattern_owner;
+			auto& registry = LazyMemberInstantiationRegistry::getInstance();
+			destructor.set_lazy_member_registry_key(registry.registerLazyMember(std::move(lazy_info)));
+			if (member.is_virtual) {
+				registry.markOdrUsed(LazyMemberKey::exact(owner.name(), destructor));
+			}
+		}
+	}
+	return node;
+}
+
+ASTNode Parser::materializeDeferredDestructor(const LazyMemberFunctionInfo& lazy_info, TypeIndex owner_type_index) {
+	ASTNode node = lazy_info.identity.original_member_node;
+	auto& destructor = node.as<DestructorDeclarationNode>();
+	const TypeInfo* owner_type = tryGetTypeInfo(owner_type_index);
+	const StructTypeInfo* owner = owner_type != nullptr ? owner_type->getStructInfo() : nullptr;
+	if (owner == nullptr || owner->declaration_node == nullptr) {
+		throw InternalError("Deferred destructor has no instantiated class declaration");
+	}
+	std::optional<TemplateEnvironment> outer_environment;
+	const TemplateEnvironment environment = buildLazySubstitutionEnvironment(lazy_info.outer_template_environment_snapshot,
+		lazy_info.template_params, lazy_info.template_args, outer_environment);
+	FlashCpp::TemplateParameterScope template_scope;
+	registerTypeParamsInScope(environment, template_scope);
+	FlashCpp::ScopedState depth_guard(parsing_template_depth_);
+	FlashCpp::ScopedState substitutions_guard(template_param_substitutions_);
+	parsing_template_depth_ = 0;
+	populateTemplateParamSubstitutions(template_param_substitutions_, environment);
+	ScopedLexerPositionRestore lexer_guard(*this, save_token_position());
+	restore_lexer_position_only(destructor.template_body_position());
+	const auto definition_context = ensureReplayDefinitionLookupContext(lazy_info.definition_lookup_context, peek_info(),
+		owner_type->sourceNamespace(), destructor.struct_name());
+	ScopedDefinitionLookupContext definition_guard(current_template_definition_lookup_context_, &definition_context);
+	DelayedFunctionBody delayed{};
+	delayed.body_start = destructor.template_body_position();
+	delayed.struct_name = destructor.struct_name();
+	delayed.struct_type_index = owner_type_index;
+	delayed.struct_node = const_cast<StructDeclarationNode*>(owner->declaration_node);
+	delayed.is_destructor = true;
+	delayed.dtor_node = &destructor;
+	delayed.is_late_replay = true;
+	std::optional<ASTNode> body;
+	const auto result = parse_delayed_function_body(delayed, body);
+	if (result.is_error()) {
+		throwLazyMemberDefinitionCompileError(lazy_info, "destructor", result.error_message());
+	}
+	registerLateMaterializedOwningStructRoot(destructor.struct_name());
+	return node;
+}
+
 std::optional<ASTNode> Parser::instantiateLazyMemberFunction(
 	const LazyMemberFunctionInfo& lazy_info,
 	bool materialize_body) {
@@ -646,7 +715,13 @@ std::optional<ASTNode> Parser::instantiateLazyMemberFunction(
 	}
 
 	if (lazy_info.identity.kind == DeferredMemberIdentity::Kind::Destructor && lazy_info.identity.original_member_node.is<DestructorDeclarationNode>()) {
-		const DestructorDeclarationNode& dtor_decl = lazy_info.identity.original_member_node.as<DestructorDeclarationNode>();
+		const auto& dtor_decl = lazy_info.identity.original_member_node.as<DestructorDeclarationNode>();
+		if (dtor_decl.has_template_body_position()) {
+			if (dtor_decl.is_materialized() || !materialize_body) {
+				return lazy_info.identity.original_member_node;
+			}
+			return materializeDeferredDestructor(lazy_info, instantiated_owner_type_index);
+		}
 		if (!dtor_decl.is_materialized()) {
 			throwLazyMemberDefinitionCompileError(
 				lazy_info,
