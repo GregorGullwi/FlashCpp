@@ -6825,6 +6825,9 @@ void IrToObjConverter<TWriterClass>::handleTypeid(const IrInstruction& instructi
 						}
 					}
 				}
+				if (type_name_handle.isValid()) {
+					return writer.get_or_create_class_typeinfo(StringTable::getStringView(type_name_handle));
+				}
 				return {};
 			}
 			return writer.get_or_create_builtin_typeinfo(type_index.category());
@@ -6958,7 +6961,7 @@ void IrToObjConverter<TWriterClass>::handleDynamicCast(const IrInstruction& inst
 
 	flushAllDirtyRegisters();
 
-	auto getClassTypeinfoSymbol = [&](TypeIndex type_index) -> std::string {
+	auto getClassTypeinfoSymbol = [&](TypeIndex type_index, std::string_view fallback_name) -> std::string {
 		if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
 			if (type_index.is_valid()) {
 				if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
@@ -6966,6 +6969,9 @@ void IrToObjConverter<TWriterClass>::handleDynamicCast(const IrInstruction& inst
 						return writer.get_or_create_class_typeinfo(struct_info);
 					}
 				}
+			}
+			if (!fallback_name.empty()) {
+				return writer.get_or_create_class_typeinfo(fallback_name);
 			}
 			return {};
 		}
@@ -7136,8 +7142,8 @@ void IrToObjConverter<TWriterClass>::handleDynamicCast(const IrInstruction& inst
 		// Step 4: Load the platform RTTI arguments.
 	if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
 			// Linux: __dynamic_cast(source_ptr, source_rtti, target_rtti, offset_hint)
-		std::string source_typeinfo_symbol = getClassTypeinfoSymbol(op.source_type_index);
-		std::string target_typeinfo_symbol = getClassTypeinfoSymbol(op.target_type_index);
+		std::string source_typeinfo_symbol = getClassTypeinfoSymbol(op.source_type_index, {});
+		std::string target_typeinfo_symbol = getClassTypeinfoSymbol(op.target_type_index, op.target_type_name);
 		if (source_typeinfo_symbol.empty() || target_typeinfo_symbol.empty()) {
 			throw InternalError("dynamic_cast requires emitted class RTTI symbols");
 		}
@@ -7612,8 +7618,8 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 		X64Register pointer_reg = allocateRegisterWithSpilling();
 		bool pointer_initialized = false;
 		if (is_initialized) {
-				// For reference initialization from typed payload
-				// We need to handle TempVar or string_view in the initializer value
+			// For reference initialization from typed payload
+			// We need to handle TempVar or string_view in the initializer value
 			const TypedValue& init = op.initializer.value();
 			if (std::holds_alternative<TempVar>(init.value)) {
 				auto temp_var = std::get<TempVar>(init.value);
@@ -7621,20 +7627,20 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 				FLASH_LOG(Codegen, Debug, "Reference init from TempVar: src_offset=", src_offset,
 						  " init.ir_type=", static_cast<int>(init.effectiveIrType()),
 						  " init.size_in_bits=", init.size_in_bits);
-					// Check if source is itself a pointer/reference - if so, load the value
-					// Otherwise, take the address
+				// Check if source is itself a pointer/reference - if so, load the value
+				// Otherwise, take the address
 				auto src_ref_info = getReferenceInfo(temp_var, src_offset);
 				if (src_ref_info.has_value()) {
-						// Source is a reference - copy the pointer value
+					// Source is a reference - copy the pointer value
 					FLASH_LOG(Codegen, Debug, "Source uses indirect storage, using MOV");
 					emitMovFromFrame(pointer_reg, src_offset);
 				} else {
-						// Determine MOV vs LEA from the explicit ValueStorage annotation on the initializer.
+					// Determine MOV vs LEA from the explicit ValueStorage annotation on the initializer.
 					const bool is_likely_pointer = (init.storage == ValueStorage::ContainsAddress);
 					FLASH_LOG(Codegen, Debug, "is_likely_pointer=", is_likely_pointer,
 							  " storage=", static_cast<int>(init.storage));
 					if (is_likely_pointer) {
-							// Load the pointer value
+						// Load the pointer value
 						emitMovFromFrame(pointer_reg, src_offset);
 					} else {
 							// Load address of the source variable (materialise temporary)
@@ -7648,26 +7654,26 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 				if (src_info == nullptr) {
 					throw InternalError("Reference initializer has no named local storage");
 				}
-			// Check if source is a reference
-			auto src_ref_info = getIndirectStackInfo(src_info->offset);
-			if (src_ref_info.has_value()) {
-				// Source is a reference - copy the pointer value
-				FLASH_LOG(Codegen, Debug, "Using MOV (source is reference)");
-				emitMovFromFrame(pointer_reg, src_info->offset);
-			} else {
-				// Named variable: take its address via LEA.
-				// This is correct for all types including pointer variables
-				// (int*& pr = p; needs the address OF p, not p's value).
-				FLASH_LOG(Codegen, Debug, "Using LEA (named variable)");
-				emitLeaFromFrame(pointer_reg, src_info->offset);
+				// Check if source is a reference
+				auto src_ref_info = getIndirectStackInfo(src_info->offset);
+				if (src_ref_info.has_value()) {
+					// Source is a reference - copy the pointer value
+					FLASH_LOG(Codegen, Debug, "Using MOV (source is reference)");
+					emitMovFromFrame(pointer_reg, src_info->offset);
+				} else {
+					// Named variable: take its address via LEA.
+					// This is correct for all types including pointer variables
+					// (int*& pr = p; needs the address OF p, not p's value).
+					FLASH_LOG(Codegen, Debug, "Using LEA (named variable)");
+					emitLeaFromFrame(pointer_reg, src_info->offset);
 				}
 				pointer_initialized = true;
 			} else if (std::holds_alternative<unsigned long long>(init.value) ||
 					   std::holds_alternative<double>(init.value)) {
-					// Literal initializer for reference: materialize a temporary.
-					// C++ allows binding rvalue references and const lvalue references
-					// to literals (e.g., int&& rr = 42; const int& cr = 42;) by
-					// extending the lifetime of a temporary.
+				// Literal initializer for reference: materialize a temporary.
+				// C++ allows binding rvalue references and const lvalue references
+				// to literals (e.g., int&& rr = 42; const int& cr = 42;) by
+				// extending the lifetime of a temporary.
 				int lit_size = op.referenced_value_size_in_bits.value;
 				if (lit_size <= 0) {
 					throw InternalError("Reference literal is missing its referenced value size");
@@ -7675,13 +7681,13 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 				int lit_bytes = (lit_size + 7) / 8;
 				lit_bytes = (lit_bytes + 7) & ~7;  // 8-byte aligned
 
-					// Allocate hidden stack space for the temporary
+				// Allocate hidden stack space for the temporary
 				next_temp_var_offset_ += lit_bytes;
 				int32_t temp_offset = -(static_cast<int32_t>(current_function_named_vars_size_) + next_temp_var_offset_);
 				if (temp_offset < variable_scopes.back().scope_stack_space)
 					variable_scopes.back().scope_stack_space = temp_offset;
 
-					// Store the literal value into the temporary
+				// Store the literal value into the temporary
 				X64Register lit_reg = allocateRegisterWithSpilling();
 				if (std::holds_alternative<double>(init.value)) {
 					double value = std::get<double>(init.value);
@@ -7707,7 +7713,7 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 				}
 				regAlloc.release(lit_reg);
 
-					// Take address of the temporary
+				// Take address of the temporary
 				FLASH_LOG(Codegen, Debug, "Materializing temporary for reference literal at offset=", temp_offset);
 				emitLeaFromFrame(pointer_reg, temp_offset);
 				pointer_initialized = true;
@@ -7743,21 +7749,21 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 			regAlloc.release(ptr_reg);
 		};
 
-			// Check if the initializer is a literal value
+		// Check if the initializer is a literal value
 		bool is_literal = std::holds_alternative<unsigned long long>(init.value) ||
 						  std::holds_alternative<double>(init.value);
 
 		if (is_literal) {
 			if (std::holds_alternative<double>(init.value)) {
-					// Handle double/float literals
+				// Handle double/float literals
 				double value = std::get<double>(init.value);
 
 				FLASH_LOG(Codegen, Debug, "Initializing ", (var_type == TypeCategory::Float ? "float" : "double"), " literal: ", value);
 
-					// Convert double to bit pattern
+				// Convert double to bit pattern
 				uint64_t bits;
 
-					// If the variable type is Float (32-bit), convert the double to float first
+				// If the variable type is Float (32-bit), convert the double to float first
 				if (var_type == TypeCategory::Float) {
 					float float_value = static_cast<float>(value);
 					uint32_t float_bits;
@@ -7765,8 +7771,8 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 
 					FLASH_LOG(Codegen, Debug, "Storing float immediate to [RBP+", dst_offset, "], bits=0x", std::hex, float_bits, std::dec);
 
-						// For 32-bit floats, store immediate directly to memory
-						// This is more efficient and avoids register allocation
+					// For 32-bit floats, store immediate directly to memory
+					// This is more efficient and avoids register allocation
 					emitMovDwordImmToFrame(dst_offset, float_bits);
 				} else {
 						// For 64-bit doubles, load into GPR then store to memory
@@ -7774,52 +7780,52 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 
 					FLASH_LOG(Codegen, Debug, "Storing double via GPR to [RBP+", dst_offset, "], bits=0x", std::hex, bits, std::dec);
 
-						// Allocate a GPR temporarily
+					// Allocate a GPR temporarily
 					allocated_reg_val = allocateRegisterWithSpilling();
 
-						// MOV reg, imm64 (load bit pattern) - use emit function
+					// MOV reg, imm64 (load bit pattern) - use emit function
 					emitMovImm64(allocated_reg_val, bits);
 
-						// Store the 64-bit value to stack
+					// Store the 64-bit value to stack
 					emitMovToFrameSized(
 						SizedRegister{allocated_reg_val, 64, false},
 						SizedStackSlot{dst_offset, 64, false});
 
-						// Release the register
+					// Release the register
 					regAlloc.release(allocated_reg_val);
 				}
 			} else if (std::holds_alternative<unsigned long long>(init.value)) {
 				uint64_t value = std::get<unsigned long long>(init.value);
 
-					// For integer literals, allocate a register temporarily
+				// For integer literals, allocate a register temporarily
 				allocated_reg_val = allocateRegisterWithSpilling();
 
-					// MOV reg, imm64 - use emit function
+				// MOV reg, imm64 - use emit function
 				emitMovImm64(allocated_reg_val, value);
 
-					// Store the value from register to stack (size-aware)
+				// Store the value from register to stack (size-aware)
 				emitMovToFrameSized(
 					SizedRegister{allocated_reg_val, 64, false},	 // source: 64-bit register
 					SizedStackSlot{dst_offset, op.size_in_bits.value, isSignedType(op.opType())}	 // dest
 				);
 
-					// Release the register since the value is now in the stack
+				// Release the register since the value is now in the stack
 				regAlloc.release(allocated_reg_val);
 			}
 		} else {
-				// Load from memory (TempVar or variable)
-				// For non-literal initialization, we don't allocate a register
-				// We just copy the value from source to destination on the stack
+			// Load from memory (TempVar or variable)
+			// For non-literal initialization, we don't allocate a register
+			// We just copy the value from source to destination on the stack
 			int src_offset = 0;
 			bool src_is_pointer = false;	 // Track if source is a pointer to the actual data
 			std::optional<IndirectStorageInfo> src_ref_info;
 			if (std::holds_alternative<TempVar>(init.value)) {
 				auto temp_var = std::get<TempVar>(init.value);
 				src_offset = getStackOffsetFromTempVar(temp_var, init.size_in_bits.value);
-						// Backend lowering must use current-function indirect-storage state here.
-						// Frontend TempVar metadata can describe a different function by the time
-						// we lower this VariableDecl, which can misclassify inline struct storage
-						// (such as large return-slot results) as an indirect pointer source.
+				// Backend lowering must use current-function indirect-storage state here.
+				// Frontend TempVar metadata can describe a different function by the time
+				// we lower this VariableDecl, which can misclassify inline struct storage
+				// (such as large return-slot results) as an indirect pointer source.
 				auto ref_info = getIndirectStackInfo(src_offset);
 				if (!ref_info.has_value() && init.size_in_bits != SizeInBits{64}) {
 					int32_t pointer_src_offset = getStackOffsetFromTempVar(temp_var, 64);
@@ -7832,7 +7838,7 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 					}
 				}
 				if (ref_info.has_value()) {
-						// This is a reference - need to dereference it
+					// This is a reference - need to dereference it
 					src_is_pointer = true;
 					src_ref_info = ref_info;
 				}
@@ -7849,9 +7855,9 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 				}
 				src_offset = src_it->offset;
 
-					// Check if source is an array - for array-to-pointer decay, we need LEA
+				// Check if source is an array - for array-to-pointer decay, we need LEA
 				if (src_it->is_array) {
-						// Source is an array being assigned to a pointer - use LEA to get address
+					// Source is an array being assigned to a pointer - use LEA to get address
 					X64Register addr_reg = allocateRegisterWithSpilling();
 					emitLeaFromFrame(addr_reg, src_offset);
 					emitMovToFrameSized(
@@ -7888,19 +7894,19 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 			const bool should_deref_reference_source =
 				src_ref_info.has_value() && shouldImplicitlyDeref(src_ref_info.value());
 			if (auto src_reg = regAlloc.tryGetStackVariableRegister(src_offset); src_reg.has_value()) {
-					// Source value is already in a register (e.g., from function return or arithmetic)
-					// Store it directly to the destination stack location
+				// Source value is already in a register (e.g., from function return or arithmetic)
+				// Store it directly to the destination stack location
 				if (is_floating_point_type(var_type)) {
-						// For floating-point types, the value is in an XMM register
-						// Use float mov instructions instead of integer mov
+					// For floating-point types, the value is in an XMM register
+					// Use float mov instructions instead of integer mov
 					bool is_float = (var_type == TypeCategory::Float);
 					if (should_deref_reference_source) {
 						loadReferenceSourceIntoRegister(src_reg.value(), src_offset, src_ref_info->value_size_bits.value, is_float);
 					}
 					emitFloatMovToFrame(src_reg.value(), dst_offset, is_float);
 				} else {
-						// For integer types, use regular mov
-						// Use the actual size from the variable type, not hardcoded 64 bits
+					// For integer types, use regular mov
+					// Use the actual size from the variable type, not hardcoded 64 bits
 					if (should_deref_reference_source) {
 						loadReferenceSourceIntoRegister(src_reg.value(), src_offset, src_ref_info->value_size_bits.value, false);
 					}
@@ -7915,32 +7921,32 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 						SizedStackSlot{dst_offset, op.size_in_bits.value, isSignedType(op.opType())});
 				}
 			} else {
-					// Source is on the stack, load it to a temporary register and store to destination
+				// Source is on the stack, load it to a temporary register and store to destination
 				if (var_type == TypeCategory::Struct && !op.pointer_depth.is_pointer()) {
-						// For struct types, copy entire struct using 8-byte chunks
+					// For struct types, copy entire struct using 8-byte chunks
 					int struct_size_bytes = (op.size_in_bits.value + 7) / 8;
 
 					FLASH_LOG(Codegen, Info, "==================== STRUCT COPY IN HANDLEVARIABLE ====================");
 					FLASH_LOG(Codegen, Info, "size_bytes=", struct_size_bytes, ", src_offset=", src_offset, ", dst_offset=", dst_offset, ", src_is_pointer=", src_is_pointer);
 
-						// Determine actual source address
+					// Determine actual source address
 					int32_t actual_src_offset;
 					if (src_is_pointer) {
-							// Source is a pointer to the struct - dereference it
-							// Load the pointer value into a register
+						// Source is a pointer to the struct - dereference it
+						// Load the pointer value into a register
 						X64Register ptr_reg = allocateRegisterWithSpilling();
 						emitMovFromFrame(ptr_reg, src_offset);
 						FLASH_LOG(Codegen, Debug, "Struct copy (via pointer): size_in_bits=", op.size_in_bits, ", size_bytes=", struct_size_bytes, ", ptr_at_offset=", src_offset, ", dst_offset=", dst_offset);
 
-							// Now copy from the address in ptr_reg to dst_offset
-							// We need to use memory-to-memory copy via a temporary register
+						// Now copy from the address in ptr_reg to dst_offset
+						// We need to use memory-to-memory copy via a temporary register
 						for (int offset = 0; offset < struct_size_bytes;) {
 							if (offset + 8 <= struct_size_bytes) {
-									// Copy 8 bytes: load from [ptr_reg + offset], store to [rbp + dst_offset + offset]
+								// Copy 8 bytes: load from [ptr_reg + offset], store to [rbp + dst_offset + offset]
 								X64Register temp_reg = allocateRegisterWithSpilling();
-									// MOV temp_reg, [ptr_reg + offset]
+								// MOV temp_reg, [ptr_reg + offset]
 								emitMovFromMemory(temp_reg, ptr_reg, offset, 8);
-									// MOV [rbp + dst_offset + offset], temp_reg
+								// MOV [rbp + dst_offset + offset], temp_reg
 								emitMovToFrameSized(
 									SizedRegister{temp_reg, 64, false},
 									SizedStackSlot{dst_offset + offset, 64, false});
@@ -7974,27 +7980,27 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 						}
 						regAlloc.release(ptr_reg);
 					} else {
-							// Source is the struct itself on the stack
+						// Source is the struct itself on the stack
 						actual_src_offset = src_offset;
 						FLASH_LOG(Codegen, Debug, "Struct copy (direct): size_in_bits=", op.size_in_bits, ", size_bytes=", struct_size_bytes, ", src_offset=", src_offset, ", dst_offset=", dst_offset);
 
-							// Copy struct using 8-byte chunks, then handle remaining bytes
-							// Use an allocated register to avoid clobbering dirty registers
+						// Copy struct using 8-byte chunks, then handle remaining bytes
+						// Use an allocated register to avoid clobbering dirty registers
 						X64Register copy_reg = allocateRegisterWithSpilling();
 						int offset = 0;
 						while (offset + 8 <= struct_size_bytes) {
-								// Load 8 bytes from source
+							// Load 8 bytes from source
 							emitMovFromFrameSized(
 								SizedRegister{copy_reg, 64, false},
 								SizedStackSlot{actual_src_offset + offset, 64, false});
-								// Store 8 bytes to destination
+							// Store 8 bytes to destination
 							emitMovToFrameSized(
 								SizedRegister{copy_reg, 64, false},
 								SizedStackSlot{dst_offset + offset, 64, false});
 							offset += 8;
 						}
 
-							// Handle remaining bytes (4, 2, 1)
+						// Handle remaining bytes (4, 2, 1)
 						if (offset + 4 <= struct_size_bytes) {
 							emitMovFromFrameSized(
 								SizedRegister{copy_reg, 64, false},
@@ -8024,7 +8030,7 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 						regAlloc.release(copy_reg);
 					}
 				} else if (is_floating_point_type(var_type) && !op.pointer_depth.is_pointer()) {
-						// For floating-point types, use XMM register and float moves
+					// For floating-point types, use XMM register and float moves
 					allocated_reg_val = allocateXMMRegisterWithSpilling();
 					bool is_float = (var_type == TypeCategory::Float);
 					if (should_deref_reference_source) {
@@ -8042,8 +8048,8 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 					} else {
 						emitMovFromFrameBySize(allocated_reg_val, src_offset, op.size_in_bits.value);
 					}
-						// Derived-to-base pointer adjustment: when initializing B* from a C* where
-						// B is a non-primary (non-zero-offset) base of C, add the subobject offset.
+					// Derived-to-base pointer adjustment: when initializing B* from a C* where
+					// B is a non-primary (non-zero-offset) base of C, add the subobject offset.
 					if (op.pointer_depth.is_pointer() && op.type_index.isStruct() &&
 						init.type_index.isStruct() && init.type_index.is_valid() && init.type_index != op.type_index) {
 						emitDerivedToBasePointerAdjust(allocated_reg_val, op.type_index, init.type_index);
@@ -8057,7 +8063,7 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 		} // end else (not literal)
 	} // end if (is_initialized)
 
-		// Add debug information for the local variable
+	// Add debug information for the local variable
 	if (current_function_name_.isValid()) {
 		const uint32_t type_index = codeViewTypeIndex(var_type);
 

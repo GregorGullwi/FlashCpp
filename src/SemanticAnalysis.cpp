@@ -7077,10 +7077,10 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 						}
 					}
 				}
-			// Publish named storage at resolution time so a later type
-			// annotation refresh cannot drop the fact. The arena record is the
-			// authority; the slot only carries its ExprId.
-			publishExpressionAddressability(expr, inferExpressionAddressability(node));
+				// Publish named storage at resolution time so a later type
+				// annotation refresh cannot drop the fact. The arena record is the
+				// authority; the slot only carries its ExprId.
+				publishExpressionAddressability(expr, inferExpressionAddressability(node));
 			} else if constexpr (std::is_same_v<T, QualifiedIdentifierNode>) {
 				if (auto resolved = tryResolveQualifiedIdentifier(e, QualifiedDataMemberPolicy::Reject); resolved.has_value()) {
 					resolved_qualified_identifier_table_[&e] = *resolved;
@@ -7125,8 +7125,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 			// NumericLiteralNode, BoolLiteralNode, SizeofPackNode, OffsetofExprNode,
 			// TypeTraitExprNode, TemplateParameterReferenceNode, PseudoDestructorCallNode)
 			// do not recurse into child expressions here.
-		},
-				   expr);
+		}, expr);
 
 		const void* key = static_cast<const void*>(&expr);
 		normalized_ast_nodes_.insert(key);
