@@ -327,15 +327,6 @@ std::string ElfFileWriter::canonicalClassTypeinfoSymbol(CanonicalTypeTable& tabl
 	return std::string(StringBuilder().append("_ZTI").append(encodeCanonicalTypeCode(table, type)).commit());
 }
 
-std::string ElfFileWriter::get_or_create_class_typeinfo(std::string_view class_name) {
-	const StringHandle name_handle = StringTable::getOrInternStringHandle(class_name);
-	const auto it = getTypesByNameMap().find(name_handle);
-	if (it == getTypesByNameMap().end() || it->second == nullptr || it->second->getStructInfo() == nullptr) {
-		throw InternalError("RTTI: class name has no published canonical class identity");
-	}
-	return get_or_create_class_typeinfo(it->second->getStructInfo());
-}
-
 std::string ElfFileWriter::get_or_create_class_typeinfo(const StructTypeInfo* struct_info) {
 	return get_or_create_class_typeinfo(canonicalClassTypeIdForStructInfo(requireFrontendContext().canonicalTypes(), struct_info), struct_info);
 }
@@ -869,7 +860,7 @@ void ElfFileWriter::add_vtable(std::string_view vtable_symbol,
 		}
 	}
 	if (typeinfo_symbol.empty() && !class_name.empty()) {
-		typeinfo_symbol = get_or_create_class_typeinfo(class_name);
+		throw InternalError("RTTI: vtable class has no published canonical class identity");
 	}
 	size_t n_vbase_entries = vbase_entries.size();
 
