@@ -83,15 +83,6 @@ void ObjectFileWriter::build_seh_scope_table(std::vector<char>& xdata, uint32_t 
 	}
 }
 
-void ObjectFileWriter::ensure_type_descriptor(const std::string& type_name) {
-	// Catch handlers share the same ??_R0 SELECT_ANY descriptors as typeid/vtables
-	// so two TUs that catch the same type do not emit strong .rdata duplicates.
-	if (type_name.empty()) {
-		return;
-	}
-	get_or_create_type_descriptor_for_spelling(type_name);
-}
-
 void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, uint32_t xdata_offset, uint32_t function_start, uint32_t function_size,
 	std::string_view mangled_name, std::span<const TryBlockInfo> try_blocks, std::span<const UnwindMapEntryInfo> unwind_map, int32_t function_cleanup_state,
 	uint32_t effective_frame_size, [[maybe_unused]] uint32_t stack_frame_size, uint32_t cpp_funcinfo_rva_field_offset, bool has_cpp_funcinfo_rva_field,
@@ -609,17 +600,6 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 	//   int catchObjOffset (frame offset of catch parameter, negative)
 	//   DWORD addressOfHandler (RVA of catch handler code)
 
-	// First, generate type descriptors for all unique exception types
-	// Use class member to track across multiple function calls
-
-	for (const auto& try_block : sorted_try_blocks) {
-		for (const auto& handler : try_block.catch_handlers) {
-			if (!handler.is_catch_all && !handler.type_name.empty()) {
-				ensure_type_descriptor(handler.type_name);
-			}
-		}
-	}
-
 	// Now generate HandlerType entries with proper pType references
 	auto ensure_catch_symbol = [this, function_start](std::string_view parent_mangled_name, uint32_t funclet_entry_offset, size_t handler_idx) -> std::string {
 		StringBuilder sb;
@@ -681,9 +661,9 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 			// Add placeholder for pType (4 bytes)
 			appendLE_xdata(xdata, uint32_t(0));
 
-			if (!handler.is_catch_all && !handler.type_name.empty()) {
-				// Type-specific catch - add relocation for pType to point to the type descriptor
-				const std::string type_desc_symbol = get_or_create_type_descriptor_for_spelling(handler.type_name);
+			if (!handler.is_catch_all && (handler.canonical_class_type || !handler.type_name.empty())) {
+				const std::string type_desc_symbol = handler.canonical_class_type ? get_or_create_canonical_typeinfo(handler.canonical_class_type) :
+					get_or_create_type_descriptor_for_spelling(handler.type_name);
 				add_xdata_relocation(xdata_offset + ptype_offset, type_desc_symbol);
 
 				if (g_enable_debug_output)

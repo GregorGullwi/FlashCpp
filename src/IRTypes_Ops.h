@@ -1207,6 +1207,7 @@ struct IndirectCallOp {
 struct CatchBeginOp {
 	TempVar exception_temp;		// Temporary holding the exception object
 	TypeIndex type_index;		  // Type index for user-defined types
+	TypeId canonical_class_type{};
 	SizeInBits exception_size_in_bits{};	// Size of the caught object before reference binding
 	TypeCategory exceptionType() const { return type_index.category(); }
 	std::string_view catch_end_label;  // Label to jump to if not matched

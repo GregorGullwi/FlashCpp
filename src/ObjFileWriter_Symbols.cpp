@@ -429,25 +429,27 @@ std::pair<std::string, std::string> ObjectFileWriter::getMsvcTypeDescriptorInfo(
 	return {"??_R0" + mangled_type_name, mangled_type_name};
 }
 
-std::string ObjectFileWriter::get_or_create_exception_throw_info(const std::string& type_name, size_t type_size, bool is_simple_type, std::string_view destructor_symbol, const StructTypeInfo* thrown_struct_info) {
-	if (type_name.empty() || type_name == "void") {
-		return std::string();
-	}
-
-	if (auto builtin_category = typeCategoryFromName(type_name)) {
-		if (*builtin_category == TypeCategory::Void) {
-			return std::string();
+std::string ObjectFileWriter::get_or_create_exception_throw_info(std::string_view type_name, size_t type_size, std::string_view destructor_symbol,
+	const TypeInfo* thrown_class) {
+	if (thrown_class == nullptr) {
+		if (type_name.empty() || type_name == "void") {
+			return {};
 		}
-		return get_or_create_builtin_throwinfo(*builtin_category);
+		if (auto builtin_category = typeCategoryFromName(type_name)) {
+			return get_or_create_builtin_throwinfo(*builtin_category);
+		}
 	}
 
-	auto cached_it = throw_info_symbols_.find(type_name);
+	const StructTypeInfo* const thrown_struct_info = thrown_class != nullptr ? thrown_class->getStructInfo() : nullptr;
+	const std::string thrown_descriptor = thrown_class != nullptr ? get_or_create_type_descriptor(*thrown_class) :
+		get_or_create_type_descriptor_for_spelling(type_name);
+	auto cached_it = throw_info_symbols_.find(thrown_descriptor);
 	if (cached_it != throw_info_symbols_.end()) {
 		return cached_it->second;
 	}
 
 	struct CatchableTypeEntry {
-		std::string catch_type_name;
+		std::string descriptor;
 		uint32_t properties;
 		uint32_t mdisp;
 		int32_t pdisp;
@@ -466,15 +468,15 @@ std::string ObjectFileWriter::get_or_create_exception_throw_info(const std::stri
 	const uint32_t CT_IsSimpleType = 0x00000001u;
 	const uint32_t CT_HasVirtualBase = 0x00000004u;
 
-	auto add_catchable_type = [&](std::string_view catch_type_name, uint32_t properties, uint32_t mdisp, int32_t pdisp, int32_t vdisp, uint32_t size_or_offset) {
+	auto add_catchable_type = [&](std::string descriptor, uint32_t properties, uint32_t mdisp, int32_t pdisp, int32_t vdisp, uint32_t size_or_offset) {
 		for (const auto& existing : catchable_types) {
-			if (existing.catch_type_name == catch_type_name && existing.mdisp == mdisp && existing.pdisp == pdisp && existing.vdisp == vdisp) {
+			if (existing.descriptor == descriptor && existing.mdisp == mdisp && existing.pdisp == pdisp && existing.vdisp == vdisp) {
 				return;
 			}
 		}
 
 		catchable_types.push_back({
-			std::string(catch_type_name),
+			std::move(descriptor),
 			properties,
 			mdisp,
 			pdisp,
@@ -483,13 +485,13 @@ std::string ObjectFileWriter::get_or_create_exception_throw_info(const std::stri
 		});
 	};
 
-	uint32_t thrown_properties = is_simple_type ? CT_IsSimpleType : 0u;
+	uint32_t thrown_properties = thrown_class == nullptr ? CT_IsSimpleType : 0u;
 	if (thrown_struct_info && !thrown_struct_info->virtual_bases.empty()) {
 		thrown_properties |= CT_HasVirtualBase;
 	}
-	add_catchable_type(type_name, thrown_properties, 0, -1, 0, throw_size);
+	add_catchable_type(thrown_descriptor, thrown_properties, 0, -1, 0, throw_size);
 
-	if (thrown_struct_info && !is_simple_type) {
+	if (thrown_struct_info != nullptr) {
 		auto find_complete_object_virtual_base_offset = [&](TypeIndex base_type_index) -> std::optional<uint32_t> {
 			for (const auto& virtual_base : thrown_struct_info->virtual_bases) {
 				if (virtual_base.type_index == base_type_index) {
@@ -529,7 +531,7 @@ std::string ObjectFileWriter::get_or_create_exception_throw_info(const std::stri
 				uint32_t base_properties = base.is_virtual || !base_struct_info->virtual_bases.empty() ? CT_HasVirtualBase : 0u;
 				uint32_t base_size = static_cast<uint32_t>(base_struct_info->sizeInBytes().is_set() ? toSizeT(base_struct_info->sizeInBytes()) : throw_size);
 
-				add_catchable_type(StringTable::getStringView(base_type_info->name()), base_properties, base_offset, -1, 0, base_size);
+				add_catchable_type(get_or_create_type_descriptor(*base_type_info), base_properties, base_offset, -1, 0, base_size);
 
 				// Transitive catches through deeply nested virtual bases need their own
 				// CatchableType entries as well. Recurse through both virtual and
@@ -541,20 +543,18 @@ std::string ObjectFileWriter::get_or_create_exception_throw_info(const std::stri
 		collect_public_bases(thrown_struct_info, 0);
 	}
 
-	const std::string mangled_type_name = mangleTypeName(type_name);
-	const std::string catchable_array_symbol = "$flash$cta$" + mangled_type_name;
-	const std::string throw_info_symbol = "$flash$ti$" + mangled_type_name;
+	const std::string catchable_array_symbol(StringBuilder().append("$flash$cta$").append(thrown_descriptor).commit());
+	const std::string throw_info_symbol(StringBuilder().append("$flash$ti$").append(thrown_descriptor).commit());
 	std::vector<std::string> catchable_type_symbols;
 	catchable_type_symbols.reserve(catchable_types.size());
 
 	for (size_t i = 0; i < catchable_types.size(); ++i) {
 		const auto& catchable_type = catchable_types[i];
-		const std::string catchable_type_symbol = "$flash$ct$" + mangled_type_name + "$" + std::to_string(i);
+		const std::string catchable_type_symbol(StringBuilder().append("$flash$ct$").append(thrown_descriptor).append('$').append(i).commit());
 		catchable_type_symbols.push_back(catchable_type_symbol);
 
 		auto* catchable_type_sym = coffi_.get_symbol(catchable_type_symbol);
 		if (catchable_type_sym == nullptr || catchable_type_sym->get_section_number() <= 0) {
-			const std::string type_desc_symbol = get_or_create_type_descriptor_for_spelling(catchable_type.catch_type_name);
 			// MSVC x64 CatchableType COMDATs are 0x24 bytes (28-byte relative
 			// field prefix plus 8 bytes of trailing padding). The CRT reads
 			// copyFunction as a 4-byte RVA at +0x18; over-reading a 0x1C
@@ -570,7 +570,7 @@ std::string ObjectFileWriter::get_or_create_exception_throw_info(const std::stri
 			ObjectFileCommon::appendLE(catchable_type_data, uint32_t(0));
 			ObjectFileCommon::appendZeros(catchable_type_data, 8);
 			std::vector<NamedComdatReloc> catchable_type_relocs{
-				{4, type_desc_symbol, IMAGE_REL_AMD64_ADDR32NB}};
+				{4, catchable_type.descriptor, IMAGE_REL_AMD64_ADDR32NB}};
 			emitVagueLinkageComdatRdataNamed(catchable_type_symbol, catchable_type_data, catchable_type_relocs, 0);
 		}
 	}
@@ -613,7 +613,7 @@ std::string ObjectFileWriter::get_or_create_exception_throw_info(const std::stri
 		emitVagueLinkageComdatRdataNamed(throw_info_symbol, throw_info_data, throw_info_relocs, 0);
 	}
 
-	throw_info_symbols_[type_name] = throw_info_symbol;
+	throw_info_symbols_[thrown_descriptor] = throw_info_symbol;
 	return throw_info_symbol;
 }
 

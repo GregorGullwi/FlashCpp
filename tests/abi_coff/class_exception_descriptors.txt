@@ -1,0 +1,4 @@
+??_R0?AU?$Failure@_J@coff_eh@@@8
+??_R0?AUBase@Holder@coff_eh@@@8
+?handle_base@coff_eh@@YAXXZ
+?matches@coff_eh@@YA_NAEBU?$Failure@_J@1@@Z

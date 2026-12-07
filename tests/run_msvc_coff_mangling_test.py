@@ -14,6 +14,7 @@ STATIC_ADJUSTOR = re.compile(r'@[GOW](?:[0-9]|[A-P]+@)E[GH]?[A-D]')
 def defined_functions(nm, obj, special_member_prefixes, pinned_names):
     listing = subprocess.check_output([nm, '--extern-only', '--defined-only', obj], text=True)
     adjustors_only = pinned_names and all(STATIC_ADJUSTOR.search(name) for name in pinned_names)
+    check_type_descriptors = any(name.startswith('??_R0') for name in pinned_names)
     symbols = []
     for line in listing.splitlines():
         _, kind, name = line.split(maxsplit=2)
@@ -29,6 +30,8 @@ def defined_functions(nm, obj, special_member_prefixes, pinned_names):
             continue
         ordinary = name.startswith('?') and not name.startswith('??')
         if kind == 'T' and (ordinary or name.startswith(special_member_prefixes)):
+            symbols.append(name)
+        elif check_type_descriptors and kind == 'D' and name.startswith('??_R0'):
             symbols.append(name)
     return sorted(symbols)
 

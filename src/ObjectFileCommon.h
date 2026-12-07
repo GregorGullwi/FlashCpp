@@ -44,6 +44,7 @@ struct FunctionSignature {
 	// Exception handling information for a catch handler
 struct CatchHandlerInfo {
 	uint32_t type_index;		 // Type to catch (0 for catch-all)
+	TypeId canonical_class_type;
 	uint32_t handler_offset;	 // Code offset of catch handler relative to function start
 	uint32_t handler_end_offset; // Code offset of catch handler end relative to function start
 	uint32_t funclet_entry_offset = 0; // Code offset of catch funclet entry relative to function start

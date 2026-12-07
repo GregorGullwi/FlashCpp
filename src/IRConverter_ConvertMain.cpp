@@ -766,6 +766,7 @@ std::pair<std::vector<ObjectFileWriter::TryBlockInfo>, std::vector<ObjectFileWri
 		for (const auto& handler : try_block.catch_handlers) {
 			ObjectFileWriter::CatchHandlerInfo handler_info;
 			handler_info.type_index = static_cast<uint32_t>(handler.type_index.index());
+			handler_info.canonical_class_type = handler.canonical_class_type;
 			handler_info.handler_offset = handler.handler_offset;
 			handler_info.handler_end_offset = handler.handler_end_offset;
 			handler_info.funclet_entry_offset = handler.funclet_entry_offset;
@@ -775,19 +776,16 @@ std::pair<std::vector<ObjectFileWriter::TryBlockInfo>, std::vector<ObjectFileWri
 			handler_info.is_reference = handler.is_reference();
 			handler_info.is_rvalue_reference = handler.is_rvalue_reference();
 
-				// Use pre-computed frame offset for caught exception object
+			// Use the precomputed frame offset for the caught exception object.
 			handler_info.catch_obj_offset = handler.catch_obj_stack_offset;
 
-				// Get type name for type descriptor generation
-			if (!handler.is_catch_all) {
-					// Use IrType to detect struct-like types (both Type::Struct and Type::UserDefined
-					// map to IrType::Struct) and distinguish them from primitive built-in types.
+			// The remaining descriptor encoders consume the type spelling.
+			if (!handler.is_catch_all && !handler.canonical_class_type) {
+				// IrType groups Struct and UserDefined separately from primitive types.
 				IrType exc_ir_type = toIrType(handler.type_index.category());
 				if (exc_ir_type != IrType::Void && !isIrStructType(exc_ir_type)) {
-						// Built-in type - get name from TypeCategory
 					handler_info.type_name = getTypeName(handler.type_index.category());
 				} else if (const TypeInfo* ti = tryGetTypeInfo(handler.type_index)) {
-						// User-defined type - get name from gTypeInfo
 					handler_info.type_name = StringTable::getStringView(ti->name());
 				}
 			}
@@ -16658,6 +16656,7 @@ void IrToObjConverter<TWriterClass>::handleCatchBegin(const IrInstruction& instr
 			try_block.cleanup_vars = catch_op.cleanup_vars;
 		}
 		handler.type_index = catch_op.type_index;
+		handler.canonical_class_type = catch_op.canonical_class_type;
 		handler.is_const = catch_op.is_const;
 		handler.ref_qualifier = catch_op.ref_qualifier;
 		handler.is_catch_all = catch_op.is_catch_all;  // Use the flag from IR, not derive from type_index
@@ -17000,9 +16999,8 @@ void IrToObjConverter<TWriterClass>::handleThrow(const IrInstruction& instructio
 	const auto& throw_op = instruction.getTypedPayload<ThrowOp>();
 
 	size_t exception_size = throw_op.size_in_bytes;
-	const StructTypeInfo* thrown_exception_struct_info = nullptr;
-	if (const TypeInfo* ti = tryGetTypeInfo(throw_op.type_index))
-		thrown_exception_struct_info = ti->getStructInfo();
+	const TypeInfo* const thrown_type = tryGetTypeInfo(throw_op.type_index);
+	const StructTypeInfo* const thrown_exception_struct_info = thrown_type != nullptr ? thrown_type->getStructInfo() : nullptr;
 	if (thrown_exception_struct_info && thrown_exception_struct_info->sizeInBytes().is_set()) {
 		const size_t layout_bytes = toSizeT(thrown_exception_struct_info->sizeInBytes());
 		if (layout_bytes != 0) {
@@ -17268,25 +17266,14 @@ void IrToObjConverter<TWriterClass>::handleThrow(const IrInstruction& instructio
 		}
 
 				// Set up arguments for _CxxThrowException
-				// RCX (first argument) = pointer to exception object on the frame
+		// RCX holds the address of the exception object on the frame.
 		emitLeaFromFrame(X64Register::RCX, throw_slot_offset);
-				// RDX (second argument) = pointer to _ThrowInfo metadata
-		std::string throw_type_name;
-		std::string throw_destructor_symbol;
-		const StructTypeInfo* thrown_struct_info = thrown_exception_struct_info;
-		if (thrown_struct_info) {
-			if (const TypeInfo* thrown_ti = tryGetTypeInfo(throw_op.type_index))
-				throw_type_name = std::string(StringTable::getStringView(thrown_ti->name()));
-			throw_destructor_symbol = buildDestructorMangledName(*thrown_struct_info, NameMangling::DestructorVariant::CompleteObject);
-		} else {
-			throw_type_name = std::string(getTypeName(throw_op.exceptionType()));
-		}
-
-		std::string throw_info_symbol;
-		if (!throw_type_name.empty() && throw_type_name != "void") {
-			bool is_simple_type = (thrown_struct_info == nullptr);
-			throw_info_symbol = writer.get_or_create_exception_throw_info(throw_type_name, exception_size, is_simple_type, throw_destructor_symbol, thrown_struct_info);
-		}
+		// RDX holds the address of the _ThrowInfo metadata.
+		const TypeInfo* const thrown_class = thrown_exception_struct_info != nullptr ? thrown_type : nullptr;
+		const std::string throw_destructor_symbol = thrown_class != nullptr ?
+			buildDestructorMangledName(*thrown_exception_struct_info, NameMangling::DestructorVariant::CompleteObject) : std::string{};
+		const std::string throw_info_symbol = writer.get_or_create_exception_throw_info(getTypeName(throw_op.exceptionType()), exception_size,
+			throw_destructor_symbol, thrown_class);
 
 		if (!throw_info_symbol.empty()) {
 			emitLeaRipRelativeWithRelocation(X64Register::RDX, throw_info_symbol);

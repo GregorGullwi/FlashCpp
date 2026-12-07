@@ -514,7 +514,7 @@ public:
 	void add_rdata_relocation(uint32_t rdata_offset, std::string_view symbol_name, uint32_t relocation_type = IMAGE_REL_AMD64_ADDR32NB);
 	std::string mangleTypeName(const std::string& type_name) const;
 	std::pair<std::string, std::string> getMsvcTypeDescriptorInfo(const std::string& type_name) const;
-	std::string get_or_create_exception_throw_info(const std::string& type_name, size_t type_size = 0, bool is_simple_type = false, std::string_view destructor_symbol = {}, const StructTypeInfo* thrown_struct_info = nullptr);
+	std::string get_or_create_exception_throw_info(std::string_view type_name, size_t type_size, std::string_view destructor_symbol, const TypeInfo* thrown_class);
 	void add_debug_relocation(uint32_t offset, const std::string& symbol_name, uint32_t relocation_type);
 	void add_source_file(const std::string& filename);
 	void set_current_function_for_debug(const std::string& name, uint32_t file_id);
@@ -575,7 +575,6 @@ public:
 
 	// --- Method declarations (ObjFileWriter_EH.cpp) ---
 	void build_seh_scope_table(std::vector<char>& xdata, uint32_t function_start, std::span<const SehTryBlockInfo> seh_try_blocks, std::vector<ScopeTableReloc>& scope_relocs);
-	void ensure_type_descriptor(const std::string& type_name);
 	void build_cpp_exception_metadata(std::vector<char>& xdata, uint32_t xdata_offset, uint32_t function_start, uint32_t function_size,
 		std::string_view mangled_name, std::span<const TryBlockInfo> try_blocks, std::span<const UnwindMapEntryInfo> unwind_map, int32_t function_cleanup_state,
 		uint32_t effective_frame_size, uint32_t stack_frame_size, uint32_t cpp_funcinfo_rva_field_offset, bool has_cpp_funcinfo_rva_field,
@@ -595,6 +594,7 @@ public:
 	void add_vtable(std::string_view vtable_symbol, std::span<const std::string_view> function_symbols, std::string_view class_name, std::span<const std::string_view> base_class_names, std::span<const BaseClassDescriptorInfo> base_class_info, std::span<const int64_t> virtual_base_offsets, const RTTITypeInfo* rtti_info = nullptr, TypeIndex subobject_type_index = {}, int64_t offset_to_top = 0);
 	std::string get_or_create_builtin_throwinfo(TypeCategory type);
 	std::string get_or_create_type_descriptor(std::string_view class_name);
+	std::string get_or_create_type_descriptor(const TypeInfo& class_type);
 	std::string get_or_create_type_descriptor(std::string_view class_name, TypeIndex type_index);
 	std::string get_or_create_type_descriptor_for_spelling(std::string_view type_name);
 	std::string get_or_create_canonical_typeinfo(TypeId type);
