@@ -592,6 +592,28 @@ arg_types.emplace_back(TypeCategory::Int, TypeQualifier::None, get_type_size_bit
 	return ParsedFunctionArguments::make_success(std::move(args));
 }
 
+namespace {
+bool isAssignmentOrCommaExpression(const ASTNode& node) {
+	if (!node.is<ExpressionNode>()) {
+		return false;
+	}
+	const auto* binary = std::get_if<BinaryOperatorNode>(&node.as<ExpressionNode>());
+	return binary != nullptr && (binary->op() == "," || tok::isAssignmentOp(binary->op()));
+}
+
+ReferenceQualifier referenceQualifierFromSemanticCategory(ValueCategory category) {
+	switch (category) {
+		case ValueCategory::LValue:
+			return ReferenceQualifier::LValueReference;
+		case ValueCategory::XValue:
+			return ReferenceQualifier::RValueReference;
+		case ValueCategory::PRValue:
+			return ReferenceQualifier::None;
+	}
+	throw InternalError("Unexpected semantic value category in forwarding deduction");
+}
+}
+
 // Helper to apply lvalue reference for perfect forwarding deduction
 // This is used when collecting argument types for template instantiation.
 // In perfect forwarding (T&&), lvalues should deduce to T& while rvalues deduce to T.
@@ -616,7 +638,15 @@ std::vector<TypeSpecifierNode> Parser::apply_lvalue_reference_deduction(
 		// a member of an xvalue stays an xvalue. Bare function identifiers decay
 		// to pointers instead of keeping the function-lvalue category.
 		if (i < args.size() && !is_bare_function) {
-			const ReferenceQualifier category = expressionValueCategoryQualifier(args[i]);
+			// [temp.deduct.call]: sema owns assignment and comma result
+			// categories. Other forms keep the parser's local walk because
+			// sema does not publish an authoritative category for them here.
+			ReferenceQualifier category = ReferenceQualifier::None;
+			if (isAssignmentOrCommaExpression(args[i])) {
+				category = referenceQualifierFromSemanticCategory(semantic_analysis_.parserSemanticServices().getExpressionValueCategory(args[i]));
+			} else {
+				category = expressionValueCategoryQualifier(args[i]);
+			}
 			if (category != ReferenceQualifier::None) {
 				attachExpressionValueCategory(arg_type_node, category);
 			}
