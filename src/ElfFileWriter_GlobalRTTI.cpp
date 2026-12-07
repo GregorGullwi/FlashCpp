@@ -770,18 +770,15 @@ std::string ElfFileWriter::get_or_create_canonical_typeinfo(TypeId type) {
  * @brief Add vtable for C++ class
  * Itanium C++ ABI vtable format: array of function pointers
  */
-void ElfFileWriter::add_vtable(std::string_view vtable_symbol,
-							   std::span<const std::string_view> function_symbols,
-							   std::string_view class_name,
-							   [[maybe_unused]] std::span<const std::string_view> base_class_names,
-							   [[maybe_unused]] std::span<const BaseClassDescriptorInfo> base_class_info,
-							   [[maybe_unused]] std::span<const int64_t> virtual_base_offsets,
-							   [[maybe_unused]] const RTTITypeInfo* rtti_info,
-							   TypeIndex subobject_type_index,
-							   int64_t offset_to_top) {
-
+void ElfFileWriter::add_vtable(std::string_view vtable_symbol, std::span<const std::string_view> function_symbols, const TypeInfo& complete_object_type,
+	[[maybe_unused]] std::span<const BaseClassDescriptorInfo> base_class_info, [[maybe_unused]] std::span<const int64_t> virtual_base_offsets,
+	TypeIndex subobject_type_index, int64_t offset_to_top) {
 	FLASH_LOG_FORMAT(Codegen, Debug, "Adding vtable '{}' for class {} with {} virtual functions",
-					 vtable_symbol, class_name, function_symbols.size());
+		vtable_symbol, complete_object_type.name().view(), function_symbols.size());
+	const StructTypeInfo* this_struct = complete_object_type.getStructInfo();
+	if (this_struct == nullptr) {
+		throw InternalError("RTTI: vtable complete object has no published class layout");
+	}
 
 	// Vtables carry absolute function and RTTI pointers, so they share the
 	// writable-at-link-time, read-only-after-relocation section with RTTI.
@@ -795,7 +792,14 @@ void ElfFileWriter::add_vtable(std::string_view vtable_symbol,
 	// First, ensure the ABI typeinfo symbol exists before we capture the vtable
 	// offset. The RTTI object itself lives in .data.rel.ro; the vtable only
 	// carries a relocation to it.
-	std::string typeinfo_symbol;
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, complete_object_type);
+	if (imported.status != CanonicalTypeImportStatus::Supported) {
+		throw InternalError("RTTI: vtable complete object has no published canonical class identity");
+	}
+	transaction.commit();
+	const std::string typeinfo_symbol = get_or_create_class_typeinfo(imported.type, this_struct);
 
 	char vtable_data_buf[8192]; // Stack-based buffer for vtable (reasonable max size)
 	size_t vtable_data_size = 0;
@@ -814,53 +818,33 @@ void ElfFileWriter::add_vtable(std::string_view vtable_symbol,
 		int64_t offset_from_address_point;
 	};
 	std::vector<VBaseEntry> vbase_entries;
-	{
-		// Find the StructTypeInfo for this class by scanning gTypeInfo
-		const StructTypeInfo* this_struct = nullptr;
-		StringHandle class_name_handle = StringTable::getOrInternStringHandle(class_name);
-		for (size_t ti = 0; ti < getTypeInfoCount(); ++ti) {
-			const StructTypeInfo* si = getTypeInfo(TypeIndex{ti}).getStructInfo();
-			if (si && si->getName() == class_name_handle) {
-				this_struct = si;
-				break;
-			}
+	const StructTypeInfo* vbase_owner_struct = this_struct;
+	size_t subobject_offset = 0;
+	if (subobject_type_index.is_valid()) {
+		const TypeInfo* subobject_type_info = tryGetTypeInfo(subobject_type_index);
+		if (subobject_type_info == nullptr || subobject_type_info->getStructInfo() == nullptr) {
+			throw InternalError("RTTI: vtable subobject has no published class layout");
 		}
-		if (this_struct) {
-			typeinfo_symbol = get_or_create_class_typeinfo(this_struct);
-
-			const StructTypeInfo* vbase_owner_struct = this_struct;
-			size_t subobject_offset = 0;
-			if (subobject_type_index.is_valid()) {
-				if (const TypeInfo* subobject_type_info = tryGetTypeInfo(subobject_type_index)) {
-					vbase_owner_struct = subobject_type_info->getStructInfo();
-				}
-				if (offset_to_top < 0) {
-					subobject_offset = static_cast<size_t>(-offset_to_top);
-				}
-			}
-
-			// Collect all unique virtual base TypeIndexes reachable from this class.
-			std::vector<TypeIndex> vbase_type_indices;
-			{
-				std::set<TypeIndex> seen;
-				StructInfoSet visited;
-				collectReachableVBases(vbase_owner_struct, vbase_type_indices, seen, visited);
-			}
-
-			// Now find each vbase's offset in THIS class (the most-derived).
-			// Virtual bases are shared: their actual offset is stored in the
-			// most-derived class's base_classes list or transitively through
-			// non-virtual parents.
-			for (TypeIndex vb_tidx : vbase_type_indices) {
-				size_t offset = 0;
-				StructInfoSet visited;
-				findVBaseOffset(this_struct, vb_tidx, 0, offset, visited);
-				vbase_entries.push_back({static_cast<int64_t>(offset) - static_cast<int64_t>(subobject_offset)});
-			}
+		vbase_owner_struct = subobject_type_info->getStructInfo();
+		if (offset_to_top < 0) {
+			subobject_offset = static_cast<size_t>(-offset_to_top);
 		}
 	}
-	if (typeinfo_symbol.empty() && !class_name.empty()) {
-		throw InternalError("RTTI: vtable class has no published canonical class identity");
+
+	// Collect all unique virtual base TypeIndexes reachable from this class.
+	std::vector<TypeIndex> vbase_type_indices;
+	{
+		std::set<TypeIndex> seen;
+		StructInfoSet visited;
+		collectReachableVBases(vbase_owner_struct, vbase_type_indices, seen, visited);
+	}
+
+	// Virtual bases are shared. Their actual offsets come from the complete object's layout.
+	for (TypeIndex vb_tidx : vbase_type_indices) {
+		size_t offset = 0;
+		StructInfoSet visited;
+		findVBaseOffset(this_struct, vb_tidx, 0, offset, visited);
+		vbase_entries.push_back({static_cast<int64_t>(offset) - static_cast<int64_t>(subobject_offset)});
 	}
 	size_t n_vbase_entries = vbase_entries.size();
 
@@ -921,16 +905,11 @@ void ElfFileWriter::add_vtable(std::string_view vtable_symbol,
 	// the ABI object model and keeping all dynamic relocation targets in RELRO.
 	auto* rela_accessor = getOrCreateDataRelRoRelocationAccessor();
 
-	// Add relocation for RTTI pointer if typeinfo was emitted
-	if (!typeinfo_symbol.empty()) {
-		auto typeinfo_symbol_idx = getOrCreateSymbol(typeinfo_symbol, ELFIO::STT_OBJECT, ELFIO::STB_WEAK);
-		// RTTI pointer is at vtable_offset + vbase_prefix_size + offset_to_top_size
-		uint32_t rtti_reloc_offset = vtable_offset + static_cast<uint32_t>(n_vbase_entries * 8) + 8;
-		rela_accessor->add_entry(rtti_reloc_offset, typeinfo_symbol_idx, ELFIO::R_X86_64_64, 0);
-
-		FLASH_LOG_FORMAT(Codegen, Debug, "  Added relocation for typeinfo {} at offset {}",
-						 typeinfo_symbol, rtti_reloc_offset);
-	}
+	// RTTI pointer is at vtable_offset + vbase_prefix_size + offset_to_top_size.
+	auto typeinfo_symbol_idx = getOrCreateSymbol(typeinfo_symbol, ELFIO::STT_OBJECT, ELFIO::STB_WEAK);
+	uint32_t rtti_reloc_offset = vtable_offset + static_cast<uint32_t>(n_vbase_entries * 8) + 8;
+	rela_accessor->add_entry(rtti_reloc_offset, typeinfo_symbol_idx, ELFIO::R_X86_64_64, 0);
+	FLASH_LOG_FORMAT(Codegen, Debug, "  Added relocation for typeinfo {} at offset {}", typeinfo_symbol, rtti_reloc_offset);
 
 	for (size_t i = 0; i < function_symbols.size(); ++i) {
 		// Get or create symbol for the function

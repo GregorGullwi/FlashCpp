@@ -96,9 +96,9 @@ struct SehTryBlockInfo {
 	SehFinallyHandlerInfo finally_handler; // __finally handler (if has_finally_handler is true)
 };
 
-	// Base class descriptor info for RTTI emission
+// Base class descriptor info for RTTI emission
 struct BaseClassDescriptorInfo {
-	std::string name;			  // Base class name
+	TypeIndex type_index;		  // Base class layout and canonical RTTI source
 	uint32_t num_contained_bases; // Number of bases this base has
 	uint32_t offset;			 // Offset of base in derived class (mdisp)
 	bool is_virtual;			 // Whether this is a virtual base

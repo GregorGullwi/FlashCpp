@@ -591,7 +591,9 @@ public:
 	void finalize_debug_info();
 	std::string_view add_string_literal(std::string_view str_content);
 	void add_global_variable_data(std::string_view var_name, size_t size_in_bytes, bool is_initialized, std::span<const char> init_data, bool is_rodata, bool is_selectany, bool has_absolute_relocation);
-	void add_vtable(std::string_view vtable_symbol, std::span<const std::string_view> function_symbols, std::string_view class_name, std::span<const std::string_view> base_class_names, std::span<const BaseClassDescriptorInfo> base_class_info, std::span<const int64_t> virtual_base_offsets, const RTTITypeInfo* rtti_info = nullptr, TypeIndex subobject_type_index = {}, int64_t offset_to_top = 0);
+	void add_vtable(std::string_view vtable_symbol, std::span<const std::string_view> function_symbols, const TypeInfo& complete_object_type,
+		std::span<const BaseClassDescriptorInfo> base_class_info, std::span<const int64_t> virtual_base_offsets, TypeIndex subobject_type_index,
+		int64_t offset_to_top);
 	std::string get_or_create_builtin_throwinfo(TypeCategory type);
 	std::string get_or_create_type_descriptor(std::string_view class_name);
 	std::string get_or_create_type_descriptor(const TypeInfo& class_type);

@@ -8753,13 +8753,12 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 							func_node.is_const_member_function()).view());
 					};
 
-						// Register this vtable - we'll populate function symbols as we encounter them
-						VTableInfo vtable_info;
-						vtable_info.vtable_symbol = StringTable::getOrInternStringHandle(vtable_symbol);
-						vtable_info.class_name = StringTable::getOrInternStringHandle(struct_name);
-						vtable_info.virtual_base_offsets = collectVirtualBaseOffsets({}, 0);
-
-						// Reserve space for vtable entries
+					// Register this vtable and populate its function slots.
+					const TypeIndex complete_object_type_index = type_info->registeredTypeIndex();
+					VTableInfo vtable_info;
+					vtable_info.vtable_symbol = StringTable::getOrInternStringHandle(vtable_symbol);
+					vtable_info.complete_object_type_index = complete_object_type_index;
+					vtable_info.virtual_base_offsets = collectVirtualBaseOffsets({}, 0);
 					vtable_info.function_symbols.resize(struct_info->vtable.size());
 
 						// Initialize vtable entries with appropriate function symbols:
@@ -8803,23 +8802,14 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 									continue;
 								}
 								uint32_t base_offset = accumulated_offset + static_cast<uint32_t>(base.offset);
-								vtable_info.base_class_names.push_back(std::string(StringTable::getStringView(base_struct->getName())));
-
-								ObjectFileWriter::BaseClassDescriptorInfo bci;
-								bci.name = std::string(StringTable::getStringView(base_struct->getName()));
-								bci.num_contained_bases = countReachableBases(countReachableBases, base_struct);
-								bci.offset = base_offset;
-								bci.is_virtual = base.is_virtual;
-								vtable_info.base_class_info.push_back(bci);
+								vtable_info.base_class_info.push_back({base.type_index, countReachableBases(countReachableBases, base_struct),
+									base_offset, base.is_virtual});
 
 								self(self, base_struct, base_offset);
 							}
 						}
 					};
 					appendBaseClassInfo(appendBaseClassInfo, struct_info, 0);
-
-						// Add RTTI information for this class
-					vtable_info.rtti_info = struct_info->rtti_info;
 
 					auto registerSecondaryVTable = [&](const BaseClassSpecifier& base) {
 						if (base.offset == 0) {
@@ -8843,7 +8833,7 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 
 						VTableInfo secondary_vtable_info;
 						secondary_vtable_info.vtable_symbol = secondary_vtable_symbol;
-						secondary_vtable_info.class_name = StringTable::getOrInternStringHandle(struct_name);
+						secondary_vtable_info.complete_object_type_index = complete_object_type_index;
 						secondary_vtable_info.subobject_type_index = base.type_index;
 						secondary_vtable_info.offset_to_top = -static_cast<int64_t>(base.offset);
 						secondary_vtable_info.virtual_base_offsets =
@@ -8878,7 +8868,7 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 								NameMangling::MangledName thunk;
 								if (!base.is_virtual) {
 									thunk = function != nullptr ? NameMangling::generateMsvcVirtualThunkName(*type_info, *selected_vfunc, adjustment) :
-										NameMangling::generateMsvcDeletingThunkName(secondary_vtable_info.class_name, adjustment);
+										NameMangling::generateMsvcDeletingThunkName(struct_name_handle, adjustment);
 								}
 								if (thunk.empty()) {
 									// The vtable describes one complete layout. Its adjustment does not use a native vtordisp field.
@@ -8891,13 +8881,10 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 								symbol = thunk.view();
 							}
 						}
-						secondary_vtable_info.base_class_names = vtable_info.base_class_names;
-						secondary_vtable_info.base_class_info = vtable_info.base_class_info;
-						secondary_vtable_info.rtti_info = struct_info->rtti_info;
 						vtables_.push_back(std::move(secondary_vtable_info));
 					};
 
-					vtables_.push_back(vtable_info);
+					vtables_.push_back(std::move(vtable_info));
 				struct PendingSecondaryBase {
 					BaseClassSpecifier specifier;
 					const StructTypeInfo* owner = nullptr;
@@ -18204,15 +18191,12 @@ void IrToObjConverter<TWriterClass>::finalizeSections() {
 			func_symbols_sv.push_back(sym);
 		}
 
-		std::vector<std::string_view> base_class_names_sv;
-		base_class_names_sv.reserve(vtable.base_class_names.size());
-		for (const auto& name : vtable.base_class_names) {
-			base_class_names_sv.push_back(name);
+		const TypeInfo* complete_object_type = tryGetTypeInfo(vtable.complete_object_type_index);
+		if (complete_object_type == nullptr) {
+			throw InternalError("Vtable complete object has no published TypeInfo");
 		}
-
-		writer.add_vtable(StringTable::getStringView(vtable.vtable_symbol), func_symbols_sv, StringTable::getStringView(vtable.class_name),
-						  base_class_names_sv, vtable.base_class_info, vtable.virtual_base_offsets,
-						  vtable.rtti_info, vtable.subobject_type_index, vtable.offset_to_top);
+		writer.add_vtable(vtable.vtable_symbol.view(), func_symbols_sv, *complete_object_type, vtable.base_class_info, vtable.virtual_base_offsets,
+			vtable.subobject_type_index, vtable.offset_to_top);
 	}
 
 		// Patch all pending branches before finalizing
