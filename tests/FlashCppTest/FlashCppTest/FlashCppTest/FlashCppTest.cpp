@@ -1965,3 +1965,83 @@ TEST_CASE("Log:GeneralCategoryNoPrefix") {
 	LogConfig::setCategories(originalCategories);
 	LogConfig::setOutputStream(originalStream);
 }
+
+namespace {
+struct RttiTestWriter : ObjectFileWriter {
+	bool hasDefinedSymbol(std::string_view name) const {
+		const COFFI::symbol* symbol = coffi_.get_symbol(name);
+		return symbol != nullptr && symbol->get_section_number() > 0;
+	}
+};
+}
+
+TEST_SUITE("Windows RTTI") {
+	TEST_CASE("COFF class descriptors use canonical type identity") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+
+		Lexer lexer(R"(
+			namespace rtti_coff_corpus {
+			struct Base { virtual ~Base() {} };
+			struct Wide : Base { long long value; };
+			template<class T> struct Box : Base { T value; };
+			struct Holder { struct Inner : Base { int value; }; };
+			Box<int> box_instance;
+			}
+		)");
+		SemanticAnalysis parser_sema(compile_context, gSymbolTable);
+		Parser parser(lexer, compile_context, parser_sema);
+		auto parse_result = parser.parse();
+		REQUIRE(!parse_result.is_error());
+		runSemanticAnalysisForTest(parser, compile_context);
+
+		ObjectFileWriter writer;
+		size_t checked = 0;
+		for (size_t slot = 1; slot < getTypeInfoCount(); ++slot) {
+			const TypeInfo* type_info = tryGetTypeInfo(TypeIndex{slot});
+			if (type_info == nullptr || type_info->getStructInfo() == nullptr) {
+				continue;
+			}
+			CanonicalTypeTransaction transaction(requireFrontendContext().canonicalTypes());
+			const CanonicalTypeImport imported = importCanonicalClassTypeInfo(requireFrontendContext().canonicalTypes(), *type_info);
+			transaction.commit();
+			if (imported.status != CanonicalTypeImportStatus::Supported) {
+				// Primary templates have layout but no canonical type identity.
+				continue;
+			}
+			const std::string_view type_name = StringTable::getStringView(type_info->name());
+			const std::string from_class_name = writer.get_or_create_type_descriptor(type_name, TypeIndex{slot});
+			const std::string from_canonical_type = writer.get_or_create_canonical_typeinfo(imported.type);
+			CHECK(from_class_name == from_canonical_type);
+			if (type_name == "rtti_coff_corpus::Wide") {
+				CHECK(from_class_name == "??_R0?AUWide@rtti_coff_corpus@@@8");
+			}
+			if (type_name == "rtti_coff_corpus::Holder::Inner") {
+				CHECK(from_class_name == "??_R0?AUInner@Holder@rtti_coff_corpus@@@8");
+			}
+			if (type_name.starts_with("Box")) {
+				CHECK(from_class_name == "??_R0?AU?$Box@H@rtti_coff_corpus@@@8");
+			}
+			++checked;
+		}
+		CHECK(checked >= 4);
+
+		RttiTestWriter vtable_writer;
+		ObjectFileWriter::BaseClassDescriptorInfo base_info;
+		base_info.name = "rtti_coff_corpus::Base";
+		base_info.num_contained_bases = 1;
+		base_info.offset = 0;
+		base_info.is_virtual = false;
+		std::vector<ObjectFileWriter::BaseClassDescriptorInfo> base_descriptors{base_info};
+		std::vector<std::string_view> base_names{"rtti_coff_corpus::Base"};
+		std::vector<std::string_view> functions;
+		std::vector<int64_t> virtual_bases;
+		CHECK_NOTHROW(vtable_writer.add_vtable("??_7?AUWide@rtti_coff_corpus@@6B@", functions, "rtti_coff_corpus::Wide",
+			base_names, base_descriptors, virtual_bases, nullptr, {}, 0));
+		CHECK(vtable_writer.hasDefinedSymbol("??_R0?AUWide@rtti_coff_corpus@@@8"));
+		CHECK(vtable_writer.hasDefinedSymbol("??_R0?AUBase@rtti_coff_corpus@@@8"));
+		CHECK(vtable_writer.hasDefinedSymbol("??_R3.?AUWide@rtti_coff_corpus@@8"));
+		CHECK(vtable_writer.hasDefinedSymbol("??_R4.?AUWide@rtti_coff_corpus@@6B@"));
+	}
+}
