@@ -528,17 +528,14 @@ callers: each should receive a published semantic expression result instead of
 deriving category from `TypeSpecifierNode`, after which the helper functions can
 be deleted. Do not reintroduce stripping in the planner body.
 
-## SemanticSlot value category is post-conversion, not source-expression identity
+## Conversion callers still derive source category from markers
 
-`SemanticSlot::value_category` is rewritten to `PRValue` when a call argument is
-annotated with its converted parameter type (`src/SemanticAnalysis.cpp`,
-`annotateResolvedCallResultType` callers). It therefore cannot be the authority
-for an expression's own value category: reading it as the source category makes
-ordinary lvalue arguments look like prvalues. Boundary 4's expression result
-must keep the source category separate from the converted category; the first
-slice exposes `SemanticExprInfo` through `SemanticAnalysis::expressionSemantics`
-and returns it for identifiers and literals without treating the slot's
-category as authoritative. Do not extend the slot-as-authority path.
+`SemanticExprInfo` now publishes `source_value_category` separately from the
+converted `value_category`, and `expressionValueCategory` consumes the published
+source fact. Conversion planning still derives the source category from
+`TypeSpecifierNode` markers, and `getExpressionTypeQuery` still reads the slot
+category for identifiers and literals. Migrate those callers to published
+expression results before removing the slot-as-authority path.
 
 ## Binary lowering still has a local common-type bridge
 
