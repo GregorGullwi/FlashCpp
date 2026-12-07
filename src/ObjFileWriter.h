@@ -514,7 +514,8 @@ public:
 	void add_rdata_relocation(uint32_t rdata_offset, std::string_view symbol_name, uint32_t relocation_type = IMAGE_REL_AMD64_ADDR32NB);
 	std::string mangleTypeName(const std::string& type_name) const;
 	std::pair<std::string, std::string> getMsvcTypeDescriptorInfo(const std::string& type_name) const;
-	std::string get_or_create_exception_throw_info(std::string_view type_name, size_t type_size, std::string_view destructor_symbol, const TypeInfo* thrown_class);
+	std::string get_or_create_exception_throw_info(TypeCategory category, TypeId type, size_t type_size, std::string_view destructor_symbol,
+		const TypeInfo* thrown_class);
 	void add_debug_relocation(uint32_t offset, const std::string& symbol_name, uint32_t relocation_type);
 	void add_source_file(const std::string& filename);
 	void set_current_function_for_debug(const std::string& name, uint32_t file_id);

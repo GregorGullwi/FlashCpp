@@ -24,4 +24,24 @@ void handle_base() {
 	} catch (const Holder::Base&) {
 	}
 }
+
+enum class Phase : unsigned short { ready = 7 };
+enum class State : unsigned short { ready = 7 };
+using PhaseAlias = Phase;
+
+int match_enum(bool direct) {
+	Phase phase = Phase::ready;
+	try {
+		if (direct) {
+			throw Phase::ready;
+		}
+		throw phase;
+	} catch (State) {
+		return 1;
+	} catch (const PhaseAlias& caught) {
+		return caught == Phase::ready ? 0 : 2;
+	} catch (...) {
+		return 3;
+	}
+}
 }

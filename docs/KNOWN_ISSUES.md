@@ -1260,6 +1260,10 @@ unmaterialized owner shapes still depend on legacy paths. The old registry
 canonical declaration, owner, and argument facts for those consumers before
 removing the legacy spelling.
 
+COFF exception metadata can distinguish named enums at namespace scope.
+Enums declared inside a class or function still need ABI owner identities
+and descriptor names before they can participate in typed exception matching.
+
 Concrete class-template specializations use canonical COFF owners for
 non-template constructors and nonvirtual same-type assignment operators. COFF
 destructor bodies use canonical owners and encode access and virtuality. Classes

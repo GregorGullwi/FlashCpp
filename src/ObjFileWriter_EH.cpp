@@ -661,8 +661,8 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 			// Add placeholder for pType (4 bytes)
 			appendLE_xdata(xdata, uint32_t(0));
 
-			if (!handler.is_catch_all && (handler.canonical_class_type || !handler.type_name.empty())) {
-				const std::string type_desc_symbol = handler.canonical_class_type ? get_or_create_canonical_typeinfo(handler.canonical_class_type) :
+			if (!handler.is_catch_all && (handler.canonical_type || !handler.type_name.empty())) {
+				const std::string type_desc_symbol = handler.canonical_type ? get_or_create_canonical_typeinfo(handler.canonical_type) :
 					get_or_create_type_descriptor_for_spelling(handler.type_name);
 				add_xdata_relocation(xdata_offset + ptype_offset, type_desc_symbol);
 

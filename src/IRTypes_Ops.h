@@ -1206,7 +1206,7 @@ struct IndirectCallOp {
 struct CatchBeginOp {
 	TempVar exception_temp;		// Temporary holding the exception object
 	TypeIndex type_index;		  // Type index for user-defined types
-	TypeId canonical_class_type{};
+	TypeId canonical_type{};
 	SizeInBits exception_size_in_bits{};	// Size of the caught object before reference binding
 	TypeCategory exceptionType() const { return type_index.category(); }
 	std::string_view catch_end_label;  // Label to jump to if not matched
@@ -1260,6 +1260,7 @@ struct ElfCatchNoMatchOp {};
 // Throw exception operation
 struct ThrowOp {
 	TypeIndex type_index;		  // Type of exception being thrown
+	TypeId canonical_type{};	  // Published exception descriptor identity when carried by IR
 	TypeCategory exceptionType() const { return type_index.category(); }
 	size_t size_in_bytes;		  // Size of exception object in bytes
 	IrValue exception_value;		 // Value to throw (TempVar, unsigned long long, double, or StringHandle)

@@ -766,7 +766,7 @@ std::pair<std::vector<ObjectFileWriter::TryBlockInfo>, std::vector<ObjectFileWri
 		for (const auto& handler : try_block.catch_handlers) {
 			ObjectFileWriter::CatchHandlerInfo handler_info;
 			handler_info.type_index = static_cast<uint32_t>(handler.type_index.index());
-			handler_info.canonical_class_type = handler.canonical_class_type;
+			handler_info.canonical_type = handler.canonical_type;
 			handler_info.handler_offset = handler.handler_offset;
 			handler_info.handler_end_offset = handler.handler_end_offset;
 			handler_info.funclet_entry_offset = handler.funclet_entry_offset;
@@ -780,7 +780,7 @@ std::pair<std::vector<ObjectFileWriter::TryBlockInfo>, std::vector<ObjectFileWri
 			handler_info.catch_obj_offset = handler.catch_obj_stack_offset;
 
 			// The remaining descriptor encoders consume the type spelling.
-			if (!handler.is_catch_all && !handler.canonical_class_type) {
+			if (!handler.is_catch_all && !handler.canonical_type) {
 				// IrType groups Struct and UserDefined separately from primitive types.
 				IrType exc_ir_type = toIrType(handler.type_index.category());
 				if (exc_ir_type != IrType::Void && !isIrStructType(exc_ir_type)) {
@@ -16584,7 +16584,7 @@ void IrToObjConverter<TWriterClass>::handleCatchBegin(const IrInstruction& instr
 			try_block.cleanup_vars = catch_op.cleanup_vars;
 		}
 		handler.type_index = catch_op.type_index;
-		handler.canonical_class_type = catch_op.canonical_class_type;
+		handler.canonical_type = catch_op.canonical_type;
 		handler.is_const = catch_op.is_const;
 		handler.ref_qualifier = catch_op.ref_qualifier;
 		handler.is_catch_all = catch_op.is_catch_all;  // Use the flag from IR, not derive from type_index
@@ -17200,7 +17200,7 @@ void IrToObjConverter<TWriterClass>::handleThrow(const IrInstruction& instructio
 		const TypeInfo* const thrown_class = thrown_exception_struct_info != nullptr ? thrown_type : nullptr;
 		const std::string throw_destructor_symbol = thrown_class != nullptr ?
 			buildDestructorMangledName(*thrown_exception_struct_info, NameMangling::DestructorVariant::CompleteObject) : std::string{};
-		const std::string throw_info_symbol = writer.get_or_create_exception_throw_info(getTypeName(throw_op.exceptionType()), exception_size,
+		const std::string throw_info_symbol = writer.get_or_create_exception_throw_info(throw_op.exceptionType(), throw_op.canonical_type, exception_size,
 			throw_destructor_symbol, thrown_class);
 
 		if (!throw_info_symbol.empty()) {
