@@ -7,31 +7,34 @@
 // Part of ObjectFileWriter class (unity build)
 
 namespace {
-char getMsvcUserTypeTag(std::string_view class_name, TypeIndex type_index) {
-	const TypeInfo* type_info = nullptr;
+const TypeInfo* findRttiClassTypeInfo(std::string_view class_name, TypeIndex type_index) {
 	if (type_index.is_valid()) {
-		type_info = tryGetTypeInfo(type_index);
-	}
-	if (!type_info) {
-		type_info = findTypeByName(StringTable::getOrInternStringHandle(class_name));
-	}
-	if (type_info) {
-		if (const StructTypeInfo* struct_info = type_info->getStructInfo()) {
-			return struct_info->default_access == AccessSpecifier::Private ? 'V' : 'U';
+		const TypeInfo* type_info = tryGetTypeInfo(type_index);
+		if (type_info != nullptr && type_info->getStructInfo() != nullptr) {
+			return type_info;
 		}
 	}
-	return 'V';
+	if (class_name.empty()) {
+		return nullptr;
+	}
+	const TypeInfo* type_info = findTypeByName(StringTable::getOrInternStringHandle(class_name));
+	return type_info != nullptr && type_info->getStructInfo() != nullptr ? type_info : nullptr;
 }
 
-std::string buildMsvcTypeDescriptorName(std::string_view class_name, TypeIndex type_index) {
-	std::string_view mangled_name_sv = StringBuilder()
-										  .append(".?A"sv)
-										  .append(getMsvcUserTypeTag(class_name, type_index))
-										  .append(class_name)
-										  .append("@@"sv)
-										  .commit();
-	return std::string(mangled_name_sv);
+TypeId canonicalTypeIdForRttiClass(const TypeInfo& type_info) {
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, type_info);
+	if (imported.status != CanonicalTypeImportStatus::Supported || !isCanonicalClassTypeKind(table.node(imported.type).kind)) {
+		throw InternalError("MSVC RTTI: class has no published canonical TypeId");
+	}
+	transaction.commit();
+	return imported.type;
 }
+
+// Defined after MsvcTypeDescriptorMangler so every class descriptor, including
+// the one published by a vtable, uses the canonical type encoder.
+std::string canonicalMsvcTypeNameForRttiClass(const TypeInfo& type_info);
 
 std::string buildMsvcTypeDescriptorSymbol(std::string_view mangled_type_name) {
 	std::string_view type_desc_symbol_sv = StringBuilder()
@@ -42,15 +45,9 @@ std::string buildMsvcTypeDescriptorSymbol(std::string_view mangled_type_name) {
 	return std::string(type_desc_symbol_sv);
 }
 
-uint32_t getMsvcClassHierarchyAttributes(std::string_view class_name) {
-	const TypeInfo* type_info = findTypeByName(StringTable::getOrInternStringHandle(class_name));
-	const StructTypeInfo* struct_info = type_info ? type_info->getStructInfo() : nullptr;
-	if (!struct_info) {
-		return 0;
-	}
-
+uint32_t getMsvcClassHierarchyAttributes(const StructTypeInfo& struct_info) {
 	uint32_t attributes = 0;
-	const size_t direct_base_count = struct_info->base_classes.size();
+	const size_t direct_base_count = struct_info.base_classes.size();
 	if (direct_base_count > 1) {
 		attributes |= 0x1; // CHD_MULTINH
 	}
@@ -73,7 +70,7 @@ uint32_t getMsvcClassHierarchyAttributes(std::string_view class_name) {
 		}
 		return false;
 	};
-	if (hasVirtualBase(hasVirtualBase, struct_info)) {
+	if (hasVirtualBase(hasVirtualBase, &struct_info)) {
 		attributes |= 0x2; // CHD_VIRTINH
 	}
 
@@ -464,11 +461,19 @@ void ObjectFileWriter::add_vtable(std::string_view vtable_symbol, std::span<cons
 	//   ??_R2 - Base Class Array
 	//   ??_R3 - Class Hierarchy Descriptor
 	//   ??_R4 - Complete Object Locator
-	// MSVC RTTI uses .?AV for class and .?AU for struct names.
-	std::string mangled_class_name = buildMsvcTypeDescriptorName(class_name, subobject_type_index);
+	// The vtable always describes the complete object, including a secondary
+	// vtable for a base subobject, so the descriptor identity comes from the
+	// class name. The legacy subobject TypeIndex only selects vbase offsets.
+	const TypeInfo* class_type_info = findRttiClassTypeInfo(class_name, {});
+	if (class_type_info == nullptr) {
+		throw InternalError("MSVC RTTI: vtable class has no published TypeInfo");
+	}
+	// Every RTTI component uses the canonical name, the same one that
+	// compile-time typeid(Class) publishes through its canonical TypeId.
+	const std::string mangled_class_name = canonicalMsvcTypeNameForRttiClass(*class_type_info);
 	// ??_R0 - Type Descriptor (16 bytes header + mangled name)
-	std::string type_desc_symbol = get_or_create_type_descriptor(class_name, subobject_type_index);
-	std::string chd_symbol = "??_R3" + mangled_class_name + "8";
+	const std::string type_desc_symbol = emitMsvcTypeDescriptor(mangled_class_name);
+	const std::string chd_symbol = "??_R3" + mangled_class_name + "8";
 
 	if (!is_secondary_vtable) {
 		std::vector<std::string> bcd_symbol_names;
@@ -501,8 +506,12 @@ void ObjectFileWriter::add_vtable(std::string_view vtable_symbol, std::span<cons
 		// Base class descriptors
 		for (size_t i = 0; i < base_class_info.size(); ++i) {
 			const auto& bci = base_class_info[i];
-			std::string base_mangled = buildMsvcTypeDescriptorName(bci.name, {});
-			std::string base_type_desc_symbol = get_or_create_type_descriptor(bci.name);
+			const TypeInfo* base_type_info = findRttiClassTypeInfo(bci.name, {});
+			if (base_type_info == nullptr) {
+				throw InternalError("MSVC RTTI: base class has no published TypeInfo");
+			}
+			const std::string base_mangled = canonicalMsvcTypeNameForRttiClass(*base_type_info);
+			const std::string base_type_desc_symbol = emitMsvcTypeDescriptor(base_mangled);
 			std::string_view base_bcd_symbol_sv = StringBuilder()
 													  .append("??_R1"sv)
 													  .append(mangled_class_name)
@@ -553,7 +562,7 @@ void ObjectFileWriter::add_vtable(std::string_view vtable_symbol, std::span<cons
 		// signature (4 bytes) - 0
 		ObjectFileCommon::appendLE(chd_data, uint32_t(0));
 		// attributes (4 bytes) - inheritance model flags
-		ObjectFileCommon::appendLE(chd_data, getMsvcClassHierarchyAttributes(class_name));
+		ObjectFileCommon::appendLE(chd_data, getMsvcClassHierarchyAttributes(*class_type_info->getStructInfo()));
 		// num_base_classes (4 bytes) - total including self
 		ObjectFileCommon::appendLE(chd_data, static_cast<uint32_t>(bcd_symbol_names.size()));
 		// base_class_array image-relative pointer (4 bytes)
@@ -1048,6 +1057,11 @@ private:
 	std::vector<Work> work_;
 	std::vector<BackReferences> contexts_;
 };
+
+std::string canonicalMsvcTypeNameForRttiClass(const TypeInfo& type_info) {
+	MsvcTypeDescriptorMangler mangler(requireFrontendContext().canonicalTypes());
+	return mangler.encode(canonicalTypeIdForRttiClass(type_info));
+}
 } // namespace
 
 std::string ObjectFileWriter::get_or_create_canonical_typeinfo(TypeId type) {
@@ -1059,7 +1073,14 @@ std::string ObjectFileWriter::get_or_create_canonical_typeinfo(TypeId type) {
 // Returns the symbol name (e.g., "??_R0?AVMyClass@@@8").
 // If the descriptor doesn't exist yet, it is emitted as a SELECT_ANY COMDAT.
 std::string ObjectFileWriter::get_or_create_type_descriptor(std::string_view class_name) {
-	return get_or_create_type_descriptor(class_name, {});
+	// Exception metadata still passes spellings here, including non-class
+	// declarators. Keep its legacy descriptor; class RTTI uses the canonical
+	// TypeIndex overload or the vtable path instead.
+	const TypeInfo* type_info = findTypeByName(StringTable::getOrInternStringHandle(class_name));
+	const StructTypeInfo* struct_info = type_info != nullptr ? type_info->getStructInfo() : nullptr;
+	const char tag = struct_info == nullptr ? 'V' : (struct_info->default_access == AccessSpecifier::Private ? 'V' : 'U');
+	std::string_view mangled_name = StringBuilder().append(".?A"sv).append(tag).append(class_name).append("@@"sv).commit();
+	return emitMsvcTypeDescriptor(mangled_name);
 }
 
 // Shared emission path for MSVC Type Descriptors.
@@ -1110,8 +1131,11 @@ std::string ObjectFileWriter::emitMsvcTypeDescriptor(std::string_view mangled_ty
 }
 
 std::string ObjectFileWriter::get_or_create_type_descriptor(std::string_view class_name, TypeIndex type_index) {
-	std::string mangled_class_name = buildMsvcTypeDescriptorName(class_name, type_index);
-	return emitMsvcTypeDescriptor(mangled_class_name);
+	const TypeInfo* type_info = findRttiClassTypeInfo(class_name, type_index);
+	if (type_info == nullptr) {
+		throw InternalError("MSVC RTTI: class has no published TypeInfo");
+	}
+	return emitMsvcTypeDescriptor(canonicalMsvcTypeNameForRttiClass(*type_info));
 }
 
 std::string ObjectFileWriter::get_or_create_builtin_type_descriptor(TypeCategory cat) {
