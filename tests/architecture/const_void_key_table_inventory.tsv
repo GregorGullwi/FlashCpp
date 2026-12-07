@@ -17,7 +17,6 @@ src/SemanticAnalysis.h	std::unordered_map<const void*, ResolvedMemberAccessInfo>
 src/SemanticAnalysis.h	std::unordered_map<const void*, SemanticSlot> compound_assign_back_conv_;	1	legacy-sema-query-state	stable-node-identity
 src/SemanticAnalysis.h	std::unordered_map<const void*, SemanticSlot> semantic_slots_;	1	legacy-sema-query-state	stable-node-identity
 src/SemanticAnalysis.h	std::unordered_map<const void*, TypeSpecifierNode> overload_resolution_arg_types_;	1	legacy-sema-query-state	stable-node-identity
-src/SemanticAnalysis.h	std::unordered_map<const void*, const ConstructorDeclarationNode*> selected_initializer_constructors_;	1	migration-era-semantic-table	stable-node-identity
 src/SemanticAnalysis.h	std::unordered_map<const void*, const FunctionDeclarationNode*> op_call_table_;	1	legacy-sema-query-state	stable-call-identity
 src/SemanticAnalysis.h	std::unordered_map<const void*, const FunctionDeclarationNode*> resolved_direct_call_table_;	1	legacy-sema-query-state	stable-call-identity
 src/SemanticAnalysis.h	std::unordered_map<const void*, std::vector<CallArgReferenceBindingInfo>> call_ref_bindings_;	1	legacy-sema-query-state	stable-call-identity

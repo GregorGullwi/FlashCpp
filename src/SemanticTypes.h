@@ -236,6 +236,7 @@ enum class SemanticExprFlags : uint8_t {
 	IsOverloadSet = 1 << 2,
 	IsOperatorResultPublished = 1 << 3,
 	IsResultPublished = 1 << 4,
+	IsInitializerConstructorPublished = 1 << 5,
 };
 
 inline SemanticExprFlags operator|(SemanticExprFlags a, SemanticExprFlags b) {
@@ -255,6 +256,10 @@ struct SemanticExprInfo {
 	ValueCategory value_category = ValueCategory::PRValue;
 	SemanticExprFlags flags = SemanticExprFlags::None;
 	CastInfoIndex cast_info_index{};
+	// The selected same-type copy/move constructor for a non-prvalue
+	// initializer, kept separate from the expression's own cast so publishing a
+	// constructor choice cannot change the expression's conversion semantics.
+	CastInfoIndex initializer_constructor_cast_info_index{};
 };
 
 // Grammar facts for a binary expression, distinct from its result type.

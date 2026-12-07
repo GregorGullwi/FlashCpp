@@ -7141,9 +7141,14 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				auto& results = requireFrontendContext().semanticExpressionResults();
 				SemanticExprInfo* existing = results.findMutable(slot->expression_result_id);
 				if (existing != nullptr) {
+					const bool had_constructor_publication = hasFlag(existing->flags, SemanticExprFlags::IsInitializerConstructorPublished);
+					const CastInfoIndex constructor_index = existing->initializer_constructor_cast_info_index;
 					// Re-normalization (template substitution, generic replay) can
 					// change the result; refresh the published record in place.
 					*existing = result;
+					if (had_constructor_publication && constructor_index) {
+						publishInitializerConstructor(node, constructor_index);
+					}
 				} else {
 					SemanticSlot published = *slot;
 					published.expression_result_id = results.publish(result);
@@ -10801,9 +10806,60 @@ void SemanticAnalysis::normalizeBuiltinSubscriptOperands(ArraySubscriptNode& sub
 	subscript_node.setOperandOrder(reversed ? OperandOrder::IndexFirst : OperandOrder::ArrayFirst);
 }
 
-const ConstructorDeclarationNode* SemanticAnalysis::getSelectedInitializerConstructor(const void* key) const {
-	const auto selected = selected_initializer_constructors_.find(key);
-	return selected == selected_initializer_constructors_.end() ? nullptr : selected->second;
+const ConstructorDeclarationNode* SemanticAnalysis::getPublishedInitializerConstructor(const ASTNode& init_expr) const {
+	if (!init_expr.is<ExpressionNode>()) {
+		return nullptr;
+	}
+	const auto slot = getSlot(getExpressionKey(init_expr));
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return nullptr;
+	}
+	const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsInitializerConstructorPublished);
+	if (published == nullptr || !published->initializer_constructor_cast_info_index) {
+		return nullptr;
+	}
+	const CastInfoIndex index = published->initializer_constructor_cast_info_index;
+	if (index.value > castInfoTable().size()) {
+		return nullptr;
+	}
+	const ImplicitCastInfo& cast_info = castInfoTable()[index.value - 1];
+	return cast_info.selected_constructor;
+}
+
+void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, CastInfoIndex cast_info_index) {
+	if (!init_expr.is<ExpressionNode>() || !cast_info_index || cast_info_index.value > castInfoTable().size()) {
+		return;
+	}
+	const ImplicitCastInfo& cast_info = castInfoTable()[cast_info_index.value - 1];
+	if (!cast_info.selected_constructor) {
+		return;
+	}
+	const void* key = getExpressionKey(init_expr);
+	auto& results = requireFrontendContext().semanticExpressionResults();
+	SemanticSlot slot = getSlot(key).value_or(SemanticSlot{});
+	if (!slot.has_type()) {
+		slot.type_id = cast_info.target_type_id ? cast_info.target_type_id : cast_info.source_type_id;
+	}
+	SemanticExprInfo result;
+	result.type_id = slot.type_id;
+	result.value_category = slot.value_category;
+	result.cast_info_index = slot.cast_info_index;
+	result.flags = SemanticExprFlags::IsResultPublished | SemanticExprFlags::IsInitializerConstructorPublished;
+	result.initializer_constructor_cast_info_index = cast_info_index;
+	if (!slot.expression_result_id) {
+		slot.expression_result_id = results.publish(result);
+		setSlot(key, slot);
+		return;
+	}
+	SemanticExprInfo* existing = results.findMutable(slot.expression_result_id);
+	if (existing == nullptr) {
+		return;
+	}
+	// Keep the expression's other published flags; the general type, category,
+	// and cast stay in sync with the slot so later setSlot calls do not drop the
+	// constructor authority merely because this expression was re-normalized.
+	result.flags = existing->flags | SemanticExprFlags::IsInitializerConstructorPublished;
+	*existing = result;
 }
 
 const CallArgReferenceBindingInfo* SemanticAnalysis::getCallRefBinding(const void* key, size_t arg_index) const {
@@ -10951,13 +11007,16 @@ void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
 		if (published->type_id != slot.type_id || published->cast_info_index != slot.cast_info_index ||
 			published->value_category != slot.value_category) {
 			// Conversion annotation or re-normalization changed the source of the
-			// published result. Refresh the general fact and drop operator-result
-			// authority; publishResolvedBinaryOperatorResult restores it if valid.
+			// published result. Refresh the general fact and drop result authority;
+			// the dedicated publishers re-establish the operator or constructor flag
+			// when their fact still applies to the refreshed slot.
 			published->type_id = slot_type_is_local ? slot.type_id : CanonicalTypeId{};
 			published->cast_info_index = slot.cast_info_index;
 			published->value_category = slot.value_category;
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsOperatorResultPublished);
+			published->flags = clearFlag(published->flags, SemanticExprFlags::IsInitializerConstructorPublished);
+			published->initializer_constructor_cast_info_index = {};
 		}
 	}
 	semantic_slots_[key] = slot;
@@ -14574,13 +14633,15 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 	cast_info.cast_kind = StandardConversionKind::UserDefined;
 	cast_info.value_category_after = ValueCategory::PRValue;
 	cast_info.selected_constructor = &ctor;
+	const CastInfoIndex cast_info_index = allocateCastInfo(cast_info);
 	const void* const key = &expr_node.as<ExpressionNode>();
 	SemanticSlot slot = getSlot(key).value_or(SemanticSlot{});
 	slot.type_id = param_type_id;
-	slot.cast_info_index = allocateCastInfo(cast_info);
+	slot.cast_info_index = cast_info_index;
 	slot.value_category = ValueCategory::PRValue;
 	setSlot(key, slot);
 	stats_.slots_filled++;
+	publishInitializerConstructor(expr_node, cast_info_index);
 	return true;
 }
 
@@ -18333,17 +18394,32 @@ const ConstructorDeclarationNode* SemanticAnalysis::tryAnnotateConstructorArgRef
 	}
 
 	const auto& parameters = selected_ctor->parameter_nodes();
-	bool elided_same_type_prvalue = false;
-	if (arg_types.size() == 1 && inferExpressionValueCategory(arguments.front()) == ValueCategory::PRValue) {
+	bool same_type_argument = false;
+	if (arg_types.size() == 1) {
 		const TypeSpecifierNode& argument_type = arg_types.front();
-		elided_same_type_prvalue = argument_type.runtime_pointer_depth() == 0 && argument_type.category() == TypeCategory::Struct &&
+		same_type_argument = argument_type.runtime_pointer_depth() == 0 && argument_type.category() == TypeCategory::Struct &&
 			struct_info.own_type_index_.has_value() && (argument_type.type_index() == *struct_info.own_type_index_ ||
 			 isLogicallySameStructType(argument_type.type_index(), *struct_info.own_type_index_));
 	}
+	const bool elided_same_type_prvalue = same_type_argument && inferExpressionValueCategory(arguments.front()) == ValueCategory::PRValue;
 	if (!elided_same_type_prvalue) {
 		markOdrUsedImplicitSpecialMember(struct_info, *selected_ctor);
 	}
-	selected_initializer_constructors_[binding_key] = selected_ctor;
+	// A same-type glvalue initializer needs its selected constructor in the
+	// ExprId arena; the initializer node itself has no stable id. Prvalues keep
+	// their elision and publish nothing here.
+	if (same_type_argument && !elided_same_type_prvalue && arguments.front().is<ExpressionNode>() &&
+		getPublishedInitializerConstructor(arguments.front()) != selected_ctor) {
+		TypeSpecifierNode argument_type = arg_types.front();
+		argument_type.set_reference_qualifier(ReferenceQualifier::None);
+		ImplicitCastInfo ctor_selection;
+		ctor_selection.source_type_id = canonicalizeType(argument_type);
+		ctor_selection.target_type_id = ctor_selection.source_type_id;
+		ctor_selection.cast_kind = StandardConversionKind::UserDefined;
+		ctor_selection.value_category_after = ValueCategory::PRValue;
+		ctor_selection.selected_constructor = selected_ctor;
+		publishInitializerConstructor(arguments.front(), allocateCastInfo(ctor_selection));
+	}
 	auto& ref_bindings = call_ref_bindings_[binding_key];
 	ref_bindings.clear();
 	ref_bindings.resize(std::min(arguments.size(), parameters.size()));
