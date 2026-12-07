@@ -61,6 +61,18 @@ public:
 		return std::nullopt;
 	}
 
+	// Namespace or class owner under which an alias primary was published.
+	// Alias primaries have no overloads, so the key carries no signature index.
+	std::optional<OwnerId> primaryAliasTemplateOwner(TemplateDeclId id) const {
+		if (!id) return std::nullopt;
+		for (const auto& [key, candidate] : ids_by_key_) {
+			if (candidate == id && key.kind == DeclarationKind::Alias) {
+				return OwnerId{key.owner_value};
+			}
+		}
+		return std::nullopt;
+	}
+
 	// A partial owns its parameter environment, while instantiated class identity
 	// still names the primary. The canonical pattern alpha-normalizes partial
 	// parameters to primary/index placeholders; spelling is absent from this key.
@@ -146,6 +158,29 @@ public:
 
 	size_t size() const {
 		return ids_by_key_.size();
+	}
+
+	// A concrete alias specialization keeps the canonical type it materialized
+	// to. The key is the alias specialization TypeId, not its spelling, and the
+	// fact is journaled so a rolled-back probe cannot leave a stale target.
+	void publishCanonicalAliasTarget(TypeId alias, TypeId target) {
+		if (!alias || !target) throw InternalError("template decl: invalid canonical alias target publication");
+		const auto [it, inserted] = canonical_alias_targets_.try_emplace(alias.value, target);
+		if (!inserted && it->second != target) {
+			throw InternalError("template decl: conflicting canonical alias target publication");
+		}
+		if (inserted && !transaction_marks_.empty()) {
+			Mutation mutation;
+			mutation.kind = MutationKind::AliasCanonicalTarget;
+			mutation.id = alias.value;
+			transaction_log_.push_back(std::move(mutation));
+		}
+	}
+
+	std::optional<TypeId> canonicalAliasTarget(TypeId alias) const {
+		if (!alias) return std::nullopt;
+		const auto found = canonical_alias_targets_.find(alias.value);
+		return found == canonical_alias_targets_.end() ? std::nullopt : std::optional<TypeId>(found->second);
 	}
 
 	// Anchor the syntax node of a published primary class template under its
@@ -249,6 +284,7 @@ private:
 		ClassPattern,
 		AliasPattern,
 		VariablePattern,
+		AliasCanonicalTarget,
 	};
 
 	bool hasConflictingMemberOwnedPrimary(DeclarationKind kind, StringHandle name, TemplateDeclId primary) const {
@@ -404,6 +440,9 @@ private:
 		case MutationKind::VariablePattern:
 			restorePattern(primary_variable_patterns_, mutation);
 			break;
+		case MutationKind::AliasCanonicalTarget:
+			canonical_alias_targets_.erase(mutation.id);
+			break;
 		}
 	}
 
@@ -441,6 +480,7 @@ private:
 	std::unordered_map<uint32_t, ASTNode> primary_class_patterns_;
 	std::unordered_map<uint32_t, ASTNode> primary_alias_patterns_;
 	std::unordered_map<uint32_t, ASTNode> primary_variable_patterns_;
+	std::unordered_map<uint32_t, TypeId> canonical_alias_targets_;
 	std::vector<size_t> transaction_marks_;
 	std::vector<Mutation> transaction_log_;
 };

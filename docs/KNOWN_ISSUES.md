@@ -1302,14 +1302,13 @@ position` even when another translation unit explicitly instantiates the
 class. The constructor interop fixture shares the inline bodies between its
 translation units.
 
-## Deferred aliases to member-owned specializations need canonical targets
+## Deferred aliases publish canonical targets
 
-Declaring an alias to a member-owned specialization before a later direct
-`Owner<int>::Inner<short>` use fails with `Expected identifier after '::' in
-typename`; current corpora order the direct use first. Nested deferred-alias
-materialization can also throw `TypeId is outside this table` from
-`importCanonicalClassTypeInfo`. Mangling recovers the target from published
-declaration identity; publishing the canonical target itself remains open.
+Deferred aliases to member-owned specializations now publish their canonical
+target at materialization, and both ELF and MSVC mangling consume that fact. A
+direct nested or member-pointer use after such an alias can still encode a
+partial owner chain; redirect its imported owner `TypeId` to the published
+target next.
 
 ## Migration-era semantic tables still keyed by raw pointers
 

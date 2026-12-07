@@ -3435,6 +3435,45 @@ Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInsta
 			result.instantiated_name = StringTable::getStringView(concrete_type_info->name());
 		}
 	}
+	// Publish the concrete target of a deferred member-owned alias. The alias
+	// specialization and its target are canonical facts keyed by declaration
+	// identity plus argument TypeIds; mangling consumes the published target
+	// instead of recomposing it from the alias spelling and name map.
+	if (alias_node != nullptr && alias_node->is_deferred() && alias_node->has_template_decl_id() &&
+		alias_node->hasDeferredMemberTarget() && result.resolved_type_info != nullptr) {
+		CanonicalTypeTable& canonical = requireFrontendContext().canonicalTypes();
+		CanonicalTypeTransaction transaction(canonical);
+		const TemplateArgInfoVector alias_args = toTemplateArgInfoList(template_args);
+		const TemplateArgInfoVector& terminal_args = result.resolved_type_info->templateArgs();
+		const std::optional<OwnerId> alias_owner = requireFrontendContext().templateDecls().primaryAliasTemplateOwner(alias_node->template_decl_id());
+		const std::optional<TypeId> alias_specialization = importCanonicalAliasTemplateSpecialization(canonical, alias_node->template_decl_id(),
+			std::span<const TypeInfo::TemplateArgInfo>(alias_args.data(), alias_args.size()));
+		const std::optional<TypeId> target = alias_owner.has_value() ? NameMangling::importCanonicalDeferredAliasTarget(canonical, *alias_node, *alias_owner,
+			std::span<const TypeInfo::TemplateArgInfo>(terminal_args.data(), terminal_args.size())) : std::nullopt;
+		if (alias_specialization.has_value() && target.has_value()) {
+			requireFrontendContext().templateDecls().publishCanonicalAliasTarget(*alias_specialization, *target);
+			// The alias materialization's TypeInfo may carry only the terminal
+			// template arguments, so importing it alone loses the enclosing owner
+			// arguments. Publish that surface TypeId to the complete target too.
+			const CanonicalTypeImport surface = importCanonicalClassTypeInfo(canonical, *result.resolved_type_info);
+			if (surface.status == CanonicalTypeImportStatus::Supported && surface.type != *target) {
+				requireFrontendContext().templateDecls().publishCanonicalAliasTarget(surface.type, *target);
+			}
+			transaction.commit();
+			// The legacy type-name map still resolves a later direct member-template
+			// use by its unqualified instantiation spelling. Register that spelling
+			// as an alias of the published target so both paths share one identity.
+			const std::string_view legacy_member_name = StringBuilder().append(alias_node->target_template_name()).append("::")
+				.append(alias_node->targetMemberTemplateSegments().front().name).commit();
+			const std::string_view legacy_instantiated_name = get_instantiated_class_name(legacy_member_name, template_args);
+			const StringHandle legacy_handle = StringTable::getOrInternStringHandle(legacy_instantiated_name);
+			if (getTypesByNameMap().find(legacy_handle) == getTypesByNameMap().end()) {
+				if (TypeInfo* legacy_target = tryGetTypeInfoMut(result.resolved_type_info->registeredTypeIndex().withCategory(result.resolved_type_info->typeEnum()))) {
+					getTypesByNameMap()[legacy_handle] = legacy_target;
+				}
+			}
+		}
+	}
 	return result;
 }
 

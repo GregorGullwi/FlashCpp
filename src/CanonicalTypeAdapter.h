@@ -1787,6 +1787,24 @@ inline CanonicalTypeImport importCanonicalTemplateTypeArgumentDirect(
 	return importCanonicalType(table, *argument_type);
 }
 
+// A deferred alias specialization is keyed by its alias declaration and its
+// concrete type arguments. Non-type, template-template, and dependent arguments
+// stay unresolved instead of inventing a canonical identity from a spelling.
+inline std::optional<TypeId> importCanonicalAliasTemplateSpecialization(CanonicalTypeTable& table, TemplateDeclId alias_decl,
+	std::span<const TypeInfo::TemplateArgInfo> arguments) {
+	if (!alias_decl) return std::nullopt;
+	std::vector<CanonicalTemplateArgument> mixed;
+	mixed.reserve(arguments.size());
+	for (const TypeInfo::TemplateArgInfo& argument : arguments) {
+		const CanonicalTypeImport imported = importCanonicalTemplateTypeArgumentDirect(table, argument);
+		if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
+			return std::nullopt;
+		}
+		mixed.push_back(CanonicalTemplateArgument::makeType(imported.type));
+	}
+	return table.aliasTemplateSpecialization(alias_decl, mixed);
+}
+
 inline std::optional<TypeId> tryImportCanonicalIntegralValue(CanonicalTypeTable& table, TypeIndex value_type, int64_t converted_value) {
 	const TypeCategory category = value_type.category();
 	if (!is_integer_type(category) && category != TypeCategory::Bool && category != TypeCategory::Enum) {
