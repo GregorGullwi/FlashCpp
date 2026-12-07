@@ -301,7 +301,14 @@ std::string ElfFileWriter::get_typeinfo_symbol(const std::string& type_name) con
 		return it->second;
 	}
 
-	return NameMangling::generateItaniumSpecialName("_ZTI", type_name);
+	// A catch clause names a class; use its published canonical type identity so
+	// the LSDA type table refers to the same _ZTI symbol as the throwing TU.
+	const StringHandle name_handle = StringTable::getOrInternStringHandle(type_name);
+	const auto class_it = getTypesByNameMap().find(name_handle);
+	if (class_it == getTypesByNameMap().end() || class_it->second == nullptr || class_it->second->getStructInfo() == nullptr) {
+		throw InternalError("exception type_info: catch type has no published canonical class identity");
+	}
+	return canonicalClassTypeinfoSymbol(requireFrontendContext().canonicalTypes(), class_it->second->getStructInfo());
 }
 
 // Additional compatibility methods

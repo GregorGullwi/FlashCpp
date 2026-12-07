@@ -1321,13 +1321,19 @@ ExprResult AstToIr::generateTypeidIr(const TypeidNode& typeidNode) {
 
 	TempVar result_temp = var_counter.next();
 	// A pointer or member pointer keeps its pointee and owner only in the
-	// canonical shape; the legacy TypeIndex projection collapses them onto the
-	// pointee category. Resolve the canonical identity here so codegen can emit a
-	// type_info for exactly this type instead of the pointee's.
+	// canonical shape, and a class may carry only a legacy nominal spelling.
+	// Resolve the canonical identity here so codegen emits the type_info for
+	// exactly this type instead of the pointee or the registry spelling.
 	auto tryResolveCanonicalTypeidType = [](const TypeSpecifierNode& type_node) -> TypeId {
 		CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
 		CanonicalTypeTransaction transaction(table);
-		const CanonicalTypeImport imported = importCanonicalType(table, type_node);
+		CanonicalTypeImport imported = importCanonicalType(table, type_node);
+		if (imported.status != CanonicalTypeImportStatus::Supported) {
+			// A class operand may only carry a legacy nominal spelling. Recover
+			// the published class TypeId and reapply this specifier's shape, so
+			// a pointer or array to that class keeps its own canonical identity.
+			imported = importCanonicalNominalComponent(table, type_node, CanonicalTypeImportContext::Exact);
+		}
 		if (imported.status != CanonicalTypeImportStatus::Supported) {
 			return {};
 		}
@@ -1338,7 +1344,9 @@ ExprResult AstToIr::generateTypeidIr(const TypeidNode& typeidNode) {
 		}
 		stripped = table.withoutTopLevelQualifiers(stripped);
 		const CanonicalTypeKind kind = table.node(stripped).kind;
-		if (kind != CanonicalTypeKind::Pointer && kind != CanonicalTypeKind::MemberObjectPointer && kind != CanonicalTypeKind::MemberFunctionPointer) {
+		const bool supported_kind = isCanonicalClassTypeKind(kind) || kind == CanonicalTypeKind::Pointer || kind == CanonicalTypeKind::MemberObjectPointer ||
+			kind == CanonicalTypeKind::MemberFunctionPointer;
+		if (!supported_kind) {
 			return {};
 		}
 		transaction.commit();
