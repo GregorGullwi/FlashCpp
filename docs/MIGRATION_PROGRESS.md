@@ -346,8 +346,8 @@ These seed adjacent slices; the authoritative inventory is
 - **Callable ABI mangling:** Itanium and x64 MSVC function signatures use
   canonical `TypeId`s for migrated callables, member pointers, and namespace-scope
   and member-owned class-template specializations. Plain-class owners and
-  aliases to member-owned specializations share the owner reconstruction.
-  Itanium tracks substitutions. MSVC tracks name and parameter back-references
+  aliases to member-owned specializations share the owner reconstruction; plain
+  class special members also use canonical owners. Itanium tracks substitutions. MSVC tracks name and parameter back-references
   in the symbol and in each template-id. The pinned Windows corpus checks COFF
   symbol bytes against Clang. A multi-translation-unit test reverses the order
   of specialization publication before linking the same signature. See
