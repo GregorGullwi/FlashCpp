@@ -11,9 +11,9 @@ only in [KNOWN_ISSUES](KNOWN_ISSUES.md); link there instead of restating them.
 
 Boundary 3A is complete; 3B now has canonical COFF and Itanium callables,
 specializations, constructor/destructor and constructor-template owners. Gate 1
-is not closed: class RTTI names, Itanium class-template constructor owners, and
-the remaining `$hash`/`find('$')` paths still use compatibility encoders. Boundary 4 semantic-result bridges are landing
-iteratively and must consume published result slots. Mangled names must stay
+still tracks the [remaining ABI compatibility paths](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).
+Boundary 4 semantic-result bridges are landing iteratively and must consume
+published result slots. Mangled names must stay
 byte-for-byte clang/MSVC on the pinned corpora and parse-order independent.
 
 The lvalue-marker bridge in the projectable conversion planner is now confined
@@ -351,8 +351,9 @@ These seed adjacent slices; the authoritative inventory is
 - **Pointer RTTI:** `typeid` carries the canonical pointer or member-pointer
   `TypeId` to the ELF and COFF writers; COFF descriptors coalesce across
   translation units. Class, nested-class and class-template operands now publish
-  canonical `TypeId`s; ELF `_ZTS`/`_ZTI`, base references and catch type tables
-  use the canonical Itanium encoder. Remaining
+  canonical `TypeId`s. ELF `_ZTS`/`_ZTI`, base references and catch type tables
+  use the Itanium encoder. COFF class catch entries and thrown public-base
+  records use the same canonical MSVC descriptors as class RTTI. Remaining
   [reference binding](KNOWN_ISSUES.md#typeid-results-cannot-be-bound-to-a-type_info-reference)
   and [type publication](KNOWN_ISSUES.md#some-member-pointer-spellings-lose-type-identity-before-rtti-emission)
   gaps are in known issues; see the [RTTI plan](RTTI_IMPLEMENTATION_PLAN.md).

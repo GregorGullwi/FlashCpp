@@ -2164,6 +2164,17 @@ public:
 		canonical_specialization_owner_template_decl_id_ = id;
 	}
 	bool has_canonical_specialization_owner() const { return static_cast<bool>(canonical_specialization_owner_template_decl_id_); }
+	TypeId published_deferred_alias_target() const { return published_deferred_alias_target_; }
+	void publish_deferred_alias_target(TypeId target) const {
+		if (published_deferred_alias_target_ == target) {
+			return;
+		}
+		if (!target || published_deferred_alias_target_) {
+			throw InternalError("Conflicting canonical target for materialized class alias");
+		}
+		journalStructDeclarationRewrite(const_cast<StructDeclarationNode&>(*this));
+		published_deferred_alias_target_ = target;
+	}
 
 	// Parameter substitution identity of a partial pattern, never a class type owner.
 	TemplateDeclId partial_specialization_environment() const { return partial_specialization_environment_; }
@@ -2225,6 +2236,7 @@ private:
 	TemplateDeclId template_decl_id_;
 	TemplateDeclId canonical_specialization_owner_template_decl_id_;
 	uint32_t canonical_member_owner_argument_count_ = kNoCanonicalMemberOwnerArgumentCount;
+	mutable TypeId published_deferred_alias_target_;
 };
 
 void journalTemplateClassDeclarationRewrite(TemplateClassDeclarationNode& node);
