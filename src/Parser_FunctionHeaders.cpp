@@ -593,11 +593,15 @@ arg_types.emplace_back(TypeCategory::Int, TypeQualifier::None, get_type_size_bit
 }
 
 namespace {
-bool isAssignmentOrCommaExpression(const ASTNode& node) {
+bool hasSemaOwnedCategory(const ASTNode& node) {
 	if (!node.is<ExpressionNode>()) {
 		return false;
 	}
-	const auto* binary = std::get_if<BinaryOperatorNode>(&node.as<ExpressionNode>());
+	const ExpressionNode& expr = node.as<ExpressionNode>();
+	if (std::holds_alternative<CallExprNode>(expr)) {
+		return true;
+	}
+	const auto* binary = std::get_if<BinaryOperatorNode>(&expr);
 	return binary != nullptr && (binary->op() == "," || tok::isAssignmentOp(binary->op()));
 }
 
@@ -638,11 +642,11 @@ std::vector<TypeSpecifierNode> Parser::apply_lvalue_reference_deduction(
 		// a member of an xvalue stays an xvalue. Bare function identifiers decay
 		// to pointers instead of keeping the function-lvalue category.
 		if (i < args.size() && !is_bare_function) {
-			// [temp.deduct.call]: sema owns assignment and comma result
+			// [temp.deduct.call]: sema owns assignment, comma, and call result
 			// categories. Other forms keep the parser's local walk because
 			// sema does not publish an authoritative category for them here.
 			ReferenceQualifier category = ReferenceQualifier::None;
-			if (isAssignmentOrCommaExpression(args[i])) {
+			if (hasSemaOwnedCategory(args[i])) {
 				category = referenceQualifierFromSemanticCategory(semantic_analysis_.parserSemanticServices().getExpressionValueCategory(args[i]));
 			} else {
 				category = expressionValueCategoryQualifier(args[i]);

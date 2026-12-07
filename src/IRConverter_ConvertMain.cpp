@@ -6826,7 +6826,7 @@ void IrToObjConverter<TWriterClass>::handleTypeid(const IrInstruction& instructi
 					}
 				}
 				if (type_name_handle.isValid()) {
-					return writer.get_or_create_class_typeinfo(StringTable::getStringView(type_name_handle));
+					throw InternalError("RTTI: class typeinfo has no published struct layout");
 				}
 				return {};
 			}
@@ -6971,7 +6971,7 @@ void IrToObjConverter<TWriterClass>::handleDynamicCast(const IrInstruction& inst
 				}
 			}
 			if (!fallback_name.empty()) {
-				return writer.get_or_create_class_typeinfo(fallback_name);
+				throw InternalError("RTTI: dynamic cast typeinfo has no published struct layout");
 			}
 			return {};
 		}

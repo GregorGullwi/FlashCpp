@@ -579,10 +579,11 @@ minimal MSVC translation unit is a useful API check.
 
 Built-in assignment and comma result types, forwarding-deduction categories,
 and same-type copy/move selection for published non-prvalue initializers now
-come from semantic analysis. Ordinary lvalue local copy-initialization and
-implicit special members still use the `TypeSpecifierNode` marker in IR because
-sema does not publish a selection for them. Unqualified ordinary direct calls
-still use a separate parser-local category path and need the same sema routing.
+come from semantic analysis, as do top-level direct-call arguments in
+forwarding deduction. Calls nested under member access, casts, or subscripts,
+and ternary arguments, still use the parser-local walk. Ordinary lvalue local
+copy-initialization and implicit special members still use the `TypeSpecifierNode`
+marker in IR because sema does not publish a selection for them.
 
 ## Overloaded comma and long comma chains still misbehave
 
