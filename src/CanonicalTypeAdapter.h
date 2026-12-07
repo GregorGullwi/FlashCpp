@@ -2833,6 +2833,9 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 			declaration = struct_info->declaration_node;
 		}
 
+		if (const TypeId alias_target = declaration->published_deferred_alias_target()) {
+			return CanonicalTypeImport{alias_target, CanonicalTypeImportStatus::Supported};
+		}
 		const StructDeclarationNode* pattern = declaration->injected_class_pattern_declaration();
 		TemplateDeclId specialization_owner{};
 		EntityId nested_entity{};

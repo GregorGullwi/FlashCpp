@@ -3995,11 +3995,15 @@ private:
 	TypeId tryImportSpecialMemberOwner(const TypeInfo& owner) {
 		CanonicalTypeTransaction transaction(table_);
 		const auto imported = importCanonicalClassTypeInfo(table_, owner);
-		if (imported.status != CanonicalTypeImportStatus::Supported || !canEncode(imported.type)) {
+		if (imported.status != CanonicalTypeImportStatus::Supported) {
+			return {};
+		}
+		const TypeId type = resolvePublishedCanonicalOwner(table_, imported.type);
+		if (!canEncode(type)) {
 			return {};
 		}
 		transaction.commit();
-		return imported.type;
+		return type;
 	}
 
 	void appendSpecialMemberOwnerAndQualifiers(TypeId type, AccessSpecifier access, ReferenceQualifier ref, CVQualifier cv,
@@ -4115,7 +4119,8 @@ private:
 		return shaped.type;
 	}
 
-	TypeId withPublishedPlainOwner(TypeId type) {
+	TypeId publishedNominalType(TypeId type) {
+		type = resolvePublishedCanonicalOwner(table_, type);
 		const auto found = plain_owner_types_.find(type);
 		return found == plain_owner_types_.end() ? type : found->second;
 	}
@@ -4124,7 +4129,7 @@ private:
 		std::vector<TypeId> pending{type};
 		std::unordered_set<TypeId> visited;
 		while (!pending.empty()) {
-			const TypeId current = pending.back();
+			const TypeId current = resolvePublishedCanonicalOwner(table_, pending.back());
 			pending.pop_back();
 			if (!visited.insert(current).second) {
 				continue;
@@ -4172,7 +4177,7 @@ private:
 					pending.push_back(*plain_owner);
 					break;
 				}
-				const TypeId owner = resolvePublishedCanonicalOwner(table_, table_.templateSpecializationOwner(current));
+				const TypeId owner = table_.templateSpecializationOwner(current);
 				if (tryGetClassTemplateDeclarationName(table_.templateSpecializationDecl(current)).empty()) {
 					return false;
 				}
@@ -4231,7 +4236,7 @@ private:
 	}
 
 	void appendNominal(std::vector<Work>& pending, TypeId type, bool include_tag) {
-		type = withPublishedPlainOwner(type);
+		type = publishedNominalType(type);
 		const auto kind = table_.node(type).kind;
 		if (include_tag) {
 			if (kind == CanonicalTypeKind::Enum) {
@@ -4249,7 +4254,7 @@ private:
 			out() += '@';
 			return;
 		}
-		type = withPublishedPlainOwner(type);
+		type = publishedNominalType(type);
 		const auto kind = table_.node(type).kind;
 		if (kind != CanonicalTypeKind::TemplateSpecialization) {
 			const TypeInfo& info = *findNominalType(type, kind);

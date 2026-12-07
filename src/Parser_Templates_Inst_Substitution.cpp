@@ -3451,6 +3451,10 @@ Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInsta
 		const std::optional<TypeId> target = alias_owner.has_value() ? NameMangling::importCanonicalDeferredAliasTarget(canonical, *alias_node, *alias_owner,
 			std::span<const TypeInfo::TemplateArgInfo>(terminal_args.data(), terminal_args.size())) : std::nullopt;
 		if (alias_specialization.has_value() && target.has_value()) {
+			const StructTypeInfo* const record = result.resolved_type_info->getStructInfo();
+			if (record == nullptr || record->declaration_node == nullptr) {
+				throw InternalError("Materialized deferred class alias has no declaration");
+			}
 			requireFrontendContext().templateDecls().publishCanonicalAliasTarget(*alias_specialization, *target);
 			// The alias materialization's TypeInfo may carry only the terminal
 			// template arguments, so importing it alone loses the enclosing owner
@@ -3459,6 +3463,9 @@ Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInsta
 			if (surface.status == CanonicalTypeImportStatus::Supported && surface.type != *target) {
 				requireFrontendContext().templateDecls().publishCanonicalAliasTarget(surface.type, *target);
 			}
+			// Special-member lowering receives the concrete declaration even if its
+			// legacy metadata cannot reconstruct the enclosing specialization chain.
+			record->declaration_node->publish_deferred_alias_target(*target);
 			transaction.commit();
 			// The legacy type-name map still resolves a later direct member-template
 			// use by its unqualified instantiation spelling. Register that spelling
