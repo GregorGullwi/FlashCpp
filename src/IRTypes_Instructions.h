@@ -860,7 +860,6 @@ public:
 			oss << '%' << op.result.var_number << " = dynamic_cast %" << op.source.var_number;
 			oss << " [src=" << op.source_type_index.index() << ':' << static_cast<int>(op.source_type_index.category()) << "]";
 			oss << " [dst=" << op.target_type_index.index() << ':' << static_cast<int>(op.target_type_index.category()) << "]";
-			oss << " [" << op.target_type_name << "]";
 			oss << " [is_ref=" << (op.is_reference ? "true" : "false") << "]";
 		} break;
 

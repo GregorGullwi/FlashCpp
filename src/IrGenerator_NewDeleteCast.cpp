@@ -1578,18 +1578,7 @@ ExprResult AstToIr::generateDynamicCastIr(const DynamicCastNode& dynamicCastNode
 		// Evaluate the expression to cast
 	ExprResult expr_operands = visitExpressionNode(dynamicCastNode.expr().as<ExpressionNode>(), eval_context);
 
-		// Get target struct type information
-	std::string target_type_name;
-	if (target_type_node.category() == TypeCategory::Struct) {
-		TypeIndex type_idx = target_type_node.type_index();
-		if (const TypeInfo* type_info = tryGetTypeInfo(type_idx)) {
-			const StructTypeInfo* struct_info = type_info->getStructInfo();
-			if (struct_info) {
-				target_type_name = StringTable::getStringView(struct_info->getName());
-			}
-		}
-	}
-
+	const TypeIndex target_type_index = target_type_node.type_index();
 	TempVar result_temp = var_counter.next();
 
 		// Extract source pointer from expression result
@@ -1610,18 +1599,17 @@ ExprResult AstToIr::generateDynamicCastIr(const DynamicCastNode& dynamicCastNode
 		source_ptr = TempVar{0};
 	}
 
-		// Generate dynamic_cast IR
+	// Generate dynamic_cast IR.
 	DynamicCastOp op{
 		.result = result_temp,
 		.source = source_ptr,
 		.source_type_index = expr_operands.type_index,
-		.target_type_index = target_type_node.type_index(),
-		.target_type_name = target_type_name,
+		.target_type_index = target_type_index,
 		.is_reference = target_type_node.is_reference()};
 	ir_.addInstruction(IrOpcode::DynamicCast, std::move(op), dynamicCastNode.cast_token());
 
-		// Get result type and size for metadata and return value
-	TypeCategory result_type = target_type_node.type_index().category();
+	// Get result type and size for metadata and return value.
+	TypeCategory result_type = target_type_index.category();
 	int result_size = static_cast<int>(target_type_node.size_in_bits());
 	PointerDepth result_pointer_depth{static_cast<int>(target_type_node.runtime_pointer_depth())};
 
@@ -1638,9 +1626,9 @@ ExprResult AstToIr::generateDynamicCastIr(const DynamicCastNode& dynamicCastNode
 		markReferenceMetadata(expr_operands, result_temp, result_type, result_size, false, "dynamic_cast");
 	}
 
-		// Return the casted pointer/reference
+	// Keep the target class index so another cast can use this result as its source.
 	ValueStorage result_storage = is_reference_cast ? ValueStorage::ContainsAddress : ValueStorage::ContainsData;
-	return makeExprResult(nativeTypeIndex(result_type), SizeInBits{static_cast<int>(result_size)}, IrOperand{result_temp}, result_pointer_depth, result_storage);
+	return makeExprResult(target_type_index, SizeInBits{result_size}, IrOperand{result_temp}, result_pointer_depth, result_storage);
 }
 
 ExprResult AstToIr::generateConstCastIr(const ConstCastNode& constCastNode) {

@@ -75,5 +75,8 @@ int main() {
 	if (typeid(*inner_secondary) != typeid(Holder::Inner)) {
 		return 11;
 	}
+	if (dynamic_cast<const Holder::Inner*>(dynamic_cast<const Secondary*>(inner_base)) != &inner) {
+		return 12;
+	}
 	return 0;
 }
