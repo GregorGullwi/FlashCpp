@@ -7645,28 +7645,23 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 			} else if (std::holds_alternative<StringHandle>(init.value) || std::holds_alternative<LocalVarId>(init.value)) {
 				const VariableKey rvalue_key = variableKeyOf(init.value).value();
 				const VariableInfo* src_info = findVariableInfo(rvalue_key);
-				if (src_info != nullptr) {
-						// Check if source is a reference
-					auto src_ref_info = getIndirectStackInfo(src_info->offset);
-					if (src_ref_info.has_value()) {
-							// Source is a reference - copy the pointer value
-						FLASH_LOG(Codegen, Debug, "Using MOV (source is reference)");
-						emitMovFromFrame(pointer_reg, src_info->offset);
-					} else {
-							// Named variable: take its address via LEA.
-							// This is correct for all types including pointer variables
-							// (int*& pr = p; needs the address OF p, not p's value).
-						FLASH_LOG(Codegen, Debug, "Using LEA (named variable)");
-						emitLeaFromFrame(pointer_reg, src_info->offset);
-					}
-					pointer_initialized = true;
-				} else if (const auto* global_name = std::get_if<StringHandle>(&init.value)) {
-					// A namespace-scope lvalue binds to its global storage.
-					FLASH_LOG(Codegen, Debug, "Using LEA (global variable)");
-					const uint32_t reloc_offset = emitLeaRipRelative(pointer_reg);
-					pending_global_relocations_.push_back({reloc_offset, *global_name, IMAGE_REL_AMD64_REL32});
-					pointer_initialized = true;
+				if (src_info == nullptr) {
+					throw InternalError("Reference initializer has no named local storage");
 				}
+			// Check if source is a reference
+			auto src_ref_info = getIndirectStackInfo(src_info->offset);
+			if (src_ref_info.has_value()) {
+				// Source is a reference - copy the pointer value
+				FLASH_LOG(Codegen, Debug, "Using MOV (source is reference)");
+				emitMovFromFrame(pointer_reg, src_info->offset);
+			} else {
+				// Named variable: take its address via LEA.
+				// This is correct for all types including pointer variables
+				// (int*& pr = p; needs the address OF p, not p's value).
+				FLASH_LOG(Codegen, Debug, "Using LEA (named variable)");
+				emitLeaFromFrame(pointer_reg, src_info->offset);
+				}
+				pointer_initialized = true;
 			} else if (std::holds_alternative<unsigned long long>(init.value) ||
 					   std::holds_alternative<double>(init.value)) {
 					// Literal initializer for reference: materialize a temporary.
@@ -10178,15 +10173,22 @@ void IrToObjConverter<TWriterClass>::handleReturn(const IrInstruction& instructi
 						default:
 							break;
 						case LValueInfo::Kind::Global: {
-									// Returning a T& or T&& reference to a global: emit RIP-relative LEA
-							StringHandle global_name = std::get<StringHandle>(lv_info.base);
-							spillAndInvalidateRegisterForManualOverwrite(X64Register::RAX);
-							uint32_t reloc_offset = emitLeaRipRelative(X64Register::RAX);
-							pending_global_relocations_.push_back({reloc_offset, global_name, IMAGE_REL_AMD64_REL32});
-							if (lv_info.offset != 0) {
-								emitAddImmToReg(textSectionData, X64Register::RAX, lv_info.offset);
+							// Remaining bridge: a template-member reference return
+							// can still carry a name-based static lvalue here.
+							if (const auto* global_name = std::get_if<StringHandle>(&lv_info.base); global_name != nullptr) {
+								spillAndInvalidateRegisterForManualOverwrite(X64Register::RAX);
+								const uint32_t reloc_offset = emitLeaRipRelative(X64Register::RAX);
+								pending_global_relocations_.push_back({reloc_offset, *global_name, IMAGE_REL_AMD64_REL32});
+								if (lv_info.offset != 0) {
+									emitAddImmToReg(textSectionData, X64Register::RAX, lv_info.offset);
+								}
+								handled_reference_return = true;
+							} else if (loadBaseAddress(lv_info.base, true)) {
+								if (lv_info.offset != 0) {
+									emitAddImmToReg(textSectionData, X64Register::RAX, lv_info.offset);
+								}
+								handled_reference_return = true;
 							}
-							handled_reference_return = true;
 							break;
 						}
 						}
@@ -15090,25 +15092,21 @@ void IrToObjConverter<TWriterClass>::handleMemberStore(const IrInstruction& inst
 		if (is_variable) {
 				// Check if this variable is itself a reference (e.g., reference parameter)
 			const VariableInfo* it = variable_key ? findVariableInfo(*variable_key) : nullptr;
-			if (it != nullptr) {
-				int32_t var_offset = it->offset;
-					// Check if this stack variable is a reference
-				auto ref_info = getIndirectStackInfo(var_offset);
-				if (ref_info.has_value()) {
-						// This variable is a reference - it already holds a pointer
-						// MOV the pointer value, don't take its address
-					emitMovFromFrame(value_reg, var_offset);
-				} else {
-						// This variable is not a reference - take its address
-					emitLeaFromFrame(value_reg, var_offset);
-				}
-				pointer_loaded = true;
-			} else if (const auto* global_name = std::get_if<StringHandle>(&op.value.value)) {
-				// A namespace-scope/static lvalue binds to its own storage.
-				const uint32_t reloc_offset = emitLeaRipRelative(value_reg);
-				pending_global_relocations_.push_back({reloc_offset, *global_name, IMAGE_REL_AMD64_REL32});
-				pointer_loaded = true;
+			if (it == nullptr) {
+				throw InternalError("Reference member initializer has no named local storage");
 			}
+			int32_t var_offset = it->offset;
+			// Check if this stack variable is a reference
+			auto ref_info = getIndirectStackInfo(var_offset);
+			if (ref_info.has_value()) {
+				// This variable is a reference - it already holds a pointer
+				// MOV the pointer value, don't take its address
+				emitMovFromFrame(value_reg, var_offset);
+			} else {
+				// This variable is not a reference - take its address
+				emitLeaFromFrame(value_reg, var_offset);
+			}
+			pointer_loaded = true;
 		} else if (!is_literal) {
 				// TempVar - load its value (which is already a pointer from addressof)
 			auto value_var = std::get<TempVar>(op.value.value);
