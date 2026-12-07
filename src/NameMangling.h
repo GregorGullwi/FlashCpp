@@ -317,9 +317,10 @@ inline const TypeInfo* tryResolvePublishedMemberPointerOwnerTypeInfo(
 	EntityId owner_entity,
 	TypeId owner_type,
 	const TypeSpecifierNode& flat_fallback) {
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	owner_type = resolvePublishedCanonicalOwner(table, owner_type);
 	if (owner_type) {
-		if (const TypeInfo* owner_info = tryFindPublishedClassTypeInfoForCanonicalOwner(
-				requireFrontendContext().canonicalTypes(), owner_type)) {
+		if (const TypeInfo* owner_info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, owner_type)) {
 			return owner_info;
 		}
 	}
@@ -339,8 +340,8 @@ inline const TypeInfo* tryResolvePublishedMemberPointerOwnerTypeInfo(
 	}
 	if (flat_fallback.has_member_class_type_id()) {
 		return tryFindPublishedClassTypeInfoForCanonicalOwner(
-			requireFrontendContext().canonicalTypes(),
-			flat_fallback.member_class_type_id());
+			table,
+			resolvePublishedCanonicalOwner(table, flat_fallback.member_class_type_id()));
 	}
 	return nullptr;
 }
@@ -2122,7 +2123,7 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 				if (tryGetCanonicalTemplatePrimaryName(table, owner).empty() || !validate_arguments(owner)) {
 					return false;
 				}
-				owner = table.templateSpecializationOwner(owner);
+				owner = resolvePublishedCanonicalOwner(table, table.templateSpecializationOwner(owner));
 				continue;
 			}
 			if ((owner_kind == CanonicalTypeKind::Record || owner_kind == CanonicalTypeKind::NestedRecord) && !tryGetItaniumSimpleRecordName(table, owner).empty()) {
@@ -2239,8 +2240,7 @@ inline std::optional<TypeId> importCanonicalDeferredAliasTarget(CanonicalTypeTab
 // terminal arguments, losing the enclosing owner. Its published target is the
 // complete canonical fact; redirect to it instead of encoding the partial row.
 inline TypeId resolvePublishedCanonicalTarget(TypeId imported) {
-	const std::optional<TypeId> published = requireFrontendContext().templateDecls().canonicalAliasTarget(imported);
-	return published.has_value() ? *published : imported;
+	return resolvePublishedCanonicalOwner(requireFrontendContext().canonicalTypes(), imported);
 }
 
 // A deferred alias materialization publishes the canonical specialization it
@@ -2304,7 +2304,7 @@ inline std::optional<TypeId> tryResolvePlainOwnerMemberSpecialization(CanonicalT
 	TypeId link = materialized;
 	while (table.node(link).kind == CanonicalTypeKind::TemplateSpecialization) {
 		chain.push_back(link);
-		const TypeId owner = table.templateSpecializationOwner(link);
+		const TypeId owner = resolvePublishedCanonicalOwner(table, table.templateSpecializationOwner(link));
 		if (!owner) {
 			break;
 		}
@@ -2447,7 +2447,7 @@ inline void appendCanonicalItaniumMemberTemplateSpecializationName(OutputType& o
 		if (table.node(link).kind != CanonicalTypeKind::TemplateSpecialization) {
 			break;
 		}
-		const TypeId owner = table.templateSpecializationOwner(link);
+		const TypeId owner = resolvePublishedCanonicalOwner(table, table.templateSpecializationOwner(link));
 		if (!owner) {
 			break;
 		}
@@ -2730,7 +2730,7 @@ inline void appendCanonicalItaniumTypeCodeImpl(OutputType& output, CanonicalType
 	case CanonicalTypeKind::MemberObjectPointer:
 	case CanonicalTypeKind::MemberFunctionPointer:
 		output += 'M';
-		append_child(table.memberPointerOwner(type));
+		append_child(resolvePublishedCanonicalOwner(table, table.memberPointerOwner(type)));
 		append_child(node.child);
 		return;
 	case CanonicalTypeKind::Record:
@@ -2739,11 +2739,9 @@ inline void appendCanonicalItaniumTypeCodeImpl(OutputType& output, CanonicalType
 		appendCanonicalItaniumTypeName(output, table, type);
 		return;
 	case CanonicalTypeKind::TemplateSpecialization:
-		if constexpr (UseSubstitutions) {
-			if (isMigratableItaniumSpecialization(table, type)) {
-				appendCanonicalItaniumTemplateSpecializationName<OutputType, true>(output, table, type);
-				return;
-			}
+		if (isMigratableItaniumSpecialization(table, type)) {
+			appendCanonicalItaniumTemplateSpecializationName<OutputType, UseSubstitutions>(output, table, type);
+			return;
 		}
 		appendCanonicalItaniumTypeName(output, table, type);
 		return;
@@ -4174,7 +4172,7 @@ private:
 					pending.push_back(*plain_owner);
 					break;
 				}
-				const TypeId owner = table_.templateSpecializationOwner(current);
+				const TypeId owner = resolvePublishedCanonicalOwner(table_, table_.templateSpecializationOwner(current));
 				if (tryGetClassTemplateDeclarationName(table_.templateSpecializationDecl(current)).empty()) {
 					return false;
 				}

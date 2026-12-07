@@ -1312,10 +1312,10 @@ translation units.
 ## Deferred aliases publish canonical targets
 
 Deferred aliases to member-owned specializations now publish their canonical
-target at materialization, and both ELF and MSVC mangling consume that fact. A
-direct nested or member-pointer use after such an alias can still encode a
-partial owner chain; redirect its imported owner `TypeId` to the published
-target next.
+target at materialization, and both ELF and MSVC mangling consume that fact.
+Later direct nested and member-pointer uses redirect their imported owner
+`TypeId` to the published target, so both encode the complete owner chain.
+Unresolved, non-type, template-template, and dependent shapes still fail closed.
 
 ## Migration-era semantic tables still keyed by raw pointers
 
