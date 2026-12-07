@@ -429,20 +429,14 @@ std::pair<std::string, std::string> ObjectFileWriter::getMsvcTypeDescriptorInfo(
 	return {"??_R0" + mangled_type_name, mangled_type_name};
 }
 
-std::string ObjectFileWriter::get_or_create_exception_throw_info(std::string_view type_name, size_t type_size, std::string_view destructor_symbol,
+std::string ObjectFileWriter::get_or_create_exception_throw_info(TypeCategory category, TypeId type, size_t type_size, std::string_view destructor_symbol,
 	const TypeInfo* thrown_class) {
-	if (thrown_class == nullptr) {
-		if (type_name.empty() || type_name == "void") {
-			return {};
-		}
-		if (auto builtin_category = typeCategoryFromName(type_name)) {
-			return get_or_create_builtin_throwinfo(*builtin_category);
-		}
+	if (thrown_class == nullptr && !type) {
+		return get_or_create_builtin_throwinfo(category);
 	}
 
 	const StructTypeInfo* const thrown_struct_info = thrown_class != nullptr ? thrown_class->getStructInfo() : nullptr;
-	const std::string thrown_descriptor = thrown_class != nullptr ? get_or_create_type_descriptor(*thrown_class) :
-		get_or_create_type_descriptor_for_spelling(type_name);
+	const std::string thrown_descriptor = type ? get_or_create_canonical_typeinfo(type) : get_or_create_type_descriptor(*thrown_class);
 	auto cached_it = throw_info_symbols_.find(thrown_descriptor);
 	if (cached_it != throw_info_symbols_.end()) {
 		return cached_it->second;

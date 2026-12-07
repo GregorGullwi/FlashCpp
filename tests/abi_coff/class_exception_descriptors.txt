@@ -1,4 +1,7 @@
 ??_R0?AU?$Failure@_J@coff_eh@@@8
 ??_R0?AUBase@Holder@coff_eh@@@8
+??_R0?AW4Phase@coff_eh@@@8
+??_R0?AW4State@coff_eh@@@8
 ?handle_base@coff_eh@@YAXXZ
+?match_enum@coff_eh@@YAH_N@Z
 ?matches@coff_eh@@YA_NAEBU?$Failure@_J@1@@Z

@@ -2,6 +2,27 @@
 #include "IrGenerator.h"
 #include "TypeSizeQuery.h"
 
+namespace {
+TypeId tryGetCanonicalExceptionEnum(TypeIndex type_index) {
+	const TypeInfo* type_info = tryGetTypeInfo(canonicalize_type_alias(type_index).resolvedTypeIndex());
+	const EnumTypeInfo* enum_info = type_info != nullptr ? type_info->getEnumInfo() : nullptr;
+	if (enum_info == nullptr) {
+		throw InternalError("MSVC EH: exception enum has no published enum layout");
+	}
+	const EnumDeclarationNode* declaration = enum_info->declaration_node;
+	if (declaration == nullptr || !declaration->has_entity_id()) {
+		return {};
+	}
+	FrontendContext& frontend = requireFrontendContext();
+	const EntityId entity = declaration->entity_id();
+	// The descriptor encoder supports enum names in namespace and global scope.
+	if (!namespaceHandleFromOwnerId(frontend.declarationBuilder().entity(entity).owner_id).isValid()) {
+		return {};
+	}
+	return frontend.canonicalTypes().enumeration(entity);
+}
+}
+
 void AstToIr::visitTryStatementNode(const TryStatementNode& node) {
 	active_try_statement_depth_ += 1;
 	auto pop_try_depth = [this]() {
@@ -101,8 +122,11 @@ void AstToIr::visitTryStatementNode(const TryStatementNode& node) {
 			CatchBeginOp catch_op;
 			catch_op.exception_temp = exception_temp;
 			catch_op.type_index = type_index.withCategory(type_node.type());
-			if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC && type_node.runtime_pointer_depth() == 0 && !type_node.is_array() &&
-				!type_node.has_function_signature() && is_struct_type(type_node.category())) {
+			const bool can_use_canonical_type = NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC && type_node.runtime_pointer_depth() == 0 &&
+				!type_node.is_array() && !type_node.has_function_signature();
+			if (can_use_canonical_type && type_node.category() == TypeCategory::Enum) {
+				catch_op.canonical_type = tryGetCanonicalExceptionEnum(type_index);
+			} else if (can_use_canonical_type && is_struct_type(type_node.category())) {
 				CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
 				CanonicalTypeTransaction transaction(table);
 				const auto imported = tryImportSupportedCanonicalWithClassFallback(table, type_node, CanonicalTypeImportContext::Exact);
@@ -116,7 +140,7 @@ void AstToIr::visitTryStatementNode(const TryStatementNode& node) {
 				}
 				caught_type = resolvePublishedCanonicalOwner(table, table.withoutTopLevelQualifiers(caught_type));
 				if (isCanonicalClassTypeKind(table.node(caught_type).kind)) {
-					catch_op.canonical_class_type = caught_type;
+					catch_op.canonical_type = caught_type;
 					transaction.commit();
 				}
 			}
@@ -330,9 +354,20 @@ void AstToIr::visitThrowStatementNode(const ThrowStatementNode& node) {
 			emitActiveCatchScopeDestructors();
 		}
 
-			// Create ThrowOp with typed data
+		// Create ThrowOp with typed data.
 		ThrowOp throw_op;
 		throw_op.type_index = exception_type_index.withCategory(expr_type);
+		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC && !expr_result.pointer_depth.is_pointer()) {
+			if (expr_type == TypeCategory::Enum && exception_type_index.is_valid()) {
+				throw_op.canonical_type = tryGetCanonicalExceptionEnum(exception_type_index);
+			} else if (expr_type == TypeCategory::Enum || is_integer_type(expr_type)) {
+				// Enumerator values can lower as underlying integers. EH uses the semantic enum identity.
+				const auto operand_type = sema_.parserSemanticServices().getExpressionTypeFromLowering(expr);
+				if (operand_type && operand_type->category() == TypeCategory::Enum && operand_type->runtime_pointer_depth() == 0) {
+					throw_op.canonical_type = tryGetCanonicalExceptionEnum(operand_type->type_index());
+				}
+			}
+		}
 		throw_op.size_in_bytes = type_size / 8;	// Convert bits to bytes
 		throw_op.is_rvalue = is_rvalue;
 		throw_op.value_is_materialized = value_is_materialized;
