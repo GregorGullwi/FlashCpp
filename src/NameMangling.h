@@ -2140,14 +2140,115 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 	return true;
 }
 
-// A deferred alias keeps the enclosing template's published arguments and the
-// member segment's arguments separately, but the substituted TypeInfo only
-// carries the member arguments. Recover the owner identity from the published
-// alias declaration and recompose the canonical specialization, so no
-// instantiation-name spelling is used as ABI identity. Shapes outside this
-// published record stay unresolved and keep their existing unmigrated path.
-inline std::optional<TypeId> tryResolveAliasedMemberSpecialization(CanonicalTypeTable& table, const TypeSpecifierNode& syntax,
-	const TypeInfo& type_info) {
+// Recompose a deferred member-owned alias target from published declaration
+// identity and concrete arguments. The enclosing template and every member
+// segment name its primary TemplateDeclId; the owner and member argument lists
+// stay separate. The result is canonical, not a spelling, and is published once
+// at materialization so later consumers do not repeat this work.
+inline std::optional<TypeId> importCanonicalDeferredAliasTarget(CanonicalTypeTable& table, const TemplateAliasNode& alias, OwnerId alias_owner,
+	std::span<const TypeInfo::TemplateArgInfo> terminal_args) {
+	if (!alias.is_deferred() || alias.targetMemberTemplateSegments().empty()) {
+		return std::nullopt;
+	}
+	auto& declarations = requireFrontendContext().templateDecls();
+	const StringHandle target_name = StringTable::getOrInternStringHandle(alias.target_template_name());
+	OwnerId scope{};
+	TypeId resolved;
+	if (const std::optional<TemplateDeclId> nested_alias = declarations.findPrimaryAliasTemplate(alias_owner, target_name);
+		nested_alias.has_value()) {
+		// A nested alias target resolves through the canonical fact published by
+		// the inner alias materialization; no owner spelling is recomposed here.
+		TemplateVector<CanonicalTemplateArgument, 4> nested_arguments;
+		nested_arguments.reserve(alias.target_template_args().size());
+		for (const ASTNode& argument : alias.target_template_args()) {
+			if (!argument.is<TypeSpecifierNode>()) {
+				return std::nullopt;
+			}
+			const CanonicalTypeImport imported = importCanonicalType(table, argument.as<TypeSpecifierNode>());
+			if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
+				return std::nullopt;
+			}
+			nested_arguments.push_back(CanonicalTemplateArgument::makeType(imported.type));
+		}
+		const std::optional<TypeId> nested_target = declarations.canonicalAliasTarget(table.aliasTemplateSpecialization(*nested_alias, nested_arguments));
+		if (!nested_target.has_value()) {
+			return std::nullopt;
+		}
+		resolved = *nested_target;
+		scope = ownerIdFromTemplateDecl(table.templateSpecializationDecl(resolved));
+	} else {
+		const std::optional<TemplateDeclId> owner_primary = declarations.findPrimaryClassTemplate(alias_owner, target_name);
+		if (!owner_primary.has_value()) {
+			return std::nullopt;
+		}
+		TemplateVector<CanonicalTemplateArgument, 4> owner_arguments;
+		for (const ASTNode& argument : alias.target_template_args()) {
+			if (!argument.is<TypeSpecifierNode>()) {
+				return std::nullopt;
+			}
+			const CanonicalTypeImport imported = importCanonicalType(table, argument.as<TypeSpecifierNode>());
+			if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
+				return std::nullopt;
+			}
+			owner_arguments.push_back(CanonicalTemplateArgument::makeType(imported.type));
+		}
+		scope = ownerIdFromTemplateDecl(*owner_primary);
+		resolved = table.templateSpecialization(*owner_primary, owner_arguments);
+	}
+	const auto& segments = alias.targetMemberTemplateSegments();
+	for (size_t index = 0; index < segments.size(); ++index) {
+		const std::optional<TemplateDeclId> member_primary = declarations.findPrimaryClassTemplate(scope, segments[index].name);
+		if (!member_primary.has_value()) {
+			return std::nullopt;
+		}
+		const std::optional<OwnerId> member_owner = declarations.primaryClassTemplateOwner(*member_primary);
+		if (!member_owner.has_value() || member_owner->value != scope.value) {
+			return std::nullopt;
+		}
+		TemplateVector<CanonicalTemplateArgument, 4> arguments;
+		if (index + 1 == segments.size()) {
+			for (const TypeInfo::TemplateArgInfo& argument : terminal_args) {
+				const CanonicalTypeImport imported = importCanonicalTemplateTypeArgumentDirect(table, argument);
+				if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
+					return std::nullopt;
+				}
+				arguments.push_back(CanonicalTemplateArgument::makeType(imported.type));
+			}
+		} else {
+			for (const ASTNode& argument : segments[index].template_args) {
+				if (!argument.is<TypeSpecifierNode>()) {
+					return std::nullopt;
+				}
+				const CanonicalTypeImport imported = importCanonicalType(table, argument.as<TypeSpecifierNode>());
+				if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
+					return std::nullopt;
+				}
+				arguments.push_back(CanonicalTemplateArgument::makeType(imported.type));
+			}
+		}
+		resolved = table.memberTemplateSpecialization(*member_primary, resolved, arguments);
+		scope = ownerIdFromTemplateDecl(*member_primary);
+	}
+	if (table.node(resolved).kind != CanonicalTypeKind::TemplateSpecialization || table.hasDependentTypeComponents(resolved)) {
+		return std::nullopt;
+	}
+	return resolved;
+}
+
+// A TypeInfo that an alias materialization resolved can import with only its
+// terminal arguments, losing the enclosing owner. Its published target is the
+// complete canonical fact; redirect to it instead of encoding the partial row.
+inline TypeId resolvePublishedCanonicalTarget(TypeId imported) {
+	const std::optional<TypeId> published = requireFrontendContext().templateDecls().canonicalAliasTarget(imported);
+	return published.has_value() ? *published : imported;
+}
+
+// A deferred alias materialization publishes the canonical specialization it
+// resolved to. Mangling reads that published fact from the alias specialization
+// TypeId instead of recomposing the target from declaration spelling and the
+// type-name map. Aliases without a published, migratable target stay unresolved
+// and keep their existing unmigrated path.
+inline std::optional<TypeId> tryResolveAliasedMemberSpecialization(CanonicalTypeTable& table, const TypeSpecifierNode& syntax, const TypeInfo& type_info) {
 	if (syntax.token().value().empty()) {
 		return std::nullopt;
 	}
@@ -2171,71 +2272,27 @@ inline std::optional<TypeId> tryResolveAliasedMemberSpecialization(CanonicalType
 	if (!alias_decl.has_value()) {
 		return std::nullopt;
 	}
-	const OwnerId alias_owner = ownerIdFromNamespaceHandle(alias_ns);
 	const std::optional<ASTNode> alias_pattern = requireFrontendContext().templateDecls().primaryAliasPattern(*alias_decl);
 	if (!alias_pattern.has_value() || !alias_pattern->is<TemplateAliasNode>()) {
 		return std::nullopt;
 	}
 	const TemplateAliasNode& alias = alias_pattern->as<TemplateAliasNode>();
-	if (!alias.is_deferred() || alias.targetMemberTemplateSegments().empty() || alias.target_template_args().empty()) {
+	if (!alias.is_deferred() || alias.targetMemberTemplateSegments().empty()) {
 		return std::nullopt;
 	}
-	const std::optional<TemplateDeclId> owner_primary = requireFrontendContext().templateDecls().findPrimaryClassTemplate(
-		alias_owner, StringTable::getOrInternStringHandle(alias.target_template_name()));
-	if (!owner_primary.has_value()) {
+	CanonicalTypeTransaction transaction(table);
+	const TemplateArgInfoVector& alias_arguments = type_info.templateArgs();
+	const std::optional<TypeId> alias_specialization = importCanonicalAliasTemplateSpecialization(
+		table, *alias_decl, std::span<const TypeInfo::TemplateArgInfo>(alias_arguments.data(), alias_arguments.size()));
+	if (!alias_specialization.has_value()) {
 		return std::nullopt;
 	}
-	TemplateVector<CanonicalTemplateArgument, 4> owner_arguments;
-	for (const ASTNode& argument : alias.target_template_args()) {
-		if (!argument.is<TypeSpecifierNode>()) {
-			return std::nullopt;
-		}
-		const CanonicalTypeImport imported = importCanonicalType(table, argument.as<TypeSpecifierNode>());
-		if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
-			return std::nullopt;
-		}
-		owner_arguments.push_back(CanonicalTemplateArgument::makeType(imported.type));
-	}
-	OwnerId scope = ownerIdFromTemplateDecl(*owner_primary);
-	TypeId resolved = table.templateSpecialization(*owner_primary, owner_arguments);
-	const auto& segments = alias.targetMemberTemplateSegments();
-	for (size_t index = 0; index < segments.size(); ++index) {
-		const std::optional<TemplateDeclId> member_primary = requireFrontendContext().templateDecls().findPrimaryClassTemplate(scope, segments[index].name);
-		if (!member_primary.has_value()) {
-			return std::nullopt;
-		}
-		const std::optional<OwnerId> member_owner = requireFrontendContext().templateDecls().primaryClassTemplateOwner(*member_primary);
-		if (!member_owner.has_value() || member_owner->value != scope.value) {
-			return std::nullopt;
-		}
-		TemplateVector<CanonicalTemplateArgument, 4> arguments;
-		if (index + 1 == segments.size()) {
-			for (const TypeInfo::TemplateArgInfo& argument : type_info.templateArgs()) {
-				const CanonicalTypeImport imported = importCanonicalTemplateTypeArgumentDirect(table, argument);
-				if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
-					return std::nullopt;
-				}
-				arguments.push_back(CanonicalTemplateArgument::makeType(imported.type));
-			}
-		} else {
-			for (const ASTNode& argument : segments[index].template_args) {
-				if (!argument.is<TypeSpecifierNode>()) {
-					return std::nullopt;
-				}
-				const CanonicalTypeImport imported = importCanonicalType(table, argument.as<TypeSpecifierNode>());
-				if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
-					return std::nullopt;
-				}
-				arguments.push_back(CanonicalTemplateArgument::makeType(imported.type));
-			}
-		}
-		resolved = table.memberTemplateSpecialization(*member_primary, resolved, arguments);
-		scope = ownerIdFromTemplateDecl(*member_primary);
-	}
-	if (!isMigratableItaniumSpecialization(table, resolved)) {
+	const std::optional<TypeId> target = requireFrontendContext().templateDecls().canonicalAliasTarget(*alias_specialization);
+	if (!target.has_value() || !isMigratableItaniumSpecialization(table, *target)) {
 		return std::nullopt;
 	}
-	return resolved;
+	transaction.commit();
+	return target;
 }
 
 // A member template of a plain class loses its enclosing Record when the class
@@ -3028,9 +3085,8 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 			if (!owner_uses_legacy_name && type_info.isTemplateInstantiation() && !type_info.isDependentPlaceholder()) {
 				CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
 				CanonicalTypeTransaction transaction(table);
-				// A deferred alias target is recovered from its published declaration
-				// before importing the substituted TypeInfo, which may not own a
-				// canonical row of its own.
+				// A deferred alias target is read from the canonical fact published at
+				// materialization; the substituted TypeInfo may have no canonical row.
 				const std::optional<TypeId> aliased = tryResolveAliasedMemberSpecialization(table, type_node, type_info);
 				if (aliased.has_value() && isMigratableItaniumSpecialization(table, *aliased)) {
 					transaction.commit();
@@ -3039,8 +3095,9 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 				}
 				const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, type_info);
 				if (imported.status == CanonicalTypeImportStatus::Supported) {
-					TypeId specialization = table.resolveAliasTemplateSpecializations(imported.type);
-					if (const std::optional<TypeId> plain_owner = tryResolvePlainOwnerMemberSpecialization(table, imported.type); plain_owner.has_value()) {
+					const TypeId surface = resolvePublishedCanonicalTarget(imported.type);
+					TypeId specialization = table.resolveAliasTemplateSpecializations(surface);
+					if (const std::optional<TypeId> plain_owner = tryResolvePlainOwnerMemberSpecialization(table, surface); plain_owner.has_value()) {
 						specialization = *plain_owner;
 					}
 					if (isMigratableItaniumSpecialization(table, specialization)) {
@@ -3079,7 +3136,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 		if constexpr (ItaniumSubsAware<OutputType>) {
 			if (normalized.has_member_class_type_id()) {
 				CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
-				TypeId owner = normalized.member_class_type_id();
+				TypeId owner = resolvePublishedCanonicalTarget(normalized.member_class_type_id());
 				if (const std::optional<TypeId> plain_owner = tryResolvePlainOwnerMemberSpecialization(table, owner); plain_owner.has_value()) {
 					owner = *plain_owner;
 				}
@@ -4051,7 +4108,7 @@ private:
 			if (imported.status != CanonicalTypeImportStatus::Supported) {
 				return std::nullopt;
 			}
-			specialization = table_.resolveAliasTemplateSpecializations(imported.type);
+			specialization = table_.resolveAliasTemplateSpecializations(resolvePublishedCanonicalTarget(imported.type));
 		}
 		const auto shaped = importCanonicalShapedBase(table_, syntax, CanonicalTypeImportContext::Exact, *specialization);
 		if (shaped.status != CanonicalTypeImportStatus::Supported) {
