@@ -2398,9 +2398,12 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 
 
 	const auto selectInitializerConstructor = [&](const StructTypeInfo& target, TypeIndex target_index,
-		std::span<const ASTNode> arguments, const void* key) {
-		if (const ConstructorDeclarationNode* selected = sema_.getSelectedInitializerConstructor(key)) {
-			return resolvedConstructorMatchesTargetType(*selected, target_index) ? selected : nullptr;
+		std::span<const ASTNode> arguments) {
+		if (arguments.size() == 1 && arguments.front().is<ExpressionNode>()) {
+			if (const ConstructorDeclarationNode* selected = sema_.getPublishedInitializerConstructor(arguments.front());
+				selected && resolvedConstructorMatchesTargetType(*selected, target_index)) {
+				return selected;
+			}
 		}
 		return resolveCodegenConstructorFromArgs(target, arguments);
 	};
@@ -2447,7 +2450,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 					throw InternalError("Internal error: struct info not found for virtual base class");
 				}
 				const ConstructorDeclarationNode* resolved_ctor =
-					selectInitializerConstructor(*base_struct_info, virtual_base.type_index, base_init->arguments, base_init);
+					selectInitializerConstructor(*base_struct_info, virtual_base.type_index, base_init->arguments);
 				appendConstructorCallArguments(ctor_op, resolved_ctor, base_init->arguments, node.name_token(), base_init);
 				finalizeConstructorCallOp(ctor_op, *base_struct_info, node.name_token());
 				emitTrackedSubobjectConstruction(std::move(ctor_op), *base_type_info, owner_flag, ConstructorSubobject::Base, node.name_token());
@@ -2474,7 +2477,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 				ConstructorCallOp ctor_op;
 				ctor_op.object = StringTable::getOrInternStringHandle("this");
 				const ConstructorDeclarationNode* resolved_ctor =
-					selectInitializerConstructor(*enclosing_struct_info, enclosing_struct_type_index, delegating_init.arguments, &delegating_init);
+					selectInitializerConstructor(*enclosing_struct_info, enclosing_struct_type_index, delegating_init.arguments);
 				appendConstructorCallArguments(ctor_op, resolved_ctor, delegating_init.arguments, node.name_token(), &delegating_init);
 				finalizeConstructorCallOp(ctor_op, *enclosing_struct_info, node.name_token());
 				ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), node.name_token()));
@@ -2528,7 +2531,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 		ConstructorCallOp ctor_op;
 		ctor_op.object = StringTable::getOrInternStringHandle("this");
 		const ConstructorDeclarationNode* resolved_ctor =
-			selectInitializerConstructor(*enclosing_struct_info, enclosing_struct_type_index, delegating_init.arguments, &delegating_init);
+			selectInitializerConstructor(*enclosing_struct_info, enclosing_struct_type_index, delegating_init.arguments);
 		appendConstructorCallArguments(ctor_op, resolved_ctor, delegating_init.arguments, node.name_token(), &delegating_init);
 		ctor_op.call_base_object_variant = emit_split_ctor_variants;
 		ctor_op.forwards_msvc_most_derived = uses_most_derived_flag;
@@ -2595,7 +2598,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 													.commit()));
 					}
 					const ConstructorDeclarationNode* resolved_ctor =
-						selectInitializerConstructor(*base_struct_info, base.type_index, base_init->arguments, base_init);
+						selectInitializerConstructor(*base_struct_info, base.type_index, base_init->arguments);
 
 					// C++20 aggregate: base has no user-declared constructors and no direct
 					// data members, but has its own base class(es).  Forward the arguments
@@ -2616,7 +2619,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 									continue;
 								}
 								const ConstructorDeclarationNode* inner_ctor =
-									selectInitializerConstructor(*inner_struct_info, inner_base.type_index, base_init->arguments, base_init);
+									selectInitializerConstructor(*inner_struct_info, inner_base.type_index, base_init->arguments);
 								if (!inner_ctor) {
 									continue;
 								}
@@ -3170,7 +3173,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 								const MemberInitializer& member_initializer = *explicit_it->second;
 								const ASTNode& init_expr = member_initializer.initializer_expr;
 								std::vector<ASTNode> constructor_args;
-								const ConstructorDeclarationNode* resolved_ctor = sema_.getSelectedInitializerConstructor(&member_initializer);
+								const ConstructorDeclarationNode* resolved_ctor = init_expr.is<ExpressionNode>() ? sema_.getPublishedInitializerConstructor(init_expr) : nullptr;
 								const void* binding_key = &member_initializer;
 
 								if (init_expr.is<InitializerListNode>()) {

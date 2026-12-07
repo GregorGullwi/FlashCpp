@@ -500,7 +500,10 @@ public:
 								  const StructTypeInfo*& out_struct_info,
 								  const StructMember*& out_member);
 	const CallArgReferenceBindingInfo* getCallRefBinding(const void* key, size_t arg_index) const;
-	const ConstructorDeclarationNode* getSelectedInitializerConstructor(const void* key) const;
+	// Returns the same-type copy/move constructor published on an initializer
+	// expression, or nullptr when no valid publication exists. The ExprId arena
+	// record is the authority; the pointer only bridges the syntax node to it.
+	const ConstructorDeclarationNode* getPublishedInitializerConstructor(const ASTNode& init_expr) const;
 
 	const CallArgReferenceBindingInfo* getCallExprRefBinding(const CallExprNode* key, size_t arg_index) const;
 
@@ -771,6 +774,7 @@ private:
 	// plain object copy that the existing by-value ABI already performs.
 	bool tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
 		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type);
+	void publishInitializerConstructor(const ASTNode& init_expr, CastInfoIndex cast_info_index);
 	void publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
 	void publishResolvedBinaryOperatorResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
 	// A slot can carry an ExprId minted by a different semantic arena (template
@@ -1054,7 +1058,6 @@ private:
 	std::unordered_map<StringHandle, CanonicalTypeId> codegen_synthesized_local_types_;
 	std::unordered_set<const void*> analyzed_overload_resolution_arg_queries_;
 	std::unordered_map<const void*, std::vector<CallArgReferenceBindingInfo>> call_ref_bindings_;
-	std::unordered_map<const void*, const ConstructorDeclarationNode*> selected_initializer_constructors_;
 	std::vector<OdrUsedSpecialMember> odr_used_special_members_;
 	std::unordered_set<uint64_t> odr_used_special_member_keys_;
 	std::unordered_map<const TernaryOperatorNode*, CanonicalTypeId> ternary_result_types_;

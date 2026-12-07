@@ -182,7 +182,10 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 			}
 		}
 
-		const ConstructorDeclarationNode* resolved_ctor = sema_.getSelectedInitializerConstructor(&newExpr);
+		const ConstructorDeclarationNode* resolved_ctor = nullptr;
+		if (ctor_args.size() == 1 && ctor_args[0].is<ExpressionNode>()) {
+			resolved_ctor = sema_.getPublishedInitializerConstructor(ctor_args[0]);
+		}
 		if (!resolved_ctor) {
 			resolved_ctor = resolveCodegenConstructorFromArgs(struct_info, ctor_args);
 		}

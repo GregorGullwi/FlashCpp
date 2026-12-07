@@ -47,7 +47,7 @@ global-LEA case instead of extending them.
 ## Current state
 
 Boundary **3A (canonical types)** is complete on its exit criteria. The
-explicit-criteria rollup is **17/79 complete**. Completion means the exit criteria
+explicit-criteria rollup is **18/79 complete**. Completion means the exit criteria
 are evidenced, not that compatibility projections have been deleted; those
 readers keep named removal targets and are ratcheted down.
 
@@ -59,12 +59,13 @@ The rollup counts these completed criteria:
   - outside-engine diagnostics have a baseline and a boundary-11 removal target;
   - structured diagnostics are test-assertable;
   - fixed-corpus counters and static inventories are visible in CI.
-- Boundary 1 (8):
+- Boundary 1 (9):
   - IDs cannot be constructed from pointers;
   - discarded scratch bytes are bounded and measured;
   - leaving scope preserves lookup information;
   - a failed `decltype` default-argument reparse rolls back through a frontend
     scratch transaction without changing committed registries;
+  - no new semantic table is keyed by `const void*`;
   - initial declaration-merge regressions pass;
   - the legacy allocation guard rejects non-legacy semantic nodes;
   - no new semantic object enters `ChunkedAnyVector`;
@@ -332,12 +333,11 @@ These seed adjacent slices; the authoritative inventory is
 - **Compiler bugs and bounded unsupported cases:** consult
   [known issues](KNOWN_ISSUES.md) before selecting adjacent work; add newly found
   bugs there.
-- **Raw-pointer-keyed semantic tables:** one migration-era table in
-  `SemanticAnalysis.h` still keys a semantic fact by declaration address. The
-  `const void*` inventory ratchets it and rejects new sites; it must move to a
-  stable ID before the boundary-1 no-new-pointer-key criterion closes. Template
-  pattern access checks now use a journaled bit on the declaration because those
-  bodies publish no canonical identity.
+- **Raw-pointer-keyed semantic tables:** no migration-era table remains; the
+  `const void*` inventory ratchets legacy sema, parser, and codegen sites and
+  rejects new ones. Same-type initializer constructor selection is published on
+  the initializer expression, and template pattern access checks use a journaled
+  bit on the declaration because those bodies publish no canonical identity.
 - **Template-instantiation stack safety:** class-base preflight schedules plain
   nested-class member-type chains ending in a class-template-specialization alias
   (`tests/test_deep_nested_member_type_base_chain_ret0.cpp`); member-template

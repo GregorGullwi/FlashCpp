@@ -429,6 +429,14 @@ std::optional<bool> AstToIr::getSameTypeConstructorPreference(const ASTNode& ini
 	if (target_type.category() != TypeCategory::Struct || !target_type.type_index().is_valid()) {
 		return std::nullopt;
 	}
+	if (const ConstructorDeclarationNode* selected = sema_.getPublishedInitializerConstructor(init_node);
+		selected != nullptr && !selected->parameter_nodes().empty() && selected->parameter_nodes()[0].is<DeclarationNode>()) {
+		const TypeSpecifierNode& param_type = selected->parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
+		if ((param_type.is_lvalue_reference() || param_type.is_rvalue_reference()) &&
+			isSameStructTypeForInitialization(param_type.type_index(), target_type.type_index())) {
+			return param_type.is_rvalue_reference();
+		}
+	}
 
 	std::optional<TypeIndex> init_type_index{};
 	ValueCategory source_category = ValueCategory::PRValue;
@@ -481,22 +489,11 @@ const ConstructorDeclarationNode* AstToIr::getPublishedSameTypeConstructor(const
 		target_type.is_reference() || target_type.is_rvalue_reference() || target_type.runtime_pointer_depth() != 0) {
 		return nullptr;
 	}
-	const auto slot = sema_.getSlot(&init_node.as<ExpressionNode>());
-	if (!slot.has_value() || !slot->has_cast()) {
+	const ConstructorDeclarationNode* selected = sema_.getPublishedInitializerConstructor(init_node);
+	if (selected == nullptr) {
 		return nullptr;
 	}
-	const ImplicitCastInfo& cast_info = sema_.castInfoTable()[slot->cast_info_index.value - 1];
-	if (cast_info.cast_kind != StandardConversionKind::UserDefined || cast_info.selected_constructor == nullptr) {
-		return nullptr;
-	}
-	const CanonicalTypeDesc& source_desc = sema_.typeContext().get(cast_info.source_type_id);
-	const CanonicalTypeDesc& target_desc = sema_.typeContext().get(cast_info.target_type_id);
-	if (!is_struct_type(source_desc.category()) || !is_struct_type(target_desc.category()) ||
-		!isSameStructTypeForInitialization(source_desc.type_index, target_type.type_index()) ||
-		!isSameStructTypeForInitialization(target_desc.type_index, target_type.type_index())) {
-		return nullptr;
-	}
-	const ConstructorDeclarationNode& ctor = *cast_info.selected_constructor;
+	const ConstructorDeclarationNode& ctor = *selected;
 	const auto& params = ctor.parameter_nodes();
 	if (params.empty() || !params[0].is<DeclarationNode>()) {
 		return nullptr;

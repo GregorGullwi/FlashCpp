@@ -571,12 +571,12 @@ minimal MSVC translation unit is a useful API check.
 
 ## Assignment/init still has unresolved ownership paths
 
-Built-in assignment and comma result types and forwarding-deduction categories
-now come from semantic analysis. Same-type copy/move constructor selection for a
-non-prvalue initializer is still derived from a `TypeSpecifierNode` marker in IR;
-publish the selected constructor for all non-prvalue same-type initializers before
-removing that path. Unqualified ordinary direct calls still use a separate
-parser-local category path and need the same sema routing.
+Built-in assignment and comma result types, forwarding-deduction categories,
+and same-type copy/move selection for published non-prvalue initializers now
+come from semantic analysis. Ordinary lvalue local copy-initialization and
+implicit special members still use the `TypeSpecifierNode` marker in IR because
+sema does not publish a selection for them. Unqualified ordinary direct calls
+still use a separate parser-local category path and need the same sema routing.
 
 ## Overloaded comma and long comma chains still misbehave
 
@@ -1313,14 +1313,12 @@ declaration identity; publishing the canonical target itself remains open.
 
 ## Migration-era semantic tables still keyed by raw pointers
 
-`selected_initializer_constructors_` in `src/SemanticAnalysis.h` still keys a
-semantic fact by declaration address. It was added after the boundary-1
-no-new-pointer-key criterion and must move to a stable `DeclId`/`EntityId` key
-before that criterion can close. Template-pattern access checks now use a
-journaled bit on the function declaration: pattern bodies publish no
-`TemplateDeclId` or `EntityId`, so they cannot be keyed canonically. Legacy
-pointer-keyed sema, parser, and codegen state predates the plan and is tracked
-separately.
+No migration-era semantic table is keyed by a raw pointer. Same-type initializer
+constructor selection is published on the initializer expression's `ExprId`
+result, and template-pattern access checks use a journaled bit on the function
+declaration: pattern bodies publish no `TemplateDeclId` or `EntityId`, so they
+cannot be keyed canonically. Legacy pointer-keyed sema, parser, and codegen state
+predates the plan and is tracked separately.
 `tests/architecture/check_const_void_key_tables.py` inventories every site and
 fails on growth or uncategorized tables.
 
@@ -1335,3 +1333,11 @@ it still distinguishes a non-local named object by name rather than by a
 resolved declaration identity. Replace that probe with published `EntityId` or
 `DeclId` lookup state when Boundary 5 extends persistent scopes to ordinary
 namespace-scope variables.
+
+## Namespace-scope initializer copy and redundant new-expression copy
+
+A namespace-scope `Payload global_copy = global_source;` does not call the
+user-defined copy constructor and leaves the copy zero-initialized. A
+same-type prvalue new-expression such as `new Payload(Payload(21))` performs one
+redundant copy. Both behaviors predate initializer-constructor publication and
+remain open; the reduced regression uses other cases and does not pin either.
