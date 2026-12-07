@@ -1751,26 +1751,22 @@ ExprResult AstToIr::generateIdentifierIr(const IdentifierNode& identifierNode,
 
 ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode& qualifiedIdNode,
 												  ExpressionContext context) {
-	auto emitQualifiedGlobalLoad = [&](const TypeSpecifierNode& type_node,
-									 bool is_array_decl,
-									 StringHandle global_name,
-									 bool lvalue_names) -> ExprResult {
+	auto emitQualifiedGlobalLoad = [&](const TypeSpecifierNode& type_node, bool is_array_decl) -> ExprResult {
+		// Sema publishes the named storage for this expression. Lowering reads
+		// that fact rather than choosing between a spelling designator and a
+		// loaded designator by syntax; no fact means no authority to name it.
+		const auto addressability = sema_.expressionAddressability(&qualifiedIdNode);
+		if (!addressability.has_value() || !addressability->storage_name.isValid()) {
+			const std::string message(StringBuilder().append("qualified identifier lowering has no published addressability for '"sv)
+				.append(qualifiedIdNode.name()).append("'"sv).commit());
+			throw InternalError(message);
+		}
+		const StringHandle global_name = addressability->storage_name;
 		if (type_node.is_reference()) {
 			return emitReferenceAccessFromAddress(emitGlobalStoredAddressLoad(global_name, Token()), type_node, is_array_decl || sema_.typeDenotesArrayObject(type_node),
 				context, Token());
 		}
 		const bool is_array_type = is_array_decl || sema_.typeDenotesArrayObject(type_node) || orderedDeclaratorIsArrayObject(type_node);
-		// An lvalue context names the global object itself; no
-		// lvalue-to-rvalue conversion or aggregate copy is performed.
-		// Qualified static data members stay on the value-load path until their
-		// store lowering consumes lvalue designators uniformly (boundary 4); see
-		// docs/MIGRATION_PROGRESS.md.
-		if (lvalue_names && context == ExpressionContext::LValueAddress) {
-			const int storage_size_bits = is_array_type ? POINTER_SIZE_BITS : static_cast<int>(type_node.size_in_bits());
-			const TypeIndex storage_type_index = is_struct_type(type_node.category()) ? type_node.type_index() : nativeTypeIndex(type_node.type());
-			return makeExprResult(storage_type_index, SizeInBits{storage_size_bits},
-				IrOperand{global_name}, PointerDepth{}, ValueStorage::ContainsData);
-		}
 		// An aggregate record object is named by its address. A scalar GlobalLoad
 		// would truncate it before a member access or virtual call can use it.
 		if (!is_array_type && type_node.runtime_pointer_depth() == 0 && !type_node.has_ordered_declarator() &&
@@ -1879,7 +1875,7 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 							const auto& decl_node = resolved->symbol.as<DeclarationNode>();
 							const auto& type_node = decl_node.type_specifier_node();
 							if (resolved->is_global) {
-								return emitQualifiedGlobalLoad(type_node, decl_node.is_array(), resolved->storage_name, true);
+								return emitQualifiedGlobalLoad(type_node, decl_node.is_array());
 							}
 							TypeIndex type_index = (type_node.category() == TypeCategory::Struct) ? type_node.type_index() : nativeTypeIndex(type_node.type());
 							return makeExprResult(type_index, SizeInBits{static_cast<int>(type_node.size_in_bits())}, IrOperand{StringTable::getOrInternStringHandle(qualifiedIdNode.name())}, PointerDepth{}, ValueStorage::ContainsData);
@@ -1887,7 +1883,7 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 						if (resolved->symbol.is<VariableDeclarationNode>()) {
 							const auto& decl_node = resolved->symbol.as<VariableDeclarationNode>().declaration_node().as<DeclarationNode>();
 							const auto& type_node = decl_node.type_specifier_node();
-							return emitQualifiedGlobalLoad(type_node, decl_node.is_array(), resolved->storage_name, true);
+							return emitQualifiedGlobalLoad(type_node, decl_node.is_array());
 						}
 						if (resolved->symbol.is<FunctionDeclarationNode>()) {
 							return emitFunctionAddress(resolved->symbol.as<FunctionDeclarationNode>(),
@@ -1898,7 +1894,7 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 						if (resolved->storage_name.isValid() &&
 							!resolved->type.is_reference() &&
 							resolved->type.category() != TypeCategory::Struct) {
-							return emitQualifiedGlobalLoad(resolved->type, resolved->type.is_array(), resolved->storage_name, false);
+							return emitQualifiedGlobalLoad(resolved->type, resolved->type.is_array());
 						}
 						break;
 					case SemanticAnalysis::ResolvedQualifiedIdentifierInfo::Kind::NonStaticDataMember:

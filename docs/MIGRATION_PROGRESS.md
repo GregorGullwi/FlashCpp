@@ -32,17 +32,15 @@ syntax-handle bridge. The arena is append-only and its scratch rollback is not
 yet integrated, so speculative publications can leave unreferenced records; see
 [known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
 
-IR lowering retains two bridges: qualified namespace-scope objects and static
-data members still take different load paths because store lowering is not
-lvalue-uniform, and the reference declaration and reference-member store
-backends still have named-global LEA cases. The `isExprResultLValue` predicate is
-deleted, reference initialization reads semantic value category, and qualified
-static members materialize their address from the global `LValueInfo` already
-carried by the loaded temp. Boundary 4's semantic expression result must carry
-addressability for every named storage form (globals, static data members,
-function-local statics) so all lower through one designator path; then delete
-the scoped `lvalue_names` split in `emitQualifiedGlobalLoad` and the backend
-global-LEA case instead of extending them.
+IR lowering retains one bridge: unqualified named globals and static locals
+still return a `StringHandle` designator in `LValueAddress` context, so the
+reference-declaration, reference-member-store, and global-reference-return
+named-global LEA cases in `IRConverter_ConvertMain.cpp` remain. Semantic results
+publish addressability for namespace globals and static data members; qualified
+lowering uses one designator path and the `lvalue_names` split is gone.
+Unqualified globals and function-local statics publish no fact yet. Migrate them
+to published addressability and explicit address temps before deleting those
+backend cases.
 
 ## Current state
 

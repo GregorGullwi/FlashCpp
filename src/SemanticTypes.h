@@ -237,6 +237,7 @@ enum class SemanticExprFlags : uint8_t {
 	IsOperatorResultPublished = 1 << 3,
 	IsResultPublished = 1 << 4,
 	IsInitializerConstructorPublished = 1 << 5,
+	IsAddressabilityPublished = 1 << 6,
 };
 
 inline SemanticExprFlags operator|(SemanticExprFlags a, SemanticExprFlags b) {
@@ -251,6 +252,22 @@ inline SemanticExprFlags clearFlag(SemanticExprFlags flags, SemanticExprFlags fl
 	return static_cast<SemanticExprFlags>(static_cast<uint8_t>(flags) & ~static_cast<uint8_t>(flag));
 }
 
+// Named storage designated by an expression. `storage_name` is the lowering
+// designator (mangled/qualified symbol), not a declaration or type identity.
+// Absence means sema published no addressability fact; consumers must fail
+// closed instead of inferring one from syntax.
+struct SemanticAddressability {
+	enum class Kind : uint8_t {
+		None = 0,
+		NamespaceGlobal,
+		StaticDataMember,
+		FunctionLocalStatic,
+	};
+
+	Kind kind = Kind::None;
+	StringHandle storage_name{};
+};
+
 struct SemanticExprInfo {
 	CanonicalTypeId type_id{};
 	// value_category is the category after conversion as a call argument;
@@ -264,6 +281,7 @@ struct SemanticExprInfo {
 	// initializer, kept separate from the expression's own cast so publishing a
 	// constructor choice cannot change the expression's conversion semantics.
 	CastInfoIndex initializer_constructor_cast_info_index{};
+	SemanticAddressability addressability;
 };
 
 // Grammar facts for a binary expression, distinct from its result type.

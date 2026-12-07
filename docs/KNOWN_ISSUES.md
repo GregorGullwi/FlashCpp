@@ -537,6 +537,16 @@ source fact. Conversion planning still derives the source category from
 category for identifiers and literals. Migrate those callers to published
 expression results before removing the slot-as-authority path.
 
+## Backend named-global LEA cases remain
+
+Semantic results publish named-storage addressability for qualified globals and
+static data members, and qualified lowering consumes one designator path.
+Unqualified globals and function-local statics publish no fact; they still return
+a `StringHandle` designator in `LValueAddress` context, so the
+reference-declaration, reference-member-store, and global-reference-return LEA
+cases in `src/IRConverter_ConvertMain.cpp` remain. Migrate those consumers to
+published addressability and explicit address temps before deleting the cases.
+
 ## Binary lowering still has a local common-type bridge
 
 Semantic analysis publishes a `SemanticBinaryOperationFacts` record alongside
