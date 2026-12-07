@@ -168,6 +168,7 @@ public:
 
 	TypeSpecifierQueryResult getExpressionTypeQuery(const ASTNode& node) const;
 	std::optional<TypeSpecifierNode> getExpressionType(const ASTNode& node) const;
+	SemanticExprInfo getExpressionSemantics(const ASTNode& node) const;
 	ValueCategory getExpressionValueCategory(const ASTNode& node) const;
 	TypeSpecifierQueryResult getExpressionTypeQueryFromLowering(const ASTNode& node) const;
 	std::optional<TypeSpecifierNode> getExpressionTypeFromLowering(const ASTNode& node) const;
@@ -254,7 +255,8 @@ public:
 	ArgumentConversionInfo buildCallArgumentConversion(const TypeSpecifierNode& argument_type, const TypeSpecifierNode& parameter_type,
 		const ASTNode* argument_node);
 	SemanticExprInfo expressionSemantics(const ASTNode& node);
-	ValueCategory expressionValueCategory(const ASTNode& node) { return inferExpressionValueCategory(node); }
+	ValueCategory expressionSourceValueCategory(const ASTNode& node);
+	ValueCategory expressionValueCategory(const ASTNode& node) { return expressionSourceValueCategory(node); }
 	std::optional<SemanticBinaryOperationFacts> getPublishedBinaryOperationFacts(const ExpressionNode& node) const;
 	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultType(const ExpressionNode& expression_node,
 		const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;

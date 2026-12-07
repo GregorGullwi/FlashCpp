@@ -253,7 +253,11 @@ inline SemanticExprFlags clearFlag(SemanticExprFlags flags, SemanticExprFlags fl
 
 struct SemanticExprInfo {
 	CanonicalTypeId type_id{};
+	// value_category is the category after conversion as a call argument;
+	// source_value_category is the expression's own category and is never
+	// rewritten by an argument conversion.
 	ValueCategory value_category = ValueCategory::PRValue;
+	ValueCategory source_value_category = ValueCategory::PRValue;
 	SemanticExprFlags flags = SemanticExprFlags::None;
 	CastInfoIndex cast_info_index{};
 	// The selected same-type copy/move constructor for a non-prvalue
