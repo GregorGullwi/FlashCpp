@@ -7080,6 +7080,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 			} else if constexpr (std::is_same_v<T, QualifiedIdentifierNode>) {
 				if (auto resolved = tryResolveQualifiedIdentifier(e, QualifiedDataMemberPolicy::Reject); resolved.has_value()) {
 					resolved_qualified_identifier_table_[&e] = *resolved;
+					publishExpressionAddressability(e, inferExpressionAddressability(node));
 					if (resolved->kind == ResolvedQualifiedIdentifierInfo::Kind::StaticMember) {
 						const StructTypeInfo* owner_struct =
 							tryGetStructTypeInfo(resolved->member_owner_type_index);
@@ -7142,10 +7143,21 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				result.value_category = slot->value_category;
 				result.source_value_category = inferExpressionValueCategory(node);
 				result.cast_info_index = slot->cast_info_index;
+				result.addressability = inferExpressionAddressability(node);
+				if (result.addressability.kind != SemanticAddressability::Kind::None && result.addressability.storage_name.isValid()) {
+					result.flags = result.flags | SemanticExprFlags::IsAddressabilityPublished;
+				}
 				result.flags = result.flags | SemanticExprFlags::IsResultPublished;
 				auto& results = requireFrontendContext().semanticExpressionResults();
 				SemanticExprInfo* existing = results.findMutable(slot->expression_result_id);
 				if (existing != nullptr) {
+					// A fact published at resolution time stays authoritative when a
+					// later re-normalization cannot re-infer it from syntax.
+					if (result.addressability.kind == SemanticAddressability::Kind::None &&
+						hasFlag(existing->flags, SemanticExprFlags::IsAddressabilityPublished)) {
+						result.addressability = existing->addressability;
+						result.flags = result.flags | SemanticExprFlags::IsAddressabilityPublished;
+					}
 					const bool had_constructor_publication = hasFlag(existing->flags, SemanticExprFlags::IsInitializerConstructorPublished);
 					const CastInfoIndex constructor_index = existing->initializer_constructor_cast_info_index;
 					// Re-normalization (template substitution, generic replay) can
@@ -8316,6 +8328,46 @@ TypeSpecifierQueryResult SemanticAnalysis::getOverloadResolutionArgTypeQuery(con
 	return {TypeSpecifierQueryResult::State::NotYetAnalyzed, std::nullopt};
 }
 
+SemanticAddressability SemanticAnalysis::inferExpressionAddressability(const ASTNode& node) const {
+	if (!node.is<ExpressionNode>()) {
+		return {};
+	}
+	const ExpressionNode& expr = node.as<ExpressionNode>();
+	SemanticAddressability result;
+	if (const auto* identifier = std::get_if<IdentifierNode>(&expr)) {
+		switch (identifier->binding()) {
+			case IdentifierBinding::Global:
+				result.kind = SemanticAddressability::Kind::NamespaceGlobal;
+				break;
+			case IdentifierBinding::StaticMember:
+				result.kind = SemanticAddressability::Kind::StaticDataMember;
+				break;
+			case IdentifierBinding::StaticLocal:
+				result.kind = SemanticAddressability::Kind::FunctionLocalStatic;
+				break;
+			default:
+				return result;
+		}
+		result.storage_name = identifier->resolved_name();
+		return result.storage_name.isValid() ? result : SemanticAddressability{};
+	}
+	if (const auto* qualified = std::get_if<QualifiedIdentifierNode>(&expr)) {
+		const auto resolved = getResolvedQualifiedIdentifier(qualified);
+		if (!resolved.has_value() || !resolved->storage_name.isValid()) {
+			return result;
+		}
+		if (resolved->kind == ResolvedQualifiedIdentifierInfo::Kind::StaticMember) {
+			result.kind = SemanticAddressability::Kind::StaticDataMember;
+		} else if (resolved->kind == ResolvedQualifiedIdentifierInfo::Kind::Symbol && resolved->is_global) {
+			result.kind = SemanticAddressability::Kind::NamespaceGlobal;
+		} else {
+			return result;
+		}
+		result.storage_name = resolved->storage_name;
+	}
+	return result;
+}
+
 ValueCategory SemanticAnalysis::inferExpressionValueCategory(const ASTNode& node) {
 	if (!node.is<ExpressionNode>()) {
 		return ValueCategory::PRValue;
@@ -8558,6 +8610,36 @@ SemanticExprInfo SemanticAnalysis::expressionSemantics(const ASTNode& node) {
 		result.cast_info_index = slot->cast_info_index;
 	}
 	return result;
+}
+
+std::optional<SemanticAddressability> SemanticAnalysis::expressionAddressability(const ASTNode& node) const {
+	if (!node.is<ExpressionNode>()) {
+		return std::nullopt;
+	}
+	if (const auto slot = getSlot(getExpressionKey(node)); slot.has_value() && slot->expression_result_id) {
+		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsAddressabilityPublished);
+		if (published != nullptr && published->addressability.kind != SemanticAddressability::Kind::None &&
+			published->addressability.storage_name.isValid()) {
+			return published->addressability;
+		}
+	}
+	return std::nullopt;
+}
+
+std::optional<SemanticAddressability> SemanticAnalysis::expressionAddressability(const QualifiedIdentifierNode* node) const {
+	if (node == nullptr) {
+		return std::nullopt;
+	}
+	const auto resolved = getResolvedQualifiedIdentifier(node);
+	if (!resolved.has_value() || !resolved->addressability_result_id) {
+		return std::nullopt;
+	}
+	const SemanticExprInfo* published = findUsablePublishedResult(resolved->addressability_result_id, SemanticExprFlags::IsAddressabilityPublished);
+	if (published != nullptr && published->addressability.kind != SemanticAddressability::Kind::None &&
+		published->addressability.storage_name.isValid()) {
+		return published->addressability;
+	}
+	return std::nullopt;
 }
 
 ValueCategory SemanticAnalysis::expressionSourceValueCategory(const ASTNode& node) {
@@ -10825,6 +10907,36 @@ void SemanticAnalysis::normalizeBuiltinSubscriptOperands(ArraySubscriptNode& sub
 	subscript_node.setOperandOrder(reversed ? OperandOrder::IndexFirst : OperandOrder::ArrayFirst);
 }
 
+void SemanticAnalysis::publishExpressionAddressability(const QualifiedIdentifierNode& node, SemanticAddressability addressability) {
+	if (addressability.kind == SemanticAddressability::Kind::None || !addressability.storage_name.isValid()) {
+		return;
+	}
+	auto resolved_it = resolved_qualified_identifier_table_.find(&node);
+	if (resolved_it == resolved_qualified_identifier_table_.end()) {
+		return;
+	}
+	auto& results = requireFrontendContext().semanticExpressionResults();
+	ExprId id = resolved_it->second.addressability_result_id;
+	if (!id) {
+		const auto slot = getSlot(static_cast<const void*>(&node));
+		if (slot.has_value()) {
+			id = slot->expression_result_id;
+		}
+	}
+	if (id) {
+		if (SemanticExprInfo* existing = results.findMutable(id); existing != nullptr) {
+			existing->addressability = addressability;
+			existing->flags = existing->flags | SemanticExprFlags::IsAddressabilityPublished;
+			resolved_it->second.addressability_result_id = id;
+			return;
+		}
+	}
+	SemanticExprInfo info;
+	info.flags = SemanticExprFlags::IsAddressabilityPublished;
+	info.addressability = addressability;
+	resolved_it->second.addressability_result_id = results.publish(info);
+}
+
 const ConstructorDeclarationNode* SemanticAnalysis::getPublishedInitializerConstructor(const ASTNode& init_expr) const {
 	if (!init_expr.is<ExpressionNode>()) {
 		return nullptr;
@@ -10875,9 +10987,11 @@ void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, C
 	if (existing == nullptr) {
 		return;
 	}
-	// Keep the expression's other published flags; the general type, category,
-	// and cast stay in sync with the slot so later setSlot calls do not drop the
-	// constructor authority merely because this expression was re-normalized.
+	// Keep the expression's other published flags and named-storage fact; the
+	// general type, category, and cast stay in sync with the slot so later
+	// setSlot calls do not drop the constructor authority merely because this
+	// expression was re-normalized.
+	result.addressability = existing->addressability;
 	result.flags = existing->flags | SemanticExprFlags::IsInitializerConstructorPublished;
 	*existing = result;
 }

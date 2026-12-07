@@ -255,6 +255,12 @@ public:
 	ArgumentConversionInfo buildCallArgumentConversion(const TypeSpecifierNode& argument_type, const TypeSpecifierNode& parameter_type,
 		const ASTNode* argument_node);
 	SemanticExprInfo expressionSemantics(const ASTNode& node);
+	// Published named-storage fact for an expression. Fails closed: no fact
+	// means no authority for lowering a designator.
+	std::optional<SemanticAddressability> expressionAddressability(const ASTNode& node) const;
+	// Qualified lowering also holds the variant alternative directly, without
+	// the enclosing ExpressionNode that keys the general slot.
+	std::optional<SemanticAddressability> expressionAddressability(const QualifiedIdentifierNode* node) const;
 	ValueCategory expressionSourceValueCategory(const ASTNode& node);
 	ValueCategory expressionValueCategory(const ASTNode& node) { return expressionSourceValueCategory(node); }
 	std::optional<SemanticBinaryOperationFacts> getPublishedBinaryOperationFacts(const ExpressionNode& node) const;
@@ -473,6 +479,10 @@ public:
 		TypeIndex member_owner_type_index{};
 		TypeIndex member_class_type_index{};
 		EntityId member_owner_entity{};  // Published class identity that owns the member
+		// Arena record carrying this qualified node's named-storage fact. Kept
+		// on the resolution entry because a later type annotation can refresh
+		// the expression slot and drop its ExprId.
+		ExprId addressability_result_id{};
 		const FunctionDeclarationNode* member_function = nullptr;
 		AccessSpecifier member_access = AccessSpecifier::Public;
 		bool is_static_member_function = false;
@@ -673,6 +683,7 @@ private:
 	// Handles: NumericLiteralNode, BoolLiteralNode, IdentifierNode (via scope stack).
 	// Returns invalid CanonicalTypeId if inference is not possible.
 	CanonicalTypeId inferExpressionType(const ASTNode& node);
+	SemanticAddressability inferExpressionAddressability(const ASTNode& node) const;
 	void validateAggregateInitializerAppertainment(
 		const StructTypeInfo& struct_info,
 		const InitializerListNode& init_list,
@@ -777,6 +788,10 @@ private:
 	bool tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
 		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type);
 	void publishInitializerConstructor(const ASTNode& init_expr, CastInfoIndex cast_info_index);
+	// Publish a named-storage fact at resolution time so it survives expressions
+	// that never receive a general type/category result slot. The slot remains
+	// the pointer-keyed bridge; the arena record is the authority.
+	void publishExpressionAddressability(const QualifiedIdentifierNode& node, SemanticAddressability addressability);
 	void publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
 	void publishResolvedBinaryOperatorResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
 	// A slot can carry an ExprId minted by a different semantic arena (template
