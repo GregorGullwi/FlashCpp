@@ -1,0 +1,4 @@
+??0Small@abi_plain@@QEAA@AEBU01@@Z
+??0Small@abi_plain@@QEAA@XZ
+??4Small@abi_plain@@QEAAAEAU01@AEBU01@@Z
+?use@abi_plain@@YA_JXZ
