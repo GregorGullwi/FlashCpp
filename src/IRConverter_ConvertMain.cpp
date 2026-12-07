@@ -6804,49 +6804,39 @@ void IrToObjConverter<TWriterClass>::handlePlacementNew(const IrInstruction& ins
 }
 
 template <class TWriterClass>
+std::string IrToObjConverter<TWriterClass>::getClassRttiSymbol(TypeIndex type_index) {
+	const TypeInfo* type_info = tryGetTypeInfo(type_index);
+	const StructTypeInfo* layout = type_info != nullptr ? type_info->getStructInfo() : nullptr;
+	if (layout == nullptr) {
+		throw InternalError("Class RTTI operand has no published class layout");
+	}
+	if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
+		return writer.get_or_create_class_typeinfo(layout);
+	} else {
+		return writer.get_or_create_type_descriptor(*type_info);
+	}
+}
+
+template <class TWriterClass>
 void IrToObjConverter<TWriterClass>::handleTypeid(const IrInstruction& instruction) {
-		// Typeid: returns pointer to type_info
-	auto& op = instruction.getTypedPayload<TypeidOp>();
+	const auto& op = instruction.getTypedPayload<TypeidOp>();
 
 	flushAllDirtyRegisters();
 
-	auto getTypeinfoSymbol = [&](TypeIndex type_index, StringHandle type_name_handle) -> std::string {
-		if (op.canonical_type) {
-			return writer.get_or_create_canonical_typeinfo(op.canonical_type);
-		}
-		if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
-			if (type_index.category() == TypeCategory::Struct) {
-				if (type_index.is_valid()) {
-					if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
-						if (const StructTypeInfo* struct_info = type_info->getStructInfo()) {
-							return writer.get_or_create_class_typeinfo(struct_info);
-						}
-					}
-				}
-				return {};
-			}
-			return writer.get_or_create_builtin_typeinfo(type_index.category());
-		} else {
-			// Windows/COFF: use ??_R0 Type Descriptor symbols
-			if (type_index.category() == TypeCategory::Struct) {
-				if (type_name_handle.isValid()) {
-					return writer.get_or_create_type_descriptor(StringTable::getStringView(type_name_handle), type_index);
-				}
-				return {};
-			}
-			// Built-in/arithmetic types: emit proper ??_R0<code>@8 descriptors
-			// (e.g. ??_R0H@8 for int). This is required so that typeid(int)
-			// produces a stable cross-TU pointer identity and so that the
-			// runtime type_info::name() returns a usable mangled string.
-			return writer.get_or_create_builtin_type_descriptor(type_index.category());
-		}
-	};
-
 	if (op.is_type) {
-			// typeid(Type) - compile-time constant
-		StringHandle type_name_handle = std::get<StringHandle>(op.operand);
-		std::string typeinfo_symbol = getTypeinfoSymbol(op.type_index, type_name_handle);
+		std::string typeinfo_symbol;
+		const TypeCategory category = op.type_index.category();
+		if (op.canonical_type) {
+			typeinfo_symbol = writer.get_or_create_canonical_typeinfo(op.canonical_type);
+		} else if (category == TypeCategory::Struct) {
+			typeinfo_symbol = getClassRttiSymbol(op.type_index);
+		} else if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
+			typeinfo_symbol = writer.get_or_create_builtin_typeinfo(category);
+		} else {
+			typeinfo_symbol = writer.get_or_create_builtin_type_descriptor(category);
+		}
 		if (typeinfo_symbol.empty()) {
+			const StringHandle type_name_handle = std::get<StringHandle>(op.operand);
 			std::string_view type_name_sv = type_name_handle.isValid()
 				? StringTable::getStringView(type_name_handle)
 				: std::string_view{"<unknown>"};
@@ -6955,20 +6945,6 @@ void IrToObjConverter<TWriterClass>::handleDynamicCast(const IrInstruction& inst
 	auto& op = instruction.getTypedPayload<DynamicCastOp>();
 
 	flushAllDirtyRegisters();
-
-	auto getClassTypeinfoSymbol = [&](TypeIndex type_index) -> std::string {
-		if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
-			if (type_index.is_valid()) {
-				if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
-					if (const StructTypeInfo* struct_info = type_info->getStructInfo()) {
-						return writer.get_or_create_class_typeinfo(struct_info);
-					}
-				}
-			}
-			return {};
-		}
-		return {};
-	};
 
 	auto getDynamicCastOffsetHint = [&](TypeIndex source_type_index, TypeIndex target_type_index) -> int64_t {
 		if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
@@ -7131,57 +7107,28 @@ void IrToObjConverter<TWriterClass>::handleDynamicCast(const IrInstruction& inst
 	textSectionData.push_back(0x00);
 	textSectionData.push_back(0x00);
 
-		// Step 4: Load the platform RTTI arguments.
+	// Step 4: Load the platform RTTI arguments.
+	const std::string source_typeinfo_symbol = getClassRttiSymbol(op.source_type_index);
+	const std::string target_typeinfo_symbol = getClassRttiSymbol(op.target_type_index);
 	if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
-			// Linux: __dynamic_cast(source_ptr, source_rtti, target_rtti, offset_hint)
-		std::string source_typeinfo_symbol = getClassTypeinfoSymbol(op.source_type_index);
-		std::string target_typeinfo_symbol = getClassTypeinfoSymbol(op.target_type_index);
-		if (source_typeinfo_symbol.empty() || target_typeinfo_symbol.empty()) {
-			throw InternalError("dynamic_cast requires emitted class RTTI symbols");
-		}
+		// Linux: __dynamic_cast(source_ptr, source_rtti, target_rtti, offset_hint)
 		emitMovRegReg(X64Register::RDI, X64Register::RAX);
 		emitLeaRipRelativeWithRelocation(X64Register::RSI, source_typeinfo_symbol);
 		emitLeaRipRelativeWithRelocation(X64Register::RDX, target_typeinfo_symbol);
 		emitMovImm64(X64Register::RCX, static_cast<uint64_t>(getDynamicCastOffsetHint(op.source_type_index, op.target_type_index)));
 	} else {
-			// Windows/COFF: __RTDynamicCast(src_ptr, vfDelta, src_type, target_type, isReference)
-			// Parameters: RCX=src_ptr, RDX=vfDelta, R8=src_type, R9=target_type, stack=isReference
-
-			// Get source type name from TypeIndex
-		std::string_view source_type_name;
-		if (op.source_type_index.is_valid()) {
-			if (const TypeInfo* source_type_info = tryGetTypeInfo(op.source_type_index)) {
-				if (const StructTypeInfo* source_struct_info = source_type_info->getStructInfo()) {
-					source_type_name = StringTable::getStringView(source_struct_info->name);
-				}
-			}
-		}
-		if (source_type_name.empty()) {
-			throw InternalError("dynamic_cast requires valid source class type");
-		}
-
-			// Get source and target type descriptor symbols
-		if (op.target_type_name.empty()) {
-			throw InternalError("dynamic_cast requires valid target class type");
-		}
-		std::string source_type_desc = writer.get_or_create_type_descriptor(source_type_name, op.source_type_index);
-		std::string target_type_desc = writer.get_or_create_type_descriptor(op.target_type_name, op.target_type_index);
-
-			// RCX: src_ptr (already in RAX, move to RCX)
+		// Windows/COFF: __RTDynamicCast(src_ptr, vfDelta, src_type, target_type, isReference)
+		// RCX: src_ptr (already in RAX, move to RCX)
 		emitMovRegReg(X64Register::RCX, X64Register::RAX);
 
-			// RDX: vfDelta (0 for now - would need vtable offset calculation for complex hierarchies)
-			// XOR RDX, RDX to zero it
+		// RDX: vfDelta (zero for a vptr at offset zero in the source subobject)
 		emitXorRegReg(X64Register::RDX);
 
-			// R8: src_type (pointer to source ??_R0 Type Descriptor)
-		emitLeaRipRelativeWithRelocation(X64Register::R8, source_type_desc);
+		// R8: src_type (pointer to source ??_R0 Type Descriptor)
+		emitLeaRipRelativeWithRelocation(X64Register::R8, source_typeinfo_symbol);
 
-			// R9: target_type (pointer to target ??_R0 Type Descriptor)
-		emitLeaRipRelativeWithRelocation(X64Register::R9, target_type_desc);
-
-			// Stack parameter: isReference (1 for reference cast, 0 for pointer cast)
-			// Note: This goes on the stack after shadow space (at [RSP+32])
+		// R9: target_type (pointer to target ??_R0 Type Descriptor)
+		emitLeaRipRelativeWithRelocation(X64Register::R9, target_typeinfo_symbol);
 	}
 
 		// Step 7: Call the platform runtime.

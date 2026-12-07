@@ -2023,17 +2023,17 @@ TEST_SUITE("Windows RTTI") {
 				continue;
 			}
 			const std::string_view type_name = StringTable::getStringView(type_info->name());
-			const std::string from_class_name = writer.get_or_create_type_descriptor(type_name, TypeIndex{slot});
+			const std::string from_type_info = writer.get_or_create_type_descriptor(*type_info);
 			const std::string from_canonical_type = writer.get_or_create_canonical_typeinfo(imported.type);
-			CHECK(from_class_name == from_canonical_type);
+			CHECK(from_type_info == from_canonical_type);
 			if (type_name == "rtti_coff_corpus::Wide") {
-				CHECK(from_class_name == "??_R0?AUWide@rtti_coff_corpus@@@8");
+				CHECK(from_type_info == "??_R0?AUWide@rtti_coff_corpus@@@8");
 			}
 			if (type_name == "rtti_coff_corpus::Holder::Inner") {
-				CHECK(from_class_name == "??_R0?AUInner@Holder@rtti_coff_corpus@@@8");
+				CHECK(from_type_info == "??_R0?AUInner@Holder@rtti_coff_corpus@@@8");
 			}
 			if (type_name.starts_with("Box")) {
-				CHECK(from_class_name == "??_R0?AU?$Box@H@rtti_coff_corpus@@@8");
+				CHECK(from_type_info == "??_R0?AU?$Box@H@rtti_coff_corpus@@@8");
 			}
 			++checked;
 		}

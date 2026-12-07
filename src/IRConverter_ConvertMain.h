@@ -531,6 +531,8 @@ private:
 
 	void handleDynamicCast(const IrInstruction& instruction);
 
+	std::string getClassRttiSymbol(TypeIndex type_index);
+
 	void spillAndInvalidateRegisterForManualOverwrite(X64Register target_reg);
 
 	void handleGlobalVariableDecl(const IrInstruction& instruction);

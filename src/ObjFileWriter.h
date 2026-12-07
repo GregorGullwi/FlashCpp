@@ -595,9 +595,7 @@ public:
 		std::span<const BaseClassDescriptorInfo> base_class_info, std::span<const int64_t> virtual_base_offsets, TypeIndex subobject_type_index,
 		int64_t offset_to_top);
 	std::string get_or_create_builtin_throwinfo(TypeCategory type);
-	std::string get_or_create_type_descriptor(std::string_view class_name);
 	std::string get_or_create_type_descriptor(const TypeInfo& class_type);
-	std::string get_or_create_type_descriptor(std::string_view class_name, TypeIndex type_index);
 	std::string get_or_create_type_descriptor_for_spelling(std::string_view type_name);
 	std::string get_or_create_canonical_typeinfo(TypeId type);
 	static std::string_view msvcBuiltinTypeCode(TypeCategory cat);

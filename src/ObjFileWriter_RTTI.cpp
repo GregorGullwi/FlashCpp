@@ -7,20 +7,6 @@
 // Part of ObjectFileWriter class (unity build)
 
 namespace {
-const TypeInfo* findRttiClassTypeInfo(std::string_view class_name, TypeIndex type_index) {
-	if (type_index.is_valid()) {
-		const TypeInfo* type_info = tryGetTypeInfo(type_index);
-		if (type_info != nullptr && type_info->getStructInfo() != nullptr) {
-			return type_info;
-		}
-	}
-	if (class_name.empty()) {
-		return nullptr;
-	}
-	const TypeInfo* type_info = findTypeByName(StringTable::getOrInternStringHandle(class_name));
-	return type_info != nullptr && type_info->getStructInfo() != nullptr ? type_info : nullptr;
-}
-
 TypeId canonicalTypeIdForRttiClass(const TypeInfo& type_info) {
 	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
 	CanonicalTypeTransaction transaction(table);
@@ -1062,18 +1048,6 @@ std::string ObjectFileWriter::get_or_create_type_descriptor(const TypeInfo& clas
 	return get_or_create_canonical_typeinfo(canonicalTypeIdForRttiClass(class_type));
 }
 
-// Get or create MSVC ??_R0 Type Descriptor symbol for a class.
-// Returns the symbol name (e.g., "??_R0?AVMyClass@@@8").
-// If the descriptor doesn't exist yet, it is emitted as a SELECT_ANY COMDAT.
-std::string ObjectFileWriter::get_or_create_type_descriptor(std::string_view class_name) {
-	// Legacy exception metadata for non-class declarators still uses spellings.
-	const TypeInfo* type_info = findTypeByName(StringTable::getOrInternStringHandle(class_name));
-	const StructTypeInfo* struct_info = type_info != nullptr ? type_info->getStructInfo() : nullptr;
-	const char tag = struct_info == nullptr ? 'V' : (struct_info->default_access == AccessSpecifier::Private ? 'V' : 'U');
-	std::string_view mangled_name = StringBuilder().append(".?A"sv).append(tag).append(class_name).append("@@"sv).commit();
-	return emitMsvcTypeDescriptor(mangled_name);
-}
-
 // Shared emission path for MSVC Type Descriptors.
 // `mangled_type_name` is the value stored at the tail of the descriptor (and
 // whose tail — minus the leading category prefix character — appears inside
@@ -1121,14 +1095,6 @@ std::string ObjectFileWriter::emitMsvcTypeDescriptor(std::string_view mangled_ty
 	return type_desc_symbol;
 }
 
-std::string ObjectFileWriter::get_or_create_type_descriptor(std::string_view class_name, TypeIndex type_index) {
-	const TypeInfo* type_info = findRttiClassTypeInfo(class_name, type_index);
-	if (type_info == nullptr) {
-		throw InternalError("MSVC RTTI: class has no published TypeInfo");
-	}
-	return get_or_create_type_descriptor(*type_info);
-}
-
 std::string ObjectFileWriter::get_or_create_builtin_type_descriptor(TypeCategory cat) {
 	std::string_view code = msvcBuiltinTypeCode(cat);
 	if (code.empty()) {
@@ -1151,7 +1117,12 @@ std::string ObjectFileWriter::get_or_create_type_descriptor_for_spelling(std::st
 			return builtin_symbol;
 		}
 	}
-	return get_or_create_type_descriptor(type_name);
+	// Legacy exception metadata for non-class declarators still uses spellings.
+	const TypeInfo* type_info = findTypeByName(StringTable::getOrInternStringHandle(type_name));
+	const StructTypeInfo* struct_info = type_info != nullptr ? type_info->getStructInfo() : nullptr;
+	const char tag = struct_info == nullptr ? 'V' : (struct_info->default_access == AccessSpecifier::Private ? 'V' : 'U');
+	const std::string_view mangled_name = StringBuilder().append(".?A"sv).append(tag).append(type_name).append("@@"sv).commit();
+	return emitMsvcTypeDescriptor(mangled_name);
 }
 
 // Helper: get or create symbol index for a function name (cached for O(1) repeated lookups)
