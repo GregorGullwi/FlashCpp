@@ -6825,9 +6825,6 @@ void IrToObjConverter<TWriterClass>::handleTypeid(const IrInstruction& instructi
 						}
 					}
 				}
-				if (type_name_handle.isValid()) {
-					return writer.get_or_create_class_typeinfo(StringTable::getStringView(type_name_handle));
-				}
 				return {};
 			}
 			return writer.get_or_create_builtin_typeinfo(type_index.category());
@@ -6961,7 +6958,7 @@ void IrToObjConverter<TWriterClass>::handleDynamicCast(const IrInstruction& inst
 
 	flushAllDirtyRegisters();
 
-	auto getClassTypeinfoSymbol = [&](TypeIndex type_index, std::string_view fallback_name) -> std::string {
+	auto getClassTypeinfoSymbol = [&](TypeIndex type_index) -> std::string {
 		if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
 			if (type_index.is_valid()) {
 				if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
@@ -6969,9 +6966,6 @@ void IrToObjConverter<TWriterClass>::handleDynamicCast(const IrInstruction& inst
 						return writer.get_or_create_class_typeinfo(struct_info);
 					}
 				}
-			}
-			if (!fallback_name.empty()) {
-				return writer.get_or_create_class_typeinfo(fallback_name);
 			}
 			return {};
 		}
@@ -7142,8 +7136,8 @@ void IrToObjConverter<TWriterClass>::handleDynamicCast(const IrInstruction& inst
 		// Step 4: Load the platform RTTI arguments.
 	if constexpr (std::is_same_v<TWriterClass, ElfFileWriter>) {
 			// Linux: __dynamic_cast(source_ptr, source_rtti, target_rtti, offset_hint)
-		std::string source_typeinfo_symbol = getClassTypeinfoSymbol(op.source_type_index, {});
-		std::string target_typeinfo_symbol = getClassTypeinfoSymbol(op.target_type_index, op.target_type_name);
+		std::string source_typeinfo_symbol = getClassTypeinfoSymbol(op.source_type_index);
+		std::string target_typeinfo_symbol = getClassTypeinfoSymbol(op.target_type_index);
 		if (source_typeinfo_symbol.empty() || target_typeinfo_symbol.empty()) {
 			throw InternalError("dynamic_cast requires emitted class RTTI symbols");
 		}

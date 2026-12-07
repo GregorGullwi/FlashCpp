@@ -1346,3 +1346,11 @@ Clang does not. The ELF path and the Linux build with MSVC-style names do not
 show the extra defined symbol. The plain-owner special-member corpus therefore
 uses only non-template controls; template-specialization spelling is covered by
 the plain-owner and specialization corpora.
+
+## ELF class RTTI fails closed on unpublished canonical identity
+
+Name-based `get_or_create_class_typeinfo(std::string_view)` is gone; ELF `typeid`,
+`dynamic_cast`, and vtable emission fail closed when a class has no published
+canonical identity. A user-defined constructor in a class-template specialization
+can still trigger a pre-existing codegen bad cast on RTTI-adjacent shapes; the
+reduced regression avoids that shape.
