@@ -2925,6 +2925,10 @@ std::optional<TypeSpecifierNode> ParserSemanticServices::getExpressionType(const
 	return owner_->getExpressionType(node);
 }
 
+SemanticExprInfo ParserSemanticServices::getExpressionSemantics(const ASTNode& node) const {
+	return owner_->expressionSemantics(node);
+}
+
 ValueCategory ParserSemanticServices::getExpressionValueCategory(const ASTNode& node) const {
 	return owner_->expressionValueCategory(node);
 }
@@ -7136,6 +7140,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 			if (const auto slot = getSlot(key); slot.has_value() && slot->has_type()) {
 				result.type_id = slot->type_id;
 				result.value_category = slot->value_category;
+				result.source_value_category = inferExpressionValueCategory(node);
 				result.cast_info_index = slot->cast_info_index;
 				result.flags = result.flags | SemanticExprFlags::IsResultPublished;
 				auto& results = requireFrontendContext().semanticExpressionResults();
@@ -8547,11 +8552,25 @@ SemanticExprInfo SemanticAnalysis::expressionSemantics(const ASTNode& node) {
 		}
 	}
 	result.type_id = inferExpressionType(node);
-	result.value_category = inferExpressionValueCategory(node);
+	result.source_value_category = inferExpressionValueCategory(node);
+	result.value_category = result.source_value_category;
 	if (const auto slot = getSlot(getExpressionKey(node)); slot.has_value()) {
 		result.cast_info_index = slot->cast_info_index;
 	}
 	return result;
+}
+
+ValueCategory SemanticAnalysis::expressionSourceValueCategory(const ASTNode& node) {
+	if (!node.is<ExpressionNode>()) {
+		return inferExpressionValueCategory(node);
+	}
+	if (const auto slot = getSlot(getExpressionKey(node)); slot.has_value() && slot->expression_result_id) {
+		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsResultPublished);
+		if (published != nullptr) {
+			return published->source_value_category;
+		}
+	}
+	return inferExpressionValueCategory(node);
 }
 
 const FunctionDeclarationNode* SemanticAnalysis::getResolvedOpCall(const void* key) const {
@@ -10843,6 +10862,7 @@ void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, C
 	SemanticExprInfo result;
 	result.type_id = slot.type_id;
 	result.value_category = slot.value_category;
+	result.source_value_category = inferExpressionValueCategory(init_expr);
 	result.cast_info_index = slot.cast_info_index;
 	result.flags = SemanticExprFlags::IsResultPublished | SemanticExprFlags::IsInitializerConstructorPublished;
 	result.initializer_constructor_cast_info_index = cast_info_index;
@@ -11004,16 +11024,15 @@ void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
 		if (!slot_type_is_local) {
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
 		}
-		if (published->type_id != slot.type_id || published->cast_info_index != slot.cast_info_index ||
-			published->value_category != slot.value_category) {
-			// Conversion annotation or re-normalization changed the source of the
-			// published result. Refresh the general fact and drop result authority;
-			// the dedicated publishers re-establish the operator or constructor flag
-			// when their fact still applies to the refreshed slot.
+		if (published->type_id != slot.type_id || published->cast_info_index != slot.cast_info_index || published->value_category != slot.value_category) {
+			// A conversion refreshes the converted type, cast, and category but
+			// never changes the expression's own category, so the published result
+			// stays authoritative and its source category remains valid. Dedicated
+			// publishers re-establish the operator or constructor flag when their
+			// fact still applies to the refreshed slot.
 			published->type_id = slot_type_is_local ? slot.type_id : CanonicalTypeId{};
 			published->cast_info_index = slot.cast_info_index;
 			published->value_category = slot.value_category;
-			published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsOperatorResultPublished);
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsInitializerConstructorPublished);
 			published->initializer_constructor_cast_info_index = {};
@@ -15211,7 +15230,8 @@ void SemanticAnalysis::publishResolvedBinaryOperatorResult(const ExpressionNode&
 	// re-resolve the declaration here: inferExpressionType and the call-target
 	// path own self-reference, auto returns, and canonical owner substitution.
 	published.type_id = slot->type_id;
-	published.value_category = inferExpressionValueCategory(ASTNode(&node));
+	published.value_category = slot->value_category;
+	published.source_value_category = inferExpressionValueCategory(ASTNode(&node));
 	published.cast_info_index = {};
 	published.flags = published.flags | SemanticExprFlags::IsOperatorResultPublished;
 }
