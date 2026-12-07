@@ -361,6 +361,7 @@ public:
 	std::string get_or_create_builtin_typeinfo(TypeCategory cat);
 	std::string get_or_create_class_typeinfo(std::string_view class_name);
 	std::string get_or_create_class_typeinfo(const StructTypeInfo* struct_info);
+	std::string get_or_create_class_typeinfo(TypeId type, const StructTypeInfo* struct_info);
 	std::string get_or_create_canonical_typeinfo(TypeId type);
 	std::string get_or_create_function_typeinfo(TypeId function_type, std::string_view type_code);
 	std::string get_or_create_pointer_typeinfo(TypeId pointer_type, std::string_view type_code);
@@ -441,6 +442,7 @@ private:
 	ELFIO::section* getSectionForType(SectionType type);
 	ELFIO::section* getOrCreateDataRelRoSection();
 	ELFIO::relocation_section_accessor* getOrCreateDataRelRoRelocationAccessor();
+	static std::string canonicalClassTypeinfoSymbol(CanonicalTypeTable& table, const StructTypeInfo* struct_info);
 	ELFIO::symbol_section_accessor* getSymbolAccessor();
 	ELFIO::section* getOrCreateRelocationSection(const std::string& section_name);
 	ELFIO::relocation_section_accessor* getRelocationAccessor(const std::string& rela_section_name);

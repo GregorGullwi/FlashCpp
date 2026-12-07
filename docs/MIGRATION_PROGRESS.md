@@ -351,7 +351,9 @@ These seed adjacent slices; the authoritative inventory is
   [remaining ABI work](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).
 - **Pointer RTTI:** `typeid` carries the canonical pointer or member-pointer
   `TypeId` to the ELF and COFF writers; COFF descriptors coalesce across
-  translation units. Remaining
+  translation units. Class, nested-class and class-template operands now publish
+  canonical `TypeId`s; ELF `_ZTS`/`_ZTI`, base references and catch type tables
+  use the canonical Itanium encoder. Remaining
   [reference binding](KNOWN_ISSUES.md#typeid-results-cannot-be-bound-to-a-type_info-reference)
   and [type publication](KNOWN_ISSUES.md#some-member-pointer-spellings-lose-type-identity-before-rtti-emission)
   gaps are in known issues; see the [RTTI plan](RTTI_IMPLEMENTATION_PLAN.md).

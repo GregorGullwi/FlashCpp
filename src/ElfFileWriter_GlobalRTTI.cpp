@@ -67,6 +67,27 @@ std::string encodeCanonicalTypeCode(CanonicalTypeTable& table, TypeId type) {
 	return std::string(builder.commit());
 }
 
+TypeId canonicalClassTypeIdForStructInfo(CanonicalTypeTable& table, const StructTypeInfo* struct_info) {
+	if (struct_info == nullptr) {
+		return {};
+	}
+	for (size_t slot = 1; slot < getTypeInfoCount(); ++slot) {
+		const TypeInfo* const type_info = tryGetTypeInfo(TypeIndex{slot});
+		if (type_info == nullptr || type_info->getStructInfo() != struct_info) {
+			continue;
+		}
+		CanonicalTypeTransaction transaction(table);
+		const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, *type_info);
+		if (imported.status != CanonicalTypeImportStatus::Supported) {
+			return {};
+		}
+		transaction.commit();
+		return imported.type;
+	}
+	return {};
+}
+
+
 void alignSectionData(ELFIO::section* section, size_t alignment) {
 	const size_t padding = (alignment - (section->get_size() % alignment)) % alignment;
 	if (padding != 0) {
@@ -294,109 +315,60 @@ std::string ElfFileWriter::get_or_create_builtin_typeinfo(TypeCategory cat) {
 }
 
 /**
- * @brief Get or create type_info symbol for a class type
- * @param class_name The name of the class
- * @return Symbol name for the type_info (e.g., "_ZTI7MyClass")
+ * @brief Get or create type_info for a class found by its published name.
+ * @param class_name The registered class name; identity comes from its TypeId.
+ * @return Canonical Itanium type_info symbol name.
  */
+std::string ElfFileWriter::canonicalClassTypeinfoSymbol(CanonicalTypeTable& table, const StructTypeInfo* struct_info) {
+	const TypeId type = canonicalClassTypeIdForStructInfo(table, struct_info);
+	if (!type) {
+		throw InternalError("RTTI: class has no published canonical TypeId");
+	}
+	return std::string(StringBuilder().append("_ZTI").append(encodeCanonicalTypeCode(table, type)).commit());
+}
+
 std::string ElfFileWriter::get_or_create_class_typeinfo(std::string_view class_name) {
-	std::string typeinfo_symbol = NameMangling::generateItaniumSpecialName("_ZTI", class_name);
-
-	// Check if we've already created this symbol
-	if (created_class_typeinfos_.find(typeinfo_symbol) != created_class_typeinfos_.end()) {
-		return typeinfo_symbol;
+	const StringHandle name_handle = StringTable::getOrInternStringHandle(class_name);
+	const auto it = getTypesByNameMap().find(name_handle);
+	if (it == getTypesByNameMap().end() || it->second == nullptr || it->second->getStructInfo() == nullptr) {
+		throw InternalError("RTTI: class name has no published canonical class identity");
 	}
+	return get_or_create_class_typeinfo(it->second->getStructInfo());
+}
 
-	std::string typename_symbol = NameMangling::generateItaniumSpecialName("_ZTS", class_name);
-
-	// ------------------------------------------------------------------
-	// 1. Create _ZTS<classname> in .rodata: the null-terminated type name
-	//    string, e.g. "11MyException\0" for class MyException.
-	// ------------------------------------------------------------------
-	std::string type_name_str = NameMangling::generateItaniumEncodedTypeName(class_name);
-	auto* rodata = getSectionByName(".rodata");
-	if (!rodata) {
-		throw std::runtime_error(".rodata section not found");
-	}
-	uint32_t name_offset = rodata->get_size();
-	rodata->append_data(type_name_str.c_str(), type_name_str.size() + 1);  // +1 for '\0'
-
-	// Expose _ZTS as a weak symbol (may be defined in multiple TUs)
-	getOrCreateSymbol(typename_symbol, ELFIO::STT_OBJECT, ELFIO::STB_WEAK,
-					  rodata->get_index(), name_offset, type_name_str.size() + 1);
-
-	// ------------------------------------------------------------------
-	// 2. Create _ZTI<classname> in .data.rel.ro: 16-byte structure with
-	//    two 8-byte absolute pointers filled in by linker relocations:
-	//      [0] vtable: _ZTVN10__cxxabiv117__class_type_infoE + 16
-	//      [8] name:   _ZTS<classname>
-	// ------------------------------------------------------------------
-	auto* data_rel_ro = getOrCreateDataRelRoSection();
-
-	const char zeros[16] = {};
-	uint32_t ti_offset = data_rel_ro->get_size();
-	data_rel_ro->append_data(zeros, 16);
-
-	// Expose _ZTI as a weak symbol so multiple TUs can define it
-	getOrCreateSymbol(typeinfo_symbol, ELFIO::STT_OBJECT, ELFIO::STB_WEAK,
-					  data_rel_ro->get_index(), ti_offset, 16);
-
-	// ------------------------------------------------------------------
-	// 3. Add R_X86_64_64 relocations for both pointer slots
-	// ------------------------------------------------------------------
-	ELFIO::relocation_section_accessor* rela_acc =
-		getOrCreateDataRelRoRelocationAccessor();
-
-	// Relocation 1: vtable pointer
-	// __class_type_info vtable is _ZTVN10__cxxabiv117__class_type_infoE.
-	// The typeinfo vtable pointer points 16 bytes into the vtable (past the
-	// offset-to-top and RTTI pointer fields), i.e., addend = 16.
-	auto vtable_sym_idx = getOrCreateSymbol(
-		"_ZTVN10__cxxabiv117__class_type_infoE", ELFIO::STT_NOTYPE, ELFIO::STB_GLOBAL);
-	rela_acc->add_entry(ti_offset, vtable_sym_idx, ELFIO::R_X86_64_64, 16);
-
-	// Relocation 2: type name pointer
-	auto name_sym_idx = getOrCreateSymbol(typename_symbol, ELFIO::STT_OBJECT, ELFIO::STB_WEAK);
-	rela_acc->add_entry(ti_offset + 8, name_sym_idx, ELFIO::R_X86_64_64, 0);
-
-	created_class_typeinfos_.insert(typeinfo_symbol);
-
-	FLASH_LOG_FORMAT(Codegen, Debug, "Created class typeinfo '{}' for class '{}' with ZTS '{}'",
-					 typeinfo_symbol, class_name, typename_symbol);
-
-	return typeinfo_symbol;
+std::string ElfFileWriter::get_or_create_class_typeinfo(const StructTypeInfo* struct_info) {
+	return get_or_create_class_typeinfo(canonicalClassTypeIdForStructInfo(requireFrontendContext().canonicalTypes(), struct_info), struct_info);
 }
 
 /**
- * @brief Get or create type_info symbol for a class type with inheritance hierarchy support.
+ * @brief Emit class type_info from the canonical Itanium type code.
  *
- * Emits the correct Itanium C++ ABI type_info based on the class's bases:
- *   - No bases          → __class_type_info    (16 bytes)
- *   - Single non-virt.  → __si_class_type_info (24 bytes)
+ * The ABI name is derived from the published canonical class TypeId, never
+ * from a registry or template-instantiation spelling. The hierarchy variant is
+ * selected from the class layout as before:
+ *   - No bases           → __class_type_info     (16 bytes)
+ *   - Single non-virt.   → __si_class_type_info  (24 bytes)
  *   - Multiple / virtual → __vmi_class_type_info (variable)
- *
- * Falls back to the flat __class_type_info overload when struct_info is null.
  */
-std::string ElfFileWriter::get_or_create_class_typeinfo(const StructTypeInfo* struct_info) {
-	if (!struct_info) {
-		return {};
+std::string ElfFileWriter::get_or_create_class_typeinfo(TypeId type, const StructTypeInfo* struct_info) {
+	if (!type || struct_info == nullptr) {
+		throw InternalError("RTTI: class typeinfo needs a canonical class type and published layout");
 	}
-
-	std::string_view class_name = StringTable::getStringView(struct_info->getName());
-
-	std::string typeinfo_symbol = NameMangling::generateItaniumSpecialName("_ZTI", class_name);
-
-	// Reuse the same cache as the flat overload so delegation for classes without bases
-	// cannot re-emit _ZTS/_ZTI symbols on a subsequent hierarchical lookup.
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	if (!isCanonicalClassTypeKind(table.node(type).kind)) {
+		throw InternalError("RTTI: canonical class typeinfo operand is not a class type");
+	}
+	const std::string type_code = encodeCanonicalTypeCode(table, type);
+	const std::string typeinfo_symbol(StringBuilder().append("_ZTI").append(type_code).commit());
 	if (created_class_typeinfos_.find(typeinfo_symbol) != created_class_typeinfos_.end()) {
 		return typeinfo_symbol;
 	}
-
+	created_class_typeinfos_.insert(typeinfo_symbol);
+	const std::string_view class_name = type_code;
 	const auto& base_classes = struct_info->base_classes;
 
-	// Choose hierarchy variant
 	if (base_classes.empty()) {
-		// Delegate to the flat overload (no inheritance)
-		return get_or_create_class_typeinfo(class_name);
+		return emitFlatCanonicalTypeinfo(type_code, "_ZTVN10__cxxabiv117__class_type_infoE");
 	}
 
 	// Recursively ensure base class type_infos exist first
@@ -409,18 +381,18 @@ std::string ElfFileWriter::get_or_create_class_typeinfo(const StructTypeInfo* st
 		}
 	}
 
-	std::string typename_symbol = NameMangling::generateItaniumSpecialName("_ZTS", class_name);
-	std::string type_name_str = NameMangling::generateItaniumEncodedTypeName(class_name);
-
+	const std::string typename_symbol(StringBuilder().append("_ZTS").append(type_code).commit());
 	auto* rodata = getSectionByName(".rodata");
 	if (!rodata)
 		throw std::runtime_error(".rodata section not found");
 
 	uint32_t name_offset = rodata->get_size();
-	rodata->append_data(type_name_str.c_str(), type_name_str.size() + 1);
+	rodata->append_data(type_code.data(), type_code.size());
+	const char name_terminator = '\0';
+	rodata->append_data(&name_terminator, 1);
 
 	getOrCreateSymbol(typename_symbol, ELFIO::STT_OBJECT, ELFIO::STB_WEAK,
-					  rodata->get_index(), name_offset, type_name_str.size() + 1);
+					  rodata->get_index(), name_offset, type_code.size() + 1);
 
 	// RTTI's vtable/name/base pointer slots require a relocatable RELRO object.
 	auto* data_rel_ro = getOrCreateDataRelRoSection();
@@ -462,18 +434,10 @@ std::string ElfFileWriter::get_or_create_class_typeinfo(const StructTypeInfo* st
 
 		// Reloc 3: base type_info
 		const auto& base = base_classes[0];
-		std::string base_zti;
-		if (const TypeInfo* base_ti = tryGetTypeInfo(base.type_index)) {
-			const StructTypeInfo* base_si = base_ti->getStructInfo();
-			if (base_si) {
-				std::string_view base_name = StringTable::getStringView(base_si->getName());
-				base_zti = NameMangling::generateItaniumSpecialName("_ZTI", base_name);
-			}
-		}
-		if (!base_zti.empty()) {
-			auto base_sym = getOrCreateSymbol(base_zti, ELFIO::STT_OBJECT, ELFIO::STB_WEAK);
-			rela_acc->add_entry(ti_offset + 16, base_sym, ELFIO::R_X86_64_64, 0);
-		}
+		const TypeInfo* base_ti = tryGetTypeInfo(base.type_index);
+		const std::string base_zti = canonicalClassTypeinfoSymbol(table, base_ti != nullptr ? base_ti->getStructInfo() : nullptr);
+		auto base_sym = getOrCreateSymbol(base_zti, ELFIO::STT_OBJECT, ELFIO::STB_WEAK);
+		rela_acc->add_entry(ti_offset + 16, base_sym, ELFIO::R_X86_64_64, 0);
 
 		FLASH_LOG_FORMAT(Codegen, Debug,
 						 "Created SI class typeinfo '{}' for '{}' (single base)",
@@ -601,18 +565,10 @@ std::string ElfFileWriter::get_or_create_class_typeinfo(const StructTypeInfo* st
 		// Reloc per base: base_type pointer
 		for (uint32_t i = 0; i < n_bases; ++i) {
 			const auto& base = base_classes[i];
-			std::string base_zti;
-			if (const TypeInfo* base_ti = tryGetTypeInfo(base.type_index)) {
-				const StructTypeInfo* base_si = base_ti->getStructInfo();
-				if (base_si) {
-					std::string_view base_name = StringTable::getStringView(base_si->getName());
-					base_zti = NameMangling::generateItaniumSpecialName("_ZTI", base_name);
-				}
-			}
-			if (!base_zti.empty()) {
-				auto base_sym = getOrCreateSymbol(base_zti, ELFIO::STT_OBJECT, ELFIO::STB_WEAK);
-				rela_acc->add_entry(ti_offset + 24 + i * 16, base_sym, ELFIO::R_X86_64_64, 0);
-			}
+			const TypeInfo* base_ti = tryGetTypeInfo(base.type_index);
+			const std::string base_zti = canonicalClassTypeinfoSymbol(table, base_ti != nullptr ? base_ti->getStructInfo() : nullptr);
+			auto base_sym = getOrCreateSymbol(base_zti, ELFIO::STT_OBJECT, ELFIO::STB_WEAK);
+			rela_acc->add_entry(ti_offset + 24 + i * 16, base_sym, ELFIO::R_X86_64_64, 0);
 		}
 
 		FLASH_LOG_FORMAT(Codegen, Debug,
@@ -620,7 +576,6 @@ std::string ElfFileWriter::get_or_create_class_typeinfo(const StructTypeInfo* st
 						 typeinfo_symbol, class_name, n_bases);
 	}
 
-	created_class_typeinfos_.insert(typeinfo_symbol);
 	return typeinfo_symbol;
 }
 
@@ -813,7 +768,7 @@ std::string ElfFileWriter::get_or_create_canonical_typeinfo(TypeId type) {
 		if (type_info == nullptr || type_info->getStructInfo() == nullptr) {
 			throw InternalError("typeid: canonical class type has no published StructTypeInfo");
 		}
-		return get_or_create_class_typeinfo(type_info->getStructInfo());
+		return get_or_create_class_typeinfo(type, type_info->getStructInfo());
 	}
 	default:
 		throw InternalError("typeid: canonical type_info emission does not support this type kind");
