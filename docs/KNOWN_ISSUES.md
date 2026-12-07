@@ -1341,3 +1341,12 @@ user-defined copy constructor and leaves the copy zero-initialized. A
 same-type prvalue new-expression such as `new Payload(Payload(21))` performs one
 redundant copy. Both behaviors predate initializer-constructor publication and
 remain open; the reduced regression uses other cases and does not pin either.
+
+## Windows COFF emits an implicit constructor for a class-template object
+
+A class-template specialization that enters COFF codegen emits a synthetic
+trivial constructor such as `??0?$Box@_K@...` even when no object is constructed;
+Clang does not. The ELF path and the Linux build with MSVC-style names do not
+show the extra defined symbol. The plain-owner special-member corpus therefore
+uses only non-template controls; template-specialization spelling is covered by
+the plain-owner and specialization corpora.

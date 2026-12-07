@@ -1646,25 +1646,35 @@ inline std::string_view getItaniumOrderedMemberPointerClassName(
 	return getItaniumMemberPointerClassName(output, type_node);
 }
 
+enum class ItaniumTemplateIdNesting : uint8_t { Inferred, Nested };
+
 // Encode an Itanium template-id name (primary name plus <template-args>) with
 // substitution compression. A repeated full specialization is replaced by one
 // back-reference; a repeated primary prefix keeps the N...E wrapper and emits
 // the back-reference for the prefix before the argument list.
 template <typename OutputType, typename AppendArgs>
-inline void appendItaniumTemplateIdName(OutputType& output, std::string_view qualified_name, std::string_view full_key, AppendArgs&& append_args) {
+inline void appendItaniumTemplateIdName(OutputType& output, std::string_view qualified_name, std::string_view full_key, AppendArgs&& append_args,
+	ItaniumTemplateIdNesting nesting) {
+	const bool force_nested = nesting == ItaniumTemplateIdNesting::Nested;
 	if constexpr (!ItaniumSubsAware<OutputType>) {
+		if (force_nested) {
+			output += 'N';
+		}
 		appendItaniumQualifiedTypeName(output, qualified_name);
 		append_args(output);
+		if (force_nested) {
+			output += 'E';
+		}
 	} else {
-		if (output.tryEmitSubstitution(full_key)) {
+		if (!force_nested && output.tryEmitSubstitution(full_key)) {
 			return;
 		}
 		const size_t first_separator = qualified_name.find("::");
 		const size_t next_separator = first_separator == std::string_view::npos
 			? std::string_view::npos
 			: qualified_name.find("::", first_separator + 2);
-		const bool nested = first_separator != std::string_view::npos &&
-			!(first_separator == 3 && qualified_name.starts_with("std::") && next_separator == std::string_view::npos);
+		const bool nested = force_nested || (first_separator != std::string_view::npos &&
+			!(first_separator == 3 && qualified_name.starts_with("std::") && next_separator == std::string_view::npos));
 		const std::string prefix_key = computeItaniumTypeSubstitutionKey(qualified_name);
 		if (nested) {
 			output += 'N';
@@ -2495,19 +2505,14 @@ inline void appendCanonicalItaniumTemplateSpecializationName(OutputType& output,
 	const NamespaceHandle ns = type_info->sourceNamespace().isValid()
 		? type_info->sourceNamespace()
 		: type_info->namespaceHandle();
-	StringBuilder qualified_builder;
-	for (const std::string_view component : buildNamespacePathFromHandle(ns)) {
-		qualified_builder.append(component).append("::");
-	}
-	qualified_builder.append(primary);
-	const std::string qualified_name(qualified_builder.commit());
+	const std::string_view qualified_name = buildQualifiedNameFromHandle(ns, primary);
 	StringBuilder key_builder;
 	key_builder.append(computeItaniumTypeSubstitutionKey(qualified_name));
 	appendCanonicalItaniumTemplateArgs<StringBuilder, false>(key_builder, table, specialization);
-	const std::string full_key(key_builder.commit());
+	const std::string_view full_key = key_builder.commit();
 	appendItaniumTemplateIdName(output, qualified_name, full_key, [&](OutputType& args_output) {
 		appendCanonicalItaniumTemplateArgs<OutputType, UseSubstitutions>(args_output, table, specialization);
-	});
+	}, ItaniumTemplateIdNesting::Inferred);
 }
 
 inline std::string_view canonicalBuiltinItaniumTypeCode(CanonicalBuiltinKind kind) {
@@ -2688,6 +2693,58 @@ inline void appendCanonicalItaniumTypeCodeImpl(OutputType& output, CanonicalType
 	default:
 		throw InternalError("Itanium name mangling: canonical type kind is not encodable");
 	}
+}
+
+// Compose an Itanium special-member name from the published canonical owner.
+// The owner's EntityId/TypeId decides the name; an instantiated registry
+// spelling never reaches the symbol. The final marker (C1/C2) is part of the
+// unqualified name, so it stays outside the owner's substitution prefixes.
+// An owner whose primary name is not published is still unmigrated; return
+// false so the caller keeps the narrow compatibility spelling for that shape.
+template <typename OutputType>
+inline bool tryAppendCanonicalItaniumSpecialMemberOwner(OutputType& output, CanonicalTypeTable& table, TypeId owner, std::string_view marker) {
+	const CanonicalTypeKind kind = table.node(owner).kind;
+	if (kind == CanonicalTypeKind::TemplateSpecialization) {
+		const TypeId specialization = tryResolvePlainOwnerMemberSpecialization(table, owner).value_or(owner);
+		if (!isMigratableItaniumSpecialization(table, specialization)) {
+			return false;
+		}
+		const TypeInfo* const info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, specialization);
+		if (info == nullptr || !info->baseTemplateName().isValid()) {
+			return false;
+		}
+		const std::string_view primary = StringTable::getStringView(info->baseTemplateName());
+		if (!isSimplePublishedName(primary)) {
+			return false;
+		}
+		const NamespaceHandle ns = info->sourceNamespace().isValid() ? info->sourceNamespace() : info->namespaceHandle();
+		const std::string_view qualified_name = buildQualifiedNameFromHandle(ns, primary);
+		StringBuilder key_builder;
+		key_builder.append(computeItaniumTypeSubstitutionKey(qualified_name));
+		appendCanonicalItaniumTemplateArgs<StringBuilder, false>(key_builder, table, specialization);
+		const std::string_view full_key = key_builder.commit();
+		appendItaniumTemplateIdName(output, qualified_name, full_key, [&](OutputType& name_output) {
+			appendCanonicalItaniumTemplateArgs<OutputType, true>(name_output, table, specialization);
+			name_output += marker;
+		}, ItaniumTemplateIdNesting::Nested);
+		return true;
+	}
+	if (kind != CanonicalTypeKind::Record && kind != CanonicalTypeKind::NestedRecord) {
+		return false;
+	}
+	const TypeInfo* const info = tryFindPublishedCanonicalClassTypeInfo(table, owner);
+	if (info == nullptr) {
+		return false;
+	}
+	const NamespaceHandle ns = info->sourceNamespace().isValid() ? info->sourceNamespace() : info->namespaceHandle();
+	const std::string_view simple_name = StringTable::getStringView(info->name());
+	if (!isSimplePublishedName(simple_name)) {
+		return false;
+	}
+	const std::string_view qualified_name = buildQualifiedNameFromHandle(ns, simple_name);
+	appendItaniumTemplateIdName(output, qualified_name, computeItaniumTypeSubstitutionKey(qualified_name),
+		[&](OutputType& name_output) { name_output += marker; }, ItaniumTemplateIdNesting::Nested);
+	return true;
 }
 
 template <typename OutputType>
@@ -3064,6 +3121,16 @@ inline void generateItaniumMangledName(OutputType& output, std::string_view func
 	bool is_const_method, ReferenceQualifier function_ref_qualifier, ConstructorVariant constructor_variant, std::string_view destructor_marker) {
 	setItaniumEnclosingOwnerFlag(output, struct_name, namespace_path);
 	std::string_view struct_name_sv = StringTable::getStringView(struct_name);
+	// Assignment is an operator code, not a source spelling: Itanium emits aS
+	// without the length prefix used for ordinary unqualified names.
+	const auto appendUnqualifiedName = [&](OutputType& name_output, std::string_view name) {
+		if (name == "operator=") {
+			name_output += "aS";
+			return;
+		}
+		name_output += std::to_string(name.size());
+		name_output += name;
+	};
 	// Start with _Z prefix
 	output += "_Z";
 
@@ -3147,14 +3214,10 @@ inline void generateItaniumMangledName(OutputType& output, std::string_view func
 				// C1 = complete, C2 = base, C3 = allocating
 				output += constructor_variant == ConstructorVariant::BaseObject ? "C2" : "C1";
 			} else {
-				// Regular function: <length><name>
-				output += std::to_string(func_name.size());
-				output += func_name;
+				appendUnqualifiedName(output, func_name);
 			}
 		} else {
-			// Regular function: <length><name>
-			output += std::to_string(func_name.size());
-			output += func_name;
+			appendUnqualifiedName(output, func_name);
 		}
 
 		// End nested-name
@@ -3162,12 +3225,9 @@ inline void generateItaniumMangledName(OutputType& output, std::string_view func
 	} else if (is_std_only) {
 		// Special case: std namespace uses "St" prefix without nested-name encoding
 		output += "St";
-		output += std::to_string(func_name.size());
-		output += func_name;
+		appendUnqualifiedName(output, func_name);
 	} else {
-		// Simple function name: <length><name>
-		output += std::to_string(func_name.size());
-		output += func_name;
+		appendUnqualifiedName(output, func_name);
 	}
 
 	// Add parameter types
@@ -3718,6 +3778,10 @@ public:
 	MsvcManglingCtx(StringBuilder& output, CanonicalTypeTable& table, bool use_canonical_signature)
 		: output_(output), table_(table), use_canonical_signature_(use_canonical_signature) {}
 
+	TypeId tryImportEncodableOwner(const TypeInfo& owner) {
+		return tryImportSpecialMemberOwner(owner);
+	}
+
 	~MsvcManglingCtx() {
 		while (!template_scopes_.empty()) {
 			template_scopes_.back().builder.reset();
@@ -3757,16 +3821,21 @@ public:
 		out() += "@YA";
 	}
 
-	// Special-member codes do not occupy a name back-reference slot.
-	bool tryAppendSpecialMemberHead(std::string_view code, const TypeInfo& owner, AccessSpecifier access, ReferenceQualifier ref, CVQualifier cv,
+	// Special-member codes do not occupy a name back-reference slot. The
+	// canonical owner overload is the authority for migrated special members.
+	bool tryAppendSpecialMemberHead(std::string_view code, TypeId type, AccessSpecifier access, ReferenceQualifier ref, CVQualifier cv,
 		CallingConvention calling_convention, MsvcMemberVirtuality virtuality) {
-		const TypeId type = tryImportSpecialMemberOwner(owner);
 		if (!type) {
 			return false;
 		}
 		out() += code;
 		appendSpecialMemberOwnerAndQualifiers(type, access, ref, cv, calling_convention, virtuality);
 		return true;
+	}
+
+	bool tryAppendSpecialMemberHead(std::string_view code, const TypeInfo& owner, AccessSpecifier access, ReferenceQualifier ref, CVQualifier cv,
+		CallingConvention calling_convention, MsvcMemberVirtuality virtuality) {
+		return tryAppendSpecialMemberHead(code, tryImportSpecialMemberOwner(owner), access, ref, cv, calling_convention, virtuality);
 	}
 
 	bool tryAppendConstructorTemplateHead(const TypeInfo& owner, AccessSpecifier access, std::span<const TemplateParameterNode> parameters,
@@ -4768,18 +4837,24 @@ inline MangledName generateMangledName(std::string_view func_name, const TypeSpe
 		function_ref_qualifier, is_static_member, ConstructorVariant::Complete);
 }
 
+// A special member's owner must come from published canonical identity. An
+// invalid import is mangling input corruption; an unmigrated owner such as a
+// member-owned alias specialization keeps the existing narrow spelling path.
+inline TypeId tryImportCanonicalSpecialMemberOwner(CanonicalTypeTable& table, const TypeInfo& owner) {
+	StringBuilder probe_builder;
+	MsvcManglingCtx probe(probe_builder, table, true);
+	const TypeId imported = probe.tryImportEncodableOwner(owner);
+	probe_builder.reset();
+	return imported;
+}
+
 inline MangledName tryGenerateMsvcAssignmentName(const FunctionDeclarationNode& function) {
 	if (g_mangling_style != ManglingStyle::MSVC || !function.is_member_function() ||
 		function.decl_node().identifier_token().value() != "operator=" || function.parameter_nodes().size() != 1) {
 		return {};
 	}
-	const TypeInfo* owner = tryGetTypeInfo(function.access_owner_type_index());
-	if (owner == nullptr || !owner->isTemplateInstantiation()) {
-		const StringHandle owner_name = function.semantic_owner_name().isValid() ? function.semantic_owner_name() :
-			StringTable::getOrInternStringHandle(function.parent_struct_name());
-		owner = findTypeByName(owner_name);
-	}
-	const StructTypeInfo* const record = owner != nullptr && owner->isTemplateInstantiation() ? owner->getStructInfo() : nullptr;
+	const TypeInfo* const owner = tryGetTypeInfo(function.access_owner_type_index());
+	const StructTypeInfo* const record = owner != nullptr ? owner->getStructInfo() : nullptr;
 	if (record == nullptr) {
 		return {};
 	}
@@ -4791,9 +4866,14 @@ inline MangledName tryGenerateMsvcAssignmentName(const FunctionDeclarationNode& 
 		if (member.operator_kind == OverloadableOperator::Assign && !record->isOwnTypeIndex(parameter.type_index())) {
 			return {};
 		}
+		CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+		const TypeId owner_type = tryImportCanonicalSpecialMemberOwner(table, *owner);
+		if (!owner_type) {
+			return {};
+		}
 		StringBuilder builder;
-		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
-		if (!context.tryAppendSpecialMemberHead("??4", *owner, member.access, member.ref_qualifier, member.cv_qualifier,
+		MsvcManglingCtx context(builder, table, true);
+		if (!context.tryAppendSpecialMemberHead("??4", owner_type, member.access, member.ref_qualifier, member.cv_qualifier,
 			function.calling_convention(), MsvcMemberVirtuality::NonVirtual)) {
 			builder.reset();
 			return {};
@@ -4984,41 +5064,74 @@ inline bool usesMsvcMostDerivedConstructorFlag(const StructTypeInfo* record) {
 	return g_mangling_style == ManglingStyle::MSVC && record != nullptr && !record->virtual_bases.empty();
 }
 
-// Use the same published owner and selected declaration for definitions and relocations.
-inline MangledName generateMangledNameForConstructor(const TypeInfo& owner, const ConstructorDeclarationNode* ctor, ConstructorVariant variant) {
-	const std::span<const ASTNode> params = ctor == nullptr ? std::span<const ASTNode>{} : ctor->parameter_nodes();
-	if (g_mangling_style == ManglingStyle::MSVC && (ctor == nullptr || !ctor->has_template_parameters())) {
-		const TypeInfo* const declaring_type = ctor == nullptr ? nullptr : tryGetTypeInfo(ctor->owning_type_index());
-		const TypeInfo& mangling_owner = declaring_type != nullptr ? *declaring_type : owner;
-		const StructTypeInfo* const record = mangling_owner.getStructInfo();
-		const ConstructorDeclarationNode* const source = ctor == nullptr ? nullptr : ctor->template_specialization_source();
-		if (record != nullptr && (source != nullptr || mangling_owner.isTemplateInstantiation() || !record->virtual_bases.empty())) {
-			const AccessSpecifier access = ctor != nullptr ? ctor->access() : AccessSpecifier::Public;
-			StringBuilder builder;
-			MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
-			bool appended;
-			if (source != nullptr) {
-				// The snapshot's innermost scope holds the constructor's own deduced
-				// arguments. The canonical owner supplies any enclosing class arguments.
-				const TemplateEnvironmentSnapshotNode* const snapshot = ctor->outer_template_environment_snapshot();
-				appended = snapshot != nullptr && context.tryAppendConstructorTemplateHead(mangling_owner, access, source->template_parameters(),
-					snapshot->bindings);
-			} else {
-				appended = context.tryAppendSpecialMemberHead("??0", mangling_owner, access, ReferenceQualifier::None, CVQualifier::None,
-					CallingConvention::Default, MsvcMemberVirtuality::NonVirtual);
-			}
-			if (appended) {
-				builder.append('@');
-				for (const auto& param : params) {
-					context.appendSyntaxType(param.as<DeclarationNode>().type_specifier_node(), MsvcTypeUse::Parameter);
-				}
-				context.appendFunctionEnd(params.empty(), ctor != nullptr && ctor->is_variadic(), false);
-				return MangledName(builder.commit());
-			}
-			builder.reset();
+inline MangledName generateCanonicalItaniumConstructorName(CanonicalTypeTable& table, TypeId owner_type, const TypeInfo& owner,
+	std::span<const ASTNode> params, ConstructorVariant variant) {
+	StringBuilder builder;
+	ItaniumManglingCtx context(builder);
+	context += "_Z";
+	const std::string_view marker = variant == ConstructorVariant::BaseObject ? "C2" : "C1";
+	if (!tryAppendCanonicalItaniumSpecialMemberOwner(context, table, owner_type, marker)) {
+		builder.reset();
+		return generateMangledNameForConstructor(owner.name(), params, {}, variant);
+	}
+	if (params.empty()) {
+		context += 'v';
+	} else {
+		for (const ASTNode& param : params) {
+			appendItaniumTypeCode(context, param.as<DeclarationNode>().type_specifier_node(), true);
 		}
 	}
-	return generateMangledNameForConstructor(owner.name(), params, {}, variant);
+	return MangledName(builder.commit());
+}
+
+// Use the same published owner and selected declaration for definitions and relocations.
+// Constructor-template arguments are still a declaration-identity boundary, so
+// those keep the existing compatibility spelling until boundary 6 publishes them.
+// Itanium class-template owners also stay on that narrow path: importing their
+// deep argument chains here made constructor mangling eagerly materialize them.
+inline MangledName generateMangledNameForConstructor(const TypeInfo& owner, const ConstructorDeclarationNode* ctor, ConstructorVariant variant) {
+	const std::span<const ASTNode> params = ctor == nullptr ? std::span<const ASTNode>{} : ctor->parameter_nodes();
+	if (g_mangling_style == ManglingStyle::Itanium && owner.isTemplateInstantiation()) {
+		return generateMangledNameForConstructor(owner.name(), params, {}, variant);
+	}
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	const TypeId owner_type = tryImportCanonicalSpecialMemberOwner(table, owner);
+	if (!owner_type || (ctor != nullptr && ctor->has_template_parameters())) {
+		return generateMangledNameForConstructor(owner.name(), params, {}, variant);
+	}
+	if (g_mangling_style == ManglingStyle::Itanium) {
+		return generateCanonicalItaniumConstructorName(table, owner_type, owner, params, variant);
+	}
+	const TypeInfo* const declaring_type = ctor == nullptr ? nullptr : tryGetTypeInfo(ctor->owning_type_index());
+	const TypeInfo& mangling_owner = declaring_type != nullptr ? *declaring_type : owner;
+	const TypeId mangling_owner_type = declaring_type != nullptr ? tryImportCanonicalSpecialMemberOwner(table, mangling_owner) : owner_type;
+	if (!mangling_owner_type) {
+		return generateMangledNameForConstructor(owner.name(), params, {}, variant);
+	}
+	const ConstructorDeclarationNode* const source = ctor == nullptr ? nullptr : ctor->template_specialization_source();
+	const AccessSpecifier access = ctor != nullptr ? ctor->access() : AccessSpecifier::Public;
+	StringBuilder builder;
+	MsvcManglingCtx context(builder, table, true);
+	bool appended;
+	if (source != nullptr) {
+		// The snapshot's innermost scope holds the constructor's own deduced
+		// arguments. The canonical owner supplies any enclosing class arguments.
+		const TemplateEnvironmentSnapshotNode* const snapshot = ctor->outer_template_environment_snapshot();
+		appended = snapshot != nullptr && context.tryAppendConstructorTemplateHead(mangling_owner, access, source->template_parameters(), snapshot->bindings);
+	} else {
+		appended = context.tryAppendSpecialMemberHead("??0", mangling_owner_type, access, ReferenceQualifier::None, CVQualifier::None,
+			CallingConvention::Default, MsvcMemberVirtuality::NonVirtual);
+	}
+	if (!appended) {
+		builder.reset();
+		return generateMangledNameForConstructor(owner.name(), params, {}, variant);
+	}
+	builder.append('@');
+	for (const auto& param : params) {
+		context.appendSyntaxType(param.as<DeclarationNode>().type_specifier_node(), MsvcTypeUse::Parameter);
+	}
+	context.appendFunctionEnd(params.empty(), ctor != nullptr && ctor->is_variadic(), false);
+	return MangledName(builder.commit());
 }
 
 // Generate MSVC mangled name for a destructor
@@ -5193,11 +5306,7 @@ inline MangledName generateMangledNameFromNode(
 	const ConstructorDeclarationNode& ctor_node,
 	std::span<const std::string_view> namespace_path,
 	ConstructorVariant constructor_variant) {
-	return generateMangledNameForConstructor(
-		ctor_node.struct_name(),
-		ctor_node.parameter_nodes(),
-		namespace_path,
-		constructor_variant);
+	return generateMangledNameForConstructor(ctor_node.struct_name(), ctor_node.parameter_nodes(), namespace_path, constructor_variant);
 }
 
 // Generate mangled name from a DestructorDeclarationNode
