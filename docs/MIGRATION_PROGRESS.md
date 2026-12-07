@@ -7,14 +7,15 @@ the current boundary state and validation contract; completed implementation
 history belongs in git and the regression suite. Unresolved gaps are documented
 only in [KNOWN_ISSUES](KNOWN_ISSUES.md); link there instead of restating them.
 
-## Next boundary: 3B (ABI-conforming mangling)
+## Next boundary: 3B ABI gaps (Gate 1 still open)
 
-Boundary 3A is complete on its exit criteria, so Gate 1's identity half is met.
-Next is Itanium `<template-args>`/substitution compression and MSVC template-name
-encoding/back references, constructor/destructor variants, and mangling from
-`EntityId`, canonical types, and target ABI only. Mangled names must match clang
-or MSVC byte-for-byte on a fixed corpus, be parse-order independent, and never
-use the proprietary `$hash` form or `find('$')` recovery sites.
+Boundary 3A is complete; 3B now has canonical COFF and Itanium callables,
+specializations, constructor/destructor and constructor-template owners. Gate 1
+is not closed: class RTTI names, deferred-alias targets, plain-class/Itanium
+constructor owners, and the remaining `$hash`/`find('$')` paths still use
+compatibility encoders. Boundary 4 semantic-result bridges are landing
+iteratively and must consume published result slots. Mangled names must stay
+byte-for-byte clang/MSVC on the pinned corpora and parse-order independent.
 
 The lvalue-marker bridge in the projectable conversion planner is now confined
 to a two-argument compatibility overload: the planner takes an explicit
