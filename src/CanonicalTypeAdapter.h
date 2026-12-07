@@ -13,6 +13,26 @@
 #include <string>
 #include <unordered_set>
 
+// A deferred alias materialization journals the partial import surface of its
+// target as an alias of the complete canonical target. Later direct uses import
+// an owner from that same partial row, so redirect the owner TypeId through the
+// published fact instead of recomposing a chain from the stale surface. Shapes
+// without a published target keep their imported identity and fail closed.
+inline TypeId resolvePublishedCanonicalOwner(CanonicalTypeTable& table, TypeId imported) {
+	if (!imported) {
+		return imported;
+	}
+	FrontendContext* context = frontendContext();
+	if (context == nullptr) {
+		return imported;
+	}
+	const std::optional<TypeId> published = context->templateDecls().canonicalAliasTarget(imported);
+	if (!published.has_value() || table.hasDependentTypeComponents(*published)) {
+		return imported;
+	}
+	return *published;
+}
+
 inline std::optional<TypeCategory> canonicalBuiltinToTypeCategory(
 	CanonicalBuiltinKind builtin) {
 	switch (builtin) {
@@ -1097,7 +1117,7 @@ inline CanonicalTypeImport importCanonicalMemberPointer(CanonicalTypeTable& tabl
 	if (!owner && !owner_entity) {
 		return {{}, CanonicalTypeImportStatus::UnmigratedCallable};
 	}
-	const TypeId canonical_owner = owner ? owner : table.record(owner_entity);
+	const TypeId canonical_owner = resolvePublishedCanonicalOwner(table, owner ? owner : table.record(owner_entity));
 	if (syntax.category() == TypeCategory::MemberFunctionPointer ||
 		(syntax.has_function_signature() && syntax.has_member_class())) {
 		if (!syntax.has_function_signature()) {
@@ -1392,7 +1412,7 @@ inline CanonicalTypeImport importCanonicalTemplateSpecialization(CanonicalTypeTa
 	if (syntax.is_alias_template_specialization()) {
 		id = table.aliasTemplateSpecialization(syntax.specialization_template_decl(), argument_ids);
 	} else if (syntax.has_specialization_owner()) {
-		const TypeId owner = syntax.specialization_owner_type_id();
+		const TypeId owner = resolvePublishedCanonicalOwner(table, syntax.specialization_owner_type_id());
 		if (!isCanonicalClassTypeKind(table.node(owner).kind)) {
 			return {{}, CanonicalTypeImportStatus::UnmigratedNominal};
 		}
@@ -2957,7 +2977,7 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 				if (!isCanonicalClassTypeKind(table.node(completed->type).kind)) {
 					return CanonicalTypeImport{{}, CanonicalTypeImportStatus::UnmigratedNominal};
 				}
-				parent.member_owner_specialization = completed->type;
+				parent.member_owner_specialization = resolvePublishedCanonicalOwner(table, completed->type);
 				parent.waiting_for_member_owner = false;
 				completed.reset();
 				continue;

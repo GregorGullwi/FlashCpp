@@ -11,9 +11,8 @@ only in [KNOWN_ISSUES](KNOWN_ISSUES.md); link there instead of restating them.
 
 Boundary 3A is complete; 3B now has canonical COFF and Itanium callables,
 specializations, constructor/destructor and constructor-template owners. Gate 1
-is not closed: class RTTI names, direct nested or member-pointer uses after
-member-owned aliases, Itanium class-template constructor owners, and the
-remaining `$hash`/`find('$')` paths still use compatibility encoders. Boundary 4 semantic-result bridges are landing
+is not closed: class RTTI names, Itanium class-template constructor owners, and
+the remaining `$hash`/`find('$')` paths still use compatibility encoders. Boundary 4 semantic-result bridges are landing
 iteratively and must consume published result slots. Mangled names must stay
 byte-for-byte clang/MSVC on the pinned corpora and parse-order independent.
 
