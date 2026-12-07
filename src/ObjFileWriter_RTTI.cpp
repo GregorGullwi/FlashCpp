@@ -1069,13 +1069,15 @@ std::string ObjectFileWriter::get_or_create_canonical_typeinfo(TypeId type) {
 	return emitMsvcTypeDescriptor(mangler.encode(type));
 }
 
+std::string ObjectFileWriter::get_or_create_type_descriptor(const TypeInfo& class_type) {
+	return get_or_create_canonical_typeinfo(canonicalTypeIdForRttiClass(class_type));
+}
+
 // Get or create MSVC ??_R0 Type Descriptor symbol for a class.
 // Returns the symbol name (e.g., "??_R0?AVMyClass@@@8").
 // If the descriptor doesn't exist yet, it is emitted as a SELECT_ANY COMDAT.
 std::string ObjectFileWriter::get_or_create_type_descriptor(std::string_view class_name) {
-	// Exception metadata still passes spellings here, including non-class
-	// declarators. Keep its legacy descriptor; class RTTI uses the canonical
-	// TypeIndex overload or the vtable path instead.
+	// Legacy exception metadata for non-class declarators still uses spellings.
 	const TypeInfo* type_info = findTypeByName(StringTable::getOrInternStringHandle(class_name));
 	const StructTypeInfo* struct_info = type_info != nullptr ? type_info->getStructInfo() : nullptr;
 	const char tag = struct_info == nullptr ? 'V' : (struct_info->default_access == AccessSpecifier::Private ? 'V' : 'U');
@@ -1135,7 +1137,7 @@ std::string ObjectFileWriter::get_or_create_type_descriptor(std::string_view cla
 	if (type_info == nullptr) {
 		throw InternalError("MSVC RTTI: class has no published TypeInfo");
 	}
-	return emitMsvcTypeDescriptor(canonicalMsvcTypeNameForRttiClass(*type_info));
+	return get_or_create_type_descriptor(*type_info);
 }
 
 std::string ObjectFileWriter::get_or_create_builtin_type_descriptor(TypeCategory cat) {

@@ -101,6 +101,25 @@ void AstToIr::visitTryStatementNode(const TryStatementNode& node) {
 			CatchBeginOp catch_op;
 			catch_op.exception_temp = exception_temp;
 			catch_op.type_index = type_index.withCategory(type_node.type());
+			if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC && type_node.runtime_pointer_depth() == 0 && !type_node.is_array() &&
+				!type_node.has_function_signature() && is_struct_type(type_node.category())) {
+				CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+				CanonicalTypeTransaction transaction(table);
+				const auto imported = tryImportSupportedCanonicalWithClassFallback(table, type_node, CanonicalTypeImportContext::Exact);
+				if (!imported) {
+					throw InternalError("MSVC EH: catch class has no canonical type identity");
+				}
+				TypeId caught_type = *imported;
+				const auto caught_node = table.node(caught_type);
+				if (caught_node.kind == CanonicalTypeKind::LValueReference || caught_node.kind == CanonicalTypeKind::RValueReference) {
+					caught_type = caught_node.child;
+				}
+				caught_type = resolvePublishedCanonicalOwner(table, table.withoutTopLevelQualifiers(caught_type));
+				if (isCanonicalClassTypeKind(table.node(caught_type).kind)) {
+					catch_op.canonical_class_type = caught_type;
+					transaction.commit();
+				}
+			}
 			catch_op.exception_size_in_bits = SizeInBits{
 				requireConcreteAliasResolvedTypeSizeBits(type_node, "catch exception object")};
 			catch_op.catch_end_label = catch_end_label;
