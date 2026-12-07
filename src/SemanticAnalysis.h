@@ -771,6 +771,10 @@ private:
 		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type);
 	void publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
 	void publishResolvedBinaryOperatorResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
+	// A slot can carry an ExprId minted by a different semantic arena (template
+	// replay or speculative parsing). Validate both the arena record and its
+	// CanonicalTypeId before a query materializes it through TypeContext::get().
+	const SemanticExprInfo* findUsablePublishedResult(ExprId id, SemanticExprFlags required_flag) const;
 	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultTypeFromDeclaration(const BinaryOperatorNode& binary,
 		const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
 	bool tryAnnotateLocalInitSameTypeConstructor(const ASTNode& expr_node, CanonicalTypeId init_type_id, CanonicalTypeId target_type_id);
