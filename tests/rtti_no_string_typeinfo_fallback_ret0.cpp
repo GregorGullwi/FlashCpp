@@ -2,12 +2,17 @@
 // identity, not through the registry spelling. This reduced, non-standard-
 // library regression exercises both typeid and dynamic_cast on a plain class,
 // a class-template specialization, and a nested class, with mixed native widths.
+// It also checks the dynamic type reached through a secondary base vtable.
 // It uses only language operators; no standard header is required.
 
 namespace rtti_no_string_fallback {
 struct Base {
 	char tag;
 	virtual ~Base() {}
+};
+struct Secondary {
+	int tag;
+	virtual ~Secondary() {}
 };
 struct Wide : Base {
 	short small_value;
@@ -18,7 +23,7 @@ template <class T, class U> struct Pair : Base {
 	U second;
 };
 struct Holder {
-	struct Inner : Base {
+	struct Inner : Base, Secondary {
 		short small_value;
 		long long large_value;
 	};
@@ -34,6 +39,7 @@ int main() {
 	const Base* wide_base = &wide;
 	const Base* pair_base = &pair;
 	const Base* inner_base = &inner;
+	const Secondary* inner_secondary = &inner;
 
 	if (typeid(wide) != typeid(Wide)) {
 		return 1;
@@ -65,6 +71,9 @@ int main() {
 	if (typeid(Wide) == typeid(Pair<short, long long>) || typeid(Wide) == typeid(Holder::Inner) ||
 		typeid(Pair<short, long long>) == typeid(Holder::Inner)) {
 		return 10;
+	}
+	if (typeid(*inner_secondary) != typeid(Holder::Inner)) {
+		return 11;
 	}
 	return 0;
 }

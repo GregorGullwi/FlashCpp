@@ -1128,14 +1128,12 @@ private:
 	// VTable tracking
 	struct VTableInfo {
 		StringHandle vtable_symbol;	// e.g., "??_7Base@@6B@" or "_ZTV4Base"
-		StringHandle class_name;
+		TypeIndex complete_object_type_index;
 		TypeIndex subobject_type_index{};
 		int64_t offset_to_top = 0;
 		std::vector<std::string> function_symbols;  // Mangled function names in vtable order
-		std::vector<std::string> base_class_names;  // Base class names for RTTI (legacy)
 		std::vector<ObjectFileWriter::BaseClassDescriptorInfo> base_class_info; // Detailed base class info for RTTI
 		std::vector<int64_t> virtual_base_offsets; // Runtime offsets indexed by the source subobject's virtual-base order
-		const RTTITypeInfo* rtti_info;  // Pointer to RTTI information for this class (nullptr if not polymorphic)
 	};
 	std::vector<VTableInfo> vtables_;
 	struct ThisAdjustingThunk {

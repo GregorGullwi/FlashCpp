@@ -367,7 +367,9 @@ public:
 	std::string get_or_create_member_pointer_typeinfo(TypeId member_pointer_type, std::string_view type_code);
 	std::string emitCanonicalTypeName(std::string_view type_code);
 	std::string emitFlatCanonicalTypeinfo(std::string_view type_code, std::string_view vtable_name);
-	void add_vtable(std::string_view vtable_symbol, std::span<const std::string_view> function_symbols, std::string_view class_name, std::span<const std::string_view> base_class_names, std::span<const BaseClassDescriptorInfo> base_class_info, std::span<const int64_t> virtual_base_offsets, const RTTITypeInfo* rtti_info = nullptr, TypeIndex subobject_type_index = {}, int64_t offset_to_top = 0);
+	void add_vtable(std::string_view vtable_symbol, std::span<const std::string_view> function_symbols, const TypeInfo& complete_object_type,
+		std::span<const BaseClassDescriptorInfo> base_class_info, std::span<const int64_t> virtual_base_offsets, TypeIndex subobject_type_index,
+		int64_t offset_to_top);
 	std::string_view generateMangledName(std::string_view name, const FunctionSignature& sig);
 	std::string_view addFunctionSignature(std::string_view name, const TypeSpecifierNode& return_type, std::span<const TypeSpecifierNode> parameter_types, Linkage linkage = Linkage::None, bool is_variadic = false);
 

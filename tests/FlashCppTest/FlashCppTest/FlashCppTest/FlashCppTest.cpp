@@ -1972,6 +1972,17 @@ struct RttiTestWriter : ObjectFileWriter {
 		const COFFI::symbol* symbol = coffi_.get_symbol(name);
 		return symbol != nullptr && symbol->get_section_number() > 0;
 	}
+
+	bool hasRelocationTo(std::string_view name, uint32_t offset, std::string_view target) const {
+		const COFFI::symbol* symbol = coffi_.get_symbol(name);
+		if (symbol == nullptr || symbol->get_section_number() <= 0) {
+			return false;
+		}
+		const auto& relocations = coffi_.get_sections()[symbol->get_section_number() - 1]->get_relocations();
+		return std::ranges::any_of(relocations, [&](const COFFI::relocation& relocation) {
+			return relocation.get_virtual_address() == offset && relocation.get_symbol() == target;
+		});
+	}
 };
 }
 
@@ -1984,7 +1995,8 @@ TEST_SUITE("Windows RTTI") {
 		Lexer lexer(R"(
 			namespace rtti_coff_corpus {
 			struct Base { virtual ~Base() {} };
-			struct Wide : Base { long long value; };
+			struct Other { virtual ~Other() {} };
+			struct Wide : Base, Other { long long value; };
 			template<class T> struct Box : Base { T value; };
 			struct Holder { struct Inner : Base { int value; }; };
 			Box<int> box_instance;
@@ -2027,21 +2039,42 @@ TEST_SUITE("Windows RTTI") {
 		}
 		CHECK(checked >= 4);
 
+		const auto wide_name = StringTable::getOrInternStringHandle("rtti_coff_corpus::Wide");
+		const auto base_name = StringTable::getOrInternStringHandle("rtti_coff_corpus::Base");
+		const auto other_name = StringTable::getOrInternStringHandle("rtti_coff_corpus::Other");
+		const TypeInfo* wide_type = findTypeByName(wide_name);
+		const TypeInfo* base_type = findTypeByName(base_name);
+		const TypeInfo* other_type = findTypeByName(other_name);
+		REQUIRE(wide_type != nullptr);
+		REQUIRE(base_type != nullptr);
+		REQUIRE(other_type != nullptr);
+		REQUIRE(wide_type->getStructInfo() != nullptr);
+		const auto& bases = wide_type->getStructInfo()->base_classes;
+		REQUIRE(bases.size() == 2);
+		REQUIRE(bases[1].type_index == other_type->type_index_);
+		REQUIRE(bases[1].offset > 0);
+
 		RttiTestWriter vtable_writer;
-		ObjectFileWriter::BaseClassDescriptorInfo base_info;
-		base_info.name = "rtti_coff_corpus::Base";
-		base_info.num_contained_bases = 1;
-		base_info.offset = 0;
-		base_info.is_virtual = false;
-		std::vector<ObjectFileWriter::BaseClassDescriptorInfo> base_descriptors{base_info};
-		std::vector<std::string_view> base_names{"rtti_coff_corpus::Base"};
-		std::vector<std::string_view> functions;
-		std::vector<int64_t> virtual_bases;
-		CHECK_NOTHROW(vtable_writer.add_vtable("??_7?AUWide@rtti_coff_corpus@@6B@", functions, "rtti_coff_corpus::Wide",
-			base_names, base_descriptors, virtual_bases, nullptr, {}, 0));
+		const ObjectFileWriter::BaseClassDescriptorInfo base_descriptors[]{
+			{base_type->type_index_, 0, 0, false},
+			{other_type->type_index_, 0, static_cast<uint32_t>(bases[1].offset), false},
+		};
+		auto& types_by_name = getTypesByNameMap();
+		auto wide_entry = types_by_name.extract(wide_name);
+		auto base_entry = types_by_name.extract(base_name);
+		auto other_entry = types_by_name.extract(other_name);
+		CHECK_NOTHROW(vtable_writer.add_vtable("??_7Wide@rtti_coff_corpus@@6B@", {}, *wide_type, base_descriptors, {}, {}, 0));
+		CHECK_NOTHROW(vtable_writer.add_vtable("??_7Wide@rtti_coff_corpus@@6BOther@1@@", {}, *wide_type, {}, {}, other_type->type_index_,
+			-static_cast<int64_t>(bases[1].offset)));
+		types_by_name.insert(std::move(wide_entry));
+		types_by_name.insert(std::move(base_entry));
+		types_by_name.insert(std::move(other_entry));
+
 		CHECK(vtable_writer.hasDefinedSymbol("??_R0?AUWide@rtti_coff_corpus@@@8"));
 		CHECK(vtable_writer.hasDefinedSymbol("??_R0?AUBase@rtti_coff_corpus@@@8"));
+		CHECK(vtable_writer.hasDefinedSymbol("??_R0?AUOther@rtti_coff_corpus@@@8"));
 		CHECK(vtable_writer.hasDefinedSymbol("??_R3.?AUWide@rtti_coff_corpus@@8"));
-		CHECK(vtable_writer.hasDefinedSymbol("??_R4.?AUWide@rtti_coff_corpus@@6B@"));
+		CHECK(vtable_writer.hasRelocationTo("??_R4.?AUWide@rtti_coff_corpus@@6B@", 12, "??_R0?AUWide@rtti_coff_corpus@@@8"));
+		CHECK(vtable_writer.hasRelocationTo("??_7Wide@rtti_coff_corpus@@6BOther@1@@$col", 12, "??_R0?AUWide@rtti_coff_corpus@@@8"));
 	}
 }

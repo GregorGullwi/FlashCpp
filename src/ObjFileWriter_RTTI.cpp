@@ -436,23 +436,21 @@ void ObjectFileWriter::add_global_variable_data(std::string_view var_name, size_
 // Add a vtable to .rdata section with RTTI support
 // vtable_symbol: mangled vtable symbol name (e.g., "??_7Base@@6B@")
 // function_symbols: span of mangled function names in vtable order
-// class_name: name of the class for RTTI
-// base_class_names: span of base class names for RTTI (legacy)
+// complete_object_type: class whose RTTI is referenced by every vtable
 // base_class_info: detailed base class information for proper RTTI
-void ObjectFileWriter::add_vtable(std::string_view vtable_symbol, std::span<const std::string_view> function_symbols,
-								  std::string_view class_name, std::span<const std::string_view> base_class_names,
-								  std::span<const BaseClassDescriptorInfo> base_class_info,
-								  std::span<const int64_t> virtual_base_offsets,
-								  [[maybe_unused]] const RTTITypeInfo* rtti_info,
-								  [[maybe_unused]] TypeIndex subobject_type_index,
-								  [[maybe_unused]] int64_t offset_to_top) {
+void ObjectFileWriter::add_vtable(std::string_view vtable_symbol, std::span<const std::string_view> function_symbols, const TypeInfo& complete_object_type,
+	std::span<const BaseClassDescriptorInfo> base_class_info, std::span<const int64_t> virtual_base_offsets, [[maybe_unused]] TypeIndex subobject_type_index,
+	int64_t offset_to_top) {
 	const bool is_secondary_vtable = offset_to_top != 0;
+	const StructTypeInfo* complete_object_layout = complete_object_type.getStructInfo();
+	if (complete_object_layout == nullptr) {
+		throw InternalError("MSVC RTTI: vtable complete object has no class layout");
+	}
 
-	if (g_enable_debug_output)
+	if (g_enable_debug_output) {
 		std::cerr << "DEBUG: add_vtable - vtable_symbol=" << vtable_symbol
-				  << " class=" << class_name
-				  << " with " << function_symbols.size() << " entries"
-				  << " and " << base_class_names.size() << " base classes" << std::endl;
+			<< " class=" << complete_object_type.name() << " with " << function_symbols.size() << " entries" << std::endl;
+	}
 
 	// Each MSVC RTTI component is its own SELECT_ANY COMDAT. Extra EXTERNAL
 	// leaders in one SELECT_ANY section become LNK2005 strong defs.
@@ -461,16 +459,8 @@ void ObjectFileWriter::add_vtable(std::string_view vtable_symbol, std::span<cons
 	//   ??_R2 - Base Class Array
 	//   ??_R3 - Class Hierarchy Descriptor
 	//   ??_R4 - Complete Object Locator
-	// The vtable always describes the complete object, including a secondary
-	// vtable for a base subobject, so the descriptor identity comes from the
-	// class name. The legacy subobject TypeIndex only selects vbase offsets.
-	const TypeInfo* class_type_info = findRttiClassTypeInfo(class_name, {});
-	if (class_type_info == nullptr) {
-		throw InternalError("MSVC RTTI: vtable class has no published TypeInfo");
-	}
-	// Every RTTI component uses the canonical name, the same one that
-	// compile-time typeid(Class) publishes through its canonical TypeId.
-	const std::string mangled_class_name = canonicalMsvcTypeNameForRttiClass(*class_type_info);
+	// Both primary and secondary locators share the complete object's canonical descriptor.
+	const std::string mangled_class_name = canonicalMsvcTypeNameForRttiClass(complete_object_type);
 	// ??_R0 - Type Descriptor (16 bytes header + mangled name)
 	const std::string type_desc_symbol = emitMsvcTypeDescriptor(mangled_class_name);
 	const std::string chd_symbol = "??_R3" + mangled_class_name + "8";
@@ -504,11 +494,10 @@ void ObjectFileWriter::add_vtable(std::string_view vtable_symbol, std::span<cons
 		bcd_symbol_names.push_back(self_bcd_symbol);
 
 		// Base class descriptors
-		for (size_t i = 0; i < base_class_info.size(); ++i) {
-			const auto& bci = base_class_info[i];
-			const TypeInfo* base_type_info = findRttiClassTypeInfo(bci.name, {});
-			if (base_type_info == nullptr) {
-				throw InternalError("MSVC RTTI: base class has no published TypeInfo");
+		for (const BaseClassDescriptorInfo& bci : base_class_info) {
+			const TypeInfo* base_type_info = tryGetTypeInfo(bci.type_index);
+			if (base_type_info == nullptr || base_type_info->getStructInfo() == nullptr) {
+				throw InternalError("MSVC RTTI: vtable base has no published class layout");
 			}
 			const std::string base_mangled = canonicalMsvcTypeNameForRttiClass(*base_type_info);
 			const std::string base_type_desc_symbol = emitMsvcTypeDescriptor(base_mangled);
@@ -562,7 +551,7 @@ void ObjectFileWriter::add_vtable(std::string_view vtable_symbol, std::span<cons
 		// signature (4 bytes) - 0
 		ObjectFileCommon::appendLE(chd_data, uint32_t(0));
 		// attributes (4 bytes) - inheritance model flags
-		ObjectFileCommon::appendLE(chd_data, getMsvcClassHierarchyAttributes(*class_type_info->getStructInfo()));
+		ObjectFileCommon::appendLE(chd_data, getMsvcClassHierarchyAttributes(*complete_object_layout));
 		// num_base_classes (4 bytes) - total including self
 		ObjectFileCommon::appendLE(chd_data, static_cast<uint32_t>(bcd_symbol_names.size()));
 		// base_class_array image-relative pointer (4 bytes)
