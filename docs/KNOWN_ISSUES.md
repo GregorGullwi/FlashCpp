@@ -578,6 +578,16 @@ publish the selected constructor for all non-prvalue same-type initializers befo
 removing that path. Unqualified ordinary direct calls still use a separate
 parser-local category path and need the same sema routing.
 
+## Overloaded comma and long comma chains still misbehave
+
+A member `operator,` returning `int&&` is treated as an lvalue in forwarding
+deduction and `decltype((cr, 7))` reports `int` instead of `int&&`. Both
+reproduce before and after sema assignment/comma category routing. A comma chain
+of roughly 2,000 terms also segfaults in both builds. Bare function identifiers
+in forwarding deduction still decay to `FnPtr` in FlashCpp while clang and GCC
+deduce a function reference; the regression pins the FlashCpp behavior as a
+control, not a C++20 conformance check.
+
 ## Resolved operator result publication still has orphaned records
 
 `decltype` calls `SemanticAnalysis::resolveBinaryOperatorOverloadResultType`, and
