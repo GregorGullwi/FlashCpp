@@ -7149,7 +7149,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 					published.expression_result_id = results.publish(result);
 					setSlot(key, published);
 				}
-			} else if (slot->expression_result_id) {
+			} else if (slot.has_value() && slot->expression_result_id) {
 				if (SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().findMutable(slot->expression_result_id);
 					published != nullptr) {
 					published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
@@ -8151,9 +8151,8 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 		std::holds_alternative<UnaryOperatorNode>(expr) ||
 		std::holds_alternative<TernaryOperatorNode>(expr);
 	if (uses_published_result && slot->expression_result_id) {
-		const SemanticExprInfo* published =
-			requireFrontendContext().semanticExpressionResults().find(slot->expression_result_id);
-		if (published != nullptr && published->type_id && hasFlag(published->flags, SemanticExprFlags::IsResultPublished)) {
+		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsResultPublished);
+		if (published != nullptr && published->type_id) {
 			type = materializeTypeSpecifier(type_context_.get(published->type_id));
 			result_category = published->value_category;
 			has_resolved_static_member_type = true;
@@ -8537,8 +8536,8 @@ SemanticExprInfo SemanticAnalysis::expressionSemantics(const ASTNode& node) {
 		return result;
 	}
 	if (const auto slot = getSlot(getExpressionKey(node)); slot.has_value() && slot->expression_result_id) {
-		const SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().find(slot->expression_result_id);
-		if (published != nullptr && hasFlag(published->flags, SemanticExprFlags::IsResultPublished)) {
+		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsResultPublished);
+		if (published != nullptr) {
 			return *published;
 		}
 	}
@@ -10923,6 +10922,21 @@ std::optional<SemanticAnalysis::ResolvedMemberAccessObjectInfo> SemanticAnalysis
 	return result;
 }
 
+const SemanticExprInfo* SemanticAnalysis::findUsablePublishedResult(ExprId id, SemanticExprFlags required_flag) const {
+	const SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().find(id);
+	if (published == nullptr || !hasFlag(published->flags, required_flag)) {
+		return nullptr;
+	}
+	// TypeContext::get() asserts on an out-of-range id in debug builds, while
+	// MSVC release builds silently read past the table. A slot may carry an
+	// ExprId from another context, so neither the record nor its type id is
+	// trustworthy without this check.
+	if (published->type_id && published->type_id.value > type_context_.size()) {
+		return nullptr;
+	}
+	return published;
+}
+
 void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
 	if (slot.expression_result_id) {
 		SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().findMutable(slot.expression_result_id);
@@ -10930,7 +10944,8 @@ void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
 			semantic_slots_[key] = slot;
 			return;
 		}
-		if (!slot.has_type()) {
+		const bool slot_type_is_local = slot.type_id && slot.type_id.value <= type_context_.size();
+		if (!slot_type_is_local) {
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
 		}
 		if (published->type_id != slot.type_id || published->cast_info_index != slot.cast_info_index ||
@@ -10938,9 +10953,10 @@ void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
 			// Conversion annotation or re-normalization changed the source of the
 			// published result. Refresh the general fact and drop operator-result
 			// authority; publishResolvedBinaryOperatorResult restores it if valid.
-			published->type_id = slot.type_id;
+			published->type_id = slot_type_is_local ? slot.type_id : CanonicalTypeId{};
 			published->cast_info_index = slot.cast_info_index;
 			published->value_category = slot.value_category;
+			published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsOperatorResultPublished);
 		}
 	}
@@ -15061,9 +15077,8 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBinaryOperatorOverload
 	}
 	const auto slot = getSlot(static_cast<const void*>(&expression_node));
 	if (slot.has_value() && slot->expression_result_id) {
-		const SemanticExprInfo* published =
-			requireFrontendContext().semanticExpressionResults().find(slot->expression_result_id);
-		if (published != nullptr && published->type_id && hasFlag(published->flags, SemanticExprFlags::IsOperatorResultPublished)) {
+		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsOperatorResultPublished);
+		if (published != nullptr && published->type_id) {
 			return materializeTypeSpecifier(type_context_.get(published->type_id));
 		}
 	}
@@ -15123,7 +15138,7 @@ void SemanticAnalysis::publishResolvedBinaryOperatorResult(const ExpressionNode&
 	auto invalidate = [&]() {
 		published.flags = clearFlag(published.flags, SemanticExprFlags::IsOperatorResultPublished);
 	};
-	if (!slot->type_id) {
+	if (!slot->type_id || slot->type_id.value > type_context_.size()) {
 		invalidate();
 		return;
 	}

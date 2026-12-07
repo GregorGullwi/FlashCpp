@@ -588,6 +588,13 @@ Fresh-slot conversion annotations can still orphan the slot that carries the
 path before treating the record as the single authority and deleting the
 declaration-based fallback.
 
+A slot can also carry an `ExprId` or `CanonicalTypeId` minted by a different
+semantic arena during template replay or speculative parsing. Queries validate
+the arena record, its authority flag, and the current `TypeContext` range before
+materializing a published type, so a stale id cannot abort a debug build at the
+`TypeContext::get()` assertion. Normalization only clears a published flag when
+its slot is actually engaged; it never dereferences a disengaged `optional`.
+
 ## User-defined conversion identity gaps
 
 A user-defined conversion sequence is ranked by its second standard conversion
