@@ -32,15 +32,14 @@ syntax-handle bridge. The arena is append-only and its scratch rollback is not
 yet integrated, so speculative publications can leave unreferenced records; see
 [known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
 
-IR lowering retains one bridge: unqualified named globals and static locals
-still return a `StringHandle` designator in `LValueAddress` context, so the
-reference-declaration, reference-member-store, and global-reference-return
-named-global LEA cases in `IRConverter_ConvertMain.cpp` remain. Semantic results
-publish addressability for namespace globals and static data members; qualified
-lowering uses one designator path and the `lvalue_names` split is gone.
-Unqualified globals and function-local statics publish no fact yet. Migrate them
-to published addressability and explicit address temps before deleting those
-backend cases.
+IR lowering retains one bridge: template-member reference returns still produce
+name-based `LValueInfo::Kind::Global` metadata and a RIP-relative LEA in
+`handleReturn`. Semantic results publish addressability for namespace globals,
+static data members, unqualified globals, and function-local statics; qualified
+lowering uses one designator path, and unqualified reference declarations and
+member stores use explicit address temps. Route the remaining reference-return
+case through published addressability before deleting that branch. Aggregates
+and arrays keep their established designator lowering.
 
 ## Current state
 

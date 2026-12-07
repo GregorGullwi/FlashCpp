@@ -485,8 +485,7 @@ private:
 	ExprResult generateCallExprIr(const CallExprNode& callExprNode, ExpressionContext context,
 		const std::optional<ResultDestination>& destination);
 	int calculateIdentifierSizeBits(const TypeSpecifierNode& type_node, bool is_array, std::string_view identifier_name);
-	ExprResult generateIdentifierIr(const IdentifierNode& identifierNode,
-									ExpressionContext context = ExpressionContext::Load);
+	ExprResult generateIdentifierIr(const ExpressionNode& exprNode, const IdentifierNode& identifierNode, ExpressionContext context);
 	std::optional<ExprResult> decayLambdaStructToFunctionPointer(const StructTypeInfo& struct_info, const Token& source_token);
 	std::optional<ExprResult> decayLambdaStructToFunctionPointer(
 		const StructTypeInfo& struct_info, const FunctionSignature& target_signature, const Token& source_token);
@@ -510,6 +509,10 @@ private:
 	// a copy in a temporary, so a consumer that needs the object's storage must
 	// ask for its RIP-relative address instead of addressing that copy.
 	TempVar emitGlobalObjectAddress(StringHandle global_name, const Token& token);
+	// Explicit address temp for a published unqualified named-storage fact. The
+	// designator is resolved by lowering; the sema kind is the authority to
+	// produce an address at all.
+	ExprResult emitNamedStorageLValue(StringHandle storage_name, const TypeSpecifierNode& type_node, bool is_array_object, const Token& token);
 	// Resolve a statically allocated lvalue to its storage symbol and the byte
 	// offset of the addressed subobject. Returns nullopt for values, temporaries,
 	// and objects without static storage; callers fail closed instead of storing

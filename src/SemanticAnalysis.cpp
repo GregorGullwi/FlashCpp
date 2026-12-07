@@ -7077,6 +7077,10 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 						}
 					}
 				}
+			// Publish named storage at resolution time so a later type
+			// annotation refresh cannot drop the fact. The arena record is the
+			// authority; the slot only carries its ExprId.
+			publishExpressionAddressability(expr, inferExpressionAddressability(node));
 			} else if constexpr (std::is_same_v<T, QualifiedIdentifierNode>) {
 				if (auto resolved = tryResolveQualifiedIdentifier(e, QualifiedDataMemberPolicy::Reject); resolved.has_value()) {
 					resolved_qualified_identifier_table_[&e] = *resolved;
@@ -7144,7 +7148,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				result.source_value_category = inferExpressionValueCategory(node);
 				result.cast_info_index = slot->cast_info_index;
 				result.addressability = inferExpressionAddressability(node);
-				if (result.addressability.kind != SemanticAddressability::Kind::None && result.addressability.storage_name.isValid()) {
+				if (result.addressability.kind != SemanticAddressability::Kind::None) {
 					result.flags = result.flags | SemanticExprFlags::IsAddressabilityPublished;
 				}
 				result.flags = result.flags | SemanticExprFlags::IsResultPublished;
@@ -8348,8 +8352,11 @@ SemanticAddressability SemanticAnalysis::inferExpressionAddressability(const AST
 			default:
 				return result;
 		}
+		// Unqualified globals and function-local statics have no sema-owned
+		// designator yet; lowering resolves the storage symbol from the binding
+		// but needs the published kind as its authority to name storage.
 		result.storage_name = identifier->resolved_name();
-		return result.storage_name.isValid() ? result : SemanticAddressability{};
+		return result;
 	}
 	if (const auto* qualified = std::get_if<QualifiedIdentifierNode>(&expr)) {
 		const auto resolved = getResolvedQualifiedIdentifier(qualified);
@@ -8618,8 +8625,7 @@ std::optional<SemanticAddressability> SemanticAnalysis::expressionAddressability
 	}
 	if (const auto slot = getSlot(getExpressionKey(node)); slot.has_value() && slot->expression_result_id) {
 		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsAddressabilityPublished);
-		if (published != nullptr && published->addressability.kind != SemanticAddressability::Kind::None &&
-			published->addressability.storage_name.isValid()) {
+		if (published != nullptr && published->addressability.kind != SemanticAddressability::Kind::None) {
 			return published->addressability;
 		}
 	}
@@ -10907,6 +10913,27 @@ void SemanticAnalysis::normalizeBuiltinSubscriptOperands(ArraySubscriptNode& sub
 	subscript_node.setOperandOrder(reversed ? OperandOrder::IndexFirst : OperandOrder::ArrayFirst);
 }
 
+void SemanticAnalysis::publishExpressionAddressability(const ExpressionNode& node, SemanticAddressability addressability) {
+	if (addressability.kind == SemanticAddressability::Kind::None) {
+		return;
+	}
+	const void* key = static_cast<const void*>(&node);
+	SemanticSlot slot = getSlot(key).value_or(SemanticSlot{});
+	auto& results = requireFrontendContext().semanticExpressionResults();
+	if (slot.expression_result_id) {
+		if (SemanticExprInfo* existing = results.findMutable(slot.expression_result_id); existing != nullptr) {
+			existing->addressability = addressability;
+			existing->flags = existing->flags | SemanticExprFlags::IsAddressabilityPublished;
+			return;
+		}
+	}
+	SemanticExprInfo info;
+	info.flags = SemanticExprFlags::IsAddressabilityPublished;
+	info.addressability = addressability;
+	slot.expression_result_id = results.publish(info);
+	setSlot(key, slot);
+}
+
 void SemanticAnalysis::publishExpressionAddressability(const QualifiedIdentifierNode& node, SemanticAddressability addressability) {
 	if (addressability.kind == SemanticAddressability::Kind::None || !addressability.storage_name.isValid()) {
 		return;
@@ -11128,31 +11155,39 @@ const SemanticExprInfo* SemanticAnalysis::findUsablePublishedResult(ExprId id, S
 }
 
 void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
-	if (slot.expression_result_id) {
-		SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().findMutable(slot.expression_result_id);
+	SemanticSlot stored = slot;
+	if (!stored.expression_result_id) {
+		// Slot refreshes (type annotation, conversion, cast selection) must not
+		// orphan the arena facts already published for this expression.
+		if (const auto existing = semantic_slots_.find(key); existing != semantic_slots_.end()) {
+			stored.expression_result_id = existing->second.expression_result_id;
+		}
+	}
+	if (stored.expression_result_id) {
+		SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().findMutable(stored.expression_result_id);
 		if (published == nullptr) {
-			semantic_slots_[key] = slot;
+			semantic_slots_[key] = stored;
 			return;
 		}
-		const bool slot_type_is_local = slot.type_id && slot.type_id.value <= type_context_.size();
+		const bool slot_type_is_local = stored.type_id && stored.type_id.value <= type_context_.size();
 		if (!slot_type_is_local) {
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
 		}
-		if (published->type_id != slot.type_id || published->cast_info_index != slot.cast_info_index || published->value_category != slot.value_category) {
+		if (published->type_id != stored.type_id || published->cast_info_index != stored.cast_info_index || published->value_category != stored.value_category) {
 			// A conversion refreshes the converted type, cast, and category but
 			// never changes the expression's own category, so the published result
 			// stays authoritative and its source category remains valid. Dedicated
 			// publishers re-establish the operator or constructor flag when their
 			// fact still applies to the refreshed slot.
-			published->type_id = slot_type_is_local ? slot.type_id : CanonicalTypeId{};
-			published->cast_info_index = slot.cast_info_index;
-			published->value_category = slot.value_category;
+			published->type_id = slot_type_is_local ? stored.type_id : CanonicalTypeId{};
+			published->cast_info_index = stored.cast_info_index;
+			published->value_category = stored.value_category;
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsOperatorResultPublished);
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsInitializerConstructorPublished);
 			published->initializer_constructor_cast_info_index = {};
 		}
 	}
-	semantic_slots_[key] = slot;
+	semantic_slots_[key] = stored;
 }
 
 CastInfoIndex SemanticAnalysis::allocateCastInfo(const ImplicitCastInfo& info) {

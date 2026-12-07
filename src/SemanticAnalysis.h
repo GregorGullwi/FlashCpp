@@ -791,6 +791,7 @@ private:
 	// Publish a named-storage fact at resolution time so it survives expressions
 	// that never receive a general type/category result slot. The slot remains
 	// the pointer-keyed bridge; the arena record is the authority.
+	void publishExpressionAddressability(const ExpressionNode& node, SemanticAddressability addressability);
 	void publishExpressionAddressability(const QualifiedIdentifierNode& node, SemanticAddressability addressability);
 	void publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
 	void publishResolvedBinaryOperatorResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op);

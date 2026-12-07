@@ -539,13 +539,12 @@ expression results before removing the slot-as-authority path.
 
 ## Backend named-global LEA cases remain
 
-Semantic results publish named-storage addressability for qualified globals and
-static data members, and qualified lowering consumes one designator path.
-Unqualified globals and function-local statics publish no fact; they still return
-a `StringHandle` designator in `LValueAddress` context, so the
-reference-declaration, reference-member-store, and global-reference-return LEA
-cases in `src/IRConverter_ConvertMain.cpp` remain. Migrate those consumers to
-published addressability and explicit address temps before deleting the cases.
+Unqualified globals and function-local statics now publish addressability and
+lower to explicit address temps; reference declarations and reference member
+stores consume them. One case remains: a template-member reference return still
+carries name-based `LValueInfo::Kind::Global` metadata and emits a RIP-relative
+LEA in `handleReturn`. Route it through published addressability and delete that
+branch. Aggregate and array globals keep their established designator lowering.
 
 ## Binary lowering still has a local common-type bridge
 

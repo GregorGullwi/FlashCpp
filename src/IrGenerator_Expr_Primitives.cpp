@@ -139,7 +139,7 @@ ExprResult AstToIr::visitExpressionNode(const ExpressionNode& exprNode,
 						return const_result;
 				}
 			}
-			return generateIdentifierIr(expr, context);
+			return generateIdentifierIr(exprNode, expr, context);
 		} else if constexpr (std::is_same_v<T, QualifiedIdentifierNode>) {
 			return generateQualifiedIdentifierIr(expr, context);
 		} else if constexpr (std::is_same_v<T, BoolLiteralNode>) {
@@ -575,6 +575,13 @@ TempVar AstToIr::emitGlobalObjectAddress(StringHandle global_name, const Token& 
 	return address_temp;
 }
 
+ExprResult AstToIr::emitNamedStorageLValue(StringHandle storage_name, const TypeSpecifierNode& type_node, bool is_array_object, const Token& token) {
+	if (!storage_name.isValid()) {
+		throw InternalError("Published named storage has no lowering designator");
+	}
+	return emitReferenceAccessFromAddress(emitGlobalObjectAddress(storage_name, token), type_node, is_array_object, ExpressionContext::LValueAddress, token);
+}
+
 ExprResult AstToIr::emitReferenceAccessFromAddress(std::variant<StringHandle, TempVar, LocalVarId> stored_address, const TypeSpecifierNode& type_node,
 	bool referent_is_array_object, ExpressionContext context, const Token& token) {
 	// A reference to an array carries the array's address as its value; there is
@@ -628,12 +635,29 @@ ExprResult AstToIr::emitReferenceAccessFromAddress(std::variant<StringHandle, Te
 		result_pointer_depth, ValueStorage::ContainsData);
 }
 
-ExprResult AstToIr::generateIdentifierIr(const IdentifierNode& identifierNode,
-										 ExpressionContext context) {
+ExprResult AstToIr::generateIdentifierIr(const ExpressionNode& exprNode, const IdentifierNode& identifierNode, ExpressionContext context) {
 	const bool reference_binding = context == ExpressionContext::ReferenceBinding;
 	if (reference_binding) {
 		context = ExpressionContext::LValueAddress;
 	}
+	const auto addressability = sema_.expressionAddressability(ASTNode(&exprNode));
+	const bool has_published_named_storage = addressability.has_value() &&
+		(addressability->kind == SemanticAddressability::Kind::NamespaceGlobal ||
+		addressability->kind == SemanticAddressability::Kind::FunctionLocalStatic) &&
+		(identifierNode.binding() == IdentifierBinding::Global ||
+		identifierNode.binding() == IdentifierBinding::StaticLocal);
+	// Aggregate and array objects keep their established designator lowering:
+	// their assignment and virtual-dispatch paths are outside this slice.
+	auto canUseExplicitAddress = [&](const TypeSpecifierNode& type_node, bool is_array_object) {
+		return has_published_named_storage && !is_array_object && !is_struct_type(type_node.category());
+	};
+	auto emitPublishedStorageLValue = [&](const TypeSpecifierNode& type_node, bool is_array_object) -> ExprResult {
+		if (!canUseExplicitAddress(type_node, is_array_object)) {
+			throw InternalError("Unqualified named-storage lowering has no published addressability");
+		}
+		const StringHandle storage_name = resolveGlobalOrStaticBinding(identifierNode).store_name;
+		return emitNamedStorageLValue(storage_name, type_node, is_array_object, Token());
+	};
 	auto makeIdentifierResult = [](
 									TypeCategory type,
 									int size_bits,
@@ -850,10 +874,11 @@ ExprResult AstToIr::generateIdentifierIr(const IdentifierNode& identifierNode,
 			// This is a static local - generate GlobalLoad with mangled name
 		const StaticLocalInfo& info = static_local_it->second;
 
-			// For LValueAddress context (assignment LHS), return the mangled name directly
-			// This allows the assignment instruction to store to the global variable
-		if (context == ExpressionContext::LValueAddress) {
-			return makeExprResult(info.type_index, info.size_in_bits, IrOperand{info.mangled_name}, PointerDepth{}, ValueStorage::ContainsData);
+		const TypeSpecifierNode storage_type(info.type_index, info.size_in_bits, Token(), CVQualifier::None, ReferenceQualifier::None);
+		// LValueAddress returns an explicit address temp from the published
+		// named-storage fact; no raw designator reaches the backend.
+		if (context == ExpressionContext::LValueAddress && canUseExplicitAddress(storage_type, false)) {
+			return emitPublishedStorageLValue(storage_type, false);
 		}
 
 			// For Load context (normal read), generate GlobalLoad with mangled name
@@ -907,13 +932,10 @@ ExprResult AstToIr::generateIdentifierIr(const IdentifierNode& identifierNode,
 					// [expr.mptr.oper]/2 and [expr.unary.op] name the object
 					// itself; an lvalue context must not perform an
 					// lvalue-to-rvalue conversion through a scalar GlobalLoad.
-					if (context == ExpressionContext::LValueAddress) {
-						const bool is_array_object = sema_.declarationDenotesArrayObject(decl_n);
-						const int storage_size_bits = calculateIdentifierSizeBits(type_n, is_array_object, identifierNode.name());
-						const TypeIndex storage_type_index = type_n.category() == TypeCategory::Struct
-							? type_n.type_index() : nativeTypeIndex(type_n.type());
-						return makeExprResult(storage_type_index, SizeInBits{storage_size_bits},
-							IrOperand{effective_name}, PointerDepth{}, ValueStorage::ContainsData);
+					// A published named-storage fact replaces the raw designator:
+					// lowering emits an explicit address temp for every lvalue consumer.
+					if (context == ExpressionContext::LValueAddress && canUseExplicitAddress(type_n, sema_.declarationDenotesArrayObject(decl_n))) {
+						return emitPublishedStorageLValue(type_n, sema_.declarationDenotesArrayObject(decl_n));
 					}
 					const size_t runtime_pointer_depth = type_n.runtime_pointer_depth();
 					const bool is_array_type = sema_.declarationDenotesArrayObject(decl_n);
@@ -962,13 +984,10 @@ ExprResult AstToIr::generateIdentifierIr(const IdentifierNode& identifierNode,
 					// [expr.mptr.oper]/2 and [expr.unary.op] name the object
 					// itself; an lvalue context must not perform an
 					// lvalue-to-rvalue conversion through a scalar GlobalLoad.
-					if (context == ExpressionContext::LValueAddress) {
-						const bool is_array_object = sema_.declarationDenotesArrayObject(decl_n);
-						const int storage_size_bits = calculateIdentifierSizeBits(type_n, is_array_object, identifierNode.name());
-						const TypeIndex storage_type_index = type_n.category() == TypeCategory::Struct
-							? type_n.type_index() : nativeTypeIndex(type_n.type());
-						return makeExprResult(storage_type_index, SizeInBits{storage_size_bits},
-							IrOperand{effective_name}, PointerDepth{}, ValueStorage::ContainsData);
+					// A published named-storage fact replaces the raw designator:
+					// lowering emits an explicit address temp for every lvalue consumer.
+					if (context == ExpressionContext::LValueAddress && canUseExplicitAddress(type_n, sema_.declarationDenotesArrayObject(decl_n))) {
+						return emitPublishedStorageLValue(type_n, sema_.declarationDenotesArrayObject(decl_n));
 					}
 					const bool is_array_type = sema_.declarationDenotesArrayObject(decl_n);
 					const bool wants_address = reference_binding && !is_array_type;
@@ -1464,6 +1483,11 @@ ExprResult AstToIr::generateIdentifierIr(const IdentifierNode& identifierNode,
 				return emitReferenceAccessFromAddress(emitGlobalStoredAddressLoad(effective_global_name, Token()), type_node,
 					sema_.declarationDenotesArrayObject(decl_node), context, Token());
 			}
+			// The cascade path must honour the same published fact as the fast
+			// path; a value load has no authority to name the global's storage.
+			if (context == ExpressionContext::LValueAddress && canUseExplicitAddress(type_node, sema_.declarationDenotesArrayObject(decl_node))) {
+				return emitPublishedStorageLValue(type_node, sema_.declarationDenotesArrayObject(decl_node));
+			}
 				// Generate GlobalLoad IR instruction
 			TempVar result_temp = var_counter.next();
 				// For arrays, result is a pointer (64-bit address)
@@ -1564,6 +1588,11 @@ ExprResult AstToIr::generateIdentifierIr(const IdentifierNode& identifierNode,
 
 			// Check if this is actually a global variable
 		if (is_global) {
+			// The cascade path must honour the same published fact as the fast
+			// path; a value load has no authority to name the global's storage.
+			if (context == ExpressionContext::LValueAddress && canUseExplicitAddress(type_node, sema_.declarationDenotesArrayObject(decl_node))) {
+				return emitPublishedStorageLValue(type_node, sema_.declarationDenotesArrayObject(decl_node));
+			}
 				// This is a global variable - generate GlobalLoad
 			TempVar result_temp = var_counter.next();
 				// For arrays, pointers, and references, result is a pointer (64-bit address)
