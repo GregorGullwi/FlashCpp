@@ -31,6 +31,8 @@ syntax-handle bridge. The arena is journaled in `FrontendScratchTransaction`, wi
 count-based rollback for records and binary-operation facts. Speculative
 normalization outside that transaction is tracked in
 [known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
+Throw operands publish their canonical type before lowering; remaining
+`*FromLowering` query bridges are tracked in known issues.
 
 IR lowering retains one bridge: template-member reference returns still produce
 name-based `LValueInfo::Kind::Global` metadata and a RIP-relative LEA in

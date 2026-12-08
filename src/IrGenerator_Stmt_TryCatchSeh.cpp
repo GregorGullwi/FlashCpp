@@ -26,34 +26,6 @@ TypeId tryGetCanonicalExceptionEnum(TypeIndex type_index) {
 	return frontend.canonicalTypes().enumeration(entity);
 }
 
-TypeId tryGetCanonicalThrownEnum(const TypeSpecifierNode& operand_type) {
-	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
-	CanonicalTypeImport imported = importCanonicalType(table, operand_type);
-	if (imported.status == CanonicalTypeImportStatus::UnmigratedNominal && operand_type.category() == TypeCategory::Enum) {
-		// Lowered enum expressions publish the entity on the type index, not on the syntax node.
-		const EntityId entity = publishedNominalEntity(operand_type);
-		if (entity) {
-			imported = {table.enumeration(entity), CanonicalTypeImportStatus::Supported};
-		}
-	}
-	if (imported.status != CanonicalTypeImportStatus::Supported || !imported.type) {
-		return {};
-	}
-	TypeId enum_type = imported.type;
-	const CanonicalTypeKind imported_kind = table.node(enum_type).kind;
-	if (imported_kind == CanonicalTypeKind::LValueReference || imported_kind == CanonicalTypeKind::RValueReference) {
-		enum_type = table.node(enum_type).child;
-	}
-	enum_type = table.withoutTopLevelQualifiers(enum_type);
-	if (table.node(enum_type).kind != CanonicalTypeKind::Enum) {
-		return {};
-	}
-	// The descriptor encoder supports enum names in namespace and global scope.
-	if (!isNamespaceScopeEnumEntity(table.enumEntity(enum_type))) {
-		return {};
-	}
-	return enum_type;
-}
 }
 
 void AstToIr::visitTryStatementNode(const TryStatementNode& node) {
@@ -392,12 +364,15 @@ void AstToIr::visitThrowStatementNode(const ThrowStatementNode& node) {
 		throw_op.type_index = exception_type_index.withCategory(expr_type);
 		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC &&
 			(expr_type == TypeCategory::Enum || is_integer_type(expr_type))) {
-			// Canonical operand shape preserves the enum when an enumerator lowers as its underlying integer.
-			// Keep the query narrow: other throw operands do not need a sema type and
-			// incrementing ast_to_ir_semantic for them would regress the counter corpus.
-			const auto operand_type = sema_.parserSemanticServices().getExpressionTypeFromLowering(expr);
-			if (operand_type) {
-				throw_op.canonical_type = tryGetCanonicalThrownEnum(*operand_type);
+			// The operand's canonical type is published by sema before lowering;
+			// reading the result arena does not add an AST-to-IR semantic query.
+			const SemanticExprInfo operand_semantics = sema_.parserSemanticServices().getExpressionSemantics(expr);
+			const TypeId published_type = operand_semantics.throw_operand_type_id;
+			const CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+			if (hasFlag(operand_semantics.flags, SemanticExprFlags::IsThrowOperandPublished) && published_type &&
+				published_type.value <= table.size() && table.node(published_type).kind == CanonicalTypeKind::Enum &&
+				isNamespaceScopeEnumEntity(table.enumEntity(published_type))) {
+				throw_op.canonical_type = published_type;
 			}
 		}
 		throw_op.size_in_bytes = type_size / 8;	// Convert bits to bytes

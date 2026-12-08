@@ -801,6 +801,10 @@ private:
 	// the pointer-keyed bridge; the arena record is the authority.
 	void publishExpressionAddressability(const ExpressionNode& node, SemanticAddressability addressability);
 	void publishExpressionAddressability(const QualifiedIdentifierNode& node, SemanticAddressability addressability);
+	// [except.throw]/3: publish the operand's own canonical type before lowering.
+	// The fact is validity-flagged in the scratch-journaled result arena and is
+	// cleared when a later slot refresh changes the operand's semantic type.
+	void publishThrowOperandType(const ASTNode& operand);
 	void publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
 	void publishResolvedBinaryOperatorResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
 	// A slot can carry an ExprId minted by a different semantic arena (template

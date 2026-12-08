@@ -123,6 +123,31 @@ void requireParserSemanticServicesAttachment(const SemanticAnalysis& sema, const
 	}
 }
 
+// [except.throw]/3: the exception object's type is the operand's static type
+// after removing references and top-level cv-qualifiers. An enumerator can lower
+// as its underlying integer, so a nominal enum on the syntax type index is the
+// authority when canonical import is still unmigrated.
+TypeId tryGetPublishedThrowOperandType(const TypeSpecifierNode& operand_type) {
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	CanonicalTypeImport imported = importCanonicalType(table, operand_type);
+	if (imported.status == CanonicalTypeImportStatus::UnmigratedNominal && operand_type.category() == TypeCategory::Enum) {
+		const EntityId entity = publishedNominalEntity(operand_type);
+		if (entity) {
+			imported = {table.enumeration(entity), CanonicalTypeImportStatus::Supported};
+		}
+	}
+	if (imported.status != CanonicalTypeImportStatus::Supported || !imported.type || imported.type.value > table.size()) {
+		return {};
+	}
+	TypeId operand_shape = imported.type;
+	const CanonicalTypeKind imported_kind = table.node(operand_shape).kind;
+	if (imported_kind == CanonicalTypeKind::LValueReference || imported_kind == CanonicalTypeKind::RValueReference) {
+		operand_shape = table.node(operand_shape).child;
+	}
+	operand_shape = table.withoutTopLevelQualifiers(operand_shape);
+	return operand_shape && operand_shape.value <= table.size() ? operand_shape : TypeId{};
+}
+
 const FunctionDeclarationNode* getCallTargetFunctionCandidate(const ASTNode& overload);
 
 bool isTemplateDerivedFreeFunctionTarget(const FunctionDeclarationNode* func_decl) {
@@ -5791,6 +5816,7 @@ void SemanticAnalysis::normalizeStatement(const ASTNode& node, const SemanticCon
 		const auto& throw_stmt = node.as<ThrowStatementNode>();
 		if (throw_stmt.expression().has_value()) {
 			normalizeExpression(*throw_stmt.expression(), ctx);
+			publishThrowOperandType(*throw_stmt.expression());
 			// [except.throw]/3: throwing a class object copy-initializes the
 			// exception object, which ODR-uses its copy or move constructor.
 			const ASTNode& thrown = *throw_stmt.expression();
@@ -10963,6 +10989,56 @@ void SemanticAnalysis::publishExpressionAddressability(const QualifiedIdentifier
 	resolved_it->second.addressability_result_id = results.publish(info);
 }
 
+void SemanticAnalysis::publishThrowOperandType(const ASTNode& operand) {
+	if (!operand.is<ExpressionNode>()) {
+		return;
+	}
+	const std::optional<TypeSpecifierNode> operand_type = getExpressionType(operand);
+	if (!operand_type.has_value()) {
+		return;
+	}
+	const TypeId canonical_operand_type = tryGetPublishedThrowOperandType(*operand_type);
+	if (!canonical_operand_type) {
+		return;
+	}
+	const void* key = getExpressionKey(operand);
+	SemanticSlot slot = getSlot(key).value_or(SemanticSlot{});
+	if (!slot.has_type()) {
+		if (const CanonicalTypeId inferred_type_id = inferExpressionType(operand)) {
+			slot.type_id = inferred_type_id;
+			slot.value_category = inferExpressionValueCategory(operand);
+		}
+	}
+	if (!slot.has_type() || slot.type_id.value > type_context_.size()) {
+		return;
+	}
+	auto& results = requireFrontendContext().semanticExpressionResults();
+	const ValueCategory source_category = inferExpressionValueCategory(operand);
+	if (slot.expression_result_id) {
+		SemanticExprInfo* existing = results.findMutable(slot.expression_result_id);
+		if (existing == nullptr) {
+			return;
+		}
+		existing->type_id = slot.type_id;
+		existing->value_category = slot.value_category;
+		existing->source_value_category = source_category;
+		existing->cast_info_index = slot.cast_info_index;
+		existing->throw_operand_type_id = canonical_operand_type;
+		existing->flags = existing->flags | SemanticExprFlags::IsResultPublished | SemanticExprFlags::IsThrowOperandPublished;
+		return;
+	}
+	SemanticExprInfo result;
+	result.type_id = slot.type_id;
+	result.value_category = slot.value_category;
+	result.source_value_category = source_category;
+	result.cast_info_index = slot.cast_info_index;
+	result.throw_operand_type_id = canonical_operand_type;
+	result.flags = SemanticExprFlags::IsResultPublished | SemanticExprFlags::IsThrowOperandPublished;
+	SemanticSlot published = slot;
+	published.expression_result_id = results.publish(result);
+	setSlot(key, published);
+}
+
 const ConstructorDeclarationNode* SemanticAnalysis::getPublishedInitializerConstructor(const ASTNode& init_expr) const {
 	if (!init_expr.is<ExpressionNode>()) {
 		return nullptr;
@@ -11193,14 +11269,16 @@ void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
 			// A conversion refreshes the converted type, cast, and category but
 			// never changes the expression's own category, so the published result
 			// stays authoritative and its source category remains valid. Dedicated
-			// publishers re-establish the operator or constructor flag when their
-			// fact still applies to the refreshed slot.
+			// publishers re-establish the operator, constructor, or throw-operand
+			// flag when their fact still applies to the refreshed slot.
 			published->type_id = slot_type_is_local ? stored.type_id : CanonicalTypeId{};
 			published->cast_info_index = stored.cast_info_index;
 			published->value_category = stored.value_category;
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsOperatorResultPublished);
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsInitializerConstructorPublished);
+			published->flags = clearFlag(published->flags, SemanticExprFlags::IsThrowOperandPublished);
 			published->initializer_constructor_cast_info_index = {};
+			published->throw_operand_type_id = {};
 		}
 	}
 	semantic_slots_[key] = stored;
