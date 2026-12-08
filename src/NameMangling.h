@@ -2027,11 +2027,32 @@ inline std::string_view tryGetClassTemplateDeclarationName(TemplateDeclId primar
 	return primary;
 }
 
-inline std::string_view tryGetCanonicalTemplatePrimaryName(CanonicalTypeTable& table, TypeId specialization) {
-	if (const std::string_view published = tryGetPublishedSimpleTemplatePrimaryName(table, specialization); !published.empty()) {
-		return published;
+// The primary declaration publishes both ABI name components. Reading them
+// directly avoids importing every TypeInfo row to recover a specialization's
+// name, which made deep constructor-owner argument chains materialize eagerly.
+struct CanonicalTemplatePrimaryComponents {
+	std::string_view name;
+	NamespaceHandle ns;
+};
+
+inline CanonicalTemplatePrimaryComponents tryGetCanonicalTemplatePrimaryComponents(TemplateDeclId primary_decl) {
+	const std::optional<ASTNode> pattern = requireFrontendContext().templateDecls().primaryClassTemplatePattern(primary_decl);
+	if (!pattern.has_value() || !pattern->is<TemplateClassDeclarationNode>()) {
+		return {};
 	}
-	return tryGetClassTemplateDeclarationName(table.templateSpecializationDecl(specialization));
+	std::optional<OwnerId> owner = requireFrontendContext().templateDecls().primaryClassTemplateOwner(primary_decl);
+	const std::string_view name = tryGetClassTemplateDeclarationName(primary_decl);
+	if (name.empty() || !owner.has_value()) {
+		return {};
+	}
+	return {name, namespaceHandleFromOwnerId(*owner)};
+}
+
+inline std::string_view tryGetCanonicalTemplatePrimaryName(CanonicalTypeTable& table, TypeId specialization) {
+	if (const std::string_view declared = tryGetClassTemplateDeclarationName(table.templateSpecializationDecl(specialization)); !declared.empty()) {
+		return declared;
+	}
+	return tryGetPublishedSimpleTemplatePrimaryName(table, specialization);
 }
 
 // Some owners are instantiated only through a member alias target and never
@@ -2060,7 +2081,15 @@ inline const TypeInfo* tryFindPublishedCanonicalClassTypeInfo(CanonicalTypeTable
 // A plain class owner contributes one literal nested-name component and ends
 // the owner chain. Its EntityId must resolve to a published simple class name.
 inline std::string_view tryGetItaniumSimpleRecordName(CanonicalTypeTable& table, TypeId record) {
-	const TypeInfo* const type_info = tryFindPublishedCanonicalClassTypeInfo(table, record);
+	const CanonicalTypeKind kind = table.node(record).kind;
+	EntityId entity{};
+	if (kind == CanonicalTypeKind::Record) {
+		entity = table.recordEntity(record);
+	}
+	const TypeInfo* type_info = entity ? tryFindTypeInfoByEntityId(entity) : nullptr;
+	if (type_info == nullptr) {
+		type_info = tryFindPublishedCanonicalClassTypeInfo(table, record);
+	}
 	if (type_info == nullptr) {
 		return {};
 	}
@@ -2135,6 +2164,38 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 			return false;
 		}
 		if (!validate_arguments(current)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Shallow gate for encoding one specialization node. Nested arguments are
+// validated when the argument encoder reaches them, so this never walks an
+// argument chain; the full chain validator remains for special-member owners.
+inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, TypeId type) {
+	if (table.node(type).kind != CanonicalTypeKind::TemplateSpecialization) {
+		return false;
+	}
+	if (table.templateSpecializationOwner(type)) {
+		return isMigratableItaniumSpecialization(table, type);
+	}
+	if (tryGetCanonicalTemplatePrimaryName(table, type).empty()) {
+		return false;
+	}
+	for (TypeId link = table.templateSpecializationArguments(type); link; link = table.templateArgumentNext(link)) {
+		if (table.templateArgumentKind(link) == CanonicalTemplateArgKind::Type) {
+			if (table.hasDependentTypeComponents(table.templateArgumentType(link))) {
+				return false;
+			}
+			continue;
+		}
+		if (table.templateArgumentKind(link) != CanonicalTemplateArgKind::Value) {
+			return false;
+		}
+		const CanonicalTypeNode value = table.node(table.templateArgumentValue(link));
+		if (value.kind != CanonicalTypeKind::IntegralValue || !value.child ||
+			table.node(value.child).kind != CanonicalTypeKind::Builtin) {
 			return false;
 		}
 	}
@@ -2434,37 +2495,21 @@ struct ItaniumCanonicalNameSegment {
 	bool substitution_candidate = true;
 };
 
-// Compose a member-owned class-template specialization from the published
-// canonical owner chain, each member's TemplateDeclId, and each member's own
-// argument TypeIds. Every prefix is a substitution candidate, so a repeated
-// owner prefix or a repeated full specialization emits one back-reference.
+// Encode a canonical nested-name chain. Every prefix is a substitution
+// candidate; a special-member suffix is part of the unqualified name and stays
+// outside those prefixes, immediately before the closing E.
 template <typename OutputType, bool UseSubstitutions>
-inline void appendCanonicalItaniumMemberTemplateSpecializationName(OutputType& output, CanonicalTypeTable& table, TypeId specialization) {
-	std::vector<TypeId> chain;
-	TypeId link = specialization;
-	while (true) {
-		chain.push_back(link);
-		if (table.node(link).kind != CanonicalTypeKind::TemplateSpecialization) {
-			break;
+inline void appendCanonicalItaniumNameChain(OutputType& output, CanonicalTypeTable& table, std::span<const TypeId> chain, std::string_view suffix) {
+	NamespaceHandle ns;
+	if (table.node(chain.front()).kind == CanonicalTypeKind::TemplateSpecialization) {
+		ns = tryGetCanonicalTemplatePrimaryComponents(table.templateSpecializationDecl(chain.front())).ns;
+	} else {
+		const TypeInfo* const root_info = tryFindPublishedCanonicalClassTypeInfo(table, chain.front());
+		if (root_info == nullptr) {
+			throw InternalError("Itanium name mangling: nested owner has no published namespace");
 		}
-		const TypeId owner = resolvePublishedCanonicalOwner(table, table.templateSpecializationOwner(link));
-		if (!owner) {
-			break;
-		}
-		if (std::find(chain.begin(), chain.end(), owner) != chain.end()) {
-			throw InternalError("Itanium name mangling: cyclic member template owner chain");
-		}
-		link = owner;
+		ns = root_info->namespaceHandle().isValid() ? root_info->namespaceHandle() : root_info->sourceNamespace();
 	}
-	std::reverse(chain.begin(), chain.end());
-	const TypeInfo* root_info = tryFindPublishedCanonicalClassTypeInfo(table, chain.front());
-	if (root_info == nullptr) {
-		root_info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, specialization);
-	}
-	if (root_info == nullptr) {
-		throw InternalError("Itanium name mangling: member template owner has no published name");
-	}
-	const NamespaceHandle ns = root_info->namespaceHandle().isValid() ? root_info->namespaceHandle() : root_info->sourceNamespace();
 	std::vector<ItaniumCanonicalNameSegment> segments;
 	std::string accumulated_key;
 	const auto append_literal_segment = [&](std::string literal, bool is_std) {
@@ -2488,7 +2533,7 @@ inline void appendCanonicalItaniumMemberTemplateSpecializationName(OutputType& o
 		const bool is_specialization = table.node(member).kind == CanonicalTypeKind::TemplateSpecialization;
 		const std::string_view primary = is_specialization ? tryGetCanonicalTemplatePrimaryName(table, member) : tryGetItaniumSimpleRecordName(table, member);
 		if (primary.empty()) {
-			throw InternalError("Itanium name mangling: member template has no published primary name");
+			throw InternalError("Itanium name mangling: nested owner has no published primary name");
 		}
 		StringBuilder literal_builder(gTemporaryChunkedStringAllocator);
 		literal_builder.append(static_cast<uint64_t>(primary.size())).append(primary);
@@ -2505,7 +2550,7 @@ inline void appendCanonicalItaniumMemberTemplateSpecializationName(OutputType& o
 		segments.push_back({accumulated_key, {}, member, true, true});
 	}
 	if constexpr (ItaniumSubsAware<OutputType>) {
-		if (output.tryEmitSubstitution(segments.back().key)) {
+		if (suffix.empty() && output.tryEmitSubstitution(segments.back().key)) {
 			return;
 		}
 	}
@@ -2534,7 +2579,34 @@ inline void appendCanonicalItaniumMemberTemplateSpecializationName(OutputType& o
 			}
 		}
 	}
+	output += suffix;
 	output += 'E';
+}
+
+// Compose a member-owned class-template specialization from the published
+// canonical owner chain, each member's TemplateDeclId, and each member's own
+// argument TypeIds. Every prefix is a substitution candidate, so a repeated
+// owner prefix or a repeated full specialization emits one back-reference.
+template <typename OutputType, bool UseSubstitutions>
+inline void appendCanonicalItaniumMemberTemplateSpecializationName(OutputType& output, CanonicalTypeTable& table, TypeId specialization) {
+	std::vector<TypeId> chain;
+	TypeId link = specialization;
+	while (true) {
+		chain.push_back(link);
+		if (table.node(link).kind != CanonicalTypeKind::TemplateSpecialization) {
+			break;
+		}
+		const TypeId owner = resolvePublishedCanonicalOwner(table, table.templateSpecializationOwner(link));
+		if (!owner) {
+			break;
+		}
+		if (std::find(chain.begin(), chain.end(), owner) != chain.end()) {
+			throw InternalError("Itanium name mangling: cyclic member template owner chain");
+		}
+		link = owner;
+	}
+	std::reverse(chain.begin(), chain.end());
+	appendCanonicalItaniumNameChain<OutputType, UseSubstitutions>(output, table, chain, {});
 }
 
 // Mangle a class-template specialization from its canonical TemplateDeclId and
@@ -2551,24 +2623,26 @@ inline void appendCanonicalItaniumTemplateSpecializationName(OutputType& output,
 		appendCanonicalItaniumMemberTemplateSpecializationName<OutputType, UseSubstitutions>(output, table, specialization);
 		return;
 	}
-	const TypeInfo* const type_info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, specialization);
-	if (type_info == nullptr || !type_info->baseTemplateName().isValid()) {
+	const CanonicalTemplatePrimaryComponents components = tryGetCanonicalTemplatePrimaryComponents(table.templateSpecializationDecl(specialization));
+	if (components.name.empty()) {
 		throw InternalError("Itanium name mangling: template specialization has no published primary name");
 	}
-	const std::string_view primary = StringTable::getStringView(type_info->baseTemplateName());
-	if (primary.find('$') != std::string_view::npos) {
-		throw InternalError("Itanium name mangling: published primary name has a hash suffix");
-	}
-	const NamespaceHandle ns = type_info->sourceNamespace().isValid()
-		? type_info->sourceNamespace()
-		: type_info->namespaceHandle();
-	const std::string_view qualified_name = buildQualifiedNameFromHandle(ns, primary);
+	const std::string_view qualified_name = buildQualifiedNameFromHandle(components.ns, components.name);
+	// Encode the argument list once. Reusing it for both the substitution key
+	// and a non-substituting output keeps a deep argument chain linear instead
+	// of expanding it again at every nesting level.
+	StringBuilder args_builder;
+	appendCanonicalItaniumTemplateArgs<StringBuilder, false>(args_builder, table, specialization);
+	const std::string args(args_builder.commit());
 	StringBuilder key_builder;
-	key_builder.append(computeItaniumTypeSubstitutionKey(qualified_name));
-	appendCanonicalItaniumTemplateArgs<StringBuilder, false>(key_builder, table, specialization);
+	key_builder.append(computeItaniumTypeSubstitutionKey(qualified_name)).append(args);
 	const std::string_view full_key = key_builder.commit();
 	appendItaniumTemplateIdName(output, qualified_name, full_key, [&](OutputType& args_output) {
-		appendCanonicalItaniumTemplateArgs<OutputType, UseSubstitutions>(args_output, table, specialization);
+		if constexpr (ItaniumSubsAware<OutputType>) {
+			appendCanonicalItaniumTemplateArgs<OutputType, true>(args_output, table, specialization);
+		} else {
+			args_output += args;
+		}
 	}, ItaniumTemplateIdNesting::Inferred);
 }
 
@@ -2603,7 +2677,7 @@ inline void appendCanonicalItaniumTypeCodeWithSubstitution(OutputType& output, C
 	const CanonicalTypeNode node = table.node(type);
 	if (node.kind == CanonicalTypeKind::TemplateSpecialization) {
 		const TypeId specialization = tryResolvePlainOwnerMemberSpecialization(table, type).value_or(type);
-		if (isMigratableItaniumSpecialization(table, specialization)) {
+		if (isEncodableItaniumSpecializationNode(table, specialization)) {
 			appendCanonicalItaniumTemplateSpecializationName<OutputType, true>(output, table, specialization);
 			return;
 		}
@@ -2739,7 +2813,7 @@ inline void appendCanonicalItaniumTypeCodeImpl(OutputType& output, CanonicalType
 		appendCanonicalItaniumTypeName(output, table, type);
 		return;
 	case CanonicalTypeKind::TemplateSpecialization:
-		if (isMigratableItaniumSpecialization(table, type)) {
+		if (isEncodableItaniumSpecializationNode(table, type)) {
 			appendCanonicalItaniumTemplateSpecializationName<OutputType, UseSubstitutions>(output, table, type);
 			return;
 		}
@@ -2748,6 +2822,56 @@ inline void appendCanonicalItaniumTypeCodeImpl(OutputType& output, CanonicalType
 	default:
 		throw InternalError("Itanium name mangling: canonical type kind is not encodable");
 	}
+}
+
+// A class nested inside a class-template specialization owns its special
+// member through a canonical NestedRecord. Encode the enclosing specialization
+// TemplateDeclId and argument TypeIds as one nested-name chain; plain nested
+// classes keep the simpler record path below.
+template <typename OutputType>
+inline bool tryAppendCanonicalItaniumNestedSpecialMemberOwner(OutputType& output, CanonicalTypeTable& table, TypeId owner, std::string_view marker) {
+	std::vector<TypeId> chain;
+	TypeId link = owner;
+	bool has_specialization_owner = false;
+	while (true) {
+		const CanonicalTypeKind kind = table.node(link).kind;
+		if (kind != CanonicalTypeKind::NestedRecord && kind != CanonicalTypeKind::TemplateSpecialization &&
+			kind != CanonicalTypeKind::Record) {
+			return false;
+		}
+		chain.push_back(link);
+		TypeId parent{};
+		if (kind == CanonicalTypeKind::NestedRecord) {
+			parent = resolvePublishedCanonicalOwner(table, table.nestedRecordOwner(link));
+		} else if (kind == CanonicalTypeKind::TemplateSpecialization) {
+			parent = resolvePublishedCanonicalOwner(table, table.templateSpecializationOwner(link));
+		}
+		if (!parent) {
+			break;
+		}
+		if (std::find(chain.begin(), chain.end(), parent) != chain.end()) {
+			return false;
+		}
+		if (table.node(parent).kind == CanonicalTypeKind::TemplateSpecialization) {
+			has_specialization_owner = true;
+		}
+		link = parent;
+	}
+	if (!has_specialization_owner) {
+		return false;
+	}
+	std::reverse(chain.begin(), chain.end());
+	for (const TypeId member : chain) {
+		if (table.node(member).kind == CanonicalTypeKind::TemplateSpecialization) {
+			if (!isMigratableItaniumSpecialization(table, member) || tryGetCanonicalTemplatePrimaryName(table, member).empty()) {
+				return false;
+			}
+		} else if (tryGetItaniumSimpleRecordName(table, member).empty()) {
+			return false;
+		}
+	}
+	appendCanonicalItaniumNameChain<OutputType, true>(output, table, chain, marker);
+	return true;
 }
 
 // Compose an Itanium special-member name from the published canonical owner.
@@ -2764,16 +2888,11 @@ inline bool tryAppendCanonicalItaniumSpecialMemberOwner(OutputType& output, Cano
 		if (!isMigratableItaniumSpecialization(table, specialization)) {
 			return false;
 		}
-		const TypeInfo* const info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, specialization);
-		if (info == nullptr || !info->baseTemplateName().isValid()) {
+		const CanonicalTemplatePrimaryComponents components = tryGetCanonicalTemplatePrimaryComponents(table.templateSpecializationDecl(specialization));
+		if (components.name.empty()) {
 			return false;
 		}
-		const std::string_view primary = StringTable::getStringView(info->baseTemplateName());
-		if (!isSimplePublishedName(primary)) {
-			return false;
-		}
-		const NamespaceHandle ns = info->sourceNamespace().isValid() ? info->sourceNamespace() : info->namespaceHandle();
-		const std::string_view qualified_name = buildQualifiedNameFromHandle(ns, primary);
+		const std::string_view qualified_name = buildQualifiedNameFromHandle(components.ns, components.name);
 		StringBuilder key_builder;
 		key_builder.append(computeItaniumTypeSubstitutionKey(qualified_name));
 		appendCanonicalItaniumTemplateArgs<StringBuilder, false>(key_builder, table, specialization);
@@ -2782,6 +2901,9 @@ inline bool tryAppendCanonicalItaniumSpecialMemberOwner(OutputType& output, Cano
 			appendCanonicalItaniumTemplateArgs<OutputType, true>(name_output, table, specialization);
 			name_output += marker;
 		}, ItaniumTemplateIdNesting::Nested);
+		return true;
+	}
+	if (kind == CanonicalTypeKind::NestedRecord && tryAppendCanonicalItaniumNestedSpecialMemberOwner(output, table, owner, marker)) {
 		return true;
 	}
 	if (kind != CanonicalTypeKind::Record && kind != CanonicalTypeKind::NestedRecord) {
@@ -5124,7 +5246,7 @@ inline bool usesMsvcMostDerivedConstructorFlag(const StructTypeInfo* record) {
 	return g_mangling_style == ManglingStyle::MSVC && record != nullptr && !record->virtual_bases.empty();
 }
 
-inline MangledName generateCanonicalItaniumConstructorName(CanonicalTypeTable& table, TypeId owner_type, const TypeInfo& owner,
+inline std::optional<MangledName> tryGenerateCanonicalItaniumConstructorName(CanonicalTypeTable& table, TypeId owner_type,
 	std::span<const ASTNode> params, ConstructorVariant variant) {
 	StringBuilder builder;
 	ItaniumManglingCtx context(builder);
@@ -5132,7 +5254,7 @@ inline MangledName generateCanonicalItaniumConstructorName(CanonicalTypeTable& t
 	const std::string_view marker = variant == ConstructorVariant::BaseObject ? "C2" : "C1";
 	if (!tryAppendCanonicalItaniumSpecialMemberOwner(context, table, owner_type, marker)) {
 		builder.reset();
-		return generateMangledNameForConstructor(owner.name(), params, {}, variant);
+		return std::nullopt;
 	}
 	if (params.empty()) {
 		context += 'v';
@@ -5147,20 +5269,37 @@ inline MangledName generateCanonicalItaniumConstructorName(CanonicalTypeTable& t
 // Use the same published owner and selected declaration for definitions and relocations.
 // Constructor-template arguments are still a declaration-identity boundary, so
 // those keep the existing compatibility spelling until boundary 6 publishes them.
-// Itanium class-template owners also stay on that narrow path: importing their
-// deep argument chains here made constructor mangling eagerly materialize them.
+// Class-template owners compose from their published TemplateDeclId and argument
+// TypeIds on a shallow worklist; no class layout or deep argument chain is
+// materialized here. Shapes without that published identity stay on the narrow
+// compatibility path.
 inline MangledName generateMangledNameForConstructor(const TypeInfo& owner, const ConstructorDeclarationNode* ctor, ConstructorVariant variant) {
 	const std::span<const ASTNode> params = ctor == nullptr ? std::span<const ASTNode>{} : ctor->parameter_nodes();
-	if (g_mangling_style == ManglingStyle::Itanium && owner.isTemplateInstantiation()) {
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	if (g_mangling_style == ManglingStyle::Itanium) {
+		if (owner.isTemplateInstantiation() && (ctor == nullptr || !ctor->has_template_parameters())) {
+			if (const std::optional<TypeId> shallow_owner = tryImportShallowSpecializationIdentity(table, owner);
+				shallow_owner.has_value()) {
+				if (const std::optional<MangledName> canonical = tryGenerateCanonicalItaniumConstructorName(table, *shallow_owner, params, variant);
+					canonical.has_value()) {
+					return *canonical;
+				}
+			}
+			return generateMangledNameForConstructor(owner.name(), params, {}, variant);
+		}
+		const TypeId owner_type = tryImportCanonicalSpecialMemberOwner(table, owner);
+		if (!owner_type || (ctor != nullptr && ctor->has_template_parameters())) {
+			return generateMangledNameForConstructor(owner.name(), params, {}, variant);
+		}
+		if (const std::optional<MangledName> canonical = tryGenerateCanonicalItaniumConstructorName(table, owner_type, params, variant);
+			canonical.has_value()) {
+			return *canonical;
+		}
 		return generateMangledNameForConstructor(owner.name(), params, {}, variant);
 	}
-	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
 	const TypeId owner_type = tryImportCanonicalSpecialMemberOwner(table, owner);
 	if (!owner_type || (ctor != nullptr && ctor->has_template_parameters())) {
 		return generateMangledNameForConstructor(owner.name(), params, {}, variant);
-	}
-	if (g_mangling_style == ManglingStyle::Itanium) {
-		return generateCanonicalItaniumConstructorName(table, owner_type, owner, params, variant);
 	}
 	const TypeInfo* const declaring_type = ctor == nullptr ? nullptr : tryGetTypeInfo(ctor->owning_type_index());
 	const TypeInfo& mangling_owner = declaring_type != nullptr ? *declaring_type : owner;
@@ -5366,6 +5505,12 @@ inline MangledName generateMangledNameFromNode(
 	const ConstructorDeclarationNode& ctor_node,
 	std::span<const std::string_view> namespace_path,
 	ConstructorVariant constructor_variant) {
+	if (g_mangling_style == ManglingStyle::Itanium && !ctor_node.has_template_parameters()) {
+		const TypeInfo* const owner = tryGetTypeInfo(ctor_node.owning_type_index());
+		if (owner != nullptr) {
+			return generateMangledNameForConstructor(*owner, &ctor_node, constructor_variant);
+		}
+	}
 	return generateMangledNameForConstructor(ctor_node.struct_name(), ctor_node.parameter_nodes(), namespace_path, constructor_variant);
 }
 
