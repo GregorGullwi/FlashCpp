@@ -537,14 +537,14 @@ source fact. Conversion planning still derives the source category from
 category for identifiers and literals. Migrate those callers to published
 expression results before removing the slot-as-authority path.
 
-## Backend named-global LEA cases remain
+## Named-storage reference returns use published addressability
 
-Unqualified globals and function-local statics now publish addressability and
-lower to explicit address temps; reference declarations and reference member
-stores consume them. One case remains: a template-member reference return still
-carries name-based `LValueInfo::Kind::Global` metadata and emits a RIP-relative
-LEA in `handleReturn`. Route it through published addressability and delete that
-branch. Aggregate and array globals keep their established designator lowering.
+Named-storage reference returns now require published semantic addressability and
+lower to explicit address temps. The backend no longer resolves name-based global
+lvalue metadata; stale name metadata on an address-holding temp uses the common
+frame-slot return path. The direct `StringHandle` global-return path and other
+name-based load/assignment LEA sites remain outside this slice. Aggregate and
+array globals keep their designator lowering.
 
 ## Binary lowering still has a local common-type bridge
 

@@ -813,17 +813,27 @@ return_conversion_done:
 					address_meta.lvalue_info = LValueInfo(LValueInfo::Kind::Indirect, address_temp, 0);
 					setTempVarMetadata(address_temp, std::move(address_meta));
 					operands.value = address_temp;
-				} else if (lv_info.kind == LValueInfo::Kind::Global &&
-						   std::holds_alternative<StringHandle>(lv_info.base)) {
-					TempVar address_temp = emitAddressOf(
-						currentFunctionReturnType(),
-						current_function_return_size_,
-						IrValue(std::get<StringHandle>(lv_info.base)),
-						node.return_token());
+				} else if (lv_info.kind == LValueInfo::Kind::Global && std::holds_alternative<StringHandle>(lv_info.base)) {
+					const ExpressionNode& return_expression = expr_opt->as<ExpressionNode>();
+					const auto addressability = std::holds_alternative<QualifiedIdentifierNode>(return_expression)
+						? sema_.expressionAddressability(std::get_if<QualifiedIdentifierNode>(&return_expression)) : sema_.expressionAddressability(ASTNode(&return_expression));
+					if (!addressability.has_value() || addressability->kind == SemanticAddressability::Kind::None) {
+						throw InternalError("Named-storage reference return has no published addressability");
+					}
+					StringHandle storage_name = addressability->storage_name;
+					if (!storage_name.isValid()) {
+						// Unqualified globals and statics publish the kind but leave the
+						// designator to the binding authority used by ordinary lowering.
+						if (const auto* identifier = std::get_if<IdentifierNode>(&return_expression)) {
+							storage_name = resolveGlobalOrStaticBinding(*identifier).store_name;
+						}
+						if (!storage_name.isValid()) {
+							throw InternalError("Published reference-return storage has no lowering designator");
+						}
+					}
+					TempVar address_temp = emitAddressOf(currentFunctionReturnType(), current_function_return_size_, IrValue(storage_name), node.return_token());
 					setTempVarMetadata(address_temp, TempVarMetadata::makeAddressOnly(
-						currentFunctionReturnTypeIndex(),
-						SizeInBits{current_function_return_size_},
-						ValueCategory::LValue));
+						currentFunctionReturnTypeIndex(), SizeInBits{current_function_return_size_}, ValueCategory::LValue));
 					operands.value = address_temp;
 				}
 			}
