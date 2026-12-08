@@ -182,6 +182,8 @@ struct LegacyTypeSpecifierRewrite {
 // mirrors SemanticExpressionResults so publication sites keep the same API;
 // ExprId remains the 1-based arena index, so a scratch rollback truncates
 // publications made after its mark and reuses those IDs on the next parse.
+// rollbackFrontendPublicationJournal clears pointer-keyed holders and binary
+// facts above the mark first, so a reused ID never aliases a rolled-back fact.
 // Nested commits stay provisional until the outer transaction commits.
 class TransactionalSemanticExpressionResults {
 public:
@@ -292,8 +294,8 @@ void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicat
 void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark);
 
 // A frontend probe covers scratch storage, declaration publication, template
-// identity, semantic expression results and their binary-operation facts,
-// candidate diagnostics in both the frontend and Parser engines, legacy
+// identity, semantic expression results with their binary-operation facts and
+// pointer-keyed holders, candidate diagnostics in both the frontend and Parser engines, legacy
 // type-registry publication, and namespace/symbol publication on tables bound
 // to this context, including scope creation and cursors.
 // Cold type payload and record arenas are journaled with the registry when the

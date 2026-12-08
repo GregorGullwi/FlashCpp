@@ -489,11 +489,14 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 		(*it)->rollbackPublicationTransaction(mark.context_depth);
 	}
 	parser.rollbackParserPublication(mark.parser_publication_handle);
-	const size_t published_semantic_results = context.semanticExpressionResults().size();
+	const ExprId semantic_mark{static_cast<uint32_t>(mark.semantic_result_count)};
 	context.semanticExpressionResults().rollbackTo(mark.semantic_result_count);
-	for (size_t id_value = mark.semantic_result_count + 1U; id_value <= published_semantic_results; ++id_value) {
-		context.binaryOperationFacts().erase(ExprId{static_cast<uint32_t>(id_value)});
+	// Pointer-keyed holders outlive the discarded AST nodes. Clear their IDs
+	// before the arena reuses them for unrelated later publications.
+	if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
+		sema->invalidatePublishedResultsAfter(semantic_mark);
 	}
+	context.binaryOperationFacts().eraseAfter(semantic_mark);
 	while (context.scope_records_.size() > mark.scope_count) context.scope_records_.pop_back();
 	context.current_scope_id_ = mark.current_scope_id;
 	gNamespaceRegistry.rollbackPublicationTransaction(mark.namespace_depth);

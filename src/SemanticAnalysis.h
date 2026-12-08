@@ -51,6 +51,10 @@ struct CallInfo;
 class SemanticAnalysis;
 class PostParseSemanticNormalizer;
 
+namespace FlashCpp::Tests {
+class ScratchTransactionParserFixture;
+}
+
 // Runtime lowering facts for one `&Owner::member` address that materializes a
 // member-function pointer. The declaring class and the member-pointer owner are
 // semantic identities; their difference is the `this` adjustment that the value
@@ -344,6 +348,9 @@ public:
 	// Look up the semantic slot for an expression node.
 	// Key is the raw pointer to the ExpressionNode (stable, from gChunkedAnyStorage).
 	std::optional<SemanticSlot> getSlot(const void* key) const;
+	// Clear every stored published ID above mark before a scratch rollback
+	// truncates the result arena and reuses those IDs for unrelated expressions.
+	void invalidatePublishedResultsAfter(ExprId mark);
 	TypeSpecifierQueryResult getExpressionTypeQuery(const ASTNode& node) const;
 	TypeSpecifierQueryResult analyzeExpressionTypeQuery(const ASTNode& node);
 	std::optional<TypeSpecifierNode> getExpressionType(const ASTNode& node) const;
@@ -613,6 +620,7 @@ private:
 	friend class ParserSemanticServices;
 	friend struct ConstExpr::EvaluationContext;
 	friend class PostParseSemanticNormalizer;
+	friend class FlashCpp::Tests::ScratchTransactionParserFixture;
 	void checkUnaryArithmeticOperator(const UnaryOperatorNode& unary_node);
 
 	enum class LifecycleState : uint8_t {
