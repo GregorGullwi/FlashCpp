@@ -10,8 +10,10 @@ only in [KNOWN_ISSUES](KNOWN_ISSUES.md); link there instead of restating them.
 ## Next boundary: 3B ABI gaps (Gate 1 still open)
 
 Boundary 3A is complete; 3B now has canonical COFF and Itanium callables,
-specializations, constructor/destructor and constructor-template owners. Gate 1
-still tracks the [remaining ABI compatibility paths](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).
+specializations, constructor/destructor and constructor-template owners. Class-template
+constructor definitions and calls share one canonical Itanium owner path, with shallow
+argument composition for deep chains. Gate 1 still tracks the
+[remaining ABI compatibility paths](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).
 Boundary 4 semantic-result bridges are landing iteratively and must consume
 published result slots. Mangled names must stay
 byte-for-byte clang/MSVC on the pinned corpora and parse-order independent.

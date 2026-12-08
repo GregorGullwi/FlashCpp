@@ -3127,6 +3127,89 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 	}
 }
 
+// Compose a class-template specialization identity from published declaration
+// identities and shallow argument identities. Unlike importCanonicalClassTypeInfo
+// this never imports layouts and never walks a nested argument's class source:
+// an argument that is itself a specialization is composed from its own primary
+// TemplateDeclId on a bounded worklist. Shapes without published declaration
+// identity, non-integral values, packs, and dependent arguments fail closed.
+inline std::optional<TypeId> tryImportShallowSpecializationIdentity(CanonicalTypeTable& table, const TypeInfo& root) {
+	struct Frame {
+		const TypeInfo* info;
+		TemplateDeclId primary;
+		size_t next_argument;
+		TemplateVector<CanonicalTemplateArgument, 4> arguments;
+	};
+	const auto primary_of = [](const TypeInfo& info) {
+		const StructTypeInfo* const record = info.getStructInfo();
+		if (record == nullptr || record->declaration_node == nullptr) {
+			return TemplateDeclId{};
+		}
+		const StructDeclarationNode& declaration = *record->declaration_node;
+		if (const StructDeclarationNode* const pattern = declaration.injected_class_pattern_declaration();
+			pattern != nullptr && pattern->has_template_decl_id()) {
+			return pattern->template_decl_id();
+		}
+		if (declaration.has_canonical_specialization_owner()) {
+			return declaration.canonical_specialization_owner_template_decl_id();
+		}
+		return TemplateDeclId{};
+	};
+	const TemplateDeclId root_primary = primary_of(root);
+	if (!root_primary || !root.isTemplateInstantiation() || root.templateArgs().empty()) {
+		return std::nullopt;
+	}
+	CanonicalTypeTransaction transaction(table);
+	std::vector<Frame> worklist;
+	worklist.push_back({&root, root_primary, 0, {}});
+	while (!worklist.empty()) {
+		Frame& frame = worklist.back();
+		const TypeInfo::TemplateArgInfoVector& arguments = frame.info->templateArgs();
+		if (frame.next_argument < arguments.size()) {
+			const TypeInfo::TemplateArgInfo& argument = arguments[frame.next_argument++];
+			if (argument.is_pack || argument.is_template_template_arg || argument.dependent_name.isValid() ||
+				argument.dependent_expr().has_value()) {
+				return std::nullopt;
+			}
+			if (argument.is_value) {
+				const std::optional<TypeId> value = tryImportCanonicalIntegralValue(table, argument.type_index, argument.intValue());
+				if (!value.has_value()) {
+					return std::nullopt;
+				}
+				frame.arguments.push_back(CanonicalTemplateArgument::makeValue(*value));
+				continue;
+			}
+			const TypeInfo* const argument_info = tryGetTypeInfo(argument.type_index);
+			if (argument_info != nullptr) {
+				const TemplateDeclId argument_primary = primary_of(*argument_info);
+				if (argument_primary && argument_info->isTemplateInstantiation() && !argument_info->templateArgs().empty()) {
+					worklist.push_back({argument_info, argument_primary, 0, {}});
+					continue;
+				}
+			}
+			std::optional<TypeSpecifierNode> syntax = makeTypeSpecifierFromTemplateArgInfo(argument, Token{});
+			if (!syntax.has_value()) {
+				return std::nullopt;
+			}
+			tryBindPublishedTypeEntity(*syntax);
+			const CanonicalTypeImport imported = importCanonicalType(table, *syntax);
+			if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
+				return std::nullopt;
+			}
+			frame.arguments.push_back(CanonicalTemplateArgument::makeType(imported.type));
+			continue;
+		}
+		const TypeId completed = table.templateSpecialization(frame.primary, frame.arguments);
+		worklist.pop_back();
+		if (worklist.empty()) {
+			transaction.commit();
+			return completed;
+		}
+		worklist.back().arguments.push_back(CanonicalTemplateArgument::makeType(completed));
+	}
+	throw InternalError("canonical type adapter: shallow specialization worklist ended early");
+}
+
 inline CanonicalTypeImport importCanonicalClassDeclaration(
 	CanonicalTypeTable& table,
 	const StructDeclarationNode& declaration) {

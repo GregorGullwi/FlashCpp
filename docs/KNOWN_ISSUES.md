@@ -1255,10 +1255,10 @@ unconstrained fallback rather than with a second constrained overload.
 ## Remaining Boundary 3B mangling paths
 
 Function-template declarations, special member owners, and data symbols still
-have compatibility encoders; remaining `$hash` readers are outside RTTI. Itanium class-template constructor owners and
-unmigrated alias owners still use compatibility spellings; publish their canonical
-primary names and owner chains before deleting those paths. Constructor-template
-arguments still need declaration identity. COFF class-template parameter encoding
+have compatibility encoders; remaining `$hash` readers are outside RTTI.
+Itanium class-template constructor owners now encode published `TemplateDeclId`
+plus argument `TypeId`s, including nested owners and substitutions. Unmigrated
+alias owners and constructor-template arguments still use compatibility spellings. COFF class-template parameter encoding
 covers published type and integral arguments. Other non-type arguments and
 unmaterialized owner shapes still depend on legacy paths. The old registry
 `$hash` names and their recovery sites remain in those paths. Finish publishing
