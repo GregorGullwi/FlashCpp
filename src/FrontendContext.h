@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ArenaDomains.h"
+#include "ChunkedAnyVector.h"
 #include "ChunkedString.h"
 #include "CanonicalTypes.h"
 #include "CompileError.h"
@@ -19,6 +20,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <type_traits>
 #include <vector>
@@ -176,11 +178,72 @@ struct LegacyTypeSpecifierRewrite {
 	std::optional<TypeSpecifierNode> snapshot;
 };
 
+// Stable expression results owned by one FrontendContext. The arena shape
+// mirrors SemanticExpressionResults so publication sites keep the same API;
+// ExprId remains the 1-based arena index, so a scratch rollback truncates
+// publications made after its mark and reuses those IDs on the next parse.
+// Nested commits stay provisional until the outer transaction commits.
+class TransactionalSemanticExpressionResults {
+public:
+	static constexpr uint32_t kResultChunkSize = SemanticExpressionResults::kResultChunkSize;
+	using Mark = size_t;
+
+	ExprId publish(const SemanticExprInfo& info) {
+		if (results_.size() == std::numeric_limits<uint32_t>::max()) {
+			throw InternalError("semantic expression result: ExprId overflow");
+		}
+		results_.push_back(info);
+		return ExprId{static_cast<uint32_t>(results_.size())};
+	}
+
+	const SemanticExprInfo& get(ExprId id) const {
+		if (!id || id.value > results_.size()) {
+			throw InternalError("semantic expression result: invalid ExprId");
+		}
+		return results_[id.value - 1u];
+	}
+
+	SemanticExprInfo& getMutable(ExprId id) {
+		if (!id || id.value > results_.size()) {
+			throw InternalError("semantic expression result: invalid ExprId");
+		}
+		return results_[id.value - 1u];
+	}
+
+	const SemanticExprInfo* find(ExprId id) const {
+		if (!id || id.value > results_.size()) {
+			return nullptr;
+		}
+		return &results_[id.value - 1u];
+	}
+
+	SemanticExprInfo* findMutable(ExprId id) {
+		if (!id || id.value > results_.size()) {
+			return nullptr;
+		}
+		return &results_[id.value - 1u];
+	}
+
+	size_t size() const { return results_.size(); }
+
+	Mark mark() const { return results_.size(); }
+
+	void rollbackTo(Mark mark) {
+		while (results_.size() > mark) {
+			results_.pop_back();
+		}
+	}
+
+private:
+	ChunkedVector<SemanticExprInfo, kResultChunkSize> results_;
+};
+
 struct FrontendPublicationJournalMark {
 	size_t context_depth = 0;
 	size_t namespace_depth = 0;
 	size_t legacy_type_registry_depth = 0;
 	size_t scope_count = 0;
+	TransactionalSemanticExpressionResults::Mark semantic_result_count = 0;
 	size_t legacy_ast_node_count = 0;
 	size_t legacy_qualified_identifier_rewrite_count = 0;
 	size_t previous_legacy_qualified_identifier_rewrite_segment_start = 0;
@@ -229,9 +292,10 @@ void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicat
 void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark);
 
 // A frontend probe covers scratch storage, declaration publication, template
-// identity, candidate diagnostics in both the frontend and Parser engines, legacy type-registry publication, and
-// namespace/symbol publication on tables bound to this context, including
-// scope creation and cursors.
+// identity, semantic expression results and their binary-operation facts,
+// candidate diagnostics in both the frontend and Parser engines, legacy
+// type-registry publication, and namespace/symbol publication on tables bound
+// to this context, including scope creation and cursors.
 // Cold type payload and record arenas are journaled with the registry when the
 // discarded range is unreachable. Pre-existing TypeInfo rows touched through the
 // mutable accessor or mutator API are restored before truncation; a record range
@@ -540,11 +604,11 @@ public:
 		return dependent_expressions_;
 	}
 
-	SemanticExpressionResults& semanticExpressionResults() {
+	TransactionalSemanticExpressionResults& semanticExpressionResults() {
 		return semantic_expression_results_;
 	}
 
-	const SemanticExpressionResults& semanticExpressionResults() const {
+	const TransactionalSemanticExpressionResults& semanticExpressionResults() const {
 		return semantic_expression_results_;
 	}
 
@@ -872,7 +936,7 @@ private:
 	std::vector<BinaryOperatorCallTarget> binary_operator_calls_;
 	CanonicalTypeTable canonical_types_{semantic_accounting_};
 	DependentExpressionTable dependent_expressions_;
-	SemanticExpressionResults semantic_expression_results_;
+	TransactionalSemanticExpressionResults semantic_expression_results_;
 	SemanticBinaryOperationFactsTable binary_operation_facts_;
 	TemplateDeclTable template_decls_;
 	DeclarationBuilder declaration_builder_{canonical_types_, semantic_accounting_};

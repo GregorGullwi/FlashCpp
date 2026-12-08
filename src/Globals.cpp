@@ -362,7 +362,7 @@ FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& 
 	context.legacy_variable_declaration_rewrite_segment_start_ = context.legacy_variable_declaration_rewrites_.size();
 	context.legacy_type_specifier_rewrite_segment_start_ = context.legacy_type_specifier_rewrites_.size();
 	return FrontendPublicationJournalMark{context_depth, namespace_depth, legacy_type_registry_depth, context.scope_records_.size(),
-		gChunkedAnyStorage.size(), context.legacy_qualified_identifier_rewrites_.size(), previous_rewrite_start,
+		context.semanticExpressionResults().mark(), gChunkedAnyStorage.size(), context.legacy_qualified_identifier_rewrites_.size(), previous_rewrite_start,
 		context.legacy_outer_template_binding_rewrites_.size(), previous_template_binding_rewrite_start,
 		context.legacy_struct_declaration_rewrites_.size(), previous_struct_declaration_rewrite_start,
 		context.legacy_function_declaration_rewrites_.size(), previous_function_declaration_rewrite_start,
@@ -489,6 +489,11 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 		(*it)->rollbackPublicationTransaction(mark.context_depth);
 	}
 	parser.rollbackParserPublication(mark.parser_publication_handle);
+	const size_t published_semantic_results = context.semanticExpressionResults().size();
+	context.semanticExpressionResults().rollbackTo(mark.semantic_result_count);
+	for (size_t id_value = mark.semantic_result_count + 1U; id_value <= published_semantic_results; ++id_value) {
+		context.binaryOperationFacts().erase(ExprId{static_cast<uint32_t>(id_value)});
+	}
 	while (context.scope_records_.size() > mark.scope_count) context.scope_records_.pop_back();
 	context.current_scope_id_ = mark.current_scope_id;
 	gNamespaceRegistry.rollbackPublicationTransaction(mark.namespace_depth);

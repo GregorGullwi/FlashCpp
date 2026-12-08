@@ -27,8 +27,9 @@ planner bridge in [known issues](KNOWN_ISSUES.md#conversion-planning-keeps-one-m
 
 Boundary 4 publishes semantic expression results through a pinned `ExprId`-keyed
 arena in `FrontendContext`; the legacy pointer-keyed slot carries the ID as a
-syntax-handle bridge. The arena is append-only and its scratch rollback is not
-yet integrated, so speculative publications can leave unreferenced records; see
+syntax-handle bridge. The arena is journaled in `FrontendScratchTransaction`, with
+count-based rollback for records and binary-operation facts. Speculative
+normalization outside that transaction is tracked in
 [known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
 
 IR lowering retains one bridge: template-member reference returns still produce
