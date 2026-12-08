@@ -534,6 +534,49 @@ TEST_SUITE("FrontendContext") {
 			StringTable::getOrInternStringHandle("frontend_tx_global_symbol")).has_value());
 	}
 
+	TEST_CASE("Frontend scratch rollback restores semantic expression results") {
+		FrontendContext context;
+		ScratchTransactionParserFixture parser_fixture_context(context);
+		TransactionalSemanticExpressionResults& results = context.semanticExpressionResults();
+		SemanticExprInfo info;
+		info.flags = SemanticExprFlags::IsResultPublished;
+		const size_t initial_count = results.size();
+
+		ExprId committed_id;
+		{
+			auto outer = context.beginScratchTransaction();
+			CHECK(results.publish(info).value == initial_count + 1);
+			{
+				auto inner = context.beginScratchTransaction();
+				const ExprId probe_id = results.publish(info);
+				context.binaryOperationFacts().getOrCreate(probe_id).operand_common_type = CanonicalTypeId{7};
+				CHECK(results.find(probe_id) != nullptr);
+				inner.rollback();
+				CHECK(results.find(probe_id) == nullptr);
+				CHECK(context.binaryOperationFacts().find(probe_id) == nullptr);
+				CHECK(results.size() == initial_count + 1);
+			}
+			committed_id = results.publish(info);
+			outer.commit();
+		}
+		CHECK(committed_id.value == initial_count + 2);
+		CHECK(results.find(committed_id) != nullptr);
+		CHECK(results.size() == initial_count + 2);
+		CHECK(context.telemetrySnapshot().semantic_expression_result_records == results.size());
+
+		{
+			auto probe = context.beginScratchTransaction();
+			const ExprId discarded_id = results.publish(info);
+			CHECK(results.find(discarded_id) != nullptr);
+			probe.rollback();
+		}
+		CHECK(results.size() == initial_count + 2);
+		const ExprId reused = results.publish(info);
+		CHECK(reused.value == initial_count + 3);
+		CHECK(results.find(committed_id) != nullptr);
+		CHECK(results.find(reused) != nullptr);
+	}
+
 	TEST_CASE("Frontend scratch rollback restores legacy type registry publication") {
 		clearLegacyTypeTablesForTesting();
 		auto legacy_types = ScopeGuard([] { clearLegacyTypeTablesForTesting(); });
