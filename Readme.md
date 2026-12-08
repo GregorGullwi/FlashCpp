@@ -74,6 +74,11 @@ make test && ./x64/test
 | `--alloc-stats` | Track global `operator new/delete` counts (see profiling note below) |
 | `--mem-stats` | Alias for `--alloc-stats` |
 
+`--time` also reports an aggregate `Name Mangling (subset of above)` row when
+mangling ran: cumulative time and call count, with allocation deltas only when
+`--alloc-stats` is enabled. The row is a subset of the existing phase rows, so
+parent totals and percentages are unchanged.
+
 ### Profiling builds (opt-in)
 
 Parser phase timers and allocation hooks are **off by default**. Enable them when building:

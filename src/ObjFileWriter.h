@@ -10,6 +10,7 @@
 #include "AstNodeTypes.h"
 #include "ObjectFileCommon.h"
 #include "NameMangling.h"
+#include "ManglingTelemetry.h"
 #include <string>
 #include <string_view>
 #include <span>
@@ -350,6 +351,7 @@ private:
 public:
 	// Generate Microsoft Visual C++ mangled name
 	std::string generateMangledName(std::string_view name, const FunctionSignature& sig) const {
+		FlashCpp::ManglingTelemetryScope telemetry_scope;
 		// Special case: main function is never mangled
 		if (name == "main") {
 			return "main";

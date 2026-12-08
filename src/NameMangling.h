@@ -3,6 +3,7 @@
 #include "AstNodeTypes.h"
 #include "CanonicalTypeAdapter.h"
 #include "IRTypes.h"
+#include "ManglingTelemetry.h"
 #include "StringBuilder.h"
 #include "SymbolTable.h"
 #include "TemplateEnvironment.h"
@@ -4764,6 +4765,7 @@ inline MangledName generateMangledName(std::string_view func_name, const TypeSpe
 inline MangledName generateMangledName(std::string_view func_name, const TypeSpecifierNode& return_type,
 	std::span<const TypeSpecifierNode> param_types, bool is_variadic, StringHandle struct_name, std::span<const std::string_view> namespace_path,
 	Linkage linkage, bool is_const_method, ReferenceQualifier function_ref_qualifier, bool is_static_member, ConstructorVariant constructor_variant) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	StringBuilder builder;
 	std::string_view struct_name_sv = StringTable::getStringView(struct_name);
 
@@ -4830,6 +4832,7 @@ inline MangledName generateMangledName(
 inline MangledName generateMangledName(std::string_view func_name, const TypeSpecifierNode& return_type, std::span<const ASTNode> param_nodes,
 	bool is_variadic, StringHandle struct_name, std::span<const std::string_view> namespace_path, Linkage linkage, bool is_const_method,
 	ReferenceQualifier function_ref_qualifier, bool is_static_member, ConstructorVariant constructor_variant) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	StringBuilder builder;
 	std::string_view struct_name_sv = StringTable::getStringView(struct_name);
 
@@ -5174,6 +5177,7 @@ inline TypeId tryImportCanonicalSpecialMemberOwner(CanonicalTypeTable& table, co
 }
 
 inline MangledName tryGenerateMsvcAssignmentName(const FunctionDeclarationNode& function) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	if (g_mangling_style != ManglingStyle::MSVC || !function.is_member_function() ||
 		function.decl_node().identifier_token().value() != "operator=" || function.parameter_nodes().size() != 1) {
 		return {};
@@ -5330,6 +5334,7 @@ inline MangledName generateMangledNameForConstructorForCurrentStyle(
 	std::span<const ParameterNode> param_types,
 	std::span<const std::string_view> namespace_path,
 	ConstructorVariant constructor_variant) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	const std::string_view qualified_name = StringTable::getStringView(struct_name);
 	if (g_mangling_style == ManglingStyle::Itanium) {
 		std::string_view constructor_name = qualified_name;
@@ -5391,6 +5396,7 @@ inline bool usesMsvcMostDerivedConstructorFlag(const StructTypeInfo* record) {
 
 inline std::optional<MangledName> tryGenerateCanonicalItaniumConstructorName(CanonicalTypeTable& table, TypeId owner_type,
 	std::span<const ASTNode> params, ConstructorVariant variant) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	StringBuilder builder;
 	ItaniumManglingCtx context(builder);
 	context += "_Z";
@@ -5417,6 +5423,7 @@ inline std::optional<MangledName> tryGenerateCanonicalItaniumConstructorName(Can
 // materialized here. Shapes without that published identity stay on the narrow
 // compatibility path.
 inline MangledName generateMangledNameForConstructor(const TypeInfo& owner, const ConstructorDeclarationNode* ctor, ConstructorVariant variant) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	const std::span<const ASTNode> params = ctor == nullptr ? std::span<const ASTNode>{} : ctor->parameter_nodes();
 	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
 	if (g_mangling_style == ManglingStyle::Itanium) {
@@ -5483,6 +5490,7 @@ inline MangledName generateMangledNameForConstructor(const TypeInfo& owner, cons
 inline MangledName generateMangledNameForDestructor(
 	StringHandle struct_name,
 	std::span<const std::string_view> namespace_path = {}) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	StringBuilder builder;
 
 	builder.append("??1");  // Destructor marker in MSVC mangling
@@ -5551,6 +5559,7 @@ inline MangledName generateMsvcDestructorBodyName(StringHandle owner_name, Destr
 
 // MSVC names an adjusting destructor thunk as ??_E<owner>W<offset>EAA<signature>.
 inline MangledName generateMsvcDeletingThunkName(StringHandle owner_name, int64_t offset) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	const TypeInfo* const owner = findTypeByName(owner_name);
 	const StructTypeInfo* const record = owner != nullptr ? owner->getStructInfo() : nullptr;
 	const StructMemberFunction* const destructor = record != nullptr ? record->findDestructor() : nullptr;
@@ -5569,6 +5578,7 @@ inline MangledName generateMsvcDeletingThunkName(StringHandle owner_name, int64_
 }
 
 inline MangledName generateMsvcVirtualThunkName(const TypeInfo& owner, const StructMemberFunction& member, int64_t offset) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	const auto& function = member.function_decl.as<FunctionDeclarationNode>();
 	StringBuilder builder;
 	MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
@@ -5590,6 +5600,7 @@ inline MangledName generateMsvcVirtualThunkName(const TypeInfo& owner, const Str
 // exactly one body in either ABI.
 inline MangledName generateItaniumDestructorVariantName(const DestructorDeclarationNode& dtor_node, DestructorVariant variant,
 	std::span<const std::string_view> namespace_path) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	std::string_view struct_name_sv = StringTable::getStringView(dtor_node.struct_name());
 	const size_t separator = struct_name_sv.rfind("::");
 	const std::string_view dtor_name = StringBuilder().append("~"sv).append(
@@ -5611,6 +5622,7 @@ inline MangledName generateItaniumDestructorVariantName(const DestructorDeclarat
 // Implicit destructors have no AST node. Encode their D1/D2 variants directly
 // for Itanium and reuse the canonical COFF destructor encoder otherwise.
 inline MangledName generateImplicitDestructorName(StringHandle owner, DestructorVariant variant) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	if (g_mangling_style == ManglingStyle::Itanium) {
 		const std::string_view owner_view = StringTable::getStringView(owner);
 		const size_t separator = owner_view.rfind("::");
@@ -5648,6 +5660,7 @@ inline MangledName generateMangledNameFromNode(
 	const ConstructorDeclarationNode& ctor_node,
 	std::span<const std::string_view> namespace_path,
 	ConstructorVariant constructor_variant) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	if (g_mangling_style == ManglingStyle::Itanium && !ctor_node.has_template_parameters()) {
 		const TypeInfo* const owner = tryGetTypeInfo(ctor_node.owning_type_index());
 		if (owner != nullptr) {
@@ -5661,6 +5674,7 @@ inline MangledName generateMangledNameFromNode(
 inline MangledName generateMangledNameFromNode(
 	const DestructorDeclarationNode& dtor_node,
 	std::span<const std::string_view> namespace_path = {}) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	// Check mangling style and use appropriate mangler
 	if (g_mangling_style == ManglingStyle::Itanium) {
 		// For Itanium mangling, destructors are regular functions with D1/D2 markers
