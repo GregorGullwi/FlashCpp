@@ -970,12 +970,16 @@ ArgumentConversionInfo buildQualifiedMemberFunctionAddressArgumentConversion(
 		parameter_type.is_reference() ||
 		parameter_type.is_rvalue_reference() ||
 		orderedDeclaratorIsReference(parameter_type);
+	// The selected function type is synthesized by overload selection, so there
+	// is no expression result to publish. An address of an overload set is a
+	// prvalue; peel a legacy lvalue marker before the by-value projection.
+	TypeSpecifierNode selected_function_value = selected_function_type;
+	if (selected_function_value.is_lvalue_reference()) {
+		selected_function_value.set_reference_qualifier(ReferenceQualifier::None);
+	}
 	const std::optional<ConversionPlan> conversion = parameter_is_reference
 		? tryBuildCanonicalReferenceBindingPlan(selected_function_type, canonical_parameter_type, CanonicalReferenceBindingContext::Argument)
-		: tryBuildCanonicalProjectableConversionPlan(
-			  byValueSource(selected_function_type),
-			  canonical_parameter_type,
-			  sourceValueCategory(selected_function_type));
+		: tryBuildCanonicalProjectableConversionPlan(selected_function_value, canonical_parameter_type, ValueCategory::PRValue);
 	if (!conversion.has_value() || !conversion->is_valid) {
 		return ArgumentConversionInfo::no_match();
 	}

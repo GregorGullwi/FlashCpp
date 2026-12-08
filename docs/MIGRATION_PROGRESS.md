@@ -20,14 +20,12 @@ Boundary 4 semantic-result bridges are landing iteratively and must consume
 published result slots. Mangled names must stay
 byte-for-byte clang/MSVC on the pinned corpora and parse-order independent.
 
-The lvalue-marker bridge in the projectable conversion planner is now confined
-to a two-argument compatibility overload: the planner takes an explicit
-`ValueCategory`, rejects an lvalue-marked by-value source, and no longer strips
-a specifier marker in its own body. Value category still rides on
-`TypeSpecifierNode` for ordinary lvalue expressions until every caller passes a
-semantic category. See boundary 4 in the
-[rearchitecture plan](2026-08-24-front-end-rearchitecture-plan.md) and the
-planner bridge in [known issues](KNOWN_ISSUES.md#conversion-planning-keeps-one-marker-stripping-bridge).
+Conversion planning now consumes the source value category published on
+`SemanticExprInfo`; type-level callers without an expression node pass an explicit
+category after peeling the legacy marker, and no marker stripping remains in the
+planner body. `getExpressionTypeQuery` still synthesizes parser-facing markers for
+identifiers and literals — see
+[known issues](KNOWN_ISSUES.md#conversion-planning-consumes-published-source-categories).
 
 Boundary 4 publishes semantic expression results through a pinned `ExprId`-keyed
 arena in `FrontendContext`; the legacy pointer-keyed slot carries the ID as a
