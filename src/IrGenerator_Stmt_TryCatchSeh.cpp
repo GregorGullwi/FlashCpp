@@ -3,6 +3,10 @@
 #include "TypeSizeQuery.h"
 
 namespace {
+bool isNamespaceScopeEnumEntity(EntityId entity) {
+	return namespaceHandleFromOwnerId(requireFrontendContext().declarationBuilder().entity(entity).owner_id).isValid();
+}
+
 TypeId tryGetCanonicalExceptionEnum(TypeIndex type_index) {
 	const TypeInfo* type_info = tryGetTypeInfo(canonicalize_type_alias(type_index).resolvedTypeIndex());
 	const EnumTypeInfo* enum_info = type_info != nullptr ? type_info->getEnumInfo() : nullptr;
@@ -16,10 +20,39 @@ TypeId tryGetCanonicalExceptionEnum(TypeIndex type_index) {
 	FrontendContext& frontend = requireFrontendContext();
 	const EntityId entity = declaration->entity_id();
 	// The descriptor encoder supports enum names in namespace and global scope.
-	if (!namespaceHandleFromOwnerId(frontend.declarationBuilder().entity(entity).owner_id).isValid()) {
+	if (!isNamespaceScopeEnumEntity(entity)) {
 		return {};
 	}
 	return frontend.canonicalTypes().enumeration(entity);
+}
+
+TypeId tryGetCanonicalThrownEnum(const TypeSpecifierNode& operand_type) {
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	CanonicalTypeImport imported = importCanonicalType(table, operand_type);
+	if (imported.status == CanonicalTypeImportStatus::UnmigratedNominal && operand_type.category() == TypeCategory::Enum) {
+		// Lowered enum expressions publish the entity on the type index, not on the syntax node.
+		const EntityId entity = publishedNominalEntity(operand_type);
+		if (entity) {
+			imported = {table.enumeration(entity), CanonicalTypeImportStatus::Supported};
+		}
+	}
+	if (imported.status != CanonicalTypeImportStatus::Supported || !imported.type) {
+		return {};
+	}
+	TypeId enum_type = imported.type;
+	const CanonicalTypeKind imported_kind = table.node(enum_type).kind;
+	if (imported_kind == CanonicalTypeKind::LValueReference || imported_kind == CanonicalTypeKind::RValueReference) {
+		enum_type = table.node(enum_type).child;
+	}
+	enum_type = table.withoutTopLevelQualifiers(enum_type);
+	if (table.node(enum_type).kind != CanonicalTypeKind::Enum) {
+		return {};
+	}
+	// The descriptor encoder supports enum names in namespace and global scope.
+	if (!isNamespaceScopeEnumEntity(table.enumEntity(enum_type))) {
+		return {};
+	}
+	return enum_type;
 }
 }
 
@@ -357,15 +390,11 @@ void AstToIr::visitThrowStatementNode(const ThrowStatementNode& node) {
 		// Create ThrowOp with typed data.
 		ThrowOp throw_op;
 		throw_op.type_index = exception_type_index.withCategory(expr_type);
-		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC && !expr_result.pointer_depth.is_pointer()) {
-			if (expr_type == TypeCategory::Enum && exception_type_index.is_valid()) {
-				throw_op.canonical_type = tryGetCanonicalExceptionEnum(exception_type_index);
-			} else if (expr_type == TypeCategory::Enum || is_integer_type(expr_type)) {
-				// Enumerator values can lower as underlying integers. EH uses the semantic enum identity.
-				const auto operand_type = sema_.parserSemanticServices().getExpressionTypeFromLowering(expr);
-				if (operand_type && operand_type->category() == TypeCategory::Enum && operand_type->runtime_pointer_depth() == 0) {
-					throw_op.canonical_type = tryGetCanonicalExceptionEnum(operand_type->type_index());
-				}
+		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
+			// Canonical operand shape preserves the enum when an enumerator lowers as its underlying integer.
+			const auto operand_type = sema_.parserSemanticServices().getExpressionTypeFromLowering(expr);
+			if (operand_type) {
+				throw_op.canonical_type = tryGetCanonicalThrownEnum(*operand_type);
 			}
 		}
 		throw_op.size_in_bytes = type_size / 8;	// Convert bits to bytes
