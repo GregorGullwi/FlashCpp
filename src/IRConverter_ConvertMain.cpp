@@ -10105,17 +10105,13 @@ void IrToObjConverter<TWriterClass>::handleReturn(const IrInstruction& instructi
 						default:
 							break;
 						case LValueInfo::Kind::Global: {
-							// Remaining bridge: a template-member reference return
-							// can still carry a name-based static lvalue here.
-							if (const auto* global_name = std::get_if<StringHandle>(&lv_info.base); global_name != nullptr) {
-								spillAndInvalidateRegisterForManualOverwrite(X64Register::RAX);
-								const uint32_t reloc_offset = emitLeaRipRelative(X64Register::RAX);
-								pending_global_relocations_.push_back({reloc_offset, *global_name, IMAGE_REL_AMD64_REL32});
-								if (lv_info.offset != 0) {
-									emitAddImmToReg(textSectionData, X64Register::RAX, lv_info.offset);
-								}
-								handled_reference_return = true;
-							} else if (loadBaseAddress(lv_info.base, true)) {
+							// Named-storage returns are lowered to explicit address temps
+							// from published semantic addressability. A name in this
+							// metadata is not backend authority; frontend materialization
+							// is what makes the common frame-slot path below return the
+							// temp's held address without a relocation. Other consumers
+							// of stale name metadata are outside this slice.
+							if (!std::holds_alternative<StringHandle>(lv_info.base) && loadBaseAddress(lv_info.base, true)) {
 								if (lv_info.offset != 0) {
 									emitAddImmToReg(textSectionData, X64Register::RAX, lv_info.offset);
 								}

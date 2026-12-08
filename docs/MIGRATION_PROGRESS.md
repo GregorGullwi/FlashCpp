@@ -36,14 +36,11 @@ normalization outside that transaction is tracked in
 Throw operands publish their canonical type before lowering; remaining
 `*FromLowering` query bridges are tracked in known issues.
 
-IR lowering retains one bridge: template-member reference returns still produce
-name-based `LValueInfo::Kind::Global` metadata and a RIP-relative LEA in
-`handleReturn`. Semantic results publish addressability for namespace globals,
-static data members, unqualified globals, and function-local statics; qualified
-lowering uses one designator path, and unqualified reference declarations and
-member stores use explicit address temps. Route the remaining reference-return
-case through published addressability before deleting that branch. Aggregates
-and arrays keep their established designator lowering.
+IR lowering no longer resolves name-based global lvalue metadata for reference
+returns. Semantic results publish addressability for namespace globals, static
+data members, unqualified globals, and function-local statics; qualified lowering
+uses one designator path, and reference returns consume explicit address temps.
+Aggregates and arrays keep their established designator lowering.
 
 ## Current state
 
