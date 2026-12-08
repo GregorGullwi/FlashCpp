@@ -390,8 +390,11 @@ void AstToIr::visitThrowStatementNode(const ThrowStatementNode& node) {
 		// Create ThrowOp with typed data.
 		ThrowOp throw_op;
 		throw_op.type_index = exception_type_index.withCategory(expr_type);
-		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC) {
+		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC &&
+			(expr_type == TypeCategory::Enum || is_integer_type(expr_type))) {
 			// Canonical operand shape preserves the enum when an enumerator lowers as its underlying integer.
+			// Keep the query narrow: other throw operands do not need a sema type and
+			// incrementing ast_to_ir_semantic for them would regress the counter corpus.
 			const auto operand_type = sema_.parserSemanticServices().getExpressionTypeFromLowering(expr);
 			if (operand_type) {
 				throw_op.canonical_type = tryGetCanonicalThrownEnum(*operand_type);
