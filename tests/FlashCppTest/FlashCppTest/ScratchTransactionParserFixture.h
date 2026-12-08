@@ -19,6 +19,12 @@ public:
 		return parser.member_function_context_stack_.size();
 	}
 
+	void setExpressionResultIdForTest(const void* key, ExprId id) {
+		SemanticSlot slot;
+		slot.expression_result_id = id;
+		semantic_analysis.setSlot(key, slot);
+	}
+
 	size_t structContextDepthForTest() const {
 		return parser.struct_parsing_context_stack_.size();
 	}

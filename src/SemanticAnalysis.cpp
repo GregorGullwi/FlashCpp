@@ -11153,6 +11153,23 @@ const SemanticExprInfo* SemanticAnalysis::findUsablePublishedResult(ExprId id, S
 	return published;
 }
 
+void SemanticAnalysis::invalidatePublishedResultsAfter(ExprId mark) {
+	const auto clear_stale = [mark](ExprId& id) {
+		if (id && id.value > mark.value) {
+			id = {};
+		}
+	};
+	for (auto& entry : semantic_slots_) {
+		clear_stale(entry.second.expression_result_id);
+	}
+	for (auto& entry : compound_assign_back_conv_) {
+		clear_stale(entry.second.expression_result_id);
+	}
+	for (auto& entry : resolved_qualified_identifier_table_) {
+		clear_stale(entry.second.addressability_result_id);
+	}
+}
+
 void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
 	SemanticSlot stored = slot;
 	if (!stored.expression_result_id) {

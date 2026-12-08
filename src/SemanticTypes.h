@@ -370,6 +370,18 @@ public:
 		}
 	}
 
+	// Rollback also has to drop facts whose ExprId already exceeds the published
+	// count; those come from stale holders that outlived an earlier rollback.
+	void eraseAfter(ExprId mark) {
+		for (auto it = facts_.begin(); it != facts_.end();) {
+			if (it->first > mark.value) {
+				it = facts_.erase(it);
+			} else {
+				++it;
+			}
+		}
+	}
+
 	size_t size() const { return facts_.size(); }
 
 private:

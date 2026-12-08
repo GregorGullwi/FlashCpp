@@ -577,6 +577,50 @@ TEST_SUITE("FrontendContext") {
 		CHECK(results.find(reused) != nullptr);
 	}
 
+	TEST_CASE("Frontend scratch rollback invalidates stale expression result holders") {
+		FrontendContext context;
+		ScratchTransactionParserFixture parser_fixture_context(context);
+		SemanticAnalysis& sema = parser_fixture_context.semantic_analysis;
+		auto& results = context.semanticExpressionResults();
+		auto& facts = context.binaryOperationFacts();
+		SemanticExprInfo info;
+		info.flags = SemanticExprFlags::IsResultPublished;
+		const ExprId committed = results.publish(info);
+
+		const Token plus_token(Token::Type::Operator, std::string_view("+"), 1, 1, 0);
+		const ASTNode lhs = ASTNode::emplace_node<ExpressionNode>(NumericLiteralNode(Token{}, uint64_t{1}, TypeCategory::Int, TypeQualifier::None, 32));
+		const ASTNode rhs = ASTNode::emplace_node<ExpressionNode>(NumericLiteralNode(Token{}, uint64_t{2}, TypeCategory::Int, TypeQualifier::None, 32));
+		const ASTNode binary = ASTNode::emplace_node<ExpressionNode>(BinaryOperatorNode(plus_token, lhs, rhs));
+		const void* stale_key = static_cast<const void*>(&binary.as<ExpressionNode>());
+
+		ExprId stale_id;
+		{
+			auto probe = context.beginScratchTransaction();
+			SemanticExprInfo probe_info;
+			probe_info.flags = SemanticExprFlags::IsResultPublished;
+			stale_id = results.publish(probe_info);
+			parser_fixture_context.setExpressionResultIdForTest(stale_key, stale_id);
+			facts.getOrCreate(stale_id).operand_common_type = CanonicalTypeId{11};
+			facts.getOrCreate(ExprId{70000}).operand_common_type = CanonicalTypeId{13};
+			probe.rollback();
+		}
+		CHECK(stale_id.value == committed.value + 1);
+		REQUIRE(sema.getSlot(stale_key).has_value());
+		CHECK(sema.getSlot(stale_key)->expression_result_id == ExprId{});
+		CHECK(facts.find(stale_id) == nullptr);
+		CHECK(facts.find(ExprId{70000}) == nullptr);
+
+		// Reuse an existing descriptor: inference for int + int cannot mint it.
+		const CanonicalTypeId later_type_id{static_cast<uint32_t>(sema.typeContext().size())};
+		SemanticExprInfo later_info;
+		later_info.flags = SemanticExprFlags::IsResultPublished;
+		later_info.type_id = later_type_id;
+		const ExprId later_id = results.publish(later_info);
+		CHECK(later_id == stale_id);
+		CHECK(sema.getSlot(stale_key)->expression_result_id == ExprId{});
+		CHECK(sema.expressionSemantics(binary).type_id != later_type_id);
+	}
+
 	TEST_CASE("Frontend scratch rollback restores legacy type registry publication") {
 		clearLegacyTypeTablesForTesting();
 		auto legacy_types = ScopeGuard([] { clearLegacyTypeTablesForTesting(); });
