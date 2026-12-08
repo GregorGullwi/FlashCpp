@@ -12,7 +12,9 @@ only in [KNOWN_ISSUES](KNOWN_ISSUES.md); link there instead of restating them.
 Boundary 3A is complete; 3B now has canonical COFF and Itanium callables,
 specializations, constructor/destructor and constructor-template owners. Class-template
 constructor definitions and calls share one canonical Itanium owner path, with shallow
-argument composition for deep chains. Gate 1 still tracks the
+argument composition for deep chains. COFF function-template ids encode published
+primaries plus canonical arguments as `??$Name@Args@` with back-references.
+Gate 1 still tracks the
 [remaining ABI compatibility paths](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).
 Boundary 4 semantic-result bridges are landing iteratively and must consume
 published result slots. Mangled names must stay

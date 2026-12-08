@@ -1256,11 +1256,12 @@ unconstrained fallback rather than with a second constrained overload.
 
 ## Remaining Boundary 3B mangling paths
 
-Function-template declarations, special member owners, and data symbols still
-have compatibility encoders; remaining `$hash` readers are outside RTTI.
-Itanium class-template constructor owners now encode published `TemplateDeclId`
-plus argument `TypeId`s, including nested owners and substitutions. Unmigrated
-alias owners and constructor-template arguments still use compatibility spellings. COFF class-template parameter encoding
+COFF function-template ids now encode the published function primary plus canonical
+argument `TypeId`s as `??$Name@Args@`, including back-references and member qualifiers.
+Special member owners and data symbols still have compatibility encoders; remaining
+`$hash` readers are outside RTTI. Itanium class-template constructor owners encode
+published `TemplateDeclId`s plus argument `TypeId`s. Unmigrated alias owners and
+other constructor-template argument kinds still use compatibility spellings. COFF class-template parameter encoding
 covers published type and integral arguments. Other non-type arguments and
 unmaterialized owner shapes still depend on legacy paths. The old registry
 `$hash` names and their recovery sites remain in those paths. Finish publishing
@@ -1382,3 +1383,12 @@ A `catch (SomeEnum)` does not match a thrown enum on the ELF path; the exception
 falls through to `catch (...)`. The throw-operand regression uses a catch-all
 guard on ELF and a typed enum catch on MSVC. Enum catch matching needs a separate
 EH-table fix.
+
+## Function-template declaration identities still have gaps
+
+Calling a static function-template explicit specialization lowers to garbage on
+both ABIs, although its COFF symbol now mangles correctly; the regression pins the
+symbol without calling it. Two same-named function templates in different
+namespaces can reuse one `TemplateDeclId`, so MSVC mangling fails closed with
+"no published primary" for that shape. Both predate canonical function-template
+ids and need parser/declaration-identity fixes.

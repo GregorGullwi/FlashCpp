@@ -139,6 +139,52 @@ public:
 		return findPrimary(owner, name, DeclarationKind::Function, signature_index);
 	}
 
+	// Published primary for an owner + spelling, independent of the structural
+	// signature index. All overloads under one key share the same spelling, so
+	// mangling can recover the authoritative name without guessing an index.
+	// The lowest id keeps the answer deterministic.
+	std::optional<TemplateDeclId> findPrimaryFunctionTemplateByOwnerAndName(OwnerId owner, StringHandle name) const {
+		if (!owner || !name.isValid()) {
+			return std::nullopt;
+		}
+		std::optional<TemplateDeclId> found;
+		for (const auto& [key, id] : ids_by_key_) {
+			if (key.kind != DeclarationKind::Function || key.owner_value != owner.value || key.name != name) {
+				continue;
+			}
+			if (!found || id.value < found->value) {
+				found = id;
+			}
+		}
+		return found;
+	}
+
+	// Declaration facts recoverable from an already published function primary.
+	// Spelling is a lookup key; it never becomes an identity here.
+	std::optional<OwnerId> primaryFunctionTemplateOwner(TemplateDeclId id) const {
+		if (!id) {
+			return std::nullopt;
+		}
+		for (const auto& [key, candidate] : ids_by_key_) {
+			if (candidate == id && key.kind == DeclarationKind::Function) {
+				return OwnerId{key.owner_value};
+			}
+		}
+		return std::nullopt;
+	}
+
+	std::optional<StringHandle> primaryFunctionTemplateName(TemplateDeclId id) const {
+		if (!id) {
+			return std::nullopt;
+		}
+		for (const auto& [key, candidate] : ids_by_key_) {
+			if (candidate == id && key.kind == DeclarationKind::Function) {
+				return key.name;
+			}
+		}
+		return std::nullopt;
+	}
+
 	// Next unused signature index for OwnerId + name function primaries.
 	uint32_t nextFunctionSignatureIndex(OwnerId owner, StringHandle name) const {
 		if (!owner || !name.isValid()) {

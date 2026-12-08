@@ -1539,6 +1539,73 @@ inline std::string_view getQualifiedTypeInfoName(const TypeInfo& type_info) {
 		type_info.namespaceHandle(), type_info.name()).view();
 }
 
+// Recover the declaration namespace from a spelling path. An unresolved or
+// anonymous component fails closed so mangling never guesses an owner.
+inline NamespaceHandle buildNamespaceHandleFromViews(std::span<const std::string_view> namespace_path) {
+	NamespaceHandle current = NamespaceRegistry::GLOBAL_NAMESPACE;
+	for (const std::string_view component : namespace_path) {
+		if (component.empty()) {
+			return NamespaceHandle{};
+		}
+		current = gNamespaceRegistry.lookupNamespace(current, StringTable::getOrInternStringHandle(component));
+		if (!current.isValid()) {
+			return NamespaceHandle{};
+		}
+	}
+	return current;
+}
+
+inline const TypeInfo* tryGetFunctionTemplateOwnerInfo(StringHandle struct_name) {
+	if (!struct_name.isValid()) {
+		return nullptr;
+	}
+	const auto found = getTypesByNameMap().find(struct_name);
+	return found == getTypesByNameMap().end() || found->second == nullptr ? nullptr : found->second;
+}
+
+// Class and template-owned owners come from the published declaration, never
+// from the owner's spelling. An unmaterialized owner has no identity here.
+inline std::optional<OwnerId> tryGetFunctionTemplateOwnerId(const TypeInfo& owner_info) {
+	const StructTypeInfo* const struct_info = owner_info.getStructInfo();
+	if (struct_info == nullptr || struct_info->declaration_node == nullptr) {
+		return std::nullopt;
+	}
+	const StructDeclarationNode& declaration = *struct_info->declaration_node;
+	if (declaration.has_entity_id()) {
+		return ownerIdFromClassEntity(declaration.entity_id());
+	}
+	if (declaration.has_template_decl_id()) {
+		return ownerIdFromTemplateDecl(declaration.template_decl_id());
+	}
+	if (declaration.has_canonical_specialization_owner()) {
+		return ownerIdFromTemplateDecl(declaration.canonical_specialization_owner_template_decl_id());
+	}
+	return std::nullopt;
+}
+
+// Static-ness is a property of the published primary, not of the call site.
+// Redeclarations share one TemplateDeclId, so any anchored node carrying that
+// id answers the member-function class code.
+inline bool publishedFunctionTemplateIsStatic(TemplateDeclId id, StringHandle name) {
+	const std::vector<ASTNode>* const entries = gTemplateRegistry.lookupAllTemplates(name);
+	if (entries == nullptr) {
+		return false;
+	}
+	for (const ASTNode& entry : *entries) {
+		if (!entry.is<TemplateFunctionDeclarationNode>()) {
+			continue;
+		}
+		const TemplateFunctionDeclarationNode& primary = entry.as<TemplateFunctionDeclarationNode>();
+		if (!primary.has_template_decl_id() || primary.template_decl_id() != id) {
+			continue;
+		}
+		if (primary.function_decl_node().is_static()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 inline std::string_view resolveItaniumMemberPointerClassName(StringHandle class_name) {
 	if (!class_name.isValid()) {
 		return {};
@@ -4062,6 +4129,39 @@ public:
 		return true;
 	}
 
+	// MSVC function-template head: ??$Name@Args@Owner@@<this-qualifiers>. The
+	// template-id owns a fresh back-reference scope; its completed spelling is
+	// copied into the symbol without entering the symbol's name table, matching
+	// the owner and signature tables that follow it.
+	void appendFunctionTemplateHead(StringHandle primary_name, std::span<const TemplateTypeArg> args, const TypeInfo* owner_info,
+		std::span<const std::string_view> namespaces, bool is_const, ReferenceQualifier ref, bool is_static) {
+		out() += "??$";
+		template_scopes_.emplace_back();
+		appendName(StringTable::getStringView(primary_name));
+		if (!tryAppendFunctionTemplateArguments(args)) {
+			throw CompileError("MSVC function-template mangling: unsupported canonical type argument");
+		}
+		out() += '@';
+		const std::string template_id(out().preview());
+		template_scopes_.back().builder.reset();
+		template_scopes_.pop_back();
+		output_.append(template_id);
+		if (owner_info != nullptr) {
+			appendQualifiedName(getQualifiedTypeInfoName(*owner_info));
+			out() += '@';
+			if (is_static) {
+				out() += "SA";
+			} else {
+				appendMsvcMemberFunctionNameQualifierCode(out(), is_const, ref);
+			}
+			return;
+		}
+		for (auto it = namespaces.rbegin(); it != namespaces.rend(); ++it) {
+			appendName(*it);
+		}
+		out() += "@YA";
+	}
+
 	void appendSyntaxType(const TypeSpecifierNode& syntax, MsvcTypeUse use) {
 		if (!use_canonical_signature_) {
 			appendLegacySyntaxType(syntax, use);
@@ -4175,6 +4275,27 @@ private:
 				}
 				encode(*type, MsvcTypeUse::TemplateArgument);
 			}
+		}
+		return true;
+	}
+
+	// Only concrete, canonical type arguments are encodable. Values, template
+	// templates, packs, and dependent shapes have no published function-template
+	// argument identity here and are rejected instead of given a fallback spelling.
+	bool tryAppendFunctionTemplateArguments(std::span<const TemplateTypeArg> args) {
+		for (const TemplateTypeArg& arg : args) {
+			if (arg.is_value || arg.is_template_template_arg || arg.is_dependent || arg.is_pack) {
+				return false;
+			}
+			auto syntax = makeTypeSpecifierFromTemplateArgInfo(toTemplateArgInfo(arg), Token{});
+			if (!syntax) {
+				return false;
+			}
+			const auto type = tryImportEncodableSyntaxType(*syntax);
+			if (!type || table_.hasDependentTypeComponents(*type)) {
+				return false;
+			}
+			encode(*type, MsvcTypeUse::TemplateArgument);
 		}
 		return true;
 	}
@@ -4817,6 +4938,50 @@ inline MangledName generateMangledNameWithTemplateArgs(std::string_view func_nam
 		is_const_method, ReferenceQualifier::None);
 }
 
+// MSVC function-template ids come from the published primary declaration and
+// canonical argument types. The owner is a declaration OwnerId derived from a
+// namespace handle or a class entity, never from a re-spelled name. Shapes
+// without a published primary or with non-type, pack, or dependent arguments
+// are rejected rather than routed to a compatibility hash spelling.
+inline MangledName generateMsvcFunctionTemplateMangledName(std::string_view func_name, const TypeSpecifierNode& return_type,
+	std::span<const TypeSpecifierNode> param_types, std::span<const TemplateTypeArg> type_template_args, bool is_variadic,
+	StringHandle struct_name, NamespaceHandle namespace_handle, bool is_const_method, ReferenceQualifier function_ref_qualifier) {
+	const std::vector<std::string_view> namespace_path = buildNamespacePathFromHandle(namespace_handle);
+	const TypeInfo* const owner_info = tryGetFunctionTemplateOwnerInfo(struct_name);
+	std::optional<OwnerId> owner;
+	if (struct_name.isValid()) {
+		if (owner_info == nullptr) {
+			throw CompileError(std::string("MSVC function-template mangling: unresolved owner '") + std::string(StringTable::getStringView(struct_name)) + "'");
+		}
+		owner = tryGetFunctionTemplateOwnerId(*owner_info);
+	} else {
+		owner = ownerIdFromNamespaceHandle(namespace_handle.isValid() ? namespace_handle : NamespaceRegistry::GLOBAL_NAMESPACE);
+	}
+	if (!owner) {
+		throw CompileError(std::string("MSVC function-template mangling: no published owner for '") + std::string(func_name) + "'");
+	}
+	auto& declarations = requireFrontendContext().templateDecls();
+	const auto primary = declarations.findPrimaryFunctionTemplateByOwnerAndName(*owner, StringTable::getOrInternStringHandle(func_name));
+	if (!primary) {
+		throw CompileError(std::string("MSVC function-template mangling: no published primary for '") + std::string(func_name) + "'");
+	}
+	const auto primary_name = declarations.primaryFunctionTemplateName(*primary);
+	const auto published_owner = declarations.primaryFunctionTemplateOwner(*primary);
+	if (!primary_name || !published_owner || published_owner->value != owner->value) {
+		throw InternalError("MSVC function-template mangling: inconsistent published declaration identity");
+	}
+	StringBuilder builder;
+	MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), !isTemplateInstantiationOwner(struct_name, namespace_path));
+	const bool is_static = owner_info != nullptr && publishedFunctionTemplateIsStatic(*primary, StringTable::getOrInternStringHandle(func_name));
+	context.appendFunctionTemplateHead(*primary_name, type_template_args, owner_info, namespace_path, is_const_method, function_ref_qualifier, is_static);
+	context.appendSyntaxType(return_type, MsvcTypeUse::Result);
+	for (const TypeSpecifierNode& param_type : param_types) {
+		context.appendSyntaxType(param_type, MsvcTypeUse::Parameter);
+	}
+	context.appendFunctionEnd(param_types.empty(), is_variadic, false);
+	return MangledName(builder.commit());
+}
+
 // Generate mangled name with TYPE template arguments (e.g., sum<int>, sum<int, int>)
 // Used for function template specializations with type parameters
 inline MangledName generateMangledNameWithTypeTemplateArgs(std::string_view func_name, const TypeSpecifierNode& return_type,
@@ -4836,34 +5001,8 @@ inline MangledName generateMangledNameWithTypeTemplateArgs(std::string_view func
 		return MangledName(builder.commit());
 	}
 
-	// MSVC: Append template args to function name (simplified)
-	// Format: ?func_name<type1,type2>@...
-	StringBuilder name_with_args;
-	name_with_args.append(func_name);
-	if (!type_template_args.empty()) {
-		// Phase 8: Use hash-based naming for template arguments to avoid collisions
-		// Format: func_name$hash where hash is computed from all template arguments
-		name_with_args.append("$");
-		// Compute combined hash of all template arguments
-		size_t combined_hash = 0;
-		for (const auto& arg : type_template_args) {
-			size_t arg_hash;
-			if (arg.is_value) {
-				arg_hash = std::hash<int64_t>{}(arg.value);
-			} else {
-				// Use the same hash as TemplateTypeArgHash
-				arg_hash = TemplateTypeArgHash{}(arg);
-			}
-			combined_hash ^= arg_hash + 0x9e3779b9 + (combined_hash << 6) + (combined_hash >> 2);
-		}
-		char hash_buf[17];
-		snprintf(hash_buf, sizeof(hash_buf), "%016zx", combined_hash);
-		name_with_args.append(hash_buf);
-	}
-
-	// Fall back to regular mangling with modified name
-	return generateMangledName(name_with_args.commit(), return_type, param_types, is_variadic, struct_name, namespace_path, Linkage::CPlusPlus,
-		is_const_method, function_ref_qualifier, false, ConstructorVariant::Complete);
+	return generateMsvcFunctionTemplateMangledName(func_name, return_type, param_types, type_template_args, is_variadic, struct_name,
+		buildNamespaceHandleFromViews(namespace_path), is_const_method, function_ref_qualifier);
 }
 
 inline MangledName generateMangledNameWithTypeTemplateArgs(std::string_view func_name, const TypeSpecifierNode& return_type,
@@ -4876,8 +5015,12 @@ inline MangledName generateMangledNameWithTypeTemplateArgs(std::string_view func
 inline MangledName generateMangledNameWithTypeTemplateArgs(std::string_view func_name, const TypeSpecifierNode& return_type,
 	std::span<const TypeSpecifierNode> param_types, std::span<const TemplateTypeArg> type_template_args, bool is_variadic, StringHandle struct_name,
 	NamespaceHandle namespace_handle, bool is_const_method, ReferenceQualifier function_ref_qualifier) {
-	return generateMangledNameWithTypeTemplateArgs(func_name, return_type, param_types, type_template_args, is_variadic, struct_name,
-		buildNamespacePathFromHandle(namespace_handle), is_const_method, function_ref_qualifier);
+	if (g_mangling_style == ManglingStyle::Itanium) {
+		return generateMangledNameWithTypeTemplateArgs(func_name, return_type, param_types, type_template_args, is_variadic, struct_name,
+			buildNamespacePathFromHandle(namespace_handle), is_const_method, function_ref_qualifier);
+	}
+	return generateMsvcFunctionTemplateMangledName(func_name, return_type, param_types, type_template_args, is_variadic, struct_name,
+		namespace_handle, is_const_method, function_ref_qualifier);
 }
 
 inline MangledName generateMangledNameWithTypeTemplateArgs(std::string_view func_name, const TypeSpecifierNode& return_type,
