@@ -380,6 +380,9 @@
     <ClInclude Include="src\Log.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\ManglingTelemetry.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\MemberFunctionLookupShared.h">
       <Filter>Header Files</Filter>
     </ClInclude>

@@ -1,5 +1,6 @@
 #include "CompilerIncludes.h"
 #include "CanonicalShapeTelemetry.h"
+#include "ManglingTelemetry.h"
 
 // Timing helper
 struct PhaseTimer {
@@ -78,6 +79,7 @@ void printTimingSummary(double preprocessing_time, double lexer_setup_time, doub
 	FLASH_LOG(General, Info, "-----------------|------------|-----------");
 	FLASH_LOG(General, Info, "TOTAL            | ", std::fixed, std::setprecision(3), std::setw(10), total_ms, " | ", std::setw(9), 100.0, "%");
 	FLASH_LOG(General, Info, "\n");
+	FlashCpp::printManglingTelemetry();
 }
 
 // Forward declaration
@@ -512,6 +514,7 @@ int main_impl(int argc, char* argv[]) {
 	}
 #endif
 
+	FlashCpp::resetManglingTelemetry();
 	FLASH_LOG(General, Info, "===== FLASHCPP VERSION ", __DATE__, " ", __TIME__, " =====");
 #if USE_OLD_STRING_APPROACH
 	FLASH_LOG(General, Debug, "String approach: std::string (baseline)");
