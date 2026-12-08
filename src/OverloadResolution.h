@@ -1155,8 +1155,8 @@ inline std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(
 	ValueCategory source_category);
 inline std::optional<ConversionPlan> tryBuildCanonicalConversionValueTailPlan(CanonicalTypeTable& table, TypeId return_type,
 	TypeId target_type, bool& use_compatibility);
-inline std::optional<ConversionPlan> tryBuildCanonicalConversionFunctionTailPlan(
-	const TypeSpecifierNode& return_type, const TypeSpecifierNode& target_type);
+inline std::optional<ConversionPlan> tryBuildCanonicalConversionFunctionTailPlan(const TypeSpecifierNode& return_type, const TypeSpecifierNode& target_type,
+	ValueCategory source_category);
 
 struct UserDefinedConversionOperatorSelection {
 	const FunctionDeclarationNode* function = nullptr;
@@ -3001,24 +3001,6 @@ inline CanonicalTypeImport importCanonicalOverloadNominalType(CanonicalTypeTable
 	return imported;
 }
 
-// Legacy argument types still carry the source value category as a reference
-// marker. Callers convert it explicitly and pass a by-value source; the planner
-// no longer strips a marker or infers category from a type.
-inline ValueCategory sourceValueCategory(const TypeSpecifierNode& type) {
-	if (type.is_lvalue_reference()) {
-		return ValueCategory::LValue;
-	}
-	return type.is_rvalue_reference() ? ValueCategory::XValue : ValueCategory::PRValue;
-}
-
-inline TypeSpecifierNode byValueSource(const TypeSpecifierNode& type) {
-	TypeSpecifierNode value_source = type;
-	if (sourceValueCategory(type) == ValueCategory::LValue) {
-		value_source.set_reference_qualifier(ReferenceQualifier::None);
-	}
-	return value_source;
-}
-
 // Use canonical identity for scalar builtin, projectable pointer/array, and
 // imported function and member-function pointer pairs. Unsupported callable
 // families remain on their compatibility paths.
@@ -3655,7 +3637,8 @@ trySelectCanonicalUserDefinedConversionOperator(TypeId source_type_id, const Typ
 		}
 		if (use_compatibility) {
 			recordCanonicalConversionCompatibilityFallback();
-			trailing_plan = tryBuildCanonicalConversionFunctionTailPlan(candidate.selection.function->decl_node().type_specifier_node(), target_type);
+			trailing_plan = tryBuildCanonicalConversionFunctionTailPlan(candidate.selection.function->decl_node().type_specifier_node(), target_type,
+				source_value_category);
 		}
 		if (!trailing_plan.has_value() || !trailing_plan->is_valid || trailing_plan->rank == ConversionRank::UserDefined) {
 			continue;
@@ -4344,9 +4327,10 @@ inline std::optional<ConversionPlan> tryBuildCanonicalReferenceBindingPlan(const
 			TypeSpecifierNode target_value = to;
 			stripOrderedReference(source_value);
 			stripOrderedReference(target_value);
-			const std::optional<ConversionPlan> pointer_conversion_plan =
-				tryBuildCanonicalProjectableConversionPlan(
-					source_value, target_value, sourceValueCategory(source_value));
+			// The ordered reference was peeled above, so the source is a
+			// by-value type here; the planner only uses the category to reject an
+			// unstripped lvalue marker.
+			const std::optional<ConversionPlan> pointer_conversion_plan = tryBuildCanonicalProjectableConversionPlan(source_value, target_value, ValueCategory::PRValue);
 			if (pointer_conversion_plan.has_value()) {
 				if (!can_bind_conversion_temporary &&
 					pointer_conversion_plan->is_valid) {
@@ -4454,9 +4438,9 @@ inline std::optional<ConversionPlan> tryBuildCanonicalReferenceBindingPlan(const
 			TypeSpecifierNode target_value = to;
 			stripOrderedReference(source_value);
 			stripOrderedReference(target_value);
-			const std::optional<ConversionPlan> conversion_plan =
-				tryBuildCanonicalProjectableConversionPlan(
-					source_value, target_value, sourceValueCategory(source_value));
+			// The enum tail also projects a by-value source after peeling the
+			// ordered reference above.
+			const std::optional<ConversionPlan> conversion_plan = tryBuildCanonicalProjectableConversionPlan(source_value, target_value, ValueCategory::PRValue);
 			if (!conversion_plan.has_value()) {
 				return std::nullopt;
 			}
@@ -4688,8 +4672,8 @@ inline std::optional<ConversionPlan> tryBuildCanonicalConversionValueTailPlan(Ca
 	return std::nullopt;
 }
 
-inline std::optional<ConversionPlan> tryBuildCanonicalConversionFunctionTailPlan(const TypeSpecifierNode& return_type,
-	const TypeSpecifierNode& target_type) {
+inline std::optional<ConversionPlan> tryBuildCanonicalConversionFunctionTailPlan(const TypeSpecifierNode& return_type, const TypeSpecifierNode& target_type,
+	ValueCategory source_category) {
 	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
 	if (target_type.is_reference() || target_type.is_rvalue_reference() || orderedDeclaratorIsReference(target_type)) {
 		return tryBuildCanonicalReferenceBindingPlan(return_type, target_type, CanonicalReferenceBindingContext::ConversionFunctionTail);
@@ -4711,8 +4695,13 @@ inline std::optional<ConversionPlan> tryBuildCanonicalConversionFunctionTailPlan
 			}
 		}
 	}
-	if (const std::optional<ConversionPlan> plan = tryBuildCanonicalProjectableConversionPlan(
-			byValueSource(return_type), target_type, sourceValueCategory(return_type)); plan.has_value()) {
+	// The caller's source category is a published expression fact; the declared
+	// return type is only the syntax to project into a by-value source.
+	TypeSpecifierNode value_source = return_type;
+	if (value_source.is_lvalue_reference()) {
+		value_source.set_reference_qualifier(ReferenceQualifier::None);
+	}
+	if (const std::optional<ConversionPlan> plan = tryBuildCanonicalProjectableConversionPlan(value_source, target_type, source_category); plan.has_value()) {
 		return plan;
 	}
 	return tryBuildCanonicalOrderedConversionPlan(return_type, target_type);
@@ -4971,8 +4960,16 @@ inline ConversionPlan buildConversionPlan(const TypeSpecifierNode& from, const T
 			}
 		}
 	}
-	if (const std::optional<ConversionPlan> canonical_plan =
-			tryBuildCanonicalProjectableConversionPlan(byValueSource(from), to, sourceValueCategory(from));
+	// A node-less call plans a type, not a published expression: keep the
+	// legacy marker as the only available category fact and peel it for the
+	// by-value projection, exactly as the expression path above does.
+	const ValueCategory marker_category = from.is_lvalue_reference() ? ValueCategory::LValue : from.is_rvalue_reference() ? ValueCategory::XValue
+		: ValueCategory::PRValue;
+	TypeSpecifierNode marker_value_source = from;
+	if (marker_category == ValueCategory::LValue) {
+		marker_value_source.set_reference_qualifier(ReferenceQualifier::None);
+	}
+	if (const std::optional<ConversionPlan> canonical_plan = tryBuildCanonicalProjectableConversionPlan(marker_value_source, to, marker_category);
 		canonical_plan.has_value()) {
 		return *canonical_plan;
 	}

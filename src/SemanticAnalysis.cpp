@@ -13412,7 +13412,7 @@ std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectCo
 		if (target_type.is_reference() && !direct_lvalue_binding && !target_accepts_temporary) {
 			continue;
 		}
-		const auto tail = tryBuildCanonicalConversionFunctionTailPlan(result, target_type);
+		const auto tail = tryBuildCanonicalConversionFunctionTailPlan(result, target_type, source_value_category);
 		if (!tail.has_value() || !tail->is_valid || tail->rank > ConversionRank::QualificationAdjustment) {
 			FLASH_LOG_FORMAT(Templates, Trace, "Conversion template tail rejected: {} result={} target={}", member.name.view(),
 				result.getReadableString(), target_type.getReadableString());

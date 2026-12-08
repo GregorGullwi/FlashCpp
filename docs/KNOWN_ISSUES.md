@@ -517,25 +517,16 @@ Functional-cast spelling is still classified as a static_cast conversion even
 though [expr.type.conv]/1.1 makes a single-expression functional cast
 equivalent to the corresponding C-style cast, which may perform a const_cast.
 
-## Conversion callers still derive source category from a type marker
+## Conversion planning consumes published source categories
 
-`tryBuildCanonicalProjectableConversionPlan` now takes an explicit `ValueCategory`
-and rejects an lvalue-marked by-value source; the marker-stripping overload is
-gone. Callers convert the legacy type marker with `sourceValueCategory` and
-`byValueSource` before delegating, and `buildConversionPlan` supplies semantic
-analysis's category when it has an argument node. The remaining bridge is those
-callers: each should receive a published semantic expression result instead of
-deriving category from `TypeSpecifierNode`, after which the helper functions can
-be deleted. Do not reintroduce stripping in the planner body.
-
-## Conversion callers still derive source category from markers
-
-`SemanticExprInfo` now publishes `source_value_category` separately from the
-converted `value_category`, and `expressionValueCategory` consumes the published
-source fact. Conversion planning still derives the source category from
-`TypeSpecifierNode` markers, and `getExpressionTypeQuery` still reads the slot
-category for identifiers and literals. Migrate those callers to published
-expression results before removing the slot-as-authority path.
+`tryBuildCanonicalProjectableConversionPlan` takes an explicit `ValueCategory`
+and rejects an lvalue-marked by-value source. Conversion planning now consumes the
+source category published on `SemanticExprInfo` via `FrontendContext::expressionValueCategory`;
+type-level callers without an expression node pass an explicit category after
+peeling the legacy marker. `sourceValueCategory` and `byValueSource` are deleted,
+and no marker stripping remains in the planner body. `getExpressionTypeQuery`
+still synthesizes parser-facing type markers from slot categories for identifiers
+and literals; removing that slot-as-authority path is a separate slice.
 
 ## Named-storage reference returns use published addressability
 

@@ -11,10 +11,22 @@
 #include "../../architecture/CanonicalTypeTests.h"
 
 namespace {
-// The planner now requires an explicit value category; test call sites keep the
-// two-argument form and convert the legacy type marker explicitly.
+// The planner takes an explicit value category. These tests plan a legacy type
+// rather than a published expression, so they convert its marker locally.
 std::optional<ConversionPlan> tryBuildCanonicalProjectableConversionPlan(const TypeSpecifierNode& from, const TypeSpecifierNode& to) {
-	return ::tryBuildCanonicalProjectableConversionPlan(byValueSource(from), to, sourceValueCategory(from));
+	const ValueCategory source_category = from.is_lvalue_reference() ? ValueCategory::LValue
+		: from.is_rvalue_reference() ? ValueCategory::XValue : ValueCategory::PRValue;
+	TypeSpecifierNode value_source = from;
+	if (source_category == ValueCategory::LValue) {
+		value_source.set_reference_qualifier(ReferenceQualifier::None);
+	}
+	return ::tryBuildCanonicalProjectableConversionPlan(value_source, to, source_category);
+}
+
+std::optional<ConversionPlan> tryBuildCanonicalConversionFunctionTailPlan(const TypeSpecifierNode& return_type, const TypeSpecifierNode& target_type) {
+	const ValueCategory source_category = return_type.is_lvalue_reference() ? ValueCategory::LValue
+		: return_type.is_rvalue_reference() ? ValueCategory::XValue : ValueCategory::PRValue;
+	return ::tryBuildCanonicalConversionFunctionTailPlan(return_type, target_type, source_category);
 }
 }
 
