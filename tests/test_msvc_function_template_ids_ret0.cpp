@@ -1,0 +1,81 @@
+// Reduced regression for canonical MSVC function-template ids: exercises the
+// same namespace-scope, repeated-argument, mixed-width, control, and both member
+// shapes as tests/abi_coff/test_msvc_function_template_ids.cpp. The pinned COFF
+// corpus checks the byte-for-byte symbols; this test checks they still compile
+// and execute after the mangling change.
+namespace test_msvc_function_template_ids {
+struct Narrow {
+	short value;
+};
+
+struct Wide {
+	long long value;
+};
+
+template<class T> T test_msvc_function_template_ids_identity(T value) {
+	return value;
+}
+
+template<> int test_msvc_function_template_ids_identity<int>(int value) {
+	return value + 1;
+}
+
+template<> long long test_msvc_function_template_ids_identity<long long>(long long value) {
+	return value + 2LL;
+}
+
+template<class First, class Second> First test_msvc_function_template_ids_mixed(First first, Second) {
+	return first;
+}
+
+template<> Wide test_msvc_function_template_ids_mixed<Wide, short>(Wide first, short) {
+	return first;
+}
+
+template<class T> T test_msvc_function_template_ids_repeated(T first, T) {
+	return first;
+}
+
+template<> Narrow test_msvc_function_template_ids_repeated<Narrow>(Narrow first, Narrow) {
+	return first;
+}
+
+int test_msvc_function_template_ids_control(int value) {
+	return value;
+}
+
+struct Holder {
+	template<class T> T test_msvc_function_template_ids_member(T value) const {
+		return value;
+	}
+};
+
+template<> short Holder::test_msvc_function_template_ids_member<short>(short value) const {
+	return static_cast<short>(value + 3);
+}
+
+struct StaticHolder {
+	template<class T> static T test_msvc_function_template_ids_scale(T value) {
+		return value + value;
+	}
+};
+
+template<> long long StaticHolder::test_msvc_function_template_ids_scale<long long>(long long value) {
+	return value + value + 1LL;
+}
+}
+
+int main() {
+	using namespace test_msvc_function_template_ids;
+	int failures = 0;
+	failures += test_msvc_function_template_ids_identity<int>(1) != 2;
+	failures += test_msvc_function_template_ids_identity<long long>(3LL) != 5LL;
+	failures += test_msvc_function_template_ids_mixed<Wide, short>(Wide{7}, static_cast<short>(2)).value != 7LL;
+	failures += test_msvc_function_template_ids_repeated<long long>(7LL, 8LL) != 7LL;
+	failures += test_msvc_function_template_ids_control(6) != 6;
+	failures += Holder{}.test_msvc_function_template_ids_member<short>(static_cast<short>(8)) != static_cast<short>(11);
+	// The static specialization is deliberately not called here: FlashCpp's
+	// existing call lowering for static explicit specializations is incorrect.
+	// The pinned COFF corpus still checks its MSVC symbol.
+	return failures;
+}

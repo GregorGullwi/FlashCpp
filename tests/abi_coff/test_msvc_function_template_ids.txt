@@ -1,0 +1,7 @@
+??$test_msvc_function_template_ids_identity@H@test_msvc_function_template_ids@@YAHH@Z
+??$test_msvc_function_template_ids_identity@_J@test_msvc_function_template_ids@@YA_J_J@Z
+??$test_msvc_function_template_ids_member@F@Holder@test_msvc_function_template_ids@@QEBAFF@Z
+??$test_msvc_function_template_ids_mixed@UWide@test_msvc_function_template_ids@@F@test_msvc_function_template_ids@@YA?AUWide@0@U10@F@Z
+??$test_msvc_function_template_ids_repeated@UNarrow@test_msvc_function_template_ids@@@test_msvc_function_template_ids@@YA?AUNarrow@0@U10@0@Z
+??$test_msvc_function_template_ids_scale@_J@StaticHolder@test_msvc_function_template_ids@@SA_J_J@Z
+?test_msvc_function_template_ids_control@test_msvc_function_template_ids@@YAHH@Z
