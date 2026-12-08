@@ -238,6 +238,7 @@ enum class SemanticExprFlags : uint8_t {
 	IsResultPublished = 1 << 4,
 	IsInitializerConstructorPublished = 1 << 5,
 	IsAddressabilityPublished = 1 << 6,
+	IsThrowOperandPublished = 1 << 7,
 };
 
 inline SemanticExprFlags operator|(SemanticExprFlags a, SemanticExprFlags b) {
@@ -282,6 +283,9 @@ struct SemanticExprInfo {
 	// constructor choice cannot change the expression's conversion semantics.
 	CastInfoIndex initializer_constructor_cast_info_index{};
 	SemanticAddressability addressability;
+	// Canonical identity of a throw operand's own type. It survives an
+	// enumerator lowering as its underlying integer; the flag is the authority.
+	TypeId throw_operand_type_id{};
 };
 
 // Grammar facts for a binary expression, distinct from its result type.

@@ -578,12 +578,14 @@ minimal MSVC translation unit is a useful API check.
 ## Assignment/init still has unresolved ownership paths
 
 Built-in assignment and comma result types, forwarding-deduction categories,
-and same-type copy/move selection for published non-prvalue initializers now
-come from semantic analysis, as do top-level direct-call arguments in
-forwarding deduction. Calls nested under member access, casts, or subscripts,
-and ternary arguments, still use the parser-local walk. Ordinary lvalue local
-copy-initialization and implicit special members still use the `TypeSpecifierNode`
-marker in IR because sema does not publish a selection for them.
+same-type copy/move selection for published non-prvalue initializers, and throw
+operand canonical types now come from semantic analysis, as do top-level
+direct-call arguments in forwarding deduction. Calls nested under member access,
+casts, or subscripts, and ternary arguments, still use the parser-local walk.
+Ordinary lvalue local copy-initialization and implicit special members still use
+the `TypeSpecifierNode` marker in IR because sema does not publish a selection
+for them. Other `*FromLowering` bridges remain before those query wrappers can
+be deleted.
 
 ## Overloaded comma and long comma chains still misbehave
 
@@ -1373,3 +1375,10 @@ Name-based `get_or_create_class_typeinfo(std::string_view)` is gone; ELF `typeid
 canonical identity. A user-defined constructor in a class-template specialization
 can still trigger a pre-existing codegen bad cast on RTTI-adjacent shapes; the
 reduced regression avoids that shape.
+
+## ELF catch clauses do not match enum operands
+
+A `catch (SomeEnum)` does not match a thrown enum on the ELF path; the exception
+falls through to `catch (...)`. The throw-operand regression uses a catch-all
+guard on ELF and a typed enum catch on MSVC. Enum catch matching needs a separate
+EH-table fix.
