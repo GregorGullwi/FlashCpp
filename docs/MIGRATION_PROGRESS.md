@@ -10,9 +10,9 @@ only in [KNOWN_ISSUES](KNOWN_ISSUES.md); link there instead of restating them.
 ## Next boundary: 3B ABI gaps (Gate 1 still open)
 
 Boundary 3A is complete; 3B now has canonical COFF and Itanium callables,
-specializations, constructor/destructor and constructor-template owners. Class-template
-constructor definitions and calls share one canonical Itanium owner path, with shallow
-argument composition for deep chains. COFF function-template ids encode published
+specializations, constructor/destructor, assignment, and constructor-template owners.
+Class-template constructors and assignments share one canonical Itanium owner path,
+with shallow argument composition for deep chains. COFF function-template ids encode published
 primaries plus canonical arguments as `??$Name@Args@` with back-references.
 Gate 1 still tracks the
 [remaining ABI compatibility paths](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).

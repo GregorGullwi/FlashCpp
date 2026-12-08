@@ -1249,10 +1249,11 @@ unconstrained fallback rather than with a second constrained overload.
 
 COFF function-template ids now encode the published function primary plus canonical
 argument `TypeId`s as `??$Name@Args@`, including back-references and member qualifiers.
-Special member owners and data symbols still have compatibility encoders; remaining
-`$hash` readers are outside RTTI. Itanium class-template constructor owners encode
-published `TemplateDeclId`s plus argument `TypeId`s. Unmigrated alias owners and
-other constructor-template argument kinds still use compatibility spellings. COFF class-template parameter encoding
+Data symbols still have compatibility encoders; remaining `$hash` readers are outside
+RTTI. Itanium class-template special members encode published `TemplateDeclId`s and
+argument `TypeId`s, including `aS` assignment operators in definitions and call
+relocations. Unmigrated alias owners and other constructor-template argument kinds
+still use compatibility spellings. COFF class-template parameter encoding
 covers published type and integral arguments. Other non-type arguments and
 unmaterialized owner shapes still depend on legacy paths. The old registry
 `$hash` names and their recovery sites remain in those paths. Finish publishing

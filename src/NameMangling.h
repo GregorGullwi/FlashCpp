@@ -5176,8 +5176,54 @@ inline TypeId tryImportCanonicalSpecialMemberOwner(CanonicalTypeTable& table, co
 	return imported;
 }
 
+// An Itanium operator= gets the same canonical owner as a constructor, but its
+// unqualified name is the aS operator code. The owner TypeId decides the whole
+// nested-name chain, so an instantiated registry spelling cannot reach the
+// symbol; parameters still use the ordinary Itanium type encoder against the
+// substitution table that the owner populated. Missing canonical facts fail
+// closed and leave the caller on its existing narrow compatibility path.
+inline std::optional<MangledName> tryGenerateCanonicalItaniumAssignmentName(CanonicalTypeTable& table, TypeId owner_type,
+	const FunctionDeclarationNode& function) {
+	if (function.parameter_nodes().size() != 1) {
+		return std::nullopt;
+	}
+	const ASTNode& parameter = function.parameter_nodes().front();
+	const TypeSpecifierNode* parameter_type = parameter.get_if<DeclarationNode>() != nullptr
+		? &parameter.as<DeclarationNode>().type_specifier_node() : parameter.get_if<TypeSpecifierNode>();
+	if (parameter_type == nullptr) {
+		return std::nullopt;
+	}
+	StringBuilder builder;
+	ItaniumManglingCtx context(builder);
+	context += "_Z";
+	if (!tryAppendCanonicalItaniumSpecialMemberOwner(context, table, owner_type, "aS")) {
+		builder.reset();
+		return std::nullopt;
+	}
+	appendItaniumTypeCode(context, *parameter_type, true);
+	return MangledName(builder.commit());
+}
+
+// Assignment operators are consumed by the semantic call bridge and by codegen
+// before the ordinary function entry point, so the canonical Itanium spelling
+// must be available here as well. The MSVC body below is untouched.
 inline MangledName tryGenerateMsvcAssignmentName(const FunctionDeclarationNode& function) {
 	FlashCpp::ManglingTelemetryScope telemetry_scope;
+	if (g_mangling_style == ManglingStyle::Itanium && function.is_member_function() && !function.is_template_pattern() &&
+		function.decl_node().identifier_token().value() == "operator=") {
+		if (const TypeInfo* const owner = tryGetTypeInfo(function.access_owner_type_index()); owner != nullptr) {
+			CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+			const std::optional<TypeId> owner_type = owner->isTemplateInstantiation() && !owner->isDependentPlaceholder()
+				? tryImportShallowSpecializationIdentity(table, *owner)
+				: tryImportCanonicalSpecialMemberOwner(table, *owner);
+			if (owner_type.has_value() && *owner_type) {
+				if (const auto canonical = tryGenerateCanonicalItaniumAssignmentName(table, *owner_type, function); canonical.has_value()) {
+					return *canonical;
+				}
+			}
+		}
+		return {};
+	}
 	if (g_mangling_style != ManglingStyle::MSVC || !function.is_member_function() ||
 		function.decl_node().identifier_token().value() != "operator=" || function.parameter_nodes().size() != 1) {
 		return {};
