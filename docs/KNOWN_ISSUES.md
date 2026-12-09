@@ -1265,7 +1265,7 @@ Enums declared inside a class or function still need ABI owner identities
 and descriptor names before they can participate in typed exception matching.
 
 Concrete class-template specializations use canonical COFF owners for
-non-template constructors and nonvirtual same-type assignment operators. COFF
+non-template constructors and nonvirtual copy, move, and converting assignment operators. COFF
 destructor bodies use canonical owners and encode access and virtuality. Classes
 with virtual bases split into a `??_D` complete-object entry point that destroys
 the shared bases after the `??1` base-subobject body, and definitions, direct

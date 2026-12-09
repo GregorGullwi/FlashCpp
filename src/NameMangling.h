@@ -5238,9 +5238,6 @@ inline MangledName tryGenerateMsvcAssignmentName(const FunctionDeclarationNode& 
 			continue;
 		}
 		const auto& parameter = function.parameter_nodes().front().as<DeclarationNode>().type_specifier_node();
-		if (member.operator_kind == OverloadableOperator::Assign && !record->isOwnTypeIndex(parameter.type_index())) {
-			return {};
-		}
 		CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
 		const TypeId owner_type = tryImportCanonicalSpecialMemberOwner(table, *owner);
 		if (!owner_type) {
