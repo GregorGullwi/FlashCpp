@@ -2,6 +2,7 @@
 // resolve sizeof...(args) against the constructor's function parameter pack,
 // independently of the class template's own parameter pack.
 // Non-type arguments and their empty/nonempty packs must also survive replay.
+// sizeof must distinguish value parameters from type operands and preserve their deduced widths.
 template<class T>
 struct Counter {
 	long long total;
@@ -96,6 +97,11 @@ int typed_short_nttp_size() {
 	return static_cast<int>(sizeof(Value));
 }
 
+template<class Type, auto Value>
+int mixed_sizeof_operands() {
+	return static_cast<int>(100 * sizeof(Type) + 10 * sizeof(Value) + sizeof(decltype(Value)));
+}
+
 int main() {
 	Counter<short> empty(1);
 	Counter<long long> two(2, 3, 4);
@@ -128,7 +134,9 @@ int main() {
 		return 5;
 	}
 	if (default_auto_nttp_size<>() != sizeof(long long) || default_decltype_auto_nttp_size<>() != sizeof(long long) ||
-		default_short_nttp_size<>() != sizeof(short) || typed_short_nttp_size<>() != sizeof(short)) {
+		default_short_nttp_size<>() != sizeof(short) || typed_short_nttp_size<>() != sizeof(short) ||
+		mixed_sizeof_operands<short, 3LL>() != 100 * sizeof(short) + 11 * sizeof(long long) ||
+		mixed_sizeof_operands<long long, static_cast<short>(3)>() != 100 * sizeof(long long) + 11 * sizeof(short)) {
 		return 6;
 	}
 	return 0;

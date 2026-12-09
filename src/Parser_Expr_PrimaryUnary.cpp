@@ -834,7 +834,28 @@ ParseResult Parser::parse_unary_expression(ExpressionContext context) {
 			// sizeof(typename holder<char, identity, T>::value_type)).
 			bool has_typename_keyword = (peek() == "typename"_tok);
 
-			ParseResult type_result = parse_type_specifier();
+			// A non-type template parameter starts an expression, including during
+			// body replay where only the concrete substitution may retain its kind.
+			// Inspect the first token so decltype(Value) still takes the type-id path.
+			bool starts_value_parameter = false;
+			if (peek().is_identifier()) {
+				const StringHandle operand_name = peek_info().handle();
+				const auto parameter_kind = currentTemplateParamKind(operand_name);
+				if (parameter_kind.has_value()) {
+					starts_value_parameter = *parameter_kind == TemplateParameterKind::NonType;
+				} else {
+					for (const auto& substitution : template_param_substitutions_) {
+						if (substitution.param_name == operand_name) {
+							starts_value_parameter = substitution.is_value_param;
+							break;
+						}
+					}
+				}
+			}
+			ParseResult type_result;
+			if (!starts_value_parameter) {
+				type_result = parse_type_specifier();
+			}
 
 			// If we successfully parsed a type, check for pointer/reference declarators
 			// This handles sizeof(void *), sizeof(int **), sizeof(Foo &), etc.
