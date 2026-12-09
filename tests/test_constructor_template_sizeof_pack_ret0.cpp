@@ -71,6 +71,26 @@ struct EmptyValues {
 };
 }
 
+template<auto Value = 3LL>
+int default_auto_nttp_size() {
+	return static_cast<int>(sizeof(Value));
+}
+
+template<decltype(auto) Value = 3LL>
+int default_decltype_auto_nttp_size() {
+	return static_cast<int>(sizeof(Value));
+}
+
+template<auto Value = static_cast<short>(3)>
+int default_short_nttp_size() {
+	return static_cast<int>(sizeof(Value));
+}
+
+template<short Value = 3LL>
+int typed_short_nttp_size() {
+	return static_cast<int>(sizeof(Value));
+}
+
 int main() {
 	Counter<short> empty(1);
 	Counter<long long> two(2, 3, 4);
@@ -101,6 +121,10 @@ int main() {
 	if (deduced.number != 42 || defaults.number != 42 || owned.number != 42 || automatic.number != 42 ||
 		packed.number != 42 || empty_values.number != 42) {
 		return 5;
+	}
+	if (default_auto_nttp_size<>() != sizeof(long long) || default_decltype_auto_nttp_size<>() != sizeof(long long) ||
+		default_short_nttp_size<>() != sizeof(short) || typed_short_nttp_size<>() != sizeof(short)) {
+		return 6;
 	}
 	return 0;
 }

@@ -576,6 +576,10 @@ namespace {
 					template_params,
 					template_args);
 			target_type.has_value()) {
+			// Placeholder NTTPs deduce their type from the evaluated default expression.
+			if (isPlaceholderAutoType(target_type->category())) {
+				return evaluated_default;
+			}
 			TemplateTypeArg coerced_default = *evaluated_default;
 			const TypeCategory target_category = target_type->type();
 			TypeIndex target_type_index =
