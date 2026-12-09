@@ -82,6 +82,38 @@ long long use_implicit_member() {
 	GenericHolder<long long> holder{38LL};
 	return holder.add_member(static_cast<short>(2)) + GenericHolder<long long>::pass_member<short>(2);
 }
+
+template<int N> int implicit_nttp(int value) {
+	return N + value;
+}
+
+template<class... Ts> int implicit_type_pack(Ts...) {
+	return static_cast<int>(sizeof...(Ts));
+}
+
+template<int... Ns> int implicit_value_pack() {
+	return static_cast<int>(sizeof...(Ns));
+}
+
+template<class... Ts> int implicit_empty_type_pack(Ts...) {
+	return static_cast<int>(sizeof...(Ts));
+}
+
+template<int... Ns> int implicit_empty_value_pack() {
+	return static_cast<int>(sizeof...(Ns));
+}
+
+template<auto N> int implicit_auto_nttp() {
+	return static_cast<int>(N);
+}
+
+int use_implicit_pack_and_nttp() {
+	return implicit_nttp<3>(1) + implicit_type_pack<int, long, char>(1, 2L, 'x') + implicit_value_pack<1, 2, 3>();
+}
+
+int use_implicit_empty_packs() {
+	return implicit_empty_type_pack<>() + implicit_empty_value_pack<>() + implicit_auto_nttp<3>();
+}
 }
 
 namespace first_template_owner {

@@ -4151,7 +4151,21 @@ public:
 	// the owner and signature tables that follow it.
 	bool tryAppendFunctionTemplateHead(StringHandle primary_name, std::span<const TemplateTypeArg> args, const TypeInfo* owner_info,
 		std::span<const std::string_view> namespaces, bool is_const, ReferenceQualifier ref, bool is_static) {
-		if (!tryAppendFunctionTemplateId(primary_name, args)) {
+		return tryAppendFunctionTemplateHeadImpl(primary_name, args, {}, owner_info, namespaces, is_const, ref, is_static);
+	}
+
+	bool tryAppendFunctionTemplateHeadWithParameters(StringHandle primary_name, std::span<const TemplateTypeArg> args,
+		std::span<const TemplateParameterNode> parameters, const TypeInfo* owner_info, std::span<const std::string_view> namespaces, bool is_const,
+		ReferenceQualifier ref, bool is_static) {
+		return tryAppendFunctionTemplateHeadImpl(primary_name, args, parameters, owner_info, namespaces, is_const, ref, is_static);
+	}
+
+	bool tryAppendFunctionTemplateHeadImpl(StringHandle primary_name, std::span<const TemplateTypeArg> args,
+		std::span<const TemplateParameterNode> parameters, const TypeInfo* owner_info, std::span<const std::string_view> namespaces, bool is_const,
+		ReferenceQualifier ref, bool is_static) {
+		const bool encoded = parameters.empty() ? tryAppendFunctionTemplateId(primary_name, args)
+												: tryAppendFunctionTemplateIdWithParameters(primary_name, args, parameters);
+		if (!encoded) {
 			return false;
 		}
 		if (owner_info != nullptr) {
@@ -4171,10 +4185,11 @@ public:
 		return true;
 	}
 
-	bool tryAppendCanonicalMemberFunctionTemplateHead(StringHandle primary_name, std::span<const TemplateTypeArg> args, const TypeInfo& owner,
-		AccessSpecifier access, const FunctionDeclarationNode& function) {
+	bool tryAppendCanonicalMemberFunctionTemplateHead(StringHandle primary_name, std::span<const TemplateTypeArg> args,
+		std::span<const TemplateParameterNode> parameters, const TypeInfo& owner, AccessSpecifier access,
+		const FunctionDeclarationNode& function) {
 		const TypeId owner_type = tryImportSpecialMemberOwner(owner);
-		if (!owner_type || !tryAppendFunctionTemplateId(primary_name, args)) {
+		if (!owner_type || !tryAppendFunctionTemplateIdWithParameters(primary_name, args, parameters)) {
 			return false;
 		}
 		CVQualifier cv = function.is_const_member_function() ? CVQualifier::Const : CVQualifier::None;
@@ -4266,10 +4281,22 @@ private:
 	}
 
 	bool tryAppendFunctionTemplateId(StringHandle primary_name, std::span<const TemplateTypeArg> args) {
+		return tryAppendFunctionTemplateIdImpl(primary_name, args, {});
+	}
+
+	bool tryAppendFunctionTemplateIdWithParameters(StringHandle primary_name, std::span<const TemplateTypeArg> args,
+		std::span<const TemplateParameterNode> parameters) {
+		return tryAppendFunctionTemplateIdImpl(primary_name, args, parameters);
+	}
+
+	bool tryAppendFunctionTemplateIdImpl(StringHandle primary_name, std::span<const TemplateTypeArg> args,
+		std::span<const TemplateParameterNode> parameters) {
 		out() += "??$";
 		template_scopes_.emplace_back();
 		appendName(primary_name.view());
-		if (!tryAppendFunctionTemplateArguments(args)) {
+		const bool encoded = parameters.empty() ? tryAppendFunctionTemplateArguments(args)
+												: tryAppendFunctionTemplateArguments(args, parameters);
+		if (!encoded) {
 			out().reset();
 			template_scopes_.pop_back();
 			output_.reset();
@@ -4323,25 +4350,134 @@ private:
 		return true;
 	}
 
-	// Only concrete, canonical type arguments are encodable. Values, template
-	// templates, packs, and dependent shapes have no published function-template
-	// argument identity here and are rejected instead of given a fallback spelling.
+	// Integral-like non-type values use MSVC's `$0` + number form; a parameter
+	// declared `auto`/`decltype(auto)` prefixes the deduced type with `$M`.
+	// Identities the ABI encodes as a symbol stay fail-closed until their target
+	// is published.
+	bool tryAppendFunctionTemplateValueArgument(const TemplateTypeArg& arg, const TemplateParameterNode* parameter) {
+		const FlashCpp::NonTypeValueIdentity identity = arg.valueIdentity();
+		if (identity.is_dependent) {
+			return false;
+		}
+		const bool null_member_pointer =
+			identity.kind == FlashCpp::NonTypeValueIdentityKind::MemberPointer && identity.isNullMemberPointer();
+		if (identity.kind != FlashCpp::NonTypeValueIdentityKind::Integral &&
+			identity.kind != FlashCpp::NonTypeValueIdentityKind::Nullptr && !null_member_pointer) {
+			return false;
+		}
+		bool auto_typed = false;
+		if (parameter != nullptr && parameter->kind() == TemplateParameterKind::NonType && parameter->has_type()) {
+			const TypeSpecifierNode& declared = parameter->type_specifier_node();
+			if (declared.category() == TypeCategory::Auto || declared.category() == TypeCategory::DeclTypeAuto) {
+				if (identity.kind != FlashCpp::NonTypeValueIdentityKind::Integral ||
+					!isIntegralType(identity.value_type_index.category())) {
+					return false;
+				}
+				out() += "$M";
+				const TypeSpecifierNode deduced(identity.value_type_index, TypeQualifier::None, SizeInBits{0}, Token{}, CVQualifier::None);
+				appendSyntaxType(deduced, MsvcTypeUse::TemplateArgument);
+				auto_typed = true;
+			}
+		}
+		switch (identity.kind) {
+		case FlashCpp::NonTypeValueIdentityKind::Integral:
+		case FlashCpp::NonTypeValueIdentityKind::Nullptr:
+			out() += auto_typed ? "0" : "$0";
+			appendMsvcNumber(out(), identity.value);
+			return true;
+		case FlashCpp::NonTypeValueIdentityKind::MemberPointer:
+			if (identity.isNullMemberPointer()) {
+				out() += auto_typed ? "0" : "$0";
+				appendMsvcNumber(out(), 0);
+				return true;
+			}
+			return false;
+		default:
+			return false;
+		}
+	}
+
+	bool tryAppendFunctionTemplateArgument(const TemplateTypeArg& arg, const TemplateParameterNode* parameter) {
+		if (arg.is_template_template_arg || arg.is_dependent) {
+			return false;
+		}
+		if (arg.is_value) {
+			if (parameter != nullptr && parameter->kind() != TemplateParameterKind::NonType) {
+				return false;
+			}
+			return tryAppendFunctionTemplateValueArgument(arg, parameter);
+		}
+		if (parameter != nullptr && parameter->kind() != TemplateParameterKind::Type) {
+			return false;
+		}
+		auto syntax = makeTypeSpecifierFromTemplateArgInfo(toTemplateArgInfo(arg), Token{});
+		if (!syntax) {
+			return false;
+		}
+		const auto type = tryImportEncodableSyntaxType(*syntax);
+		if (!type || table_.hasDependentTypeComponents(*type)) {
+			return false;
+		}
+		encode(*type, MsvcTypeUse::TemplateArgument);
+		return true;
+	}
+
+	// Only concrete, canonical arguments are encodable. Template-template and
+	// dependent shapes still have no published function-template argument
+	// identity here and are rejected instead of given a fallback spelling.
 	bool tryAppendFunctionTemplateArguments(std::span<const TemplateTypeArg> args) {
 		for (const TemplateTypeArg& arg : args) {
-			if (arg.is_value || arg.is_template_template_arg || arg.is_dependent || arg.is_pack) {
+			if (!tryAppendFunctionTemplateArgument(arg, nullptr)) {
 				return false;
 			}
-			auto syntax = makeTypeSpecifierFromTemplateArgInfo(toTemplateArgInfo(arg), Token{});
-			if (!syntax) {
-				return false;
-			}
-			const auto type = tryImportEncodableSyntaxType(*syntax);
-			if (!type || table_.hasDependentTypeComponents(*type)) {
-				return false;
-			}
-			encode(*type, MsvcTypeUse::TemplateArgument);
 		}
 		return true;
+	}
+
+	bool tryAppendFunctionTemplateArguments(std::span<const TemplateTypeArg> args,
+		std::span<const TemplateParameterNode> parameters) {
+		size_t pack_parameters = 0;
+		for (const TemplateParameterNode& parameter : parameters) {
+			if (parameter.is_variadic()) {
+				++pack_parameters;
+			}
+		}
+		if (pack_parameters > 1) {
+			return false;
+		}
+		size_t arg_index = 0;
+		for (size_t parameter_index = 0; parameter_index < parameters.size(); ++parameter_index) {
+			const TemplateParameterNode& parameter = parameters[parameter_index];
+			if (!parameter.is_variadic()) {
+				if (arg_index >= args.size() || !tryAppendFunctionTemplateArgument(args[arg_index++], &parameter)) {
+					return false;
+				}
+				continue;
+			}
+			const size_t trailing = parameters.size() - parameter_index - 1;
+			if (args.size() < arg_index + trailing) {
+				return false;
+			}
+			const size_t pack_count = args.size() - arg_index - trailing;
+			if (pack_count == 0) {
+				// MSVC spells an empty pack at its parameter position: type
+				// packs as `$$V`, value packs as `$S`.
+				if (parameter.kind() == TemplateParameterKind::Type) {
+					out() += "$$V";
+				} else if (parameter.kind() == TemplateParameterKind::NonType) {
+					out() += "$S";
+				} else {
+					return false;
+				}
+				continue;
+			}
+			for (size_t i = 0; i < pack_count; ++i) {
+				if (!tryAppendFunctionTemplateArgument(args[arg_index++], &parameter)) {
+					return false;
+				}
+			}
+		}
+		return arg_index == args.size();
 	}
 
 	void appendLegacySyntaxType(const TypeSpecifierNode& syntax, MsvcTypeUse use) {
@@ -4780,6 +4916,30 @@ private:
 	bool use_canonical_signature_;
 };
 
+// Encode only the parameter list of a function, for comparing overloads by the
+// MSVC callable identity that conversion ranking already uses.
+inline std::string_view msvcFunctionParameterListIdentity(const FunctionDeclarationNode& function) {
+	StringBuilder builder;
+	try {
+		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
+		for (const ASTNode& parameter : function.parameter_nodes()) {
+			if (!parameter.is<DeclarationNode>()) {
+				builder.reset();
+				return {};
+			}
+			context.appendSyntaxType(parameter.as<DeclarationNode>().type_specifier_node(), MsvcTypeUse::Parameter);
+		}
+		context.appendFunctionEnd(function.parameter_nodes().empty(), function.is_variadic(), false);
+		return builder.commit();
+	} catch (const CompileError&) {
+		builder.reset();
+		return {};
+	} catch (const InternalError&) {
+		builder.reset();
+		return {};
+	}
+}
+
 // Generate MSVC mangled name for a function
 // Uses StringBuilder for efficient string construction and returns a committed string_view
 // Parameters:
@@ -5035,11 +5195,56 @@ inline MangledName generateMsvcFunctionTemplateMangledName(std::string_view func
 inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const TemplateFunctionDeclarationNode& primary,
 	const FunctionDeclarationNode& function, std::span<const TemplateTypeArg> args) {
 	if (!primary.has_template_decl_id() || primary.function_decl_node().is_hidden_friend() || function.linkage() == Linkage::C ||
-		primary.template_parameters().size() != args.size() || primary.function_decl_node().is_member_function() != function.is_member_function()) {
+		primary.function_decl_node().is_member_function() != function.is_member_function()) {
 		return {};
 	}
-	for (const TemplateParameterNode& parameter : primary.template_parameters()) {
-		if (parameter.kind() != TemplateParameterKind::Type || parameter.is_variadic()) {
+	const std::span<const TemplateParameterNode> parameters = primary.template_parameters();
+	size_t pack_index = parameters.size();
+	for (size_t i = 0; i < parameters.size(); ++i) {
+		if (!parameters[i].is_variadic()) {
+			continue;
+		}
+		// Assigning concrete arguments across more than one pack is ambiguous;
+		// keep the legacy spelling for those shapes.
+		if (pack_index != parameters.size()) {
+			return {};
+		}
+		pack_index = i;
+	}
+	const auto matches_parameter = [](const TemplateParameterNode& parameter, const TemplateTypeArg& arg) {
+		if (arg.is_template_template_arg) {
+			return false;
+		}
+		if (parameter.kind() == TemplateParameterKind::Type) {
+			return !arg.is_value;
+		}
+		if (parameter.kind() == TemplateParameterKind::NonType) {
+			return arg.is_value;
+		}
+		return false;
+	};
+	const size_t fixed_count = parameters.size() - (pack_index < parameters.size() ? 1 : 0);
+	if (args.size() < fixed_count) {
+		return {};
+	}
+	if (pack_index == parameters.size() && args.size() != fixed_count) {
+		return {};
+	}
+	for (size_t i = 0; i < pack_index; ++i) {
+		if (!matches_parameter(parameters[i], args[i])) {
+			return {};
+		}
+	}
+	if (pack_index < parameters.size()) {
+		const size_t pack_count = args.size() - fixed_count;
+		for (size_t i = 0; i < pack_count; ++i) {
+			if (!matches_parameter(parameters[pack_index], args[pack_index + i])) {
+				return {};
+			}
+		}
+	}
+	for (size_t i = pack_index + 1; i < parameters.size(); ++i) {
+		if (!matches_parameter(parameters[i], args[args.size() - (parameters.size() - i)])) {
 			return {};
 		}
 	}
@@ -5074,14 +5279,15 @@ inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const Templa
 	StringBuilder builder;
 	MsvcManglingCtx context(builder, frontend.canonicalTypes(), true);
 	if (use_member_encoder) {
-		if (!context.tryAppendCanonicalMemberFunctionTemplateHead(*name, args, *owner_info, member->access, function)) {
+		if (!context.tryAppendCanonicalMemberFunctionTemplateHead(*name, args, primary.template_parameters(), *owner_info, member->access, function)) {
 			builder.reset();
 			return {};
 		}
 	} else {
 		const NamespaceHandle ns = namespaceHandleFromOwnerId(*owner);
 		const auto namespace_path = buildNamespacePathFromHandle(ns);
-		if (!context.tryAppendFunctionTemplateHead(*name, args, nullptr, namespace_path, false, ReferenceQualifier::None, false)) {
+		if (!context.tryAppendFunctionTemplateHeadWithParameters(*name, args, primary.template_parameters(), nullptr, namespace_path, false,
+			ReferenceQualifier::None, false)) {
 			return {};
 		}
 	}
