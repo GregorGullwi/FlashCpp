@@ -1,6 +1,7 @@
 #include "CompilerIncludes.h"
 #include "CanonicalShapeTelemetry.h"
 #include "ManglingTelemetry.h"
+#include "SemanticFactsDump.h"
 
 // Timing helper
 struct PhaseTimer {
@@ -333,6 +334,7 @@ int main_impl(int argc, char* argv[]) {
 	bool show_perf_stats = argsparser.hasFlag("perf-stats"_opt) || argsparser.hasFlag("stats"_opt);
 	bool show_alloc_stats = argsparser.hasFlag("alloc-stats"_opt) || argsparser.hasFlag("mem-stats"_opt);
 	bool show_timing = argsparser.hasFlag("time"_opt) || argsparser.hasFlag("timing"_opt) || show_perf_stats;
+	bool dump_sema_facts = argsparser.hasFlag("dump-sema-facts"_opt);
 	FlashCpp::AllocationTracker::setEnabled(show_alloc_stats);
 
 	// Set global debug flag (also enabled by verbose mode)
@@ -659,6 +661,9 @@ int main_impl(int argc, char* argv[]) {
 			FLASH_LOG(General, Info, "  Slots filled: ", stats.slots_filled);
 			FLASH_LOG(General, Info, "  Cast infos allocated: ", stats.cast_infos_allocated);
 			FLASH_LOG(General, Info, "  Op calls resolved: ", stats.op_calls_resolved);
+		}
+		if (dump_sema_facts) {
+			SemanticFactsDump::dumpPublishedFacts(frontend_context, *sema);
 		}
 	}
 

@@ -45,6 +45,7 @@ inline constexpr CliOptionInfo all_cli_flags[] = {
 	{"fgcc-compat", "", "Use GCC/Clang compatible built-in macros", "", false},
 	{"fclang-compat", "", "Use GCC/Clang compatible built-in macros", "", true},
 	{"fno-exceptions", "", "Disable exception handling", "", false},
+	{"dump-sema-facts", "", "Dump published semantic expression facts after analysis", "", false},
 };
 
 // Compile-time lookup: _opt user-defined literal.
