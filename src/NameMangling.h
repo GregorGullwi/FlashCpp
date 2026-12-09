@@ -5192,8 +5192,7 @@ inline MangledName generateMsvcFunctionTemplateMangledName(std::string_view func
 // The instantiator supplies the selected primary and the materialized signature.
 inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const TemplateFunctionDeclarationNode& primary,
 	const FunctionDeclarationNode& function, std::span<const TemplateTypeArg> args) {
-	if (!primary.has_template_decl_id() || primary.function_decl_node().is_hidden_friend() || function.linkage() == Linkage::C ||
-		primary.function_decl_node().is_member_function() != function.is_member_function()) {
+	if (!primary.has_template_decl_id() || primary.function_decl_node().is_hidden_friend() || function.linkage() == Linkage::C) {
 		return {};
 	}
 	const std::span<const TemplateParameterNode> parameters = primary.template_parameters();
@@ -5254,12 +5253,16 @@ inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const Templa
 	if (!owner || !name) {
 		throw InternalError("MSVC function-template instantiation has no published primary identity");
 	}
-	// Static member function templates are class-owned even though the parser
-	// does not flag them as member functions, so choose the encoder by owner.
-	const bool use_member_encoder = function.is_member_function() || !namespaceHandleFromOwnerId(*owner).isValid();
+	// Member-template patterns can be built with the ordinary function parser.
+	// The published primary owns the class identity before materialization.
+	const bool use_member_encoder = isClassOrTemplateOwnedOwnerId(*owner);
+	const NamespaceHandle ns = namespaceHandleFromOwnerId(*owner);
 	const TypeInfo* owner_info = nullptr;
 	const StructMemberFunction* member = nullptr;
 	if (use_member_encoder) {
+		if (!function.is_member_function() && !function.is_static()) {
+			return {};
+		}
 		owner_info = tryGetTypeInfo(function.access_owner_type_index());
 		const StructTypeInfo* layout = owner_info != nullptr ? owner_info->getStructInfo() : nullptr;
 		if (layout == nullptr) {
@@ -5274,6 +5277,8 @@ inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const Templa
 			return {};
 		}
 		member = &*found;
+	} else if (!ns.isValid() || primary.function_decl_node().is_member_function() || function.is_member_function()) {
+		return {};
 	}
 	StringBuilder builder;
 	MsvcManglingCtx context(builder, frontend.canonicalTypes(), true);
@@ -5283,9 +5288,8 @@ inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const Templa
 			return {};
 		}
 	} else {
-		const NamespaceHandle ns = namespaceHandleFromOwnerId(*owner);
 		const auto namespace_path = buildNamespacePathFromHandle(ns);
-		if (!context.tryAppendFunctionTemplateHeadWithParameters(*name, args, primary.template_parameters(), nullptr, namespace_path, false,
+		if (!context.tryAppendFunctionTemplateHeadWithParameters(*name, args, parameters, nullptr, namespace_path, false,
 			ReferenceQualifier::None, false)) {
 			return {};
 		}
