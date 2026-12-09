@@ -336,6 +336,16 @@ These seed adjacent slices; the authoritative inventory is
   rejects new ones. Same-type initializer constructor selection is published on
   the initializer expression, and template pattern access checks use a journaled
   bit on the declaration because those bodies publish no canonical identity.
+- **Boundary 4 follow-up - constructor selection:** sema now ranks same-type
+  initializers by real reference binding, but IR and trait consumers still call
+  `findPreferredSameTypeConstructor`, and deleted, template, and base/inherited
+  constructors are missing from the candidate set. The next slice should publish
+  one `ExprId`-keyed selection fact (winner, reference-specific conversion
+  sequence, source location) from a complete sema-owned candidate set, move all
+  consumers onto that fact, retire the old heuristic, and add a sema-facts dump
+  so ranking decisions can be inspected without instrument-and-rebuild cycles.
+  Remaining behavior gaps are in
+  [known issues](KNOWN_ISSUES.md#assignmentinit-still-has-unresolved-ownership-paths).
 - **Template-instantiation stack safety:** class-base preflight schedules plain
   nested-class member-type chains ending in a class-template-specialization alias
   (`tests/test_deep_nested_member_type_base_chain_ret0.cpp`); member-template

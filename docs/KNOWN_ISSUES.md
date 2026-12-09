@@ -570,14 +570,21 @@ direct-call arguments in forwarding deduction. Local copy-initialization from an
 lvalue or xvalue publishes the selected special member on the initializer
 expression, so lowering prefers that semantic fact, then the published source
 value category, before any `TypeSpecifierNode` marker fallback. The demonstrated
-behavior change is xvalue selection of an implicit move constructor. Same-type
-selection still uses `findPreferredSameTypeConstructor`, a prefer-move-else-copy
-heuristic that ignores source cv-qualification, access, and deleted overloads;
-aggregate-member clause lowering does not consume the published selection; and
+behavior change is xvalue selection of an implicit move constructor. Sema now
+selects the same-type constructor by real reference binding, honoring source cv
+and access on the selected constructor. The candidate set is still limited to
+non-explicit same-type reference constructors: constructor templates, base-class
+and inherited constructors, and deleted declarations can still be mis-selected.
+Deleted diagnosis for implicit special members relies on class-level flags, and
+a volatile source can still take the older acceptance path. IR-side and trait
+consumers still call `findPreferredSameTypeConstructor` directly, and
+aggregate-member clause lowering does not consume the published selection;
 by-value parameter annotation keeps the existing plain-object-copy ABI. Return
 statements still use the marker fallback. Calls nested under member access,
 casts, or subscripts, and ternary arguments, still use the parser-local walk.
 Other `*FromLowering` bridges remain before those query wrappers can be deleted.
+The planned single-fact constructor-selection cleanup is recorded in
+[migration progress](MIGRATION_PROGRESS.md).
 
 ## Long comma chains still misbehave
 

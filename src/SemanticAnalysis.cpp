@@ -14819,6 +14819,100 @@ void SemanticAnalysis::markOdrUsedSameTypeConstructor(const StructTypeInfo& stru
 	markOdrUsedImplicitSpecialMember(struct_info, selected->function_decl.as<ConstructorDeclarationNode>());
 }
 
+// [over.match.ctor]/[over.ics.ref]: select the constructor a same-class glvalue
+// initializer actually binds to. The argument keeps its expression value
+// category, so a const lvalue cannot bind to `T&` and an xvalue prefers `T&&`.
+const StructMemberFunction* SemanticAnalysis::selectSameTypeInitializationConstructor(
+	const StructTypeInfo& struct_info, const TypeSpecifierNode& source_type, ValueCategory source_category, bool include_implicit,
+	const Token& source_token) const {
+	TypeSpecifierNode argument_type = source_type;
+	switch (source_category) {
+		case ValueCategory::LValue:
+			argument_type.set_reference_qualifier(ReferenceQualifier::LValueReference);
+			break;
+		case ValueCategory::XValue:
+			argument_type.set_reference_qualifier(ReferenceQualifier::RValueReference);
+			break;
+		case ValueCategory::PRValue:
+			argument_type.set_reference_qualifier(ReferenceQualifier::None);
+			break;
+		default:
+			throw InternalError("Unexpected value category for same-type initialization");
+	}
+	auto cvBitCount = [](const TypeSpecifierNode& type) {
+		uint8_t cv = static_cast<uint8_t>(type.cv_qualifier());
+		uint8_t count = 0;
+		while (cv != 0) {
+			count += (cv & 1u);
+			cv >>= 1;
+		}
+		return count;
+	};
+	const StructMemberFunction* best = nullptr;
+	const TypeSpecifierNode* best_parameter = nullptr;
+	ConversionRank best_rank = ConversionRank::NoMatch;
+	bool ambiguous = false;
+	for (const StructMemberFunction& member : struct_info.member_functions) {
+		if (!member.is_constructor || !member.function_decl.is<ConstructorDeclarationNode>()) {
+			continue;
+		}
+		const ConstructorDeclarationNode& ctor = member.function_decl.as<ConstructorDeclarationNode>();
+		if (!include_implicit && (ctor.is_implicit() || ctor.is_explicitly_defaulted())) {
+			continue;
+		}
+		// Copy-initialization never considers explicit constructors ([over.match.ctor]).
+		if (ctor.is_explicit()) {
+			continue;
+		}
+		const auto& parameters = ctor.parameter_nodes();
+		if (parameters.empty() || !parameters[0].is<DeclarationNode>() || countMinRequiredArgs(ctor) > 1) {
+			continue;
+		}
+		const TypeSpecifierNode& parameter_type = parameters[0].as<DeclarationNode>().type_specifier_node();
+		if ((!parameter_type.is_reference() && !parameter_type.is_rvalue_reference()) ||
+			parameter_type.runtime_pointer_depth() != 0 || !struct_info.isOwnTypeIndex(parameter_type.type_index())) {
+			continue;
+		}
+		const TypeConversionResult conversion = can_convert_type(argument_type, parameter_type);
+		if (!conversion.is_valid) {
+			continue;
+		}
+		if (best == nullptr || conversion.rank < best_rank) {
+			best = &member;
+			best_parameter = &parameter_type;
+			best_rank = conversion.rank;
+			ambiguous = false;
+			continue;
+		}
+		if (conversion.rank != best_rank) {
+			continue;
+		}
+		// [over.ics.rank]/3.2.3: an rvalue binding to an rvalue reference beats an
+		// lvalue reference; otherwise the less cv-qualified referenced type wins.
+		const bool candidate_rvalue = parameter_type.is_rvalue_reference();
+		const bool best_rvalue = best_parameter->is_rvalue_reference();
+		bool candidate_wins = false;
+		if (source_category != ValueCategory::LValue && candidate_rvalue != best_rvalue) {
+			candidate_wins = candidate_rvalue;
+		} else {
+			candidate_wins = cvBitCount(parameter_type) < cvBitCount(*best_parameter);
+		}
+		if (candidate_wins) {
+			best = &member;
+			best_parameter = &parameter_type;
+			ambiguous = false;
+		} else if (cvBitCount(parameter_type) == cvBitCount(*best_parameter) && candidate_rvalue == best_rvalue) {
+			ambiguous = true;
+		}
+	}
+	if (ambiguous) {
+		throw makeStructuredCompileError(
+			context_.diagnostics(), DiagnosticId::AmbiguousConstructorCall, DiagnosticSeverity::Error,
+			SourceLocation::fromToken(source_token), "Ambiguous same-type constructor selection", {});
+	}
+	return best;
+}
+
 bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
 	const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type, bool allow_implicit_special_member) {
 	if (!expr_node.is<ExpressionNode>() || !arg_type_id || !param_type_id) {
@@ -14849,9 +14943,56 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 	if (struct_info == nullptr) {
 		return false;
 	}
-	const bool prefer_move = source_category != ValueCategory::LValue;
-	const StructMemberFunction* const selected = struct_info->findPreferredSameTypeConstructor(prefer_move, true);
+	const Token source_token = FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(expr_node).value_or(Token{});
+	const StructMemberFunction* const selected =
+		selectSameTypeInitializationConstructor(*struct_info, arg_type, source_category, allow_implicit_special_member, source_token);
 	if (selected == nullptr || !selected->function_decl.is<ConstructorDeclarationNode>()) {
+		// The selector only ranks non-explicit same-type reference constructors.
+		// A diagnostic is justified only when no other candidate could make the
+		// initialization valid. Base classes and member templates leave the
+		// candidate set incomplete, so keep the compatibility path in those cases
+		// rather than rejecting valid code.
+		bool selection_is_authoritative =
+			allow_implicit_special_member && source_desc.type_index == target_desc.type_index && struct_info->base_classes.empty();
+		bool has_user_provided_same_type_constructor = false;
+		if (selection_is_authoritative) {
+			for (const StructMemberFunction& member : struct_info->member_functions) {
+				if (member.function_decl.is<TemplateFunctionDeclarationNode>()) {
+					selection_is_authoritative = false;
+					break;
+				}
+				if (!member.is_constructor || !member.function_decl.is<ConstructorDeclarationNode>()) {
+					continue;
+				}
+				const ConstructorDeclarationNode& ctor = member.function_decl.as<ConstructorDeclarationNode>();
+				if (ctor.has_template_parameters()) {
+					selection_is_authoritative = false;
+					break;
+				}
+				if (ctor.is_implicit() || ctor.parameter_nodes().empty() ||
+					!ctor.parameter_nodes()[0].is<DeclarationNode>()) {
+					continue;
+				}
+				const TypeSpecifierNode& parameter_type = ctor.parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
+				if ((parameter_type.is_reference() || parameter_type.is_rvalue_reference()) &&
+					struct_info->isOwnTypeIndex(parameter_type.type_index())) {
+					has_user_provided_same_type_constructor = true;
+				}
+			}
+		}
+		if (selection_is_authoritative && has_user_provided_same_type_constructor) {
+			throw makeStructuredCompileError(
+				context_.diagnostics(),
+				DiagnosticId::NoMatchingConstructor,
+				DiagnosticSeverity::Error,
+				SourceLocation::fromToken(source_token),
+				std::string(StringBuilder()
+					.append("No matching constructor for initialization of '")
+					.append(StringTable::getStringView(struct_info->getName()))
+					.append("'")
+					.commit()),
+				{});
+		}
 		return false;
 	}
 	const ConstructorDeclarationNode& ctor = selected->function_decl.as<ConstructorDeclarationNode>();
@@ -14861,14 +15002,21 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 	if (!allow_implicit_special_member && (ctor.is_implicit() || ctor.is_explicitly_defaulted())) {
 		return false;
 	}
-	const ASTNode& first_param = ctor.parameter_nodes().front();
-	if (!first_param.is<DeclarationNode>()) {
-		return false;
+	// Deleted declarations are not in the member list, so the implicit special
+	// member can look viable here even though the class deleted it. Only the
+	// implicit candidate is subject to the class-level deleted flags: a
+	// user-provided constructor is a real, non-deleted declaration (deleted
+	// user constructors are skipped when the class is built), and diagnosing it
+	// from those flags would reject a valid selected overload.
+	if (ctor.is_implicit()) {
+		TypeSpecifierNode argument_type = arg_type;
+		argument_type.set_reference_qualifier(source_category == ValueCategory::LValue ? ReferenceQualifier::LValueReference
+			: source_category == ValueCategory::XValue ? ReferenceQualifier::RValueReference : ReferenceQualifier::None);
+		diagnoseDeletedSameTypeConstructorUsage(*struct_info, argument_type, SourceLocation::fromToken(source_token));
 	}
-	const TypeSpecifierNode& ctor_param_type = first_param.as<DeclarationNode>().type_specifier_node();
-	if (ctor_param_type.is_rvalue_reference() != prefer_move || !struct_info->isOwnTypeIndex(ctor_param_type.type_index())) {
-		return false;
-	}
+	// The object being initialized is the target class, which matters for
+	// protected constructor access from inside the class hierarchy.
+	checkMemberAccess(selected->access, *struct_info, source_token, selected->name, false, target_desc.type_index, TypeIndex{});
 	ImplicitCastInfo cast_info;
 	cast_info.source_type_id = arg_type_id;
 	cast_info.target_type_id = param_type_id;
