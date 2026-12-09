@@ -3,8 +3,8 @@
 This is the handoff for agents continuing the migration. The
 [rearchitecture plan](2026-08-24-front-end-rearchitecture-plan.md) is
 authoritative for the design, boundaries, and exit criteria. This file records
-the current boundary state and validation contract; completed implementation
-history belongs in git and the regression suite. Unresolved gaps are documented
+the current boundary state, supported coverage, and validation contract;
+per-commit history belongs in git and the regression suite. Unresolved gaps are documented
 only in [KNOWN_ISSUES](KNOWN_ISSUES.md); link there instead of restating them.
 
 ## Next boundary: 3B ABI gaps (Gate 1 still open)
@@ -41,6 +41,59 @@ returns. Semantic results publish addressability for namespace globals, static
 data members, unqualified globals, and function-local statics; qualified lowering
 uses one designator path, and reference returns consume explicit address temps.
 Aggregates and arrays keep their established designator lowering.
+
+## Boundary 3B implemented coverage
+
+Canonical COFF callable and class-template parameter encoders consume published
+declarations, owners, and argument `TypeId`s. Function-template ids encode the
+selected primary as `??$Name@Args@`, including explicit type specializations,
+implicit free and member instantiations, expanded packs, integral-like values,
+integral `auto` values, and `auto` values of type `decltype(nullptr)`. Free and
+member operator templates use MSVC operator codes; conversion templates use
+`?B` with the conversion target in the result type. Free-operator candidate
+selection probes signatures before materializing the selected body.
+
+Concrete class-template specializations use canonical COFF owners for
+constructors, destructors, and assignments. Virtual assignment definitions,
+vtable entries, and secondary adjustor thunks use `??4`. Constructor templates
+encode type and integral-like arguments, integral and nullptr `auto` values,
+and a single deduced type or value pack. Snapshot bindings preserve the pack's
+parameter kind and empty-pack marker independently of enclosing class arguments.
+Constructors with virtual bases emit one `??0` symbol with the hidden
+most-derived initialization flag.
+
+COFF destructor bodies share canonical owners and access/virtuality qualifiers.
+For virtual bases, `??_D` destroys the shared bases after the `??1` base-subobject
+body. Definitions, direct calls, vtable references, throw metadata, and unwind
+cleanups use the same variant selection. Deleting destructors use `??_G`/`??_E`;
+polymorphic scalar deletion dispatches through the vtable, and vector deletion
+destroys array elements in reverse and frees the allocation. Primary and
+secondary slots, including indirect non-virtual and virtual-base slots, select
+the derived deleting destructor with cumulative receiver adjustment. Ordinary
+virtual functions also have secondary thunks. Static initialization publishes
+most-derived vptr relocations for indirect non-virtual bases.
+
+Ordinary COFF allocation and deallocation call the global MSVC operators.
+Implicit destructors are emitted for heap deletion, automatic objects, and
+throwing-constructor cleanup when members or bases are non-trivial. Construction
+cleanup tracks completed bases and constructor-initialized members. Itanium's
+complete/base constructor bodies own separate cleanup actions; MSVC tracks
+virtual bases when initializing the complete object. Windows C++ cleanup funclets
+preserve the unwinder's nonvolatile registers around destructor calls. COFF
+exception metadata distinguishes named namespace-scope enums.
+
+Itanium class-template special members encode published `TemplateDeclId`s and
+argument `TypeId`s, including assignment definitions and relocations. Free
+function-template instantiations use the selected primary's signature for
+builtin arguments and builtin/direct template-parameter signature types.
+Deferred aliases publish canonical materialized targets, and direct nested and
+member-pointer uses redirect their imported owner to the complete target chain.
+
+Pinned COFF corpora check byte-for-byte names against Clang/MSVC. Constructor
+and operator-template coverage also checks call relocations; long-name coverage
+checks final-symbol hashing across definitions, references, exports, and RTTI.
+Gate 1 remains open on the
+[active ABI gaps](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).
 
 ## Current state
 

@@ -1247,85 +1247,38 @@ unconstrained fallback rather than with a second constrained overload.
 
 ## Remaining Boundary 3B mangling paths
 
-COFF function-template ids encode the published function primary plus canonical
-argument `TypeId`s as `??$Name@Args@`. This covers type-only explicit specializations,
-implicit namespace-scope and member instantiations with concrete type, expanded
-pack, and integral-like non-type arguments, including auto-deduced integral
-values. Free and member operator templates use MSVC's operator codes.
-Conversion-function templates use `?B` with the conversion target encoded as the
-result type.
-Data symbols still have compatibility encoders; remaining `$hash` readers are outside
-RTTI. Itanium class-template special members encode published `TemplateDeclId`s and
-argument `TypeId`s, including `aS` assignment operators in definitions and call
-relocations. Unmigrated alias owners and other constructor-template argument kinds
-still use compatibility spellings. COFF class-template parameter encoding
-covers published type and integral arguments. Other non-type arguments and
-unmaterialized owner shapes still depend on legacy paths. The old registry
-`$hash` names and their recovery sites remain in those paths. Finish publishing
-canonical declaration, owner, and argument facts for those consumers before
-removing the legacy spelling.
+Supported coverage is recorded in
+[MIGRATION_PROGRESS](MIGRATION_PROGRESS.md#boundary-3b-implemented-coverage).
+Gate 1 remains open on these active gaps:
 
-Itanium free-function template instantiations with builtin type arguments and
-builtin or direct template-parameter signature types use the selected primary's
-signature. Compound dependent types, packs, constrained templates, and non-type
-arguments still need canonical Itanium function-template encodings.
-
-COFF exception metadata can distinguish named enums at namespace scope.
-Enums declared inside a class or function still need ABI owner identities
-and descriptor names before they can participate in typed exception matching.
-
-Concrete class-template specializations use canonical COFF owners for
-non-template constructors and assignment operators. Virtual assignment
-definitions, vtable entries, and secondary adjustor thunks use the MSVC
-`??4` name. The infix form of converting assignment through a polymorphic
-class-template base can still bypass virtual dispatch. COFF destructor bodies
-use canonical owners and encode access and virtuality. Classes
-with virtual bases split into a `??_D` complete-object entry point that destroys
-the shared bases after the `??1` base-subobject body, and definitions, direct
-calls, vtable references, throw info, and unwind cleanups share that variant selection.
-COFF constructors for classes with virtual bases emit one `??0` symbol and
-take the MSVC hidden argument that controls most-derived initialization.
-COFF constructor templates use canonical owners and arguments for type and
-integral-like non-type parameters, including integral `auto` values and a single
-deduced type or value pack. Empty packs retain their parameter kind and ABI
-marker. Constructor templates with other argument kinds, unrepresented pack
-boundaries, or unresolved canonical types still use compatibility mangling. Polymorphic
-`delete` dispatches through the receiver's MSVC vtable deleting destructor
-(`??_G`/`??_E`). The vector deleting destructor handles both the scalar and array
-flags. `delete[]` through a base pointer destroys every element in reverse order
-and frees the whole allocation. Secondary vtables adjust the receiver for deleting
-destructors and ordinary virtual functions. Virtual-base slots use a private
-thunk with the complete layout's offsets. Native `vtordisp` compatibility still
-requires the MSVC construction-time layout, and covariant returns still need
-separate return-value adjustment. Primary, direct secondary, indirect
-non-virtual secondary, and virtual-base slots select the implicit derived
-deleting destructor with the cumulative base offset. Static initialization also
-publishes most-derived vptr relocations for indirect non-virtual bases.
-COFF vtable
-emission repeatedly scans the symbol table while resolving relocations,
-which can slow compilation of deep polymorphic hierarchies. COFF ordinary
-`new` and `delete` call the global MSVC allocation and deallocation operators.
-Class-specific operator lookup and the aligned forms still need implementation.
-Heap deletion, automatic objects, and cleanup after a throwing subobject
-constructor all emit implicit destructors for records with non-trivial members or
-bases. Cleanup during a throwing constructor tracks bases and constructor-initialized
-members. Itanium's complete-object and base-object constructor bodies each own
-their cleanup actions. The MSVC constructor tracks virtual bases only when it
-initializes the complete object.
-
-Member class templates still need selection among constrained prospective
-destructors. A deeply nested chain of type aliases can also emit a cleanup
-reference without materializing its destructor body.
-
-Windows C++ cleanup funclets preserve the unwinder's nonvolatile registers
-around destructor calls. General Windows code generation can still clobber
-nonvolatile registers across calls, including calls from native code.
-
-A caller that sees only out-of-line constructor declarations for a class
-template can fail with `Lazy constructor ... has no definition or deferred body
-position` even when another translation unit explicitly instantiates the
-class. The constructor interop fixture shares the inline bodies between its
-translation units.
+- Data symbols retain compatibility encoders. Unmigrated alias owners,
+  unmaterialized owner shapes, and unsupported non-type/template-template
+  arguments still depend on legacy spellings and `$hash` recovery. These
+  consumers need published declaration, owner, and argument identities before
+  the legacy paths can be removed.
+- Itanium free-function templates still need canonical encodings for compound
+  dependent signatures, packs, constraints, and non-type arguments.
+- COFF constructor templates retain compatibility mangling for unsupported
+  argument kinds, unrepresented pack boundaries, and unresolved canonical types.
+  A caller with only out-of-line class-template constructor declarations can
+  fail with `Lazy constructor ... has no definition or deferred body position`
+  even when another translation unit explicitly instantiates the class.
+- Class-local and function-local enums need ABI owner identities and exception
+  descriptor names for typed matching.
+- Infix converting assignment through a polymorphic class-template base can
+  bypass virtual dispatch.
+- Virtual-base secondary slots use private adjustment thunks. Native `vtordisp`
+  compatibility requires MSVC construction-time layout, and covariant returns
+  need separate return-value adjustment.
+- COFF vtable relocation resolution repeatedly scans the symbol table, which
+  can slow compilation of deep polymorphic hierarchies.
+- Class-specific allocation/deallocation lookup and aligned forms remain
+  unimplemented.
+- Member class templates still need selection among constrained prospective
+  destructors. Deep alias chains can emit cleanup references without
+  materializing destructor bodies.
+- General Windows code generation can clobber nonvolatile registers across
+  calls, including calls from native code.
 
 ## Deferred aliases publish canonical targets
 
@@ -1396,10 +1349,11 @@ Calling a static function-template explicit specialization lowers to garbage on
 both ABIs, although its COFF symbol now mangles correctly; the regression pins the
 symbol without calling it. Explicit member operator calls with template
 arguments do not parse, and calls to explicit specializations of member operator
-templates still bind to the primary body. Non-integral non-type argument
-identities, including auto-deduced pointer and member-pointer values, still need
-canonical COFF mangling. Non-null pointer and structural values stay fail-closed
-until their carriers represent them.
+templates still bind to the primary body. Pointer, member-pointer, floating,
+and structural non-type values still need canonical COFF function-template
+mangling beyond the supported nullptr cases. Null member-pointer arguments need
+inheritance-aware ABI representations. Non-null pointer and structural values
+stay fail-closed until their ABI encoders consume the published identities.
 
 A member `operator<=>` template can be called directly, but FlashCpp does not
 use it as a rewritten candidate for `<`, `<=`, `>`, `>=`, `==`, or `!=`: rewritten
