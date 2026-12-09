@@ -4383,7 +4383,8 @@ private:
 		for (size_t i = 0; i < parameters.size(); ++i) {
 			const auto& parameter = parameters[i];
 			const auto& binding = bindings[i];
-			if (parameter.kind() != TemplateParameterKind::Type || binding.name != parameter.nameHandle() || binding.kind != TemplateParameterKind::Type ||
+			if ((parameter.kind() != TemplateParameterKind::Type && parameter.kind() != TemplateParameterKind::NonType) ||
+				binding.name != parameter.nameHandle() || binding.kind != parameter.kind() ||
 				binding.is_pack != parameter.is_variadic() || (!binding.is_pack && binding.args.size() != 1)) {
 				return false;
 			}
@@ -4391,9 +4392,15 @@ private:
 				out() += "$$Z";
 			}
 			if (binding.args.empty()) {
-				out() += "$$V";
+				out() += parameter.kind() == TemplateParameterKind::Type ? "$$V" : "$S";
 			}
 			for (const auto& arg : binding.args) {
+				if (parameter.kind() == TemplateParameterKind::NonType) {
+					if (!arg.is_value || !tryAppendTemplateValueArgument(toTemplateTypeArg(arg), &parameter)) {
+						return false;
+					}
+					continue;
+				}
 				auto syntax = makeTypeSpecifierFromTemplateArgInfo(arg, Token{});
 				if (!syntax) {
 					return false;
@@ -4412,7 +4419,7 @@ private:
 	// declared `auto`/`decltype(auto)` prefixes the deduced type with `$M`.
 	// Identities the ABI encodes as a symbol stay fail-closed until their target
 	// is published.
-	bool tryAppendFunctionTemplateValueArgument(const TemplateTypeArg& arg, const TemplateParameterNode* parameter) {
+	bool tryAppendTemplateValueArgument(const TemplateTypeArg& arg, const TemplateParameterNode* parameter) {
 		const FlashCpp::NonTypeValueIdentity identity = arg.valueIdentity();
 		if (identity.is_dependent) {
 			return false;
@@ -4463,7 +4470,7 @@ private:
 			if (parameter != nullptr && parameter->kind() != TemplateParameterKind::NonType) {
 				return false;
 			}
-			return tryAppendFunctionTemplateValueArgument(arg, parameter);
+			return tryAppendTemplateValueArgument(arg, parameter);
 		}
 		if (parameter != nullptr && parameter->kind() != TemplateParameterKind::Type) {
 			return false;

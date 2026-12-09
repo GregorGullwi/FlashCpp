@@ -1,6 +1,7 @@
 // A ctor-template member initializer in a class-template specialization must
 // resolve sizeof...(args) against the constructor's function parameter pack,
 // independently of the class template's own parameter pack.
+// Non-type arguments and their empty/nonempty packs must also survive replay.
 template<class T>
 struct Counter {
 	long long total;
@@ -20,6 +21,56 @@ struct Probe {
 				 (0 + ... + static_cast<int>(sizeof(Args)))) {}
 };
 
+namespace abi_ctor_template {
+template<class T, int N>
+struct ValueTag {
+	T value;
+	ValueTag(T input) : value(input) {}
+};
+
+struct DeducedValue {
+	long long number;
+	template<class T, int N>
+	DeducedValue(const ValueTag<T, N>& input) : number(input.value + N) {}
+};
+
+struct DefaultValues {
+	long long number;
+	template<int Bias = -3, unsigned Scale = 0, bool Enabled = true>
+	DefaultValues(short input) : number(input + Bias + Scale + Enabled) {}
+};
+
+template<class T>
+struct ValueOwner {
+	long long number;
+	template<int Bias = 5>
+	ValueOwner(T input) : number(input + Bias) {}
+};
+
+struct AutoValue {
+	long long number;
+	template<auto Bias = 3LL>
+	AutoValue(short input) : number(input + Bias) {}
+};
+
+template<int... Ns>
+struct ValueTags {
+	ValueTags(int) {}
+};
+
+struct ValuePacks {
+	long long number;
+	template<int... Ns>
+	ValuePacks(long long input, const ValueTags<Ns...>&) : number(input + sizeof...(Ns)) {}
+};
+
+struct EmptyValues {
+	long long number;
+	template<int... Ns>
+	EmptyValues(short input) : number(input + sizeof...(Ns)) {}
+};
+}
+
 int main() {
 	Counter<short> empty(1);
 	Counter<long long> two(2, 3, 4);
@@ -37,6 +88,19 @@ int main() {
 	}
 	if (one_tag.value != 15) {
 		return 4;
+	}
+
+	abi_ctor_template::ValueTag<short, -3> tag(static_cast<short>(45));
+	abi_ctor_template::DeducedValue deduced(tag);
+	abi_ctor_template::DefaultValues defaults(static_cast<short>(44));
+	abi_ctor_template::ValueOwner<long long> owned(37LL);
+	abi_ctor_template::AutoValue automatic(static_cast<short>(39));
+	abi_ctor_template::ValueTags<2, -3> tags(0);
+	abi_ctor_template::ValuePacks packed(40LL, tags);
+	abi_ctor_template::EmptyValues empty_values(static_cast<short>(42));
+	if (deduced.number != 42 || defaults.number != 42 || owned.number != 42 || automatic.number != 42 ||
+		packed.number != 42 || empty_values.number != 42) {
+		return 5;
 	}
 	return 0;
 }

@@ -1,9 +1,15 @@
 ??$?0$$V@?$OwnerPack@F@abi_ctor_template@@QEAA@F@Z
 ??$?0$$V@PlainPack@abi_ctor_template@@QEAA@_J@Z
 ??$?0$$VF@DefaultedPack@abi_ctor_template@@QEAA@_J@Z
+??$?0$01$0?2@ValuePacks@abi_ctor_template@@QEAA@_JAEBU?$ValueTags@$01$0?2@1@@Z
+??$?0$04@?$ValueOwner@_J@abi_ctor_template@@QEAA@_J@Z
+??$?0$0?2$0A@$00@DefaultValues@abi_ctor_template@@QEAA@F@Z
+??$?0$M_J02@AutoValue@abi_ctor_template@@QEAA@F@Z
+??$?0$S@EmptyValues@abi_ctor_template@@QEAA@F@Z
 ??$?0AEAFAEA_J@ForwardingPack@abi_ctor_template@@QEAA@HAEAFAEA_J@Z
 ??$?0D@?$OwnerPack@F@abi_ctor_template@@QEAA@FD@Z
 ??$?0D_J@?$OwnerPack@F@abi_ctor_template@@QEAA@FD_J@Z
+??$?0F$0?2@DeducedValue@abi_ctor_template@@QEAA@AEBU?$ValueTag@F$0?2@1@@Z
 ??$?0F@PlainPack@abi_ctor_template@@QEAA@_JF@Z
 ??$?0F_J@ConstReferences@abi_ctor_template@@QEAA@HAEBFAEB_J@Z
 ??$?0F_J@ForwardingPack@abi_ctor_template@@QEAA@H$$QEAF$$QEA_J@Z
@@ -14,6 +20,9 @@
 ??$?0_J@?$Owner@H@abi_ctor_template@@AEAA@H_J@Z
 ??0?$Owner@F@abi_ctor_template@@QEAA@F@Z
 ??0?$Owner@H@abi_ctor_template@@QEAA@H@Z
+??0?$ValueTag@F$0?2@abi_ctor_template@@QEAA@F@Z
+??0?$ValueTags@$01$0?2@abi_ctor_template@@QEAA@H@Z
 ?use_const_reference_packs@abi_ctor_template@@YA_JAEAF_J@Z
 ?use_constructor_packs@abi_ctor_template@@YA_JXZ
 ?use_constructor_templates@abi_ctor_template@@YA_JXZ
+?use_constructor_values@abi_ctor_template@@YA_JXZ

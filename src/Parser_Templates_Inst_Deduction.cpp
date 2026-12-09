@@ -5323,18 +5323,23 @@ std::optional<TemplateArgumentVector> Parser::deduceTemplateArgsFromCall(
 			continue;
 		}
 
+		if (param.is_variadic()) {
+			const auto deduced_pack_it = deduction_info.param_name_to_pack_args.find(param.nameHandle());
+			if (deduced_pack_it != deduction_info.param_name_to_pack_args.end()) {
+				for (const TemplateTypeArg& deduced_arg : deduced_pack_it->second) {
+					TemplateTypeArg pack_arg = deduced_arg;
+					pack_arg.is_pack = true;
+					template_args.push_back(std::move(pack_arg));
+				}
+				continue;
+			}
+			if (param.kind() == TemplateParameterKind::NonType) {
+				// With no deduced binding, the trailing non-type pack is empty.
+				continue;
+			}
+		}
 		if (param.kind() == TemplateParameterKind::Type) {
 			if (param.is_variadic()) {
-				auto deduced_pack_it =
-					deduction_info.param_name_to_pack_args.find(param.nameHandle());
-				if (deduced_pack_it != deduction_info.param_name_to_pack_args.end()) {
-					for (const TemplateTypeArg& deduced_arg : deduced_pack_it->second) {
-						TemplateTypeArg pack_arg = deduced_arg;
-						pack_arg.is_pack = true;
-						template_args.push_back(std::move(pack_arg));
-					}
-					continue;
-				}
 				// Prefer pack elements already bound by pairwise template-id
 				// matching (e.g. Others from const Node<U, Others...>& vs
 				// Node<int, float>). Only fall back to a function-parameter-pack

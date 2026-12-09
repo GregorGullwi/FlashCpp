@@ -1564,7 +1564,7 @@ std::optional<ASTNode> Parser::try_instantiate_constructor_template(
 		outer_args);
 	TemplateEnvironmentSnapshot outer_parent_snapshot{materialization_source_ctor->outer_template_environment_snapshot()};
 	const auto* parent_snapshot = materialization_source_ctor->has_outer_template_bindings() ? &outer_parent_snapshot : nullptr;
-	lazy_info.outer_template_environment_snapshot = tryBuildDeducedTypePackSnapshot(template_params, ctor_template_args, parent_snapshot);
+	lazy_info.outer_template_environment_snapshot = tryBuildDeducedTemplatePackSnapshot(template_params, ctor_template_args, parent_snapshot);
 	if (!hasTemplateEnvironmentSnapshotBindings(lazy_info.outer_template_environment_snapshot)) {
 		lazy_info.outer_template_environment_snapshot = buildTemplateEnvironmentSnapshotFromBindings(template_params, ctor_template_args, parent_snapshot);
 	}
