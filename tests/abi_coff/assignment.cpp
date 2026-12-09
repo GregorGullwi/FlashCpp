@@ -27,8 +27,9 @@ long long use_assignment() {
 	moved = static_cast<Value<long long>&&>(copy);
 	copy.operator=(first);
 	moved.operator=(static_cast<Value<long long>&&>(copy));
+	const long long copy_move_sum = copy.number + moved.number;
 	copy = 21LL;
 	moved.operator=(34LL);
-	return copy.number + moved.number;
+	return copy.number == 21LL && moved.number == 34LL ? copy_move_sum : 0LL;
 }
 }
