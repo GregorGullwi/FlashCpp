@@ -130,6 +130,53 @@ short use_subscript_operator() {
 		pack_subscriptable[SubscriptTypePack<int, long>{}]);
 }
 
+struct BinaryOperator {
+	template<class T> T operator+(T value) const & {
+		return value;
+	}
+	template<class T> bool operator==(T value) const & {
+		return value == 0;
+	}
+	template<class T> T operator<<(T value) const & {
+		return value;
+	}
+	template<class T> T operator^(T value) const & {
+		return value;
+	}
+};
+
+short use_binary_operators() {
+	BinaryOperator operators;
+	const short value = 3;
+	return static_cast<short>(operators + value) + static_cast<short>(operators ^ value) +
+		static_cast<short>(operators << value) + static_cast<short>(operators == value);
+}
+
+struct CompoundAssignOperator {
+	template<class T> T operator>>=(T value) const & {
+		return value;
+	}
+};
+
+short use_compound_assign_operator() {
+	CompoundAssignOperator assign;
+	return assign >>= static_cast<short>(3);
+}
+
+
+
+template<class T> struct BinaryOperatorOwner {
+	T offset;
+	template<class U> T operator+(U value) const & {
+		return offset + static_cast<T>(value);
+	}
+};
+
+long long use_class_template_binary_operator() {
+	BinaryOperatorOwner<long long> owner{38LL};
+	return owner + static_cast<short>(4);
+}
+
 long long use_class_template_subscript_operator() {
 	GenericHolder<long long> subscriptable{38LL};
 	return subscriptable[static_cast<short>(4)];

@@ -111,6 +111,36 @@ struct SubscriptPackOperator {
 	}
 };
 
+struct BinaryOperator {
+	template<class T> T operator+(T value) const & {
+		return value;
+	}
+	template<class T> bool operator==(T value) const & {
+		return value == 0;
+	}
+	template<class T> T operator<<(T value) const & {
+		return value;
+	}
+	template<class T> T operator^(T value) const & {
+		return value;
+	}
+};
+
+struct CompoundAssignOperator {
+	template<class T> T operator>>=(T value) const & {
+		return value;
+	}
+};
+
+
+
+template<class T> struct BinaryOperatorOwner {
+	T offset;
+	template<class U> T operator+(U value) const & {
+		return offset + static_cast<T>(value);
+	}
+};
+
 int template_and_ordinary(int first, int second) {
 	return first + second;
 }
@@ -181,6 +211,15 @@ int main() {
 	failures += subscriptable[SubscriptIntTag<5>{}] != 5;
 	SubscriptPackOperator pack_subscriptable;
 	failures += pack_subscriptable[SubscriptTypePack<int, long>{}] != 2;
+	BinaryOperator operators;
+	failures += (operators + static_cast<short>(3)) != 3;
+	failures += (operators ^ static_cast<short>(4)) != 4;
+	failures += (operators << static_cast<short>(1)) != 1;
+	failures += (operators == static_cast<short>(0)) != true;
+	CompoundAssignOperator assign;
+	failures += (assign >>= static_cast<short>(5)) != 5;
+	BinaryOperatorOwner<long long> binary_owner{38LL};
+	failures += (binary_owner + static_cast<short>(4)) != 42LL;
 	CallOperatorOwner<long long> class_template_subscriptable{38LL};
 	failures += class_template_subscriptable[static_cast<short>(4)] != 34LL;
 	failures += call_ordinary_before_template() != 3;

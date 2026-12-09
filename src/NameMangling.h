@@ -380,6 +380,60 @@ inline void appendMsvcNumber(OutputType& output, int64_t number) {
 	appendMsvcUnsignedNumber(output, magnitude);
 }
 
+// MSVC operator-name codes used inside template-ids. Conversion operators are
+// not in this enum and carry their target type instead.
+inline std::string_view msvcOperatorNameCode(OverloadableOperator op) {
+	switch (op) {
+	case OverloadableOperator::Assign:
+	case OverloadableOperator::CopyAssign:
+	case OverloadableOperator::MoveAssign:
+		return "?4";
+	case OverloadableOperator::Plus: return "?H";
+	case OverloadableOperator::Minus: return "?G";
+	case OverloadableOperator::Multiply: return "?D";
+	case OverloadableOperator::Divide: return "?K";
+	case OverloadableOperator::Modulo: return "?L";
+	case OverloadableOperator::PlusAssign: return "?Y";
+	case OverloadableOperator::MinusAssign: return "?Z";
+	case OverloadableOperator::MultiplyAssign: return "?X";
+	case OverloadableOperator::DivideAssign: return "?_0";
+	case OverloadableOperator::ModuloAssign: return "?_1";
+	case OverloadableOperator::BitwiseAnd: return "?I";
+	case OverloadableOperator::BitwiseOr: return "?U";
+	case OverloadableOperator::BitwiseXor: return "?T";
+	case OverloadableOperator::BitwiseNot: return "?S";
+	case OverloadableOperator::LeftShift: return "?6";
+	case OverloadableOperator::RightShift: return "?5";
+	case OverloadableOperator::AndAssign: return "?_4";
+	case OverloadableOperator::OrAssign: return "?_5";
+	case OverloadableOperator::XorAssign: return "?_6";
+	case OverloadableOperator::LeftShiftAssign: return "?_3";
+	case OverloadableOperator::RightShiftAssign: return "?_2";
+	case OverloadableOperator::Equal: return "?8";
+	case OverloadableOperator::NotEqual: return "?9";
+	case OverloadableOperator::Less: return "?M";
+	case OverloadableOperator::Greater: return "?O";
+	case OverloadableOperator::LessEqual: return "?N";
+	case OverloadableOperator::GreaterEqual: return "?P";
+	case OverloadableOperator::Spaceship: return "?__M";
+	case OverloadableOperator::LogicalNot: return "?7";
+	case OverloadableOperator::LogicalAnd: return "?V";
+	case OverloadableOperator::LogicalOr: return "?W";
+	case OverloadableOperator::Increment: return "?E";
+	case OverloadableOperator::Decrement: return "?F";
+	case OverloadableOperator::Arrow: return "?C";
+	case OverloadableOperator::ArrowStar: return "?J";
+	case OverloadableOperator::Subscript: return "?A";
+	case OverloadableOperator::Call: return "?R";
+	case OverloadableOperator::Comma: return "?Q";
+	case OverloadableOperator::New: return "?2";
+	case OverloadableOperator::Delete: return "?3";
+	case OverloadableOperator::NewArray: return "?_U";
+	case OverloadableOperator::DeleteArray: return "?_V";
+	default: return {};
+	}
+}
+
 template <typename OutputType>
 inline void appendMsvcTemplateArgCode(OutputType& output, const TypeInfo::TemplateArgInfo& arg);
 
@@ -4188,8 +4242,7 @@ public:
 		const TypeId owner_type = tryImportSpecialMemberOwner(owner);
 		// Class-template replay can register the primary as an ordinary member.
 		const OverloadableOperator spelled_operator = overloadableOperatorFromFunctionName(primary_name.view());
-		const auto operator_kind = spelled_operator == OverloadableOperator::Call || spelled_operator == OverloadableOperator::Subscript
-			? spelled_operator : member.operator_kind;
+		const auto operator_kind = !msvcOperatorNameCode(spelled_operator).empty() ? spelled_operator : member.operator_kind;
 		if (!owner_type || !tryAppendFunctionTemplateId(primary_name, args, parameters, operator_kind)) {
 			return false;
 		}
@@ -4283,17 +4336,16 @@ private:
 
 	bool tryAppendFunctionTemplateId(StringHandle primary_name, std::span<const TemplateTypeArg> args,
 		std::span<const TemplateParameterNode> parameters, OverloadableOperator operator_kind) {
-		if (operator_kind != OverloadableOperator::None && operator_kind != OverloadableOperator::Call && operator_kind != OverloadableOperator::Subscript) {
+		const std::string_view operator_code = msvcOperatorNameCode(operator_kind);
+		if (operator_kind != OverloadableOperator::None && operator_code.empty()) {
 			return false;
 		}
 		out() += "??$";
 		template_scopes_.emplace_back();
-		if (operator_kind == OverloadableOperator::Call) {
-			out() += "?R";
-		} else if (operator_kind == OverloadableOperator::Subscript) {
-			out() += "?A";
-		} else {
+		if (operator_code.empty()) {
 			appendName(primary_name.view());
+		} else {
+			out() += operator_code;
 		}
 		const bool encoded = parameters.empty() ? tryAppendFunctionTemplateArguments(args)
 												: tryAppendFunctionTemplateArguments(args, parameters);
@@ -5271,12 +5323,17 @@ inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const Templa
 		if (layout == nullptr) {
 			return {};
 		}
-		const auto found = std::ranges::find_if(layout->member_functions, [primary_id](const StructMemberFunction& candidate) {
-			const auto* declaration = candidate.function_decl.get_if<TemplateFunctionDeclarationNode>();
-			return declaration != nullptr && declaration->template_decl_id() == primary_id &&
-				(candidate.operator_kind == OverloadableOperator::None || candidate.operator_kind == OverloadableOperator::Call ||
-				 candidate.operator_kind == OverloadableOperator::Subscript);
-		});
+		const OverloadableOperator requested_operator = overloadableOperatorFromFunctionName(name->view());
+		const auto find_member = [&](OverloadableOperator kind) {
+			return std::ranges::find_if(layout->member_functions, [primary_id, kind](const StructMemberFunction& candidate) {
+				const auto* declaration = candidate.function_decl.get_if<TemplateFunctionDeclarationNode>();
+				return declaration != nullptr && declaration->template_decl_id() == primary_id && candidate.operator_kind == kind;
+			});
+		};
+		auto found = find_member(requested_operator);
+		if (found == layout->member_functions.end() && requested_operator != OverloadableOperator::None) {
+			found = find_member(OverloadableOperator::None);
+		}
 		if (found == layout->member_functions.end()) {
 			return {};
 		}
