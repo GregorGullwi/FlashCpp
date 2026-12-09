@@ -1511,17 +1511,29 @@ static void appendReboundDependentPackArgument(TemplateArgumentVector& args, con
 	args.back().is_pack = false;
 }
 
-std::optional<TemplateArgumentVector> ExpressionSubstitutor::tryExpandStoredPack(
-	const TypeInfo::TemplateArgInfo& stored_arg, bool report_length_mismatch) {
-	if (!stored_arg.is_pack || (stored_arg.is_value && stored_arg.dependent_expr().has_value())) return std::nullopt;
+std::optional<TemplateArgumentVector> ExpressionSubstitutor::tryExpandStoredPack(const TypeInfo::TemplateArgInfo& stored_arg, bool report_length_mismatch) {
+	if (!stored_arg.is_pack) {
+		return std::nullopt;
+	}
+	if (stored_arg.is_value && stored_arg.dependent_expr().has_value()) {
+		TemplateArgumentVector expanded_args;
+		if (!expandDependentValuePack(toTemplateTypeArg(stored_arg), expanded_args)) {
+			return std::nullopt;
+		}
+		return expanded_args;
+	}
 	const TypeInfo* pattern_info = tryGetTypeInfo(stored_arg.type_index);
 	if (!stored_arg.is_value && pattern_info != nullptr && pattern_info->isTemplateInstantiation()) {
 		return tryExpandLockstepTypePack(stored_arg, *pattern_info, report_length_mismatch);
 	}
 	StringHandle name = stored_arg.dependent_name;
-	if (!name.isValid() && pattern_info != nullptr) name = pattern_info->name();
+	if (!name.isValid() && pattern_info != nullptr) {
+		name = pattern_info->name();
+	}
 	const auto pack = pack_map_.find(name);
-	if (pack == pack_map_.end()) return std::nullopt;
+	if (pack == pack_map_.end()) {
+		return std::nullopt;
+	}
 	TemplatePackExpansionBindings bindings;
 	bindings.add(name, pack->second);
 	TemplateArgumentVector expanded_args;
@@ -1529,7 +1541,9 @@ std::optional<TemplateArgumentVector> ExpressionSubstitutor::tryExpandStoredPack
 	if (!forEachTemplatePackExpansionElement(bindings, [&](size_t index) {
 		appendReboundDependentPackArgument(expanded_args, pack->second[index], stored_arg);
 		return true;
-	})) return std::nullopt;
+	})) {
+		return std::nullopt;
+	}
 	return expanded_args;
 }
 
