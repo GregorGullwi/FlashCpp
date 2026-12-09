@@ -1720,9 +1720,10 @@ enum class ItaniumTemplateIdNesting : uint8_t { Inferred, Nested };
 // Encode an Itanium template-id name (primary name plus <template-args>) with
 // substitution compression. A repeated full specialization is replaced by one
 // back-reference; a repeated primary prefix keeps the N...E wrapper and emits
-// the back-reference for the prefix before the argument list.
+// the back-reference for the prefix before the argument list. A function
+// template-id registers its prefix only.
 template <typename OutputType, typename AppendArgs>
-inline void appendItaniumTemplateIdName(OutputType& output, std::string_view qualified_name, std::string_view full_key, AppendArgs&& append_args,
+inline void appendItaniumTemplateIdName(OutputType& output, std::string_view qualified_name, std::optional<std::string_view> full_key, AppendArgs&& append_args,
 	ItaniumTemplateIdNesting nesting) {
 	const bool force_nested = nesting == ItaniumTemplateIdNesting::Nested;
 	if constexpr (!ItaniumSubsAware<OutputType>) {
@@ -1735,7 +1736,7 @@ inline void appendItaniumTemplateIdName(OutputType& output, std::string_view qua
 			output += 'E';
 		}
 	} else {
-		if (!force_nested && output.tryEmitSubstitution(full_key)) {
+		if (!force_nested && full_key && output.tryEmitSubstitution(*full_key)) {
 			return;
 		}
 		const size_t first_separator = qualified_name.find("::");
@@ -1751,14 +1752,18 @@ inline void appendItaniumTemplateIdName(OutputType& output, std::string_view qua
 		if (output.tryEmitSubstitution(prefix_key)) {
 			append_args(output);
 			output += 'E';
-			output.addSubstitution(std::string(full_key));
+			if (full_key) {
+				output.addSubstitution(std::string(*full_key));
+			}
 			return;
 		}
 		if (!nested) {
 			appendItaniumQualifiedTypeName(output, qualified_name);
 			output.addSubstitution(prefix_key);
 			append_args(output);
-			output.addSubstitution(std::string(full_key));
+			if (full_key) {
+				output.addSubstitution(std::string(*full_key));
+			}
 			return;
 		}
 		std::string accumulated;
@@ -1795,7 +1800,9 @@ inline void appendItaniumTemplateIdName(OutputType& output, std::string_view qua
 			start = (end == qualified_name.size()) ? end : end + 2;
 		}
 		output += 'E';
-		output.addSubstitution(std::string(full_key));
+		if (full_key) {
+			output.addSubstitution(std::string(*full_key));
+		}
 	}
 }
 
@@ -5083,6 +5090,107 @@ inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const Templa
 		context.appendSyntaxType(parameter.as<DeclarationNode>().type_specifier_node(), MsvcTypeUse::Parameter);
 	}
 	context.appendFunctionEnd(function.parameter_nodes().empty(), function.is_variadic(), false);
+	return MangledName(builder.commit());
+}
+
+// For a function template, the return and parameter types come from the selected
+// primary. For example, f<int>(int) from int f(T) ends in IiEiT_.
+inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const TemplateFunctionDeclarationNode& primary,
+	std::span<const TemplateTypeArg> args) {
+	const FunctionDeclarationNode& pattern = primary.function_decl_node();
+	const auto& parameters = primary.template_parameters();
+	if (!primary.has_template_decl_id() || primary.has_requires_clause() || pattern.has_trailing_return_type_position() ||
+		pattern.is_member_function() || pattern.is_static() || args.empty() || args.size() != parameters.size()) {
+		return {};
+	}
+	FrontendContext& frontend = requireFrontendContext();
+	const TemplateDeclId primary_id = primary.template_decl_id();
+	const auto owner = frontend.templateDecls().primaryFunctionTemplateOwner(primary_id);
+	const auto name = frontend.templateDecls().primaryFunctionTemplateName(primary_id);
+	if (!owner || !name) {
+		return {};
+	}
+	const NamespaceHandle ns = namespaceHandleFromOwnerId(*owner);
+	if (!ns.isValid() || name->view().find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string_view::npos) {
+		return {};
+	}
+
+	CanonicalTypeTable& table = frontend.canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	StringBuilder builder;
+	ItaniumManglingCtx context(builder);
+	context += "_Z";
+	const StringHandle qualified_name = gNamespaceRegistry.buildQualifiedIdentifier(ns, *name);
+	bool supported_arguments = false;
+	appendItaniumTemplateIdName(context, qualified_name.view(), std::nullopt, [&](ItaniumManglingCtx& output) {
+		output += 'I';
+		for (size_t i = 0; i < args.size(); ++i) {
+			const TemplateParameterNode& parameter = parameters[i];
+			const TemplateTypeArg& argument = args[i];
+			if (parameter.kind() != TemplateParameterKind::Type || parameter.is_variadic() || parameter.has_concept_constraint() ||
+				!argument.isTypeArgument() || argument.is_pack || argument.is_dependent) {
+				return;
+			}
+			const CanonicalTypeImport imported = importCanonicalType(table, makeTypeSpecifierFromTemplateTypeArg(argument, Token{}));
+			if (imported.status != CanonicalTypeImportStatus::Supported || table.node(imported.type).kind != CanonicalTypeKind::Builtin) {
+				return;
+			}
+			output += canonicalBuiltinItaniumTypeCode(table.node(imported.type).builtin);
+		}
+		output += 'E';
+		supported_arguments = true;
+	}, ItaniumTemplateIdNesting::Inferred);
+	if (!supported_arguments) {
+		builder.reset();
+		return {};
+	}
+	const auto append_type = [&](const CanonicalTypeImport& imported) -> bool {
+		if (imported.status != CanonicalTypeImportStatus::Supported) {
+			return false;
+		}
+		const CanonicalTypeNode node = table.node(imported.type);
+		if (node.kind == CanonicalTypeKind::Builtin) {
+			context += canonicalBuiltinItaniumTypeCode(node.builtin);
+			return true;
+		}
+		if (node.kind != CanonicalTypeKind::TemplateParameter || table.templateParameterDecl(imported.type) != primary_id) {
+			return false;
+		}
+		const uint32_t index = table.templateParameterIndex(imported.type);
+		char code[sizeof("T4294967295_") - 1];
+		code[0] = 'T';
+		char* end = code + 1;
+		if (index != 0) {
+			end = std::to_chars(end, std::end(code) - 1, index - 1).ptr;
+		}
+		*end++ = '_';
+		const std::string_view key(code, static_cast<size_t>(end - code));
+		if (!context.tryEmitSubstitution(key)) {
+			context += key;
+			context.addSubstitution(std::string(key));
+		}
+		return true;
+	};
+	if (!append_type(importCanonicalType(table, pattern.decl_node().type_specifier_node()))) {
+		builder.reset();
+		return {};
+	}
+	for (const ASTNode& parameter : pattern.parameter_nodes()) {
+		if (!parameter.is<DeclarationNode>()) {
+			builder.reset();
+			return {};
+		}
+		const auto imported = importCanonicalFunctionParameterType(table, parameter.as<DeclarationNode>().type_specifier_node());
+		if (!append_type(imported)) {
+			builder.reset();
+			return {};
+		}
+	}
+	if (pattern.is_variadic()) {
+		context += 'z';
+	} else if (pattern.parameter_nodes().empty()) {
+		context += 'v';
+	}
 	return MangledName(builder.commit());
 }
 

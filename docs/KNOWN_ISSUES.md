@@ -1268,6 +1268,11 @@ unmaterialized owner shapes still depend on legacy paths. The old registry
 canonical declaration, owner, and argument facts for those consumers before
 removing the legacy spelling.
 
+Itanium free-function template instantiations with builtin type arguments and
+builtin or direct template-parameter signature types use the selected primary's
+signature. Compound dependent types, packs, constrained templates, and non-type
+arguments still need canonical Itanium function-template encodings.
+
 COFF exception metadata can distinguish named enums at namespace scope.
 Enums declared inside a class or function still need ABI owner identities
 and descriptor names before they can participate in typed exception matching.
