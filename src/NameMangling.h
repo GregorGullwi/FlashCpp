@@ -4015,6 +4015,7 @@ inline void generateItaniumMangledName(OutputType& output, std::string_view func
 
 enum class MsvcTypeUse : uint8_t { Type, Parameter, Result, Pointee, TemplateArgument };
 enum class MsvcMemberVirtuality : uint8_t { NonVirtual, Virtual };
+enum class MsvcAdjustingThunkKind : uint8_t { NamedMember, Assignment, DeletingDestructor };
 
 // A symbol owns two independent, ten-slot back-reference tables. A callable's
 // parameters share the enclosing symbol's table, including those in its return type.
@@ -4108,17 +4109,23 @@ public:
 		return true;
 	}
 
-	bool tryAppendAdjustingThunkHead(std::string_view name, const TypeInfo& owner, AccessSpecifier access, int64_t offset,
+	bool tryAppendAdjustingThunkHead(MsvcAdjustingThunkKind kind, std::string_view name, const TypeInfo& owner, AccessSpecifier access, int64_t offset,
 		ReferenceQualifier ref, CVQualifier cv, CallingConvention calling_convention) {
 		const TypeId type = tryImportSpecialMemberOwner(owner);
 		if (!type) {
 			return false;
 		}
-		if (name.empty()) {
-			out() += "??_E";
-		} else {
+		switch (kind) {
+		case MsvcAdjustingThunkKind::NamedMember:
 			out() += '?';
 			appendName(name);
+			break;
+		case MsvcAdjustingThunkKind::Assignment:
+			out() += "??4";
+			break;
+		case MsvcAdjustingThunkKind::DeletingDestructor:
+			out() += "??_E";
+			break;
 		}
 		std::vector<Work> pending;
 		appendNominal(pending, type, false);
@@ -5252,9 +5259,7 @@ inline std::optional<MangledName> tryGenerateCanonicalItaniumAssignmentName(Cano
 	return MangledName(builder.commit());
 }
 
-// Assignment operators are consumed by the semantic call bridge and by codegen
-// before the ordinary function entry point, so the canonical Itanium spelling
-// must be available here as well. The MSVC body below is untouched.
+// The semantic call bridge and codegen both use the canonical assignment name.
 inline MangledName tryGenerateMsvcAssignmentName(const FunctionDeclarationNode& function) {
 	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	if (g_mangling_style == ManglingStyle::Itanium && function.is_member_function() && !function.is_template_pattern() &&
@@ -5282,7 +5287,7 @@ inline MangledName tryGenerateMsvcAssignmentName(const FunctionDeclarationNode& 
 		return {};
 	}
 	for (const auto& member : record->member_functions) {
-		if (member.is_virtual || !isAssignOperator(member.operator_kind) || member.function_decl.get_if<FunctionDeclarationNode>() != &function) {
+		if (!isAssignOperator(member.operator_kind) || member.function_decl.get_if<FunctionDeclarationNode>() != &function) {
 			continue;
 		}
 		const auto& parameter = function.parameter_nodes().front().as<DeclarationNode>().type_specifier_node();
@@ -5293,8 +5298,9 @@ inline MangledName tryGenerateMsvcAssignmentName(const FunctionDeclarationNode& 
 		}
 		StringBuilder builder;
 		MsvcManglingCtx context(builder, table, true);
-		if (!context.tryAppendSpecialMemberHead("??4", owner_type, member.access, member.ref_qualifier, member.cv_qualifier,
-			function.calling_convention(), MsvcMemberVirtuality::NonVirtual)) {
+		const auto virtuality = member.is_virtual || member.is_override ? MsvcMemberVirtuality::Virtual : MsvcMemberVirtuality::NonVirtual;
+		if (!context.tryAppendSpecialMemberHead("??4", owner_type, member.access, member.ref_qualifier, member.cv_qualifier, function.calling_convention(),
+			virtuality)) {
 			builder.reset();
 			return {};
 		}
@@ -5658,7 +5664,7 @@ inline MangledName generateMsvcDeletingThunkName(StringHandle owner_name, int64_
 		const auto access = destructor != nullptr ? destructor->access : AccessSpecifier::Public;
 		StringBuilder builder;
 		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
-		if (context.tryAppendAdjustingThunkHead({}, *owner, access, offset, ReferenceQualifier::None, CVQualifier::None,
+		if (context.tryAppendAdjustingThunkHead(MsvcAdjustingThunkKind::DeletingDestructor, {}, *owner, access, offset, ReferenceQualifier::None, CVQualifier::None,
 			CallingConvention::Default)) {
 			builder.append("PEAXI@Z");
 			return MangledName(builder.commit());
@@ -5673,7 +5679,8 @@ inline MangledName generateMsvcVirtualThunkName(const TypeInfo& owner, const Str
 	const auto& function = member.function_decl.as<FunctionDeclarationNode>();
 	StringBuilder builder;
 	MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);
-	if (!context.tryAppendAdjustingThunkHead(member.getName().view(), owner, member.access, offset, member.ref_qualifier,
+	const auto kind = isAssignOperator(member.operator_kind) ? MsvcAdjustingThunkKind::Assignment : MsvcAdjustingThunkKind::NamedMember;
+	if (!context.tryAppendAdjustingThunkHead(kind, member.getName().view(), owner, member.access, offset, member.ref_qualifier,
 		member.cv_qualifier, function.calling_convention())) {
 		builder.reset();
 		return {};

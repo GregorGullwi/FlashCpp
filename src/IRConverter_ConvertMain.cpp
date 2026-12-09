@@ -8685,6 +8685,11 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 
 						const auto& func_node = vfunc->function_decl.as<FunctionDeclarationNode>();
 						if (use_msvc_thunks) {
+							if (isAssignOperator(vfunc->operator_kind)) {
+								if (const auto assignment = NameMangling::tryGenerateMsvcAssignmentName(func_node); !assignment.empty()) {
+									return std::string(assignment.view());
+								}
+							}
 							return std::string(func_node.has_mangled_name() ? func_node.mangled_name() :
 								NameMangling::generateMangledNameFromNode(func_node, func_node.namespace_handle()).view());
 						}

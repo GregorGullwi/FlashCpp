@@ -1,0 +1,6 @@
+??4?$Slot@F@abi_virtual_assign@@UEAAHF@Z
+??4Left@abi_virtual_assign@@UEAAHF@Z
+??4Right@abi_virtual_assign@@UEAAHF@Z
+??4Right@abi_virtual_assign@@WBA@EAAHF@Z
+?exercise@abi_virtual_assign@@YAHXZ
+?store@abi_virtual_assign@@YAFAEAU?$Slot@F@1@F@Z
