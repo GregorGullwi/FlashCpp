@@ -1266,8 +1266,11 @@ Enums declared inside a class or function still need ABI owner identities
 and descriptor names before they can participate in typed exception matching.
 
 Concrete class-template specializations use canonical COFF owners for
-non-template constructors and nonvirtual copy, move, and converting assignment operators. COFF
-destructor bodies use canonical owners and encode access and virtuality. Classes
+non-template constructors and assignment operators. Virtual assignment
+definitions, vtable entries, and secondary adjustor thunks use the MSVC
+`??4` name. The infix form of converting assignment through a polymorphic
+class-template base can still bypass virtual dispatch. COFF destructor bodies
+use canonical owners and encode access and virtuality. Classes
 with virtual bases split into a `??_D` complete-object entry point that destroys
 the shared bases after the `??1` base-subobject body, and definitions, direct
 calls, vtable references, throw info, and unwind cleanups share that variant selection.
