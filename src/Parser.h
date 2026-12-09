@@ -2350,7 +2350,8 @@ private:
 	enum class ConstantEvaluationMode : uint8_t { Ordinary, Speculative };
 	std::optional<ConstantValue> tryEvaluateConstantExpression(const ASTNode& expr_node, ConstantEvaluationMode mode);
 	std::optional<ASTNode> try_instantiate_template(std::string_view template_name, std::span<const TypeSpecifierNode> arg_types);  // NEW: Try to instantiate a template
-	std::optional<ASTNode> try_instantiate_single_template(const ASTNode& template_node, std::string_view template_name, std::span<const TypeSpecifierNode> arg_types, int& recursion_depth);	 // Helper: Try to instantiate a specific template node (for SFINAE)
+	std::optional<ASTNode> try_instantiate_single_template(const ASTNode& template_node, std::string_view template_name,
+		std::span<const TypeSpecifierNode> arg_types, int& recursion_depth, FunctionTemplateInstantiation instantiation);
 	const FunctionDeclarationNode* tryInstantiateOperatorTemplateForBinary(
 		std::string_view op_symbol,
 		const TypeSpecifierNode& left_type_spec,

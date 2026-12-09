@@ -5057,8 +5057,8 @@ std::optional<ASTNode> Parser::try_instantiate_template(std::string_view templat
 		ScopedParserInstantiationContext guard_instantiation_mode(*this, selectTemplateCandidateProbeMode(), StringHandle{});
 
 		// Try to instantiate this specific template
-		std::optional<ASTNode> result = try_instantiate_single_template(
-			template_node, template_name, arg_types, recursion_depth);
+		std::optional<ASTNode> result = try_instantiate_single_template(template_node, template_name, arg_types, recursion_depth,
+			FunctionTemplateInstantiation::Definition);
 
 		if (result.has_value()) {
 			const TemplateFunctionDeclarationNode& template_func =
@@ -5586,11 +5586,8 @@ std::optional<Parser::TemplateDeductionCandidate> Parser::deduceTemplateCandidat
 // Helper function: Try to instantiate a specific template node
 // This contains the core instantiation logic extracted from try_instantiate_template
 // Returns nullopt if instantiation fails (for SFINAE)
-std::optional<ASTNode> Parser::try_instantiate_single_template(
-	const ASTNode& template_node,
-	std::string_view template_name,
-	std::span<const TypeSpecifierNode> arg_types,
-	int& recursion_depth) {
+std::optional<ASTNode> Parser::try_instantiate_single_template(const ASTNode& template_node, std::string_view template_name,
+	std::span<const TypeSpecifierNode> arg_types, int& recursion_depth, FunctionTemplateInstantiation instantiation) {
 	const TemplateFunctionDeclarationNode& template_func = template_node.as<TemplateFunctionDeclarationNode>();
 	const auto& template_params = template_func.template_parameters();
 	const FunctionDeclarationNode& func_decl = template_func.function_decl_node();
@@ -5791,6 +5788,9 @@ std::optional<ASTNode> Parser::try_instantiate_single_template(
 		nullptr,
 		&helper_deduction_info,
 		nullptr};
+	if (instantiation == FunctionTemplateInstantiation::SignatureOnly) {
+		return instantiateBoundFunctionTemplate(instantiation_context, binding_data, FunctionTemplateInstantiationFlags::SkipBodyMaterialization);
+	}
 	FunctionTemplateInstantiationFlags instantiation_flags = FunctionTemplateInstantiationFlags::None;
 	if (cacheable_instantiation) {
 		instantiation_flags = mergeInstantiationFlags(
