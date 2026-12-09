@@ -1003,6 +1003,19 @@ Exit criteria:
   function pointer use this boundary's expression result. A lambda path that
   still produces a separate flat function pointer leaves boundary 4 open.
 
+### Same-type constructor selection within boundary 4
+
+Same-type copy/move initialization is the first constructor-selection family to move fully onto
+the boundary-4 expression result. Sema ranks the candidates and publishes the winner declaration,
+a reference-specific implicit conversion sequence, and the use-site location on the initializer
+expression; lowering and traits consume that fact. The candidate set includes user-declared and
+implicit special members, deleted declarations, constructor templates, and inherited or base-class
+constructors. Deleted and access diagnoses follow the selected declaration rather than class-wide
+flags, and `findPreferredSameTypeConstructor` is retired once no consumer remains. Paths with no
+initializer expression (implicit constructor bodies, traits, catch parameters, late IR) use a
+class-level view over the same candidate set as a staged bridge. `--dump-sema-facts` prints the
+published result arena and candidate ranks for inspection.
+
 ## Architecture boundary 5: lookup, overload resolution, and access control
 
 Introduce one `NameLookup` service over persistent scopes and declaration

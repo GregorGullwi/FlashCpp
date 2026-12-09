@@ -342,8 +342,12 @@ These seed adjacent slices; the authoritative inventory is
   constructors are missing from the candidate set. The next slice should publish
   one `ExprId`-keyed selection fact (winner, reference-specific conversion
   sequence, source location) from a complete sema-owned candidate set, move all
-  consumers onto that fact, retire the old heuristic, and add a sema-facts dump
-  so ranking decisions can be inspected without instrument-and-rebuild cycles.
+  consumers onto that fact, and retire the old heuristic. The
+  `--dump-sema-facts` flag now prints the published result arena, selected
+  constructors, and candidate ranks, so ranking can be inspected without
+  instrument-and-rebuild cycles; a per-fact source location waits for the
+  single-fact publication. See the
+  [rearchitecture plan](2026-08-24-front-end-rearchitecture-plan.md#same-type-constructor-selection-within-boundary-4).
   Remaining behavior gaps are in
   [known issues](KNOWN_ISSUES.md#assignmentinit-still-has-unresolved-ownership-paths).
 - **Template-instantiation stack safety:** class-base preflight schedules plain
