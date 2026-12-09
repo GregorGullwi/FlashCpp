@@ -1,5 +1,6 @@
 #pragma once
 #include <cassert>
+#include <deque>
 #include <iterator>
 #include <memory>
 #include <span>
@@ -162,7 +163,11 @@ struct StructTypeInfo {
 	const LambdaExpressionNode* lambda_expression = nullptr;
 	std::vector<StructMember> members;
 	std::vector<StructStaticMember> static_members;	// Static members
-	std::vector<StructMemberFunction> member_functions;
+	// Overload resolution records pointers to these entries on AST nodes, and the
+	// vtable stores the same pointers. A std::vector reallocation would silently
+	// invalidate them when a later template instantiation appends an overload, so
+	// use a container with stable element addresses for the struct's lifetime.
+	std::deque<StructMemberFunction> member_functions;
 	std::vector<DeletedConstructor> deleted_constructors;
 	std::vector<BaseClassSpecifier> base_classes;  // Base classes for inheritance
 	SizeInBytes total_size{};  // Total size of struct in bytes
