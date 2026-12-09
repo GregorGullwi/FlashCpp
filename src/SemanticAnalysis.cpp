@@ -6608,8 +6608,9 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				const bool is_shift = tok::isShiftOp(op) || tok::isShiftAssignmentOp(op);
 				const bool is_compound_assign = isCompoundAssignmentOp(op);
 				const bool is_assignment = tok::isAssignmentOp(op);
+				const bool is_spaceship = op == "<=>";
 				const bool needs_binary_type_inference =
-					(is_arithmetic || is_bitwise || is_comparison || is_compound_assign || is_shift) &&
+					(is_arithmetic || is_bitwise || is_comparison || is_compound_assign || is_shift || is_spaceship) &&
 					e.get_lhs().template is<ExpressionNode>() &&
 					e.get_rhs().template is<ExpressionNode>();
 				CanonicalTypeId lhs_type_id{};
@@ -12963,13 +12964,13 @@ void SemanticAnalysis::diagnoseScopedEnumBinaryOperands(BinaryOperatorNode& bin_
 
 	const std::string_view op = bin_op.op();
 
-	// Same scoped enum type: relational and equality comparisons are valid.
+	// Same scoped enum type: relational, equality, and three-way comparisons are valid.
 	if (lhs_scoped && rhs_scoped &&
 		lhs_desc.category() == rhs_desc.category() &&
 		lhs_desc.type_index == rhs_desc.type_index) {
 		const bool is_comparison =
 			op == "==" || op == "!=" || op == "<" || op == ">" ||
-			op == "<=" || op == ">=";
+			op == "<=" || op == ">=" || op == "<=>";
 		if (is_comparison)
 			return; // valid same-type scoped enum comparison
 	}

@@ -54,7 +54,7 @@ This document tracks missing C++20 features and implementation gaps in FlashCpp.
 **Spaceship Operator `<=>` (A+)**
 - Parsing: Complete
 - Defaulted `operator<=>` with memberwise comparison: ✅ Implemented
-- Synthesized comparison operators (==, !=, <, >, <=, >=) from defaulted `<=>`: ✅ Implemented
+- Synthesized comparison operators (==, !=, <, >, <=, >=) from defaulted `<=>`: ⚠️ Legacy approximation, not C++20 rewritten candidates (see Known Issues)
 - Multi-member structs compared in declaration order: ✅ Works
 - Nested struct member delegation (calls inner `<=>` for struct members): ✅ Implemented
 - Inline expression use `(a <=> b) < 0` in ternary/if/comparisons: ✅ Implemented
@@ -71,7 +71,7 @@ This document tracks missing C++20 features and implementation gaps in FlashCpp.
 - Constexpr if: `if constexpr (condition)` with nesting
 - Range-based for loops: `for (auto x : container)` with arrays, begin/end iterators, const refs
 - Range-based for with initializer: `for (int i = 0; auto x : container)`
-- Spaceship operator `<=>`: Complete (see above)
+- Spaceship operator `<=>`: Complete for direct calls; rewritten candidates remain limited (see Known Issues)
 - Designated initializers: Full support
 - Auto type deduction: Basic patterns working
 - Structured bindings: `auto [a, b] = expr;`

@@ -3858,6 +3858,7 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 	bool has_user_defined_move_assignment = false;
 	bool has_user_defined_destructor = false;
 	bool has_user_defined_spaceship = false; // Track if operator<=> is defined
+	const FunctionDeclarationNode* concrete_spaceship_func = nullptr;
 
 	for (const auto& func_decl : struct_ref.member_functions()) {
 		if (func_decl.is_constructor) {
@@ -3935,9 +3936,12 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 				func_decl.is_override,
 				func_decl.is_final);
 
-			// Check if this is a spaceship operator
-			if (refined_kind == OverloadableOperator::Spaceship) {
+			// Only a concrete three-way comparison can back the synthesized comparison
+			// members below. A member operator<=> template has no concrete signature to
+			// call from those members; C++20 finds it as a rewritten candidate instead.
+			if (refined_kind == OverloadableOperator::Spaceship && func_decl.function_declaration.is<FunctionDeclarationNode>()) {
 				has_user_defined_spaceship = true;
+				concrete_spaceship_func = func_decl.function_declaration.get_if<FunctionDeclarationNode>();
 			}
 
 			// Check if this is a copy or move assignment operator
@@ -4411,13 +4415,9 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 			// where <op> is the appropriate comparison operator
 
 			// First, find the spaceship operator function in the struct
-			const FunctionDeclarationNode* spaceship_func = nullptr;
-			for (const auto& member_func : struct_ref.member_functions()) {
-				if (member_func.operator_kind == OverloadableOperator::Spaceship) {
-					spaceship_func = &(member_func.function_declaration.as<FunctionDeclarationNode>());
-					break;
-				}
-			}
+			// Use the exact concrete declaration recorded above. Looking the member up
+			// again could pick a template pattern declared before the concrete overload.
+			const FunctionDeclarationNode* spaceship_func = concrete_spaceship_func;
 
 			if (!spaceship_func) {
 				// This shouldn't happen since we only get here if has_user_defined_spaceship is true

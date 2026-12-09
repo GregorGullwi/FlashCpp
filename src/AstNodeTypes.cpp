@@ -1182,9 +1182,9 @@ bool hasSurvivingColdReference(const LegacyTypeRegistryJournalFrame& frame) {
 			for (const StructMemberFunction* function : record.vtable) {
 				for (size_t new_index = frame.struct_type_info_count; new_index < gStructTypeInfos.size(); ++new_index) {
 					const auto& functions = gStructTypeInfos[new_index].member_functions;
-					if (functions.empty()) continue;
-					const auto less = std::less<const StructMemberFunction*>{};
-					if (!less(function, functions.data()) && less(function, functions.data() + functions.size())) return true;
+					for (const StructMemberFunction& candidate : functions) {
+						if (&candidate == function) return true;
+					}
 				}
 			}
 		}

@@ -1400,11 +1400,17 @@ identities, including auto-deduced pointer and member-pointer values, still need
 canonical COFF mangling. Non-null pointer and structural values stay fail-closed
 until their carriers represent them.
 
-A class with three or more member operator templates can crash with a
-`std::bad_any_cast` to `FunctionDeclarationNode` once two of them are
-instantiated; two templates or one call do not reproduce it. A member
-`operator<=>` template crashes with the same error even when it is the only
-operator template. Free operator templates also still mangle their source name
+A member `operator<=>` template can be called directly, but FlashCpp does not
+use it as a rewritten candidate for `<`, `<=`, `>`, `>=`, `==`, or `!=`: rewritten
+comparisons are synthesized only when a concrete `operator<=>` exists. If a class
+also declares a same-named `operator<=>` template before the concrete overload,
+the synthesized comparison bodies can lose the concrete call target; the direct
+`<=>` call remains correct. This is
+a legacy approximation of `[over.match.oper]`, not C++20 rewriting. The long-term
+fix belongs in architecture boundary 5's shared overload engine; boundary 4 must
+publish the selected `<=>` and its rewrite form on the expression result so IR
+lowering can emit `(a <=> b) < 0` and the synthesized comparison members can be
+deleted. Free operator templates also still mangle their source name
 (`??$operator+@...`) instead of the MSVC operator code (`??$?H...`).
 
 ## COFF RTTI and EH still have legacy symbol spellings
