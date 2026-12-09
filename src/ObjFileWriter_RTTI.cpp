@@ -1,7 +1,8 @@
+#include <optional>
+
 #include "ObjFileWriter.h"
 #include "Log.h"
 #include "StringLiteralTokenUtils.h"
-#include <optional>
 
 // ObjFileWriter_RTTI.cpp - Out-of-line method definitions for ObjectFileWriter
 // Part of ObjectFileWriter class (unity build)
@@ -312,7 +313,7 @@ std::string_view ObjectFileWriter::add_string_literal(std::string_view str_conte
 	add_data(std::span(string_literal_buffer_), SectionType::RDATA);
 
 	// Add a symbol for this string literal
-	auto symbol = coffi_.add_symbol(symbol_name);
+	auto symbol = addCoffSymbol(symbol_name);
 	symbol->set_type(IMAGE_SYM_TYPE_NOT_FUNCTION);
 	symbol->set_storage_class(IMAGE_SYM_CLASS_STATIC);
 	symbol->set_section_number(rdata_section->get_index() + 1);
@@ -401,12 +402,12 @@ void ObjectFileWriter::add_global_variable_data(std::string_view var_name, size_
 	// Promote an existing UNDEF created by an earlier text reloc in a native
 	// COMDAT. Relocs already point at that index; adding a second symbol would
 	// leave those relocs bound to an unresolved external.
-	auto* symbol = coffi_.get_symbol(var_name);
+	auto* symbol = findCoffSymbol(var_name);
 	if (symbol != nullptr && symbol->get_section_number() > 0) {
 		throw InternalError("Global variable already defined");
 	}
 	if (symbol == nullptr) {
-		symbol = coffi_.add_symbol(var_name);
+		symbol = addCoffSymbol(var_name);
 	}
 	symbol->set_type(IMAGE_SYM_TYPE_NOT_FUNCTION);
 	symbol->set_storage_class(IMAGE_SYM_CLASS_EXTERNAL);	 // Global variables are external
@@ -547,9 +548,17 @@ void ObjectFileWriter::add_vtable(std::string_view vtable_symbol, std::span<cons
 	}
 
 	// ??_R4 - Complete Object Locator
-	std::string col_symbol = is_secondary_vtable
-		? (std::string(vtable_symbol) + "$col")
-		: ("??_R4" + mangled_class_name + "6B@");
+	MsvcNameHashBuffer encoded_vtable;
+	const std::string_view vftable_name = coffLinkerName(vtable_symbol, encoded_vtable);
+	std::string col_symbol;
+	// A hashed vftable shares its digest with its locator and uses an RTTI suffix.
+	if (vftable_name.starts_with("??@") || vftable_name.starts_with("\1??@")) {
+		col_symbol = StringBuilder().append(vftable_name).append("??_R4@").commit();
+	} else if (is_secondary_vtable) {
+		col_symbol = StringBuilder().append(vtable_symbol).append("$col").commit();
+	} else {
+		col_symbol = StringBuilder().append("??_R4").append(mangled_class_name).append("6B@").commit();
+	}
 	std::vector<char> col_data;
 	// signature (4 bytes) - 1 for 64-bit
 	ObjectFileCommon::appendLE(col_data, uint32_t(1));
@@ -612,7 +621,7 @@ std::string ObjectFileWriter::get_or_create_builtin_throwinfo(TypeCategory type)
 	}
 
 	std::string throw_info_symbol(StringBuilder().append("_TI1"sv).append(code).commit());
-	auto* existing_throw_info = coffi_.get_symbol(throw_info_symbol);
+	auto* existing_throw_info = findCoffSymbol(throw_info_symbol);
 	if (existing_throw_info && existing_throw_info->get_section_number() > 0) {
 		return throw_info_symbol;
 	}
@@ -624,7 +633,7 @@ std::string ObjectFileWriter::get_or_create_builtin_throwinfo(TypeCategory type)
 
 	// Emit CatchableType: _CT??_R0<code>@84 (0x24 bytes)
 	std::string catchable_type_symbol_name(StringBuilder().append("_CT??_R0"sv).append(code).append("@84"sv).commit());
-	auto* existing_catchable_type = coffi_.get_symbol(catchable_type_symbol_name);
+	auto* existing_catchable_type = findCoffSymbol(catchable_type_symbol_name);
 	if (existing_catchable_type == nullptr || existing_catchable_type->get_section_number() <= 0) {
 		std::vector<char> ct_data(0x24, 0);
 		// properties = 1 (simple by-value scalar)
@@ -647,7 +656,7 @@ std::string ObjectFileWriter::get_or_create_builtin_throwinfo(TypeCategory type)
 
 	// Emit CatchableTypeArray: _CTA1<code> (0x0C bytes)
 	std::string cta_symbol_name(StringBuilder().append("_CTA1"sv).append(code).commit());
-	auto* existing_cta = coffi_.get_symbol(cta_symbol_name);
+	auto* existing_cta = findCoffSymbol(cta_symbol_name);
 	if (existing_cta == nullptr || existing_cta->get_section_number() <= 0) {
 		std::vector<char> cta_data(0x0C, 0);
 		// nCatchableTypes = 1
@@ -1049,9 +1058,8 @@ std::string ObjectFileWriter::get_or_create_type_descriptor(const TypeInfo& clas
 }
 
 // Shared emission path for MSVC Type Descriptors.
-// `mangled_type_name` is the value stored at the tail of the descriptor (and
-// whose tail — minus the leading category prefix character — appears inside
-// the descriptor's symbol name between "??_R0" and "@8"). Examples:
+// The descriptor's symbol uses the type name without the leading dot.
+// The stored name can be hashed separately. Short spellings:
 //   class MyClass   -> mangled ".?AVMyClass@@",  symbol "??_R0?AVMyClass@@@8"
 //   int             -> mangled ".H",             symbol "??_R0H@8"
 //   bool            -> mangled "._N",            symbol "??_R0_N@8"
@@ -1070,15 +1078,19 @@ std::string ObjectFileWriter::emitMsvcTypeDescriptor(std::string_view mangled_ty
 		}
 	}
 
+	// The leading dot counts toward the limit and stays outside the digest.
+	MsvcNameHashBuffer encoded_name;
+	const std::string_view raw_encoding = mangled_type_name.substr(1);
+	const std::string_view stored_encoding = mangled_type_name.size() >= long_name_threshold ? hashMsvcName(raw_encoding, encoded_name) : raw_encoding;
 	std::vector<char> type_desc_data;
-	type_desc_data.reserve(16 + mangled_type_name.size() + 1); // 8+8 header + name + null
+	type_desc_data.reserve(16 + 1 + stored_encoding.size() + 1); // 8+8 header + dot + encoding + null
 	// vtable pointer (8 bytes) - null, patched by relocation below
 	ObjectFileCommon::appendZeros(type_desc_data, 8);
 	// spare pointer (8 bytes) - null
 	ObjectFileCommon::appendZeros(type_desc_data, 8);
 	// mangled name (null-terminated)
-	for (char c : mangled_type_name)
-		type_desc_data.push_back(c);
+	type_desc_data.push_back('.');
+	type_desc_data.insert(type_desc_data.end(), stored_encoding.begin(), stored_encoding.end());
 	type_desc_data.push_back(0);
 
 	const uint32_t vftable_index = get_or_create_symbol_index("??_7type_info@@6B@");
@@ -1128,7 +1140,7 @@ std::string ObjectFileWriter::get_or_create_type_descriptor_for_spelling(std::st
 // Helper: get or create symbol index for a function name (cached for O(1) repeated lookups)
 uint32_t ObjectFileWriter::get_or_create_symbol_index(std::string_view symbol_name) {
 	auto findDefinedSymbolIndex = [&](std::string_view name) -> std::optional<uint32_t> {
-		auto* defined_symbol = coffi_.get_symbol(name);
+		auto* defined_symbol = findCoffSymbol(name);
 		if (defined_symbol != nullptr && defined_symbol->get_section_number() > 0) {
 			return defined_symbol->get_index();
 		}
@@ -1151,7 +1163,7 @@ uint32_t ObjectFileWriter::get_or_create_symbol_index(std::string_view symbol_na
 	// Reuse an existing UNDEF instead of creating a second external with the
 	// same name. Native COMDAT text relocs may have created it before the
 	// defining symbol is emitted.
-	auto* existing_symbol = coffi_.get_symbol(symbol_name);
+	auto* existing_symbol = findCoffSymbol(symbol_name);
 	if (existing_symbol != nullptr) {
 		uint32_t file_index = existing_symbol->get_index();
 		symbol_index_cache_.insert_or_assign(std::string(symbol_name), file_index);
@@ -1161,7 +1173,7 @@ uint32_t ObjectFileWriter::get_or_create_symbol_index(std::string_view symbol_na
 	// Symbol doesn't exist, create it as an external reference
 	if (g_enable_debug_output)
 		std::cerr << "    DEBUG get_or_create_symbol_index: Creating new symbol '" << symbol_name << "'" << std::endl;
-	auto symbol = coffi_.add_symbol(symbol_name);
+	auto symbol = addCoffSymbol(symbol_name);
 	symbol->set_type(IMAGE_SYM_TYPE_FUNCTION);
 	symbol->set_storage_class(IMAGE_SYM_CLASS_EXTERNAL);
 	symbol->set_section_number(0);  // External reference

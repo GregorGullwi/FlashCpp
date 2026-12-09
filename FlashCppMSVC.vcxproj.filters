@@ -582,5 +582,7 @@
   <ItemGroup>
     <None Include="LICENSE" />
     <None Include="tests\.runsettings" />
+    <None Include="tests\abi_coff\long_template_names.cpp" />
+    <None Include="tests\abi_coff\long_template_names.txt" />
   </ItemGroup>
 </Project>

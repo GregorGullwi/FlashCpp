@@ -333,11 +333,15 @@ public:
 		}
 	}
 
-	// Note: Mangled names are pre-computed by the Parser.
-	// Functions with C linkage use their plain names.
-	// All names are passed through as-is to the symbol table.
-
 private:
+	// Keep full manglings for codegen and use the linker spelling for the COFF name table.
+	static constexpr size_t long_name_threshold = 4096;
+	using MsvcNameHashBuffer = std::array<char, 37>; // optional escape, ??@, 32 hex digits, and @
+	static std::string_view hashMsvcName(std::string_view name, MsvcNameHashBuffer& encoded);
+	static std::string_view coffLinkerName(std::string_view name, MsvcNameHashBuffer& encoded);
+	COFFI::symbol* addCoffSymbol(std::string_view name);
+	COFFI::symbol* findCoffSymbol(std::string_view name);
+
 	// Map from mangled name to function signature
 	mutable std::unordered_map<std::string, ObjectFileWriter::FunctionSignature, ObjectFileCommon::StringViewHash, std::equal_to<>> function_signatures_;
 

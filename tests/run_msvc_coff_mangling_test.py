@@ -1,5 +1,6 @@
 import argparse
 import difflib
+import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -43,12 +44,88 @@ def compare(expected, actual, label):
     return False
 
 
+def msvc_name_hash(name):
+    return '??@' + hashlib.md5(name.encode('ascii')).hexdigest() + '@'
+
+
+def check_long_name_boundary(compiler, command, nm, readobj, tmp):
+    below_limit = 'a' * 4087
+    at_limit = 'b' * 4088
+    external = 'c' * 4088
+    c_linkage = 'd' * 4096
+    fixture = tmp / 'long_name_boundary.cpp'
+    fixture.write_text(
+        f'void {below_limit}() {{}}\n'
+        f'__declspec(dllexport) void {at_limit}() {{}}\n'
+        f'int {external}();\n'
+        f'extern "C" int (*function_pointer)() = {external};\n'
+        f'extern "C" int call_external() {{ return {external}(); }}\n'
+        f'extern "C" void {c_linkage}() {{}}\n',
+        encoding='ascii',
+    )
+    obj = tmp / f'long-name-boundary-{compiler}.obj'
+    result = subprocess.run([*command, '-std=c++20', '-c', fixture, '-o', obj], capture_output=True, text=True)
+    if result.returncode:
+        print(result.stdout + result.stderr)
+        return False
+
+    exported_symbol = msvc_name_hash(f'?{at_limit}@@YAXXZ')
+    external_symbol = msvc_name_hash(f'?{external}@@YAHXZ')
+    listing = subprocess.check_output([nm, '--extern-only', obj], text=True)
+    symbols = sorted(line.split()[-1] + '\n' for line in listing.splitlines())
+    expected = sorted(f'{name}\n' for name in (
+        f'?{below_limit}@@YAXXZ', exported_symbol, external_symbol, c_linkage, 'function_pointer', 'call_external',
+    ))
+    passed = compare(expected, symbols, f'long name boundary ({compiler})')
+    obj_info = subprocess.check_output([readobj, '--relocations', '--coff-directives', obj], text=True)
+    for kind in ('ADDR64', 'REL32'):
+        if f'IMAGE_REL_AMD64_{kind} {external_symbol} ' not in obj_info:
+            print(f'{compiler}: missing {kind} relocation to {external_symbol}')
+            passed = False
+    if not re.search(rf'/EXPORT:"?{re.escape(exported_symbol)}"?(?:\s|$)', obj_info, re.IGNORECASE):
+        print(f'{compiler}: missing export directive for {exported_symbol}')
+        passed = False
+    return passed
+
+
+def check_long_rtti_names(compiler, command, nm, tmp):
+    name = 'r' * 4090
+    type_encoding = f'?AU{name}@@'
+    fixture = tmp / 'long_rtti_names.cpp'
+    fixture.write_text(
+        f'struct {name} {{ virtual int read(); int value; }};\n'
+        f'int {name}::read() {{ return value; }}\n'
+        f'extern "C" int get_value(int n) {{ {name} object; object.value = n; return object.read(); }}\n',
+        encoding='ascii',
+    )
+    obj = tmp / f'long-rtti-names-{compiler}.obj'
+    result = subprocess.run([*command, '-std=c++20', '-c', fixture, '-o', obj], capture_output=True, text=True)
+    if result.returncode:
+        print(result.stdout + result.stderr)
+        return False
+
+    vftable = msvc_name_hash(f'??_7{name}@@6B@')
+    descriptor = msvc_name_hash(f'??_R0{type_encoding}@8')
+    listing = subprocess.check_output([nm, '--extern-only', '--defined-only', obj], text=True)
+    symbols = {line.split()[-1] for line in listing.splitlines()}
+    missing = {vftable, vftable + '??_R4@', descriptor} - symbols
+    if missing:
+        print(f'{compiler}: missing RTTI symbols {sorted(missing)}')
+    # Older Clang releases emit the full runtime name. MSVC hashes it separately.
+    runtime_name = ('.' + msvc_name_hash(type_encoding)).encode('ascii') + b'\0'
+    if compiler == 'FlashCpp' and runtime_name not in obj.read_bytes():
+        print(f'{compiler}: missing hashed TypeDescriptor runtime name {runtime_name!r}')
+        return False
+    return not missing
+
+
 def main():
     parser = argparse.ArgumentParser(description='Compare x64 COFF function symbols with pinned Clang/MSVC names.')
     parser.add_argument('corpora', nargs='*', help='Fixture stems from tests/abi_coff (default: all)')
     parser.add_argument('--compiler', type=Path, default=ROOT / 'x64' / 'Sharded' / 'FlashCppMSVC.exe')
     parser.add_argument('--clang', default='clang++')
     parser.add_argument('--nm', default='llvm-nm')
+    parser.add_argument('--readobj', default='llvm-readobj')
     args = parser.parse_args()
     stems = args.corpora or sorted(path.stem for path in CORPUS.glob('*.txt'))
     passed = True
@@ -62,7 +139,7 @@ def main():
                 expected_undefined = sorted(undefined_fixture.read_text(encoding='ascii').splitlines(keepends=True))
             # ??$ covers function-template ids (??$name@Args@...) and the
             # constructor-template family (??$?0...).
-            prefixes = ('??0', '??$', '??1', '??4', '??_D', '??_G', '??_E')
+            prefixes = ('??0', '??$', '??1', '??4', '??_D', '??_G', '??_E', '??@')
             special_member_prefixes = tuple(prefix for prefix in prefixes if any(name.startswith(prefix) for name in expected))
             commands = {
                 'Clang': [args.clang, '--target=x86_64-pc-windows-msvc', '-fsized-deallocation'],
@@ -80,6 +157,14 @@ def main():
                     listing = subprocess.check_output([args.nm, '--undefined-only', obj], text=True)
                     undefined = sorted(line.split()[-1] + '\n' for line in listing.splitlines())
                     passed &= compare(expected_undefined, undefined, f'{stem} undefined ({compiler})')
+                if stem == 'long_template_names':
+                    relocations = subprocess.check_output([args.readobj, '--relocations', obj], text=True)
+                    for name in expected:
+                        if name.startswith('??@') and f'IMAGE_REL_AMD64_REL32 {name.strip()} ' not in relocations:
+                            print(f'{compiler}: missing call relocation to {name.strip()}')
+                            passed = False
+                    passed &= check_long_name_boundary(compiler, command, args.nm, args.readobj, Path(tmp))
+                    passed &= check_long_rtti_names(compiler, command, args.nm, Path(tmp))
             print(f'{stem}: checked {len(expected)} decorated COFF functions against Clang')
     return 0 if passed else 1
 
