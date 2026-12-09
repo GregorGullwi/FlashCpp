@@ -55,3 +55,10 @@
 ?use_implicit_pack_and_nttp@test_msvc_function_template_ids@@YAHXZ
 ?use_implicit_empty_packs@test_msvc_function_template_ids@@YAHXZ
 ?use_repeated_primary@@YAHXZ
+??$auto_null_argument@$M$$T0A@@test_msvc_function_template_ids@@YAHF@Z
+??$typed_null_argument@$0A@@test_msvc_function_template_ids@@YAHF@Z
+??$mixed_null_pack@$M$$T0A@$MF01$M_J02$M$$T0A@@test_msvc_function_template_ids@@YAHXZ
+??$mixed_null_pack@$S@test_msvc_function_template_ids@@YAHXZ
+??$null_member@$M$$T0A@@NullValueMember@test_msvc_function_template_ids@@QEGBAFF@Z
+??$null_member@$M$$T0A@@?$NullValueOwner@_J@test_msvc_function_template_ids@@QEGBA_JF@Z
+?use_null_template_values@test_msvc_function_template_ids@@YAHXZ

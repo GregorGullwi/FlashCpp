@@ -88,6 +88,18 @@ struct AutoValue {
 	AutoValue(short input) : number(input + Bias) {}
 };
 
+struct NullValue {
+	long long number;
+	template<auto Value = nullptr>
+	NullValue(short input) : number(Value == nullptr ? input : -1) {}
+};
+
+struct TypedNullValue {
+	long long number;
+	template<decltype(nullptr) Value = nullptr>
+	TypedNullValue(long long input) : number(Value == nullptr ? input : -1LL) {}
+};
+
 template<int... Ns>
 struct ValueTags {
 	ValueTags(int) {}
@@ -145,9 +157,11 @@ long long use_constructor_values() {
 	DefaultValues defaults(static_cast<short>(44));
 	ValueOwner<long long> owned(37LL);
 	AutoValue automatic(static_cast<short>(39));
+	NullValue null_value(static_cast<short>(42));
+	TypedNullValue typed_null_value(42LL);
 	ValueTags<2, -3> tags(0);
 	ValuePacks packed(40LL, tags);
 	EmptyValues empty_values(static_cast<short>(42));
-	return deduced.number + defaults.number + owned.number + automatic.number + packed.number + empty_values.number;
+	return deduced.number + defaults.number + owned.number + automatic.number + packed.number + empty_values.number + null_value.number + typed_null_value.number;
 }
 }

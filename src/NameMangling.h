@@ -4415,7 +4415,7 @@ private:
 		return true;
 	}
 
-	// Integral-like non-type values use MSVC's `$0` + number form; a parameter
+	// Integral and nullptr non-type values use MSVC's `$0` + number form; a parameter
 	// declared `auto`/`decltype(auto)` prefixes the deduced type with `$M`.
 	// Identities the ABI encodes as a symbol stay fail-closed until their target
 	// is published.
@@ -4434,8 +4434,8 @@ private:
 		if (parameter != nullptr && parameter->kind() == TemplateParameterKind::NonType && parameter->has_type()) {
 			const TypeSpecifierNode& declared = parameter->type_specifier_node();
 			if (declared.category() == TypeCategory::Auto || declared.category() == TypeCategory::DeclTypeAuto) {
-				if (identity.kind != FlashCpp::NonTypeValueIdentityKind::Integral ||
-					!isIntegralType(identity.value_type_index.category())) {
+				if ((identity.kind != FlashCpp::NonTypeValueIdentityKind::Integral || !isIntegralType(identity.value_type_index.category())) &&
+					(identity.kind != FlashCpp::NonTypeValueIdentityKind::Nullptr || identity.value_type_index.category() != TypeCategory::Nullptr)) {
 					return false;
 				}
 				out() += "$M";
