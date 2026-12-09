@@ -8198,6 +8198,11 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 	const ExpressionNode& expr = node.as<ExpressionNode>();
 	ValueCategory result_category = slot->value_category;
 	const bool uses_published_result =
+		std::holds_alternative<IdentifierNode>(expr) ||
+		std::holds_alternative<QualifiedIdentifierNode>(expr) ||
+		std::holds_alternative<StringLiteralNode>(expr) ||
+		std::holds_alternative<NumericLiteralNode>(expr) ||
+		std::holds_alternative<BoolLiteralNode>(expr) ||
 		std::holds_alternative<BinaryOperatorNode>(expr) ||
 		std::holds_alternative<UnaryOperatorNode>(expr) ||
 		std::holds_alternative<TernaryOperatorNode>(expr);
