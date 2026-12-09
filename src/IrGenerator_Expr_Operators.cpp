@@ -1998,6 +1998,16 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 		return generateLogicalOperatorIr(binaryOperatorNode);
 	}
 
+	// Operand conversion facts published by sema for this expression. Lowering
+	// consumes them instead of re-deriving [expr.arith.conv]/[expr.shift]; the
+	// local computation remains only as a named fallback for forms sema cannot
+	// publish (pointers, structs, overloaded or synthesized operators).
+	const std::optional<SemanticBinaryOperationFacts> published_binary_facts =
+		sema_.getPublishedBinaryOperationFacts(expression_node);
+	auto publishedFactCategory = [&](CanonicalTypeId type_id) {
+		return sema_.typeContext().get(type_id).category();
+	};
+
 	// Special handling for assignment to array subscript or member access
 	// Use LValueAddress context to avoid redundant Load instructions
 	if (op == "=" && binaryOperatorNode.get_lhs().is<ExpressionNode>()) {
@@ -2337,20 +2347,38 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 				// NOT usual arithmetic conversions. The result type is the promoted LHS type.
 				// All other operators use usual arithmetic conversions per [expr.ass]/7.
 				const bool is_shift_op = (op == "<<=" || op == ">>=");
-				const BinaryCommonTypeInfo commonTypeInfo =
-					computeBinaryCommonTypeInfo(gsi.type_index,
-												gsi.type_index.category(),
-												rhs_result.type_index,
-												rhs_result.category(),
-												is_shift_op);
-				const TypeCategory commonType = commonTypeInfo.commonType;
+				// Boundary 4: sema publishes the operation's operand types. Lowering
+				// reads them; the local computation is only the fallback for forms sema
+				// cannot publish (pointers, structs, overloads, synthesized expressions).
+				std::optional<BinaryCommonTypeInfo> local_common_type_info;
+				auto localCommonTypeInfo = [&]() -> const BinaryCommonTypeInfo& {
+					if (!local_common_type_info.has_value()) {
+						local_common_type_info = computeBinaryCommonTypeInfo(
+							gsi.type_index, gsi.type_index.category(), rhs_result.type_index, rhs_result.category(), is_shift_op);
+					}
+					return *local_common_type_info;
+				};
+				const TypeCategory commonType = published_binary_facts.has_value()
+					? publishedFactCategory(published_binary_facts->operand_common_type)
+					: localCommonTypeInfo().commonType;
+				const bool has_published_rhs_conversion =
+					published_binary_facts.has_value() && published_binary_facts->rhs_conversion_type;
+				const TypeCategory promoted_rhs = is_shift_op
+					? (has_published_rhs_conversion
+						? publishedFactCategory(published_binary_facts->rhs_conversion_type)
+						: promote_integer_type(localCommonTypeInfo().rhsCategory))
+					: TypeCategory::Invalid;
 
-				if (is_shift_op &&
-					!binaryOperatorNode.has_resolved_operator_overload() &&
-					is_standard_arithmetic_type(commonTypeInfo.lhsCategory) &&
-					is_standard_arithmetic_type(commonTypeInfo.rhsCategory) &&
-					(is_floating_point_type(commonTypeInfo.lhsCategory) ||
-					 is_floating_point_type(commonTypeInfo.rhsCategory)))
+				bool floating_shift_operands = false;
+				if (is_shift_op) {
+					floating_shift_operands = published_binary_facts.has_value()
+						? (is_floating_point_type(commonType) || is_floating_point_type(promoted_rhs))
+						: (is_standard_arithmetic_type(localCommonTypeInfo().lhsCategory) &&
+						   is_standard_arithmetic_type(localCommonTypeInfo().rhsCategory) &&
+						   (is_floating_point_type(localCommonTypeInfo().lhsCategory) ||
+							is_floating_point_type(localCommonTypeInfo().rhsCategory)));
+				}
+				if (is_shift_op && !binaryOperatorNode.has_resolved_operator_overload() && floating_shift_operands)
 					throwFloatingPointShiftDiagnostic(*context_, binaryOperatorNode.get_token(), op);
 
 				ExprResult lhs_operand = makeExprResult(nativeTypeIndex(gsi.type_index.category()), gsi.size_in_bits, IrOperand{loaded}, PointerDepth{}, ValueStorage::ContainsData);
@@ -2367,7 +2395,6 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 				// NOT conversion to the LHS/result type. Other operators convert RHS to commonType.
 				// Phase 15: prefer sema annotation; log warning on fallback.
 				if (is_shift_op) {
-					const TypeCategory promoted_rhs = promote_integer_type(commonTypeInfo.rhsCategory);
 					if (rhs_result.category() != promoted_rhs) {
 						if (!tryGlobalSemaConv(rhs_result, binaryOperatorNode.get_rhs())) {
 							if (sema_normalized_current_function_ &&
@@ -2422,15 +2449,24 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 				// Convert result back to global's type if needed
 				ExprResult op_result = makeExprResult(nativeTypeIndex(commonType), SizeInBits{get_type_size_bits(commonType)}, IrOperand{result_var}, PointerDepth{}, ValueStorage::ContainsData);
 				if (commonType != gsi.type_index.category()) {
-					// Phase 17: verify sema annotated the back-conversion.
+					const bool has_published_back_conversion =
+						published_binary_facts.has_value() && published_binary_facts->compound_back_conversion_type;
+					// Verify sema published the [expr.ass]/7 back-conversion.
 					if (sema_normalized_current_function_ &&
 						is_standard_arithmetic_type(commonType) &&
-						(is_standard_arithmetic_type(gsi.type_index.category()) || gsi.type_index.category() == TypeCategory::Enum)) {
-						auto back_conv = sema_.getCompoundAssignBackConv(static_cast<const void*>(&binaryOperatorNode));
-						if (!back_conv.has_value())
-							throw InternalError(std::string("Phase 17: sema missed global compound assign back-conversion (") + std::string(getTypeName(commonType)) + " -> " + std::string(getTypeName(gsi.type_index.category())) + ")");
-					}
-					op_result = generateTypeConversion(op_result, commonType, gsi.type_index.category(), binaryOperatorNode.get_token());
+						(is_standard_arithmetic_type(gsi.type_index.category()) || gsi.type_index.category() == TypeCategory::Enum) &&
+						!has_published_back_conversion)
+						throw InternalError(std::string(StringBuilder()
+							.append("sema missed global compound assign back-conversion ("sv)
+							.append(getTypeName(commonType))
+							.append(" -> "sv)
+							.append(getTypeName(gsi.type_index.category()))
+							.append(")"sv)
+							.commit()));
+					const TypeCategory back_conversion_type = has_published_back_conversion
+						? publishedFactCategory(published_binary_facts->compound_back_conversion_type)
+						: gsi.type_index.category();
+					op_result = generateTypeConversion(op_result, commonType, back_conversion_type, binaryOperatorNode.get_token());
 				}
 
 				// Materialize the conversion result into a stack-flushed temporary
@@ -2494,7 +2530,7 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 				// 3. Store the result back to the lvalue
 
 				// Try to handle compound assignment using lvalue metadata
-				if (handleLValueCompoundAssignment(lhsExprResult, rhsExprResult, binaryOperatorNode.get_token(), op)) {
+				if (handleLValueCompoundAssignment(lhsExprResult, rhsExprResult, binaryOperatorNode.get_token(), op, expression_node)) {
 					// Compound assignment was handled successfully via metadata
 					FLASH_LOG(Codegen, Info, "Unified handler SUCCESS for array/member compound assignment");
 					// Return the LHS operands which contain the result type/size info
@@ -2607,7 +2643,7 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 	if (isCompoundAssignmentOp(op) &&
 		!binaryOperatorNode.has_resolved_operator_overload() &&
 		lhsExprResult.category() != TypeCategory::Enum &&
-		handleLValueCompoundAssignment(lhsExprResult, rhsExprResult, binaryOperatorNode.get_token(), op)) {
+		handleLValueCompoundAssignment(lhsExprResult, rhsExprResult, binaryOperatorNode.get_token(), op, expression_node)) {
 		FLASH_LOG(Codegen, Info, "Unified handler SUCCESS for compound assignment");
 		return lhsExprResult;
 	}
@@ -4374,20 +4410,22 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 	// C++20 [expr.shift]: shift operands undergo independent integral promotions,
 	// NOT usual arithmetic conversions.  The result type is the promoted LHS type.
 	const bool is_shift_op = (op == "<<" || op == ">>" || op == "<<=" || op == ">>=");
-	const BinaryCommonTypeInfo commonTypeInfo =
-		computeBinaryCommonTypeInfo(lhsExprResult.type_index,
-									lhsCat,
-									rhsExprResult.type_index,
-									rhsCat,
-									is_shift_op);
-	TypeCategory commonType = commonTypeInfo.commonType;
-	// Boundary 4: use the operand conversion type published by sema. It is
-	// distinct from the expression result type (bool for comparisons, promoted
-	// LHS for shifts, LHS for assignment), so the result must not drive this.
-	const auto published_facts = sema_.getPublishedBinaryOperationFacts(expression_node);
-	if (published_facts.has_value() && published_facts->operand_common_type) {
-		commonType = sema_.typeContext().get(published_facts->operand_common_type).category();
-	}
+	// Boundary 4: the operand conversion type published by sema is authoritative.
+	// It is distinct from the expression result type (bool for comparisons,
+	// promoted LHS for shifts, LHS for assignment), so the result must not drive
+	// this. The local computation is the named fallback for forms sema cannot
+	// publish (pointers, structs, overloaded or synthesized operators).
+	std::optional<BinaryCommonTypeInfo> local_common_type_info;
+	auto localCommonTypeInfo = [&]() -> const BinaryCommonTypeInfo& {
+		if (!local_common_type_info.has_value()) {
+			local_common_type_info = computeBinaryCommonTypeInfo(
+				lhsExprResult.type_index, lhsCat, rhsExprResult.type_index, rhsCat, is_shift_op);
+		}
+		return *local_common_type_info;
+	};
+	TypeCategory commonType = published_binary_facts.has_value()
+		? publishedFactCategory(published_binary_facts->operand_common_type)
+		: localCommonTypeInfo().commonType;
 	const bool either_operand_is_floating_point =
 		is_floating_point_type(lhsCat) || is_floating_point_type(rhsCat);
 	if (is_shift_op &&
@@ -4457,9 +4495,11 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 	// (e.g. short→int) — never widen to commonType (which is the promoted LHS type).
 	// Phase 15: if sema missed the promotion and it's needed, assert.
 	if (is_shift_op) {
-		const TypeCategory promoted_rhs = published_facts.has_value() && published_facts->rhs_conversion_type
-			? sema_.typeContext().get(published_facts->rhs_conversion_type).category()
-			: promote_integer_type(commonTypeInfo.rhsCategory);
+		const bool has_published_rhs_conversion =
+			published_binary_facts.has_value() && published_binary_facts->rhs_conversion_type;
+		const TypeCategory promoted_rhs = has_published_rhs_conversion
+			? publishedFactCategory(published_binary_facts->rhs_conversion_type)
+			: promote_integer_type(localCommonTypeInfo().rhsCategory);
 		if (rhsCat != promoted_rhs) {
 			if (!tryGlobalSemaConv(rhsExprResult, binaryOperatorNode.get_rhs())) {
 				if (sema_normalized_current_function_ &&
@@ -4530,15 +4570,24 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 			ir_.addInstruction(IrInstruction(arith_opcode, std::move(bin_op), binaryOperatorNode.get_token()));
 
 			// 2. Convert result back to original LHS type
-			// Phase 17: verify sema annotated the back-conversion (ownership transfer).
+			const bool has_published_back_conversion =
+				published_binary_facts.has_value() && published_binary_facts->compound_back_conversion_type;
+			// Verify sema published the back-conversion (ownership transfer).
 			if (sema_normalized_current_function_ &&
-				is_standard_arithmetic_type(commonType) && is_standard_arithmetic_type(lhsCat)) {
-				auto back_conv = sema_.getCompoundAssignBackConv(static_cast<const void*>(&binaryOperatorNode));
-				if (!back_conv.has_value())
-					throw InternalError(std::string("Phase 17: sema missed compound assign back-conversion (") + std::string(getTypeName(commonType)) + " -> " + std::string(getTypeName(lhsCat)) + ")");
-			}
+				is_standard_arithmetic_type(commonType) && is_standard_arithmetic_type(lhsCat) &&
+				!has_published_back_conversion)
+				throw InternalError(std::string(StringBuilder()
+					.append("sema missed compound assign back-conversion ("sv)
+					.append(getTypeName(commonType))
+					.append(" -> "sv)
+					.append(getTypeName(lhsCat))
+					.append(")"sv)
+					.commit()));
+			const TypeCategory back_conversion_type = has_published_back_conversion
+				? publishedFactCategory(published_binary_facts->compound_back_conversion_type)
+				: lhsCat;
 			ExprResult op_expr = makeExprResult(nativeTypeIndex(commonType), SizeInBits{get_type_size_bits(commonType)}, IrOperand{op_result}, PointerDepth{}, ValueStorage::ContainsData);
-			ExprResult converted = generateTypeConversion(op_expr, commonType, lhsCat, binaryOperatorNode.get_token());
+			ExprResult converted = generateTypeConversion(op_expr, commonType, back_conversion_type, binaryOperatorNode.get_token());
 
 			// 3. Store back to original LHS variable
 			// original_lhs_value was the value of lhsExprResult before type conversion
@@ -6544,7 +6593,8 @@ bool AstToIr::handleLValueAssignment(const ExprResult& lhs_operands,
 bool AstToIr::handleLValueCompoundAssignment(const ExprResult& lhs_operands,
 											 const ExprResult& rhs_operands,
 											 const Token& token,
-											 std::string_view op) {
+											 std::string_view op,
+											 const ExpressionNode& expression_node) {
 	// Check if LHS has a TempVar with lvalue metadata
 	if (!std::holds_alternative<TempVar>(lhs_operands.value)) {
 		FLASH_LOG(Codegen, Info, "handleLValueCompoundAssignment: FAIL - has_tempvar=false");
@@ -6612,15 +6662,19 @@ bool AstToIr::handleLValueCompoundAssignment(const ExprResult& lhs_operands,
 		FLASH_LOG(Codegen, Debug, "     Unsupported compound assignment operator: ", op);
 		return false;
 	}
+	// Boundary 4: prefer the operation common type published by sema. The local
+	// computation stays as the fallback for forms sema cannot publish.
+	const std::optional<SemanticBinaryOperationFacts> published_facts =
+		sema_.getPublishedBinaryOperationFacts(expression_node);
+	auto operationCommonType = [&]() -> TypeCategory {
+		if (published_facts.has_value()) {
+			return sema_.typeContext().get(published_facts->operand_common_type).category();
+		}
+		return computeBinaryCommonTypeInfo(
+			lhs_operands.type_index, lhs_operands.category(), rhs_operands.type_index, rhs_operands.category(), false).commonType;
+	};
 	if (op == "%=") {
-		const BinaryCommonTypeInfo common_type_info =
-			computeBinaryCommonTypeInfo(
-				lhs_operands.type_index,
-				lhs_operands.category(),
-				rhs_operands.type_index,
-				rhs_operands.category(),
-				false);
-		if (is_floating_point_type(common_type_info.commonType))
+		if (is_floating_point_type(operationCommonType()))
 			throwFloatingPointModuloDiagnostic(*context_, token, true);
 	}
 	if (op == "<<=" || op == ">>=") {
@@ -6638,14 +6692,7 @@ bool AstToIr::handleLValueCompoundAssignment(const ExprResult& lhs_operands,
 		}
 	}
 	if (isBitwiseCompoundAssignment(op)) {
-		const BinaryCommonTypeInfo common_type_info =
-			computeBinaryCommonTypeInfo(
-				lhs_operands.type_index,
-				lhs_operands.category(),
-				rhs_operands.type_index,
-				rhs_operands.category(),
-				false);
-		if (is_floating_point_type(common_type_info.commonType) &&
+		if (is_floating_point_type(operationCommonType()) &&
 			is_standard_arithmetic_type(lhs_operands.category()) &&
 			is_standard_arithmetic_type(rhs_operands.category())) {
 			throwFloatingPointBitwiseCompoundDiagnostic(*context_, token);

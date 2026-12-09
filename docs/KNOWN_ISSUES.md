@@ -540,22 +540,16 @@ array globals keep their designator lowering.
 
 ## Binary lowering still has a local common-type bridge
 
-Semantic analysis publishes a `SemanticBinaryOperationFacts` record alongside
-the expression result: the operand common type from [expr.arith.conv] is kept
-distinct from the result type, and [expr.shift] publishes an independent RHS
-promotion type. Logical operators (`&&`, `||`) are deliberately unpublished
-because [expr.log.and]/[expr.log.or] use contextual conversion to `bool`, not
-usual arithmetic conversions. AST-to-IR now prefers the published common type
-and the published shift-RHS type.
+`SemanticBinaryOperationFacts` publishes the [expr.arith.conv] operation type,
+the independent [expr.shift] RHS promotion, and the [expr.ass]/7 compound
+back-conversion type. AST-to-IR still calls `computeBinaryCommonTypeInfo` when
+no facts are published: pointer, struct, function-pointer, simple-assignment,
+logical, comma, spaceship, overloaded-operator, and synthesized expressions.
+Opcode selection (floating-point versus signed/unsigned variants) stays in
+lowering because it is a machine-level decision.
 
-The local `computeBinaryCommonTypeInfo` is still called unconditionally and
-still drives floating/bitwise diagnostics, compound-assignment operation and
-back-conversion, and the Phase 15 fail-closed fallbacks. It remains the bridge
-for pointer, struct, assignment, compound assignment, logical, comma, spaceship,
-overloaded, and synthesized forms. Remove it once every operand conversion fact
-is published and consumed, including compound-assignment back-conversion, and
-make the `SemanticExprInfo` result arena the authority for expression results
-rather than a write-only side table.
+The `SemanticExprInfo` result arena is not yet the sole authority for
+expression results; the pointer-keyed `semantic_slots_` side table remains.
 
 ## Native doctest target is not covered by the primary CI
 
