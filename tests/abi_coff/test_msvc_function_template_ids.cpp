@@ -76,11 +76,30 @@ template<class T> struct GenericHolder {
 	template<class U> static U pass_member(U value) {
 		return value;
 	}
+	template<class U> T operator()(U small) const & {
+		return offset + static_cast<T>(small);
+	}
 };
 
 long long use_implicit_member() {
 	GenericHolder<long long> holder{38LL};
 	return holder.add_member(static_cast<short>(2)) + GenericHolder<long long>::pass_member<short>(2);
+}
+
+struct CallOperator {
+	template<class T> T operator()(T value) const & {
+		return value;
+	}
+};
+
+short use_call_operator() {
+	CallOperator callable;
+	return callable(static_cast<short>(3));
+}
+
+long long use_class_template_call_operator() {
+	GenericHolder<long long> callable{38LL};
+	return callable(static_cast<short>(4));
 }
 
 template<int N> int implicit_nttp(int value) {

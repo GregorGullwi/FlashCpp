@@ -4163,9 +4163,7 @@ public:
 	bool tryAppendFunctionTemplateHeadImpl(StringHandle primary_name, std::span<const TemplateTypeArg> args,
 		std::span<const TemplateParameterNode> parameters, const TypeInfo* owner_info, std::span<const std::string_view> namespaces, bool is_const,
 		ReferenceQualifier ref, bool is_static) {
-		const bool encoded = parameters.empty() ? tryAppendFunctionTemplateId(primary_name, args)
-												: tryAppendFunctionTemplateIdWithParameters(primary_name, args, parameters);
-		if (!encoded) {
+		if (!tryAppendFunctionTemplateId(primary_name, args, parameters, OverloadableOperator::None)) {
 			return false;
 		}
 		if (owner_info != nullptr) {
@@ -4186,10 +4184,12 @@ public:
 	}
 
 	bool tryAppendCanonicalMemberFunctionTemplateHead(StringHandle primary_name, std::span<const TemplateTypeArg> args,
-		std::span<const TemplateParameterNode> parameters, const TypeInfo& owner, AccessSpecifier access,
-		const FunctionDeclarationNode& function) {
+		std::span<const TemplateParameterNode> parameters, const TypeInfo& owner, const StructMemberFunction& member, const FunctionDeclarationNode& function) {
 		const TypeId owner_type = tryImportSpecialMemberOwner(owner);
-		if (!owner_type || !tryAppendFunctionTemplateIdWithParameters(primary_name, args, parameters)) {
+		// Class-template replay can register the primary as an ordinary member.
+		const auto operator_kind = overloadableOperatorFromFunctionName(primary_name.view()) == OverloadableOperator::Call
+			? OverloadableOperator::Call : member.operator_kind;
+		if (!owner_type || !tryAppendFunctionTemplateId(primary_name, args, parameters, operator_kind)) {
 			return false;
 		}
 		CVQualifier cv = function.is_const_member_function() ? CVQualifier::Const : CVQualifier::None;
@@ -4197,7 +4197,7 @@ public:
 			cv |= CVQualifier::Volatile;
 		}
 		const auto kind = function.is_static() ? MsvcMemberFunctionKind::Static : MsvcMemberFunctionKind::NonVirtual;
-		appendMemberOwnerAndQualifiers(owner_type, access, function.function_reference_qualifier(), cv, function.calling_convention(), kind);
+		appendMemberOwnerAndQualifiers(owner_type, member.access, function.function_reference_qualifier(), cv, function.calling_convention(), kind);
 		return true;
 	}
 
@@ -4280,20 +4280,18 @@ private:
 		appendMsvcCallingConventionCode(out(), calling_convention);
 	}
 
-	bool tryAppendFunctionTemplateId(StringHandle primary_name, std::span<const TemplateTypeArg> args) {
-		return tryAppendFunctionTemplateIdImpl(primary_name, args, {});
-	}
-
-	bool tryAppendFunctionTemplateIdWithParameters(StringHandle primary_name, std::span<const TemplateTypeArg> args,
-		std::span<const TemplateParameterNode> parameters) {
-		return tryAppendFunctionTemplateIdImpl(primary_name, args, parameters);
-	}
-
-	bool tryAppendFunctionTemplateIdImpl(StringHandle primary_name, std::span<const TemplateTypeArg> args,
-		std::span<const TemplateParameterNode> parameters) {
+	bool tryAppendFunctionTemplateId(StringHandle primary_name, std::span<const TemplateTypeArg> args,
+		std::span<const TemplateParameterNode> parameters, OverloadableOperator operator_kind) {
+		if (operator_kind != OverloadableOperator::None && operator_kind != OverloadableOperator::Call) {
+			return false;
+		}
 		out() += "??$";
 		template_scopes_.emplace_back();
-		appendName(primary_name.view());
+		if (operator_kind == OverloadableOperator::Call) {
+			out() += "?R";
+		} else {
+			appendName(primary_name.view());
+		}
 		const bool encoded = parameters.empty() ? tryAppendFunctionTemplateArguments(args)
 												: tryAppendFunctionTemplateArguments(args, parameters);
 		if (!encoded) {
@@ -5269,7 +5267,8 @@ inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const Templa
 		}
 		const auto found = std::ranges::find_if(layout->member_functions, [primary_id](const StructMemberFunction& candidate) {
 			const auto* declaration = candidate.function_decl.get_if<TemplateFunctionDeclarationNode>();
-			return declaration != nullptr && declaration->template_decl_id() == primary_id && candidate.operator_kind == OverloadableOperator::None;
+			return declaration != nullptr && declaration->template_decl_id() == primary_id &&
+				(candidate.operator_kind == OverloadableOperator::None || candidate.operator_kind == OverloadableOperator::Call);
 		});
 		if (found == layout->member_functions.end()) {
 			return {};
@@ -5279,7 +5278,7 @@ inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const Templa
 	StringBuilder builder;
 	MsvcManglingCtx context(builder, frontend.canonicalTypes(), true);
 	if (use_member_encoder) {
-		if (!context.tryAppendCanonicalMemberFunctionTemplateHead(*name, args, primary.template_parameters(), *owner_info, member->access, function)) {
+		if (!context.tryAppendCanonicalMemberFunctionTemplateHead(*name, args, parameters, *owner_info, *member, function)) {
 			builder.reset();
 			return {};
 		}
