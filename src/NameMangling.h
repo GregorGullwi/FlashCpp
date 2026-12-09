@@ -5119,6 +5119,18 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 	CanonicalTypeTransaction transaction(table);
 	StringBuilder builder;
 	ItaniumManglingCtx context(builder);
+	const auto append_builtin = [&](const TypeSpecifierNode& type) -> bool {
+		if (!isFundamentalType(type.category()) || type.has_template_parameter_decl() || type.has_template_parameter_identity() ||
+			type.has_dependent_name_type() || type.has_template_specialization() || type.has_member_class() || type.has_function_signature()) {
+			return false;
+		}
+		const CanonicalTypeImport imported = importCanonicalType(table, type);
+		if (imported.status != CanonicalTypeImportStatus::Supported || table.node(imported.type).kind != CanonicalTypeKind::Builtin) {
+			return false;
+		}
+		context += canonicalBuiltinItaniumTypeCode(table.node(imported.type).builtin);
+		return true;
+	};
 	context += "_Z";
 	const StringHandle qualified_name = gNamespaceRegistry.buildQualifiedIdentifier(ns, *name);
 	bool supported_arguments = false;
@@ -5131,11 +5143,9 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 				!argument.isTypeArgument() || argument.is_pack || argument.is_dependent) {
 				return;
 			}
-			const CanonicalTypeImport imported = importCanonicalType(table, makeTypeSpecifierFromTemplateTypeArg(argument, Token{}));
-			if (imported.status != CanonicalTypeImportStatus::Supported || table.node(imported.type).kind != CanonicalTypeKind::Builtin) {
+			if (!append_builtin(makeTypeSpecifierFromTemplateTypeArg(argument, Token{}))) {
 				return;
 			}
-			output += canonicalBuiltinItaniumTypeCode(table.node(imported.type).builtin);
 		}
 		output += 'E';
 		supported_arguments = true;
@@ -5144,24 +5154,20 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 		builder.reset();
 		return {};
 	}
-	const auto append_type = [&](const CanonicalTypeImport& imported) -> bool {
-		if (imported.status != CanonicalTypeImportStatus::Supported) {
+	const auto append_type = [&](const TypeSpecifierNode& type) -> bool {
+		if (!type.has_template_parameter_decl()) {
+			return append_builtin(type);
+		}
+		// The primary signature already publishes the identity used by the ABI.
+		const auto index = tryGetUnqualifiedCanonicalTemplateParameterIndex(type, primary_id);
+		if (!index || *index >= parameters.size()) {
 			return false;
 		}
-		const CanonicalTypeNode node = table.node(imported.type);
-		if (node.kind == CanonicalTypeKind::Builtin) {
-			context += canonicalBuiltinItaniumTypeCode(node.builtin);
-			return true;
-		}
-		if (node.kind != CanonicalTypeKind::TemplateParameter || table.templateParameterDecl(imported.type) != primary_id) {
-			return false;
-		}
-		const uint32_t index = table.templateParameterIndex(imported.type);
 		char code[sizeof("T4294967295_") - 1];
 		code[0] = 'T';
 		char* end = code + 1;
-		if (index != 0) {
-			end = std::to_chars(end, std::end(code) - 1, index - 1).ptr;
+		if (*index != 0) {
+			end = std::to_chars(end, std::end(code) - 1, *index - 1).ptr;
 		}
 		*end++ = '_';
 		const std::string_view key(code, static_cast<size_t>(end - code));
@@ -5171,17 +5177,12 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 		}
 		return true;
 	};
-	if (!append_type(importCanonicalType(table, pattern.decl_node().type_specifier_node()))) {
+	if (!append_type(pattern.decl_node().type_specifier_node())) {
 		builder.reset();
 		return {};
 	}
 	for (const ASTNode& parameter : pattern.parameter_nodes()) {
-		if (!parameter.is<DeclarationNode>()) {
-			builder.reset();
-			return {};
-		}
-		const auto imported = importCanonicalFunctionParameterType(table, parameter.as<DeclarationNode>().type_specifier_node());
-		if (!append_type(imported)) {
+		if (!parameter.is<DeclarationNode>() || !append_type(parameter.as<DeclarationNode>().type_specifier_node())) {
 			builder.reset();
 			return {};
 		}
