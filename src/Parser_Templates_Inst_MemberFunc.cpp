@@ -3562,6 +3562,19 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 		return new_func_node;
 	}
 
+	auto finalize_member_template_name = [&]() {
+		if (new_func_ref.is_materialized()) {
+			finalize_function_signature_after_definition(new_func_ref);
+		}
+		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC && !functionHasUnresolvedPlaceholderSignature(new_func_ref)) {
+			const auto canonical_name = NameMangling::tryGenerateMsvcFunctionTemplateInstantiationName(template_func, new_func_ref, template_args);
+			if (!canonical_name.empty()) {
+				new_func_ref.set_mangled_name(canonical_name.view(), FunctionDeclarationNode::MangledNameKind::CanonicalTemplateInstantiation);
+			}
+		}
+		compute_and_set_mangled_name(new_func_ref);
+	};
+
 	// Check if the template has a body position stored
 	if (!func_decl.has_template_body_position()) {
 		if (orig_body.has_value()) {
@@ -3620,10 +3633,8 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 					!func_decl.is_static());
 			}
 			new_func_ref.set_definition(substituted_body);
-			finalize_function_after_definition(new_func_ref);
-		} else {
-			compute_and_set_mangled_name(new_func_ref);
 		}
+		finalize_member_template_name();
 		registerAndNormalizeLateMaterializedTopLevelNode(new_func_node);
 		gTemplateRegistry.registerInstantiation(key, new_func_node);
 		return new_func_node;
@@ -3874,11 +3885,7 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 		saved_tokens_[current_pos]->ast_nodes_size_ = ast_nodes_.size();
 	}
 
-	if (new_func_ref.is_materialized()) {
-		finalize_function_after_definition(new_func_ref);
-	} else {
-		compute_and_set_mangled_name(new_func_ref);
-	}
+	finalize_member_template_name();
 
 	// Register the instantiation
 	gTemplateRegistry.registerInstantiation(key, new_func_node);

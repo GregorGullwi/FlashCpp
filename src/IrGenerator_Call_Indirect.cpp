@@ -1938,12 +1938,14 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 		// Vector to hold deduced parameter types (populated for generic lambdas)
 		std::vector<TypeSpecifierNode> param_types;
 
-		// Check if this is an instantiated template function
 		std::string_view func_name = func_decl_node.identifier_token().value();
-		// Always regenerate the symbol name from struct_info so that template
-		// instantiations produce the correct instantiated owner name (e.g.
-		// Box$hash::method) rather than reusing a stale pattern-level name.
-		StringHandle function_name = StringHandle{};
+		const FunctionDeclarationNode* selected_function = &func_decl;
+		if (called_member_func && called_member_func->function_decl.is<FunctionDeclarationNode>()) {
+			selected_function = &called_member_func->function_decl.as<FunctionDeclarationNode>();
+		}
+		// Canonical template names already include the selected primary and concrete owner.
+		StringHandle function_name = selected_function->has_canonical_template_instantiation_name() ?
+			StringTable::getOrInternStringHandle(selected_function->mangled_name()) : StringHandle{};
 
 		// Check if this is a member function - use struct_info to determine
 		if (struct_info && !function_name.isValid()) {
@@ -2003,11 +2005,7 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 			{
 				// Mangle the concrete declaration selected before lowering. Prefer the
 				// declaration from struct_info when it has substituted template types.
-				const FunctionDeclarationNode* func_for_mangling = &func_decl;
-				if (called_member_func &&
-					called_member_func->function_decl.is<FunctionDeclarationNode>()) {
-					func_for_mangling = &called_member_func->function_decl.as<FunctionDeclarationNode>();
-				}
+				const FunctionDeclarationNode* func_for_mangling = selected_function;
 
 				// Get return type and parameter types from the function declaration.
 				// Generic lambda calls can refine this below once sema has normalized

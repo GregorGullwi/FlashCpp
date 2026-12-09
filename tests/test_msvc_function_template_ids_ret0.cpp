@@ -72,6 +72,10 @@ using Deep = SixteenLayers<SixteenLayers<SixteenLayers<SixteenLayers<int>>>>;
 template<class T> int deep_implicit(T*) {
 	return sizeof(T*) == 8 ? 12 : 1;
 }
+
+template<class T> struct DeepMemberOwner {
+	template<class U> int through_deep(U value) const & { return static_cast<int>(value); }
+};
 }
 
 int main() {
@@ -84,6 +88,8 @@ int main() {
 	failures += test_msvc_function_template_ids_control(6) != 6;
 	failures += Holder{}.test_msvc_function_template_ids_member<short>(static_cast<short>(8)) != static_cast<short>(11);
 	failures += deep_implicit(static_cast<Deep*>(nullptr)) != 12;
+	DeepMemberOwner<Deep> nested;
+	failures += nested.through_deep(static_cast<short>(14)) != 14;
 	// The static specialization is deliberately not called here: FlashCpp's
 	// existing call lowering for static explicit specializations is incorrect.
 	// The pinned COFF corpus still checks its MSVC symbol.

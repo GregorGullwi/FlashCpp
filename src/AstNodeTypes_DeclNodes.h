@@ -5026,6 +5026,8 @@ void restoreFunctionDeclarationRewrite(FunctionDeclarationNode& node, const Func
 
 class FunctionDeclarationNode {
 public:
+	enum class MangledNameKind : uint8_t { Ordinary, CanonicalTemplateInstantiation };
+
 	enum ControlFlowFlags : uint8_t {
 		ControlFlowNone = 0,
 		ControlFlowNoReturn = 1u << 0,
@@ -5398,11 +5400,16 @@ public:
 	// Pre-computed mangled name for consistent access across all compiler stages
 	// Generated once during parsing, reused by CodeGen and ObjFileWriter
 	void set_mangled_name(std::string_view name) {
+		set_mangled_name(name, MangledNameKind::Ordinary);
+	}
+	void set_mangled_name(std::string_view name, MangledNameKind kind) {
 		journalFunctionDeclarationRewrite(*this);
 		mangled_name_ = name;
+		mangled_name_kind_ = kind;
 	}
 	std::string_view mangled_name() const { return mangled_name_; }
 	bool has_mangled_name() const { return !mangled_name_.empty(); }
+	bool has_canonical_template_instantiation_name() const { return mangled_name_kind_ == MangledNameKind::CanonicalTemplateInstantiation; }
 
 	// Non-type template argument support for template specializations
 	// Used to generate correct mangled names for get<0>, get<1>, etc.
@@ -5480,6 +5487,7 @@ private:
 	bool has_template_declaration_ = false;	// True if template declaration position is saved (for SFINAE re-parsing)
 
 	bool is_variadic_ = false;  // True if this function has ... ellipsis parameter
+	MangledNameKind mangled_name_kind_ = MangledNameKind::Ordinary;
 	EntityId entity_id_{}; // Published free-function identity; empty for unmigrated declaration families.
 	SaveHandle template_body_position_handle_ = SIZE_MAX;  // Handle to saved position for template body (from Parser::save_token_position())
 	SaveHandle template_declaration_position_handle_ = SIZE_MAX;  // Handle to saved position for template declaration (for SFINAE)
@@ -5541,6 +5549,7 @@ struct FunctionDeclarationJournalSnapshot {
 	CallingConvention calling_convention = CallingConvention::Default;
 	FunctionDeclarationNode::BodyStateTag body_state_tag = FunctionDeclarationNode::BodyStateTag::NotMaterialized;
 	AstOwnershipPhase ownership_phase = AstOwnershipPhase::ConcreteMaterialized;
+	FunctionDeclarationNode::MangledNameKind mangled_name_kind = FunctionDeclarationNode::MangledNameKind::Ordinary;
 	StringHandle substitution_failure_reason;
 	StringHandle lazy_member_registry_key;
 	bool is_member_function = false;
@@ -5582,6 +5591,7 @@ inline FunctionDeclarationJournalSnapshot FunctionDeclarationNode::makeJournalSn
 	snapshot.trailing_return_type_position_handle = trailing_return_type_position_handle_;
 	snapshot.noexcept_expression = noexcept_expression_;
 	snapshot.mangled_name = mangled_name_;
+	snapshot.mangled_name_kind = mangled_name_kind_;
 	snapshot.non_type_template_args = non_type_template_args_;
 	snapshot.outer_template_param_names = outer_template_param_names_;
 	snapshot.outer_template_args = outer_template_args_;
@@ -5634,6 +5644,7 @@ inline void FunctionDeclarationNode::restoreJournalSnapshot(const FunctionDeclar
 	trailing_return_type_position_handle_ = snapshot.trailing_return_type_position_handle;
 	noexcept_expression_ = snapshot.noexcept_expression;
 	mangled_name_ = snapshot.mangled_name;
+	mangled_name_kind_ = snapshot.mangled_name_kind;
 	non_type_template_args_ = snapshot.non_type_template_args;
 	outer_template_param_names_ = snapshot.outer_template_param_names;
 	outer_template_args_ = snapshot.outer_template_args;
