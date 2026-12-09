@@ -76,6 +76,22 @@ template<class T> int deep_implicit(T*) {
 template<class T> struct DeepMemberOwner {
 	template<class U> int through_deep(U value) const & { return static_cast<int>(value); }
 };
+
+int template_and_ordinary(int first, int second) {
+	return first + second;
+}
+
+int call_ordinary_before_template() {
+	return template_and_ordinary(1, 2);
+}
+
+template<class T> int template_and_ordinary(T, int = 0) {
+	return 2;
+}
+
+template<class First, class Second> First repeated_signature(First first, Second, First) {
+	return first;
+}
 }
 
 int main() {
@@ -90,6 +106,9 @@ int main() {
 	failures += deep_implicit(static_cast<Deep*>(nullptr)) != 12;
 	DeepMemberOwner<Deep> nested;
 	failures += nested.through_deep(static_cast<short>(14)) != 14;
+	failures += call_ordinary_before_template() != 3;
+	failures += template_and_ordinary(1) != 2;
+	failures += repeated_signature(8, 2L, 3) != 8;
 	// The static specialization is deliberately not called here: FlashCpp's
 	// existing call lowering for static explicit specializations is incorrect.
 	// The pinned COFF corpus still checks its MSVC symbol.
