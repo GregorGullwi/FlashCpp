@@ -9008,15 +9008,41 @@ ParseResult Parser::parse_primary_expression(ExpressionContext context) {
 					? get_function_decl_node(*template_func_inst)
 					: nullptr;
 			if (template_func_decl != nullptr) {
+				// A non-template overload is preferred over an equally good function
+				// template specialization ([over.match.best]). Compare parameter type
+				// identity directly so the preference does not build extra conversions.
+				const FunctionDeclarationNode* selected_func_decl = template_func_decl;
+				const std::string_view template_parameter_identity =
+					NameMangling::msvcFunctionParameterListIdentity(*template_func_decl);
+				std::vector<ASTNode> ordinary_overloads = gSymbolTable.lookup_all(identifier_token.value());
+				filterPhase1OrdinaryFunctionOverloads(ordinary_overloads);
+				for (const ASTNode& overload : ordinary_overloads) {
+					if (overload.is<TemplateFunctionDeclarationNode>()) {
+						continue;
+					}
+					const FunctionDeclarationNode* ordinary = get_function_decl_node(overload);
+					if (ordinary == nullptr || ordinary == template_func_decl || !ordinary->has_mangled_name() ||
+						template_parameter_identity.empty() || ordinary->is_variadic() != template_func_decl->is_variadic() ||
+						ordinary->parameter_nodes().size() != template_func_decl->parameter_nodes().size() ||
+						args.size() < countMinRequiredArgs(*ordinary) ||
+						(!ordinary->is_variadic() && args.size() > ordinary->parameter_nodes().size()) ||
+						functionHasUnresolvedPlaceholderSignature(*ordinary)) {
+						continue;
+					}
+					if (NameMangling::msvcFunctionParameterListIdentity(*ordinary) == template_parameter_identity) {
+						selected_func_decl = ordinary;
+						break;
+					}
+				}
 				auto function_call_node = emplace_node<ExpressionNode>(
-					makeResolvedCallExpr(*template_func_decl, std::move(args), identifier_token));
+					makeResolvedCallExpr(*selected_func_decl, std::move(args), identifier_token));
 				attachResolvedOrdinaryDirectCallMetadata(
 					function_call_node.as<ExpressionNode>(),
 					current_template_definition_lookup_context_,
 					identifier_token,
 					arg_types,
 					false,
-					*template_func_decl,
+					*selected_func_decl,
 					true,
 					true);
 

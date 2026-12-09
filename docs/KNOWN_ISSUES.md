@@ -1254,9 +1254,10 @@ unconstrained fallback rather than with a second constrained overload.
 ## Remaining Boundary 3B mangling paths
 
 COFF function-template ids encode the published function primary plus canonical
-argument `TypeId`s as `??$Name@Args@`. This covers type-only explicit specializations
-and implicit namespace-scope and ordinary member instantiations with concrete
-non-pack type arguments.
+argument `TypeId`s as `??$Name@Args@`. This covers type-only explicit specializations,
+implicit namespace-scope and ordinary member instantiations with concrete type,
+expanded pack, and integral-like non-type arguments, including auto-deduced
+integral values.
 Data symbols still have compatibility encoders; remaining `$hash` readers are outside
 RTTI. Itanium class-template special members encode published `TemplateDeclId`s and
 argument `TypeId`s, including `aS` assignment operators in definitions and call
@@ -1396,9 +1397,22 @@ EH-table fix.
 
 Calling a static function-template explicit specialization lowers to garbage on
 both ABIs, although its COFF symbol now mangles correctly; the regression pins the
-symbol without calling it. Operator member templates, packs, and non-type
-arguments still need canonical COFF mangling.
+symbol without calling it. Operator member templates and non-integral non-type
+argument identities, including auto-deduced pointer and member-pointer values,
+still need canonical COFF mangling; non-null pointer and structural values stay
+fail-closed until their carriers represent them.
 
 Very long COFF template names also need the MSVC long-name hash encoding.
 The 64-level function-template argument regression emits a full decorated
 name in FlashCpp, while Clang emits a `??@…@` symbol.
+
+## Non-template preference only covers identical ABI parameter lists
+
+When a non-template function and a function-template specialization are both
+viable, `[over.match.best]` prefers the non-template. The parser's template-first
+call path applies that preference only when the MSVC parameter-list encoding is
+identical (`msvcFunctionParameterListIdentity` in
+`Parser_Expr_PrimaryExpr.cpp`); other equal-rank ties still select the template.
+Boundary 5's shared overload engine should carry ordinary-versus-template
+candidate metadata and apply the tie-break during ranking, after which the
+parser comparison can be deleted.

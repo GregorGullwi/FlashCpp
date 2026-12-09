@@ -92,6 +92,38 @@ template<class T> int template_and_ordinary(T, int = 0) {
 template<class First, class Second> First repeated_signature(First first, Second, First) {
 	return first;
 }
+
+template<int N> int implicit_nttp(int value) {
+	return N + value;
+}
+
+template<class... Ts> int implicit_type_pack(Ts...) {
+	return static_cast<int>(sizeof...(Ts));
+}
+
+template<int... Ns> int implicit_value_pack() {
+	return static_cast<int>(sizeof...(Ns));
+}
+
+template<class... Ts> int implicit_empty_type_pack(Ts...) {
+	return static_cast<int>(sizeof...(Ts));
+}
+
+template<int... Ns> int implicit_empty_value_pack() {
+	return static_cast<int>(sizeof...(Ns));
+}
+
+template<auto N> int implicit_auto_nttp() {
+	return static_cast<int>(N);
+}
+
+template<class T> int implicit_default_argument(T, int = 0) {
+	return 2;
+}
+
+int implicit_default_argument(int a, int b) {
+	return a + b;
+}
 }
 
 int main() {
@@ -109,6 +141,14 @@ int main() {
 	failures += call_ordinary_before_template() != 3;
 	failures += template_and_ordinary(1) != 2;
 	failures += repeated_signature(8, 2L, 3) != 8;
+	failures += implicit_nttp<3>(1) != 4;
+	failures += implicit_type_pack<int, long, char>(1, 2L, 'x') != 3;
+	failures += implicit_value_pack<1, 2, 3>() != 3;
+	failures += implicit_empty_type_pack<>() != 0;
+	failures += implicit_empty_value_pack<>() != 0;
+	failures += implicit_auto_nttp<3>() != 3;
+	failures += implicit_default_argument(1) != 2;
+	failures += implicit_default_argument(1, 2) != 3;
 	// The static specialization is deliberately not called here: FlashCpp's
 	// existing call lowering for static explicit specializations is incorrect.
 	// The pinned COFF corpus still checks its MSVC symbol.
