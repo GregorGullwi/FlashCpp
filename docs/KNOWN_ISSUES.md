@@ -1402,9 +1402,12 @@ argument identities, including auto-deduced pointer and member-pointer values,
 still need canonical COFF mangling; non-null pointer and structural values stay
 fail-closed until their carriers represent them.
 
-Very long COFF template names also need the MSVC long-name hash encoding.
-The 64-level function-template argument regression emits a full decorated
-name in FlashCpp, while Clang emits a `??@…@` symbol.
+## COFF RTTI and EH still have legacy symbol spellings
+
+Some COFF RTTI symbol producers still use legacy class spellings for qualified
+vftables and the base and hierarchy descriptors. Long symbols hash those
+existing spellings. Class exception metadata still uses FlashCpp-private
+labels. Native symbol parity for these cases requires updating the producers.
 
 ## Non-template preference only covers identical ABI parameter lists
 

@@ -613,7 +613,7 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 		const int32_t text_section_number = text_symbol->get_section_number();
 		const uint32_t catch_value = function_start + funclet_entry_offset;
 
-		auto* existing = coffi_.get_symbol(catch_symbol_name);
+		auto* existing = findCoffSymbol(catch_symbol_name);
 		if (existing != nullptr) {
 			existing->set_type(0x20);
 			existing->set_storage_class(IMAGE_SYM_CLASS_STATIC);
@@ -622,7 +622,7 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 			return catch_symbol_name;
 		}
 
-		auto* catch_symbol = coffi_.add_symbol(catch_symbol_name);
+		auto* catch_symbol = addCoffSymbol(catch_symbol_name);
 		catch_symbol->set_type(0x20);  // function symbol
 		catch_symbol->set_storage_class(IMAGE_SYM_CLASS_STATIC);
 		catch_symbol->set_section_number(text_section_number);
@@ -727,7 +727,7 @@ void ObjectFileWriter::build_cpp_exception_metadata(std::vector<char>& xdata, ui
 		if (entry.action.empty()) {
 			continue;
 		}
-		auto* action_symbol = coffi_.get_symbol(entry.action);
+		auto* action_symbol = findCoffSymbol(entry.action);
 		if (!action_symbol) {
 			continue;
 		}
@@ -971,7 +971,7 @@ void ObjectFileWriter::build_pdata_entries(uint32_t function_start, uint32_t fun
 			if (entry.action.empty()) {
 				continue;
 			}
-			auto* symbol = coffi_.get_symbol(entry.action);
+			auto* symbol = findCoffSymbol(entry.action);
 			if (!symbol) {
 				continue;
 			}

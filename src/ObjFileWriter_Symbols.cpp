@@ -1,10 +1,126 @@
-#include "ObjFileWriter.h"
-#include "Log.h"
+#include <bit>
 #include <cstring>
 #include <set>
 
+#include "ObjFileWriter.h"
+#include "Log.h"
+
 // ObjFileWriter_Symbols.cpp - Out-of-line method definitions for ObjectFileWriter
 // Part of ObjectFileWriter class (unity build)
+
+namespace {
+
+// MD5 compression, with the message words and digest serialized little-endian.
+void compressCoffNameMd5(std::array<uint32_t, 4>& state, const char* block) {
+	static constexpr std::array<uint32_t, 64> constants{
+		0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+		0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+		0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+		0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+		0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+		0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+		0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+		0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+	};
+	static constexpr std::array<int, 16> rotations{7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21};
+	std::array<uint32_t, 16> words{};
+	for (size_t i = 0; i < words.size(); ++i) {
+		for (size_t byte = 0; byte < 4; ++byte) {
+			words[i] |= static_cast<uint32_t>(static_cast<unsigned char>(block[4 * i + byte])) << (8 * byte);
+		}
+	}
+
+	auto [a, b, c, d] = state;
+	for (size_t i = 0; i < constants.size(); ++i) {
+		uint32_t mix;
+		size_t word;
+		if (i < 16) {
+			mix = (b & c) | (~b & d);
+			word = i;
+		} else if (i < 32) {
+			mix = (d & b) | (~d & c);
+			word = (5 * i + 1) % 16;
+		} else if (i < 48) {
+			mix = b ^ c ^ d;
+			word = (3 * i + 5) % 16;
+		} else {
+			mix = c ^ (b | ~d);
+			word = (7 * i) % 16;
+		}
+		const uint32_t next_b = b + std::rotl(a + mix + constants[i] + words[word], rotations[(i / 16) * 4 + (i % 4)]);
+		a = d;
+		d = c;
+		c = b;
+		b = next_b;
+	}
+	state[0] += a;
+	state[1] += b;
+	state[2] += c;
+	state[3] += d;
+}
+
+} // namespace
+
+std::string_view ObjectFileWriter::hashMsvcName(std::string_view name, MsvcNameHashBuffer& encoded) {
+	const bool escaped = name.starts_with('\1');
+	name.remove_prefix(escaped ? 1 : 0);
+	const uint64_t bit_length = static_cast<uint64_t>(name.size()) * 8;
+	std::array<uint32_t, 4> state{0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
+	constexpr size_t block_size = 64;
+	while (name.size() >= block_size) {
+		compressCoffNameMd5(state, name.data());
+		name.remove_prefix(block_size);
+	}
+
+	std::array<char, 2 * block_size> tail{};
+	std::copy(name.begin(), name.end(), tail.begin());
+	tail[name.size()] = static_cast<char>(0x80);
+	constexpr size_t length_size = sizeof(bit_length);
+	const size_t padded_size = name.size() < block_size - length_size ? block_size : 2 * block_size;
+	for (size_t byte = 0; byte < length_size; ++byte) {
+		tail[padded_size - length_size + byte] = static_cast<char>((bit_length >> (8 * byte)) & 0xff);
+	}
+	compressCoffNameMd5(state, tail.data());
+	if (padded_size > block_size) {
+		compressCoffNameMd5(state, tail.data() + block_size);
+	}
+
+	static constexpr std::string_view hex = "0123456789abcdef";
+	size_t index = 0;
+	if (escaped) {
+		encoded[index++] = '\1';
+	}
+	for (char c : "??@"sv) {
+		encoded[index++] = c;
+	}
+	for (uint32_t word : state) {
+		for (size_t byte = 0; byte < 4; ++byte) {
+			const uint32_t value = (word >> (8 * byte)) & 0xff;
+			encoded[index++] = hex[value >> 4];
+			encoded[index++] = hex[value & 0xf];
+		}
+	}
+	encoded[index++] = '@';
+	return {encoded.data(), index};
+}
+
+std::string_view ObjectFileWriter::coffLinkerName(std::string_view name, MsvcNameHashBuffer& encoded) {
+	const std::string_view decorated = name.substr(name.starts_with('\1') ? 1 : 0);
+	if (decorated.size() >= long_name_threshold && decorated.starts_with('?')) {
+		return hashMsvcName(name, encoded);
+	}
+	return name;
+}
+
+COFFI::symbol* ObjectFileWriter::addCoffSymbol(std::string_view name) {
+	MsvcNameHashBuffer encoded;
+	return coffi_.add_symbol(coffLinkerName(name, encoded));
+}
+
+COFFI::symbol* ObjectFileWriter::findCoffSymbol(std::string_view name) {
+	MsvcNameHashBuffer encoded;
+	return coffi_.get_symbol(coffLinkerName(name, encoded));
+}
 
 // Add function signature information for member functions with class name
 // Returns the mangled name for the function
@@ -38,7 +154,7 @@ void ObjectFileWriter::add_function_symbol(std::string_view mangled_name, uint32
 	pending_functions_.push_back({std::string(mangled_name), section_offset, 0, is_inline, false});
 	if (!is_inline) {
 		auto section_text = coffi_.get_sections()[sectiontype_to_index[SectionType::TEXT]];
-		auto symbol_func = coffi_.add_symbol(mangled_name);
+		auto symbol_func = addCoffSymbol(mangled_name);
 		symbol_func->set_type(IMAGE_SYM_TYPE_FUNCTION);
 		symbol_func->set_storage_class(IMAGE_SYM_CLASS_EXTERNAL);
 		symbol_func->set_section_number(section_text->get_index() + 1);
@@ -58,10 +174,12 @@ void ObjectFileWriter::add_function_symbol(std::string_view mangled_name, uint32
 							mangled_name.find('\n') == std::string_view::npos &&
 							!mangled_name.empty();
 		if (name_is_safe) {
-			std::string export_directive = std::string(" /EXPORT:") + std::string(mangled_name);
+			MsvcNameHashBuffer encoded;
+			const std::string_view linker_name = coffLinkerName(mangled_name, encoded);
+			const std::string_view export_directive = StringBuilder().append(" /EXPORT:").append(linker_name).commit();
 			if (g_enable_debug_output)
 				std::cerr << "Adding export directive: " << export_directive << std::endl;
-			section_drectve->append_data(export_directive.c_str(), export_directive.size());
+			section_drectve->append_data(export_directive.data(), export_directive.size());
 		} else {
 			if (g_enable_debug_output)
 				std::cerr << "Skipping export directive for invalid mangled name: " << mangled_name << std::endl;
@@ -118,9 +236,9 @@ void ObjectFileWriter::add_static_text_symbol(std::string_view symbol_name, uint
 		return;
 	}
 	auto section_text = coffi_.get_sections()[sectiontype_to_index[SectionType::TEXT]];
-	auto* symbol = coffi_.get_symbol(symbol_name);
+	auto* symbol = findCoffSymbol(symbol_name);
 	if (!symbol) {
-		symbol = coffi_.add_symbol(symbol_name);
+		symbol = addCoffSymbol(symbol_name);
 	}
 	symbol->set_type(IMAGE_SYM_TYPE_FUNCTION);
 	symbol->set_storage_class(IMAGE_SYM_CLASS_STATIC);
@@ -180,8 +298,7 @@ void ObjectFileWriter::add_relocation(uint64_t offset, std::string_view symbol_n
 
 void ObjectFileWriter::add_relocation(uint64_t offset, std::string_view symbol_name, uint32_t relocation_type) {
 	// Get the function symbol (name already mangled by Parser)
-	std::string symbol_str(symbol_name);
-	auto* symbol = coffi_.get_symbol(symbol_str);
+	auto* symbol = findCoffSymbol(symbol_name);
 	if (!symbol) {
 		// Symbol not found - add it as an external symbol (for C library functions like puts, printf, etc.)
 
@@ -190,7 +307,7 @@ void ObjectFileWriter::add_relocation(uint64_t offset, std::string_view symbol_n
 		// - storage class IMAGE_SYM_CLASS_EXTERNAL
 		// - value 0
 		// - type 0x20 (function)
-		symbol = coffi_.add_symbol(symbol_str);
+		symbol = addCoffSymbol(symbol_name);
 		symbol->set_value(0);
 		symbol->set_section_number(0);  // 0 = undefined/external symbol
 		symbol->set_type(0x20);	// 0x20 = function type
@@ -200,7 +317,7 @@ void ObjectFileWriter::add_relocation(uint64_t offset, std::string_view symbol_n
 	if (shouldBufferNativeTextReloc(offset)) {
 		native_comdat_text_relocs_.push_back({
 			static_cast<uint32_t>(offset - native_comdat_function_start_),
-			symbol_str,
+			std::string(symbol_name),
 			relocation_type});
 		return;
 	}
@@ -219,11 +336,11 @@ void ObjectFileWriter::add_text_relocation(uint64_t offset, const std::string& s
 	// For COFF format, addend is not used (it's a REL format, not RELA)
 	// The addend is encoded in the instruction itself
 	// Look up the symbol (could be a global variable, function, etc.)
-	auto* symbol = coffi_.get_symbol(symbol_name);
+	auto* symbol = findCoffSymbol(symbol_name);
 	if (!symbol) {
 		// Symbol not found - add it as an external symbol (for globals referenced
 		// from text section but defined in another object file, e.g. extern variables).
-		symbol = coffi_.add_symbol(symbol_name);
+		symbol = addCoffSymbol(symbol_name);
 		symbol->set_value(0);
 		symbol->set_section_number(0);  // 0 = undefined/external symbol
 		symbol->set_type(IMAGE_SYM_TYPE_NOT_FUNCTION);  // unknown type — use null (data safe)
@@ -258,7 +375,7 @@ void ObjectFileWriter::add_data_relocation(std::string_view var_name, std::strin
 	// initializer path writes alongside the relocation record.
 	(void)addend;
 	// Find the variable's symbol to get its offset in the containing data section.
-	auto* var_symbol = coffi_.get_symbol(var_name);
+	auto* var_symbol = findCoffSymbol(var_name);
 	if (!var_symbol)
 		return;
 	if (var_symbol->get_section_number() <= 0) {
@@ -271,9 +388,9 @@ void ObjectFileWriter::add_data_relocation(std::string_view var_name, std::strin
 	uint32_t var_offset = var_symbol->get_value() + offset_in_symbol;
 
 	// Get or create the target symbol
-	auto* target_symbol = coffi_.get_symbol(target_name);
+	auto* target_symbol = findCoffSymbol(target_name);
 	if (!target_symbol) {
-		target_symbol = coffi_.add_symbol(target_name);
+		target_symbol = addCoffSymbol(target_name);
 		target_symbol->set_value(0);
 		target_symbol->set_section_number(0);
 		target_symbol->set_type(0);
@@ -353,10 +470,10 @@ void ObjectFileWriter::add_xdata_relocation(uint32_t xdata_offset, std::string_v
 		std::cerr << "Adding XDATA relocation at offset " << xdata_offset << " for handler: " << handler_name << std::endl;
 
 	// Get or create the exception handler symbol
-	auto* handler_symbol = coffi_.get_symbol(handler_name);
+	auto* handler_symbol = findCoffSymbol(handler_name);
 	if (!handler_symbol) {
 		// Add external symbol for the C++ exception handler
-		handler_symbol = coffi_.add_symbol(handler_name);
+		handler_symbol = addCoffSymbol(handler_name);
 		handler_symbol->set_value(0);
 		handler_symbol->set_section_number(0);  // 0 = undefined/external symbol
 		handler_symbol->set_type(0x20);	// 0x20 = function type
@@ -379,9 +496,9 @@ void ObjectFileWriter::add_xdata_relocation(uint32_t xdata_offset, std::string_v
 }
 
 void ObjectFileWriter::add_rdata_relocation(uint32_t rdata_offset, std::string_view symbol_name, uint32_t relocation_type) {
-	auto* target_symbol = coffi_.get_symbol(symbol_name);
+	auto* target_symbol = findCoffSymbol(symbol_name);
 	if (!target_symbol) {
-		target_symbol = coffi_.add_symbol(symbol_name);
+		target_symbol = addCoffSymbol(symbol_name);
 		target_symbol->set_value(0);
 		target_symbol->set_section_number(0);
 		target_symbol->set_type(0x20);
@@ -547,7 +664,7 @@ std::string ObjectFileWriter::get_or_create_exception_throw_info(TypeCategory ca
 		const std::string catchable_type_symbol(StringBuilder().append("$flash$ct$").append(thrown_descriptor).append('$').append(i).commit());
 		catchable_type_symbols.push_back(catchable_type_symbol);
 
-		auto* catchable_type_sym = coffi_.get_symbol(catchable_type_symbol);
+		auto* catchable_type_sym = findCoffSymbol(catchable_type_symbol);
 		if (catchable_type_sym == nullptr || catchable_type_sym->get_section_number() <= 0) {
 			// MSVC x64 CatchableType COMDATs are 0x24 bytes (28-byte relative
 			// field prefix plus 8 bytes of trailing padding). The CRT reads
@@ -569,7 +686,7 @@ std::string ObjectFileWriter::get_or_create_exception_throw_info(TypeCategory ca
 		}
 	}
 
-	auto* catchable_array_sym = coffi_.get_symbol(catchable_array_symbol);
+	auto* catchable_array_sym = findCoffSymbol(catchable_array_symbol);
 	if (catchable_array_sym == nullptr || catchable_array_sym->get_section_number() <= 0) {
 		std::vector<char> catchable_array_data;
 		const size_t catchable_array_bytes = 4 + catchable_type_symbols.size() * 4;
@@ -593,7 +710,7 @@ std::string ObjectFileWriter::get_or_create_exception_throw_info(TypeCategory ca
 		emitVagueLinkageComdatRdataNamed(catchable_array_symbol, catchable_array_data, catchable_array_relocs, 0);
 	}
 
-	auto* throw_info_sym = coffi_.get_symbol(throw_info_symbol);
+	auto* throw_info_sym = findCoffSymbol(throw_info_symbol);
 	if (throw_info_sym == nullptr || throw_info_sym->get_section_number() <= 0) {
 		std::vector<char> throw_info_data(0x1C, 0);
 		std::vector<NamedComdatReloc> throw_info_relocs;
@@ -617,7 +734,7 @@ void ObjectFileWriter::add_debug_relocation(uint32_t offset, const std::string& 
 				  << " type: 0x" << std::hex << relocation_type << std::dec << std::endl;
 
 	// Get the symbol (could be function symbol or section symbol)
-	auto* symbol = coffi_.get_symbol(symbol_name);
+	auto* symbol = findCoffSymbol(symbol_name);
 	if (!symbol) {
 		// Symbol not found
 		if (true) {
@@ -780,8 +897,7 @@ COFFI::section* ObjectFileWriter::emitComdatSection(std::string_view section_nam
 
 COFFI::symbol* ObjectFileWriter::defineComdatExternalSymbol(COFFI::section* section, std::string_view symbol_name,
 	uint32_t value, bool is_function, bool is_external) {
-	const std::string symbol_key(symbol_name);
-	auto* existing = coffi_.get_symbol(symbol_key);
+	auto* existing = findCoffSymbol(symbol_name);
 	uint32_t replaced_undef_index = 0;
 	bool replace_undef = false;
 	if (existing != nullptr) {
@@ -800,12 +916,12 @@ COFFI::symbol* ObjectFileWriter::defineComdatExternalSymbol(COFFI::section* sect
 	// Non-leader symbols stay IMAGE_SYM_CLASS_STATIC: MSVC LINK treats extra
 	// EXTERNAL symbols in a SELECT_ANY section as ordinary strong definitions
 	// (LNK2005) even though they live in the same COMDAT as the leader.
-	COFFI::symbol* symbol = coffi_.add_symbol(symbol_key);
+	COFFI::symbol* symbol = addCoffSymbol(symbol_name);
 	symbol->set_type(is_function ? IMAGE_SYM_TYPE_FUNCTION : IMAGE_SYM_TYPE_NOT_FUNCTION);
 	symbol->set_storage_class(is_external ? IMAGE_SYM_CLASS_EXTERNAL : IMAGE_SYM_CLASS_STATIC);
 	symbol->set_section_number(section->get_index() + 1);
 	symbol->set_value(value);
-	symbol_index_cache_[symbol_key] = symbol->get_index();
+	symbol_index_cache_.insert_or_assign(std::string(symbol_name), symbol->get_index());
 
 	if (replace_undef) {
 		retargetRelocations(replaced_undef_index, symbol->get_index());
@@ -951,7 +1067,7 @@ void ObjectFileWriter::emitNativeVagueLinkageFunction(std::string_view mangled_n
 
 	if (text_bytes.empty()) {
 		auto section_text = coffi_.get_sections()[sectiontype_to_index[SectionType::TEXT]];
-		auto symbol = coffi_.add_symbol(pending->name);
+		auto symbol = addCoffSymbol(pending->name);
 		symbol->set_type(IMAGE_SYM_TYPE_FUNCTION);
 		symbol->set_storage_class(IMAGE_SYM_CLASS_EXTERNAL);
 		symbol->set_section_number(section_text->get_index() + 1);
@@ -987,7 +1103,7 @@ void ObjectFileWriter::emitNativeVagueLinkageFunction(std::string_view mangled_n
 	native_comdat_leader_section_number_ = static_cast<uint16_t>(text_comdat_section->get_index() + 1);
 
 	for (const PendingNativeStaticSymbol& static_symbol : native_comdat_static_symbols_) {
-		COFFI::symbol* symbol = coffi_.add_symbol(static_symbol.name);
+		COFFI::symbol* symbol = addCoffSymbol(static_symbol.name);
 		symbol->set_type(IMAGE_SYM_TYPE_FUNCTION);
 		symbol->set_storage_class(IMAGE_SYM_CLASS_STATIC);
 		symbol->set_section_number(native_comdat_leader_section_number_);
@@ -1046,7 +1162,7 @@ void ObjectFileWriter::emitInlineFunctionComdats(std::span<const uint8_t> text_d
 			continue;
 		}
 		if (function.length == 0) {
-			auto symbol = coffi_.add_symbol(function.name);
+			auto symbol = addCoffSymbol(function.name);
 			symbol->set_type(IMAGE_SYM_TYPE_FUNCTION);
 			symbol->set_storage_class(IMAGE_SYM_CLASS_EXTERNAL);
 			symbol->set_section_number(coffi_.get_sections()[sectiontype_to_index[SectionType::TEXT]]->get_index() + 1);
