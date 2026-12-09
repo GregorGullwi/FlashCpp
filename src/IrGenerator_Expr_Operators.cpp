@@ -1980,7 +1980,8 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 
 	// Special handling for comma operator
 	// The comma operator evaluates both operands left-to-right and returns the right operand
-	if (op == ",") {
+	if (op == "," && !binaryOperatorNode.has_resolved_member_operator_overload() &&
+		!binaryOperatorNode.has_resolved_free_function_operator_overload()) {
 		// Generate IR for the left-hand side (evaluate for side effects, discard result)
 		visitExpressionNode(binaryOperatorNode.get_lhs().as<ExpressionNode>());
 

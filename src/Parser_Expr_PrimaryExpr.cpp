@@ -4032,7 +4032,7 @@ std::optional<ParseResult> Parser::parse_operator_name(const Token& operator_key
 		operator_name_out = operator_subscript_name;
 	}
 	// Check for operator symbols (+, -, =, ==, +=, <<, etc.)
-	else if (!peek().is_eof() && peek_info().type() == Token::Type::Operator) {
+	else if (!peek().is_eof() && (peek_info().type() == Token::Type::Operator || peek() == ","_tok)) {
 		Token operator_symbol_token = peek_info();
 		std::string_view operator_symbol = operator_symbol_token.value();
 		advance(); // consume operator symbol

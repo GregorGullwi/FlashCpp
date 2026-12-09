@@ -578,15 +578,14 @@ the `TypeSpecifierNode` marker in IR because sema does not publish a selection
 for them. Other `*FromLowering` bridges remain before those query wrappers can
 be deleted.
 
-## Overloaded comma and long comma chains still misbehave
+## Long comma chains still misbehave
 
-A member `operator,` returning `int&&` is treated as an lvalue in forwarding
-deduction and `decltype((cr, 7))` reports `int` instead of `int&&`. Both
-reproduce before and after sema assignment/comma category routing. A comma chain
-of roughly 2,000 terms also segfaults in both builds. Bare function identifiers
-in forwarding deduction still decay to `FnPtr` in FlashCpp while clang and GCC
+A comma chain of roughly 2,000 terms segfaults. Bare function identifiers in
+forwarding deduction still decay to `FnPtr` in FlashCpp while clang and GCC
 deduce a function reference; the regression pins the FlashCpp behavior as a
-control, not a C++20 conformance check.
+control, not a C++20 conformance check. Member and free `operator,` overloads
+are now parsed and lowered as calls, so their selected return type and value
+category are authoritative again.
 
 ## Resolved operator result publication still has orphaned records
 
