@@ -259,7 +259,8 @@ int auto_null_argument(short input) {
 
 template<decltype(nullptr) Value>
 int typed_null_argument(short input) {
-	return Value == nullptr ? input + 7 : -1;
+	// Compare through a pointer because the reference Clang rejects Value == nullptr here.
+	return static_cast<int*>(Value) == nullptr ? input + 7 : -1;
 }
 
 template<auto... Values>

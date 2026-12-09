@@ -63,7 +63,7 @@ struct NullValue {
 struct TypedNullValue {
 	long long number;
 	template<decltype(nullptr) Value = nullptr>
-	TypedNullValue(long long input) : number(Value == nullptr ? input : -1LL) {}
+	TypedNullValue(long long input) : number(static_cast<int*>(Value) == nullptr ? input : -1LL) {}
 };
 
 template<int... Ns>
