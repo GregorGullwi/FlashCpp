@@ -65,6 +65,7 @@ const FunctionDeclarationNode* Parser::tryInstantiateOperatorTemplateForBinary(
 		ConversionRank rhs_rank = ConversionRank::NoMatch;
 		int specificity = 0;
 		const FunctionDeclarationNode* function = nullptr;
+		ASTNode template_node;
 		OperatorTemplateCandidateSource source = OperatorTemplateCandidateSource::Registry;
 	};
 
@@ -106,7 +107,7 @@ const FunctionDeclarationNode* Parser::tryInstantiateOperatorTemplateForBinary(
 			return false;
 		}
 
-		ranked_candidate = {lhs_rank, rhs_rank, specificity, &func_decl, source};
+		ranked_candidate = {lhs_rank, rhs_rank, specificity, &func_decl, ASTNode{}, source};
 		return true;
 	};
 
@@ -145,7 +146,8 @@ const FunctionDeclarationNode* Parser::tryInstantiateOperatorTemplateForBinary(
 
 		return false;
 	};
-	auto addSuccessfulCandidate = [&](const FunctionDeclarationNode& func_decl, OperatorTemplateCandidateSource source, int specificity) {
+	auto addSuccessfulCandidate = [&](const ASTNode& template_node, const FunctionDeclarationNode& func_decl, OperatorTemplateCandidateSource source,
+		int specificity) {
 		if (updateDuplicateCandidateSpecificity(func_decl, specificity)) {
 			return;
 		}
@@ -154,6 +156,7 @@ const FunctionDeclarationNode* Parser::tryInstantiateOperatorTemplateForBinary(
 		if (!tryRankOperatorTemplateCandidate(func_decl, source, specificity, ranked_candidate)) {
 			return;
 		}
+		ranked_candidate.template_node = template_node;
 
 		if (!has_ranked_candidate) {
 			single_candidate = ranked_candidate;
@@ -202,10 +205,10 @@ const FunctionDeclarationNode* Parser::tryInstantiateOperatorTemplateForBinary(
 				if (tmpl_ns.isValid() && !eligible_ns.count(tmpl_ns)) continue;
 				ScopedParserInstantiationContext inst_guard(*this, TemplateInstantiationMode::SoftProbe, StringHandle{});
 				int depth = initial_template_instantiation_depth;
-				if (auto instantiated = try_instantiate_single_template(tmpl, op_name, arg_types, depth)) {
+				if (auto instantiated = try_instantiate_single_template(tmpl, op_name, arg_types, depth, FunctionTemplateInstantiation::SignatureOnly)) {
 					if (const FunctionDeclarationNode* func_decl = get_function_decl_node(*instantiated)) {
 						int specificity = computeFunctionTemplateSpecificity(tmpl.as<TemplateFunctionDeclarationNode>());
-						addSuccessfulCandidate(*func_decl, OperatorTemplateCandidateSource::Registry, specificity);
+						addSuccessfulCandidate(tmpl, *func_decl, OperatorTemplateCandidateSource::Registry, specificity);
 					}
 				}
 			}
@@ -225,11 +228,8 @@ const FunctionDeclarationNode* Parser::tryInstantiateOperatorTemplateForBinary(
 		}
 
 		ScopedParserInstantiationContext guard_instantiation_mode_phase2(*this, TemplateInstantiationMode::SoftProbe, StringHandle{});
-		std::optional<ASTNode> instantiated = try_instantiate_single_template(
-			candidate,
-			op_name,
-			arg_types,
-			template_recursion_depth);
+		std::optional<ASTNode> instantiated = try_instantiate_single_template(candidate, op_name, arg_types, template_recursion_depth,
+			FunctionTemplateInstantiation::SignatureOnly);
 
 		if (instantiated.has_value()) {
 			if (const FunctionDeclarationNode* func_decl = get_function_decl_node(*instantiated)) {
@@ -237,7 +237,7 @@ const FunctionDeclarationNode* Parser::tryInstantiateOperatorTemplateForBinary(
 					? OperatorTemplateCandidateSource::LookupAll
 					: OperatorTemplateCandidateSource::AdlOnly;
 				int specificity = computeFunctionTemplateSpecificity(candidate.as<TemplateFunctionDeclarationNode>());
-				addSuccessfulCandidate(*func_decl, source, specificity);
+				addSuccessfulCandidate(candidate, *func_decl, source, specificity);
 			}
 		}
 	}
@@ -246,8 +246,18 @@ const FunctionDeclarationNode* Parser::tryInstantiateOperatorTemplateForBinary(
 		return nullptr;
 	}
 
+	// Signature probes do not publish function bodies. Materialize only the selected free operator template.
+	auto materializeCandidate = [&](const RankedOperatorTemplateCandidate& candidate) -> const FunctionDeclarationNode* {
+		ScopedParserInstantiationContext inst_guard(*this, TemplateInstantiationMode::SoftProbe, StringHandle{});
+		int depth = initial_template_instantiation_depth;
+		if (auto instantiated = try_instantiate_single_template(candidate.template_node, op_name, arg_types, depth, FunctionTemplateInstantiation::Definition)) {
+			return get_function_decl_node(*instantiated);
+		}
+		return nullptr;
+	};
+
 	if (ranked_candidates.empty()) {
-		return single_candidate.function;
+		return materializeCandidate(single_candidate);
 	}
 
 	std::vector<const RankedOperatorTemplateCandidate*> best_candidates;
@@ -296,7 +306,7 @@ const FunctionDeclarationNode* Parser::tryInstantiateOperatorTemplateForBinary(
 	}
 
 	if (best_candidates.size() == 1) {
-		return best_candidates[0]->function;
+		return materializeCandidate(*best_candidates[0]);
 	}
 
 	return nullptr;

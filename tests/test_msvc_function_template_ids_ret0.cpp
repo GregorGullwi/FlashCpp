@@ -166,10 +166,13 @@ template<class T> T operator+(const FreeOperatorOperand& operand, T value) {
 }
 
 template<class T> bool operator==(const FreeOperatorOperand& operand, T value) {
+	// Member operators with short operands must not instantiate this unrelated candidate's body.
+	static_assert(sizeof(T) >= sizeof(int));
 	return operand.value == static_cast<int>(value);
 }
 
 template<class T> T operator^(const FreeOperatorOperand& operand, T value) {
+	static_assert(sizeof(T) >= sizeof(int));
 	return static_cast<T>(operand.value) ^ value;
 }
 
