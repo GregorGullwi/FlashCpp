@@ -3,6 +3,7 @@
 ??$?0$$VF@DefaultedPack@abi_ctor_template@@QEAA@_J@Z
 ??$?0$01$0?2@ValuePacks@abi_ctor_template@@QEAA@_JAEBU?$ValueTags@$01$0?2@1@@Z
 ??$?0$04@?$ValueOwner@_J@abi_ctor_template@@QEAA@_J@Z
+??$?0$0?0@NullMemberValue@abi_ctor_template@@QEAA@F@Z
 ??$?0$0?2$0A@$00@DefaultValues@abi_ctor_template@@QEAA@F@Z
 ??$?0$0A@@TypedNullValue@abi_ctor_template@@QEAA@_J@Z
 ??$?0$M$$T0A@@NullValue@abi_ctor_template@@QEAA@F@Z

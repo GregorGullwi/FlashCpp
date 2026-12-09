@@ -1267,6 +1267,9 @@ Gate 1 remains open on these active gaps:
   descriptor names for typed matching.
 - Infix converting assignment through a polymorphic class-template base can
   bypass virtual dispatch.
+- Ordinary COFF member functions still need canonical access and virtuality
+  facts in their function-class codes; the generic name encoder assumes public,
+  non-virtual members.
 - Virtual-base secondary slots use private adjustment thunks. Native `vtordisp`
   compatibility requires MSVC construction-time layout, and covariant returns
   need separate return-value adjustment.
@@ -1351,9 +1354,11 @@ symbol without calling it. Explicit member operator calls with template
 arguments do not parse, and calls to explicit specializations of member operator
 templates still bind to the primary body. Pointer, member-pointer, floating,
 and structural non-type values still need canonical COFF function-template
-mangling beyond the supported nullptr cases. Null member-pointer arguments need
-inheritance-aware ABI representations. Non-null pointer and structural values
-stay fail-closed until their ABI encoders consume the published identities.
+mangling beyond the supported nullptr cases. Null `auto` member-pointer arguments
+still need canonical deduced types. Null data-member-pointer arguments with
+unpublished owner facts, including incomplete owners, remain unsupported.
+Non-null pointer and structural values stay fail-closed until their ABI encoders
+consume the published identities.
 
 A member `operator<=>` template can be called directly, but FlashCpp does not
 use it as a rewritten candidate for `<`, `<=`, `>`, `>=`, `==`, or `!=`: rewritten

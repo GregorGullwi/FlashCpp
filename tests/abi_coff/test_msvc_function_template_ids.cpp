@@ -292,6 +292,101 @@ int use_null_template_values() {
 		+ mixed_null_pack<nullptr, static_cast<short>(2), 3LL, nullptr>() + mixed_null_pack<>();
 }
 
+struct NullPlain {
+	int first;
+};
+
+struct NullSecond {
+	long long second;
+};
+
+struct NullSingle : NullPlain {
+	long long other;
+};
+
+struct NullMultiple : NullPlain, NullSecond {
+	short value;
+};
+
+struct NullPolymorphic {
+	virtual int inspect() const = 0;
+	int value;
+};
+
+struct NullVirtual : virtual NullPlain {
+	int value;
+};
+
+struct NullIndirectVirtual : NullVirtual {
+	short other;
+};
+
+template<class T>
+struct NullRecord {
+	T value;
+};
+
+using NullTemplateOwner = NullRecord<long long>;
+using NullPlainPointer = int NullPlain::*;
+constexpr NullPlainPointer named_null = nullptr;
+
+template<NullPlainPointer Member>
+int null_member_plain(short input) {
+	return Member == nullptr ? input + 7 : -1;
+}
+
+template<int NullSingle::* Member>
+int null_member_single(short input) {
+	return Member == nullptr ? input + 7 : -1;
+}
+
+template<int NullMultiple::* Member>
+int null_member_multiple(short input) {
+	return Member == nullptr ? input + 7 : -1;
+}
+
+template<int NullPolymorphic::* Member>
+int null_member_polymorphic(short input) {
+	return Member == nullptr ? input + 7 : -1;
+}
+
+template<int NullVirtual::* Member>
+int null_member_virtual(short input) {
+	return Member == nullptr ? input + 7 : -1;
+}
+
+template<int NullIndirectVirtual::* Member>
+int null_member_indirect_virtual(short input) {
+	return Member == nullptr ? input + 7 : -1;
+}
+
+template<long long NullTemplateOwner::* Member>
+int null_member_template_owner(short input) {
+	return Member == nullptr ? input + 7 : -1;
+}
+
+template<int (NullPlain::* Member)(short)>
+int null_member_function(short input) {
+	return Member == nullptr ? input + 7 : -1;
+}
+
+struct NullReceiver {
+	template<int NullPlain::* Member>
+	short null_member_value(short input) const & {
+		return Member == nullptr ? input : static_cast<short>(-1);
+	}
+};
+
+int use_null_member_template_values() {
+	NullReceiver receiver;
+	return null_member_plain<nullptr>(static_cast<short>(35)) + null_member_plain<named_null>(static_cast<short>(35))
+		+ null_member_single<nullptr>(static_cast<short>(35))
+		+ null_member_multiple<nullptr>(static_cast<short>(35)) + null_member_polymorphic<nullptr>(static_cast<short>(35))
+		+ null_member_virtual<nullptr>(static_cast<short>(35)) + null_member_indirect_virtual<nullptr>(static_cast<short>(35))
+		+ null_member_template_owner<nullptr>(static_cast<short>(35)) + null_member_function<nullptr>(static_cast<short>(35))
+		+ receiver.null_member_value<nullptr>(static_cast<short>(42));
+}
+
 template<int N> int implicit_nttp(int value) {
 	return N + value;
 }
