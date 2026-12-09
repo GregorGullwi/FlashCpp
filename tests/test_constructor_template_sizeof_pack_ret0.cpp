@@ -58,10 +58,15 @@ struct ValueTags {
 	ValueTags(int) {}
 };
 
+template<int... Ns>
+int count_values(const ValueTags<Ns...>&) {
+	return static_cast<int>(sizeof...(Ns));
+}
+
 struct ValuePacks {
 	long long number;
 	template<int... Ns>
-	ValuePacks(long long input, const ValueTags<Ns...>&) : number(input + sizeof...(Ns)) {}
+	ValuePacks(long long input, const ValueTags<Ns...>& tags) : number(input + count_values(tags)) {}
 };
 
 struct EmptyValues {

@@ -2450,7 +2450,8 @@ TypeIndex Parser::substitute_template_parameter(const TypeSpecifierNode& origina
 					placeholder_owner_handle);
 			};
 		for (const TypeInfo::TemplateArgInfo& arg_info : placeholder_info.templateArgs()) {
-			if (expand_direct_type_packs && arg_info.is_pack && !arg_info.is_value && current_grouped_template_environment_ != nullptr) {
+			// Value packs must expand even when direct type-pack substitution is disabled.
+			if (arg_info.is_pack && (arg_info.is_value || (expand_direct_type_packs && current_grouped_template_environment_ != nullptr))) {
 				if (std::optional<TemplateArgumentVector> expanded = expandStoredPack(arg_info)) {
 					for (TemplateTypeArg& element : *expanded) concrete_args.push_back(std::move(element));
 					continue;

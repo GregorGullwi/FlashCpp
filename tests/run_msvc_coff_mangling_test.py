@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / 'tests' / 'abi_coff'
 STATIC_ADJUSTOR = re.compile(r'@[GOW](?:[0-9]|[A-P]+@)E[GH]?[A-D]')
 CALL_TARGET_PREFIXES = {
-    'constructor_templates': ('??$?0',),
+    'constructor_templates': ('??$?0', '??$count_values@'),
     'long_template_names': ('??@',),
     'test_msvc_function_template_ids': ('??$?',),
 }
