@@ -14848,7 +14848,7 @@ void SemanticAnalysis::markOdrUsedSameTypeConstructor(const StructTypeInfo& stru
 }
 
 bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
-	const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type) {
+	const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type, bool allow_implicit_special_member) {
 	if (!expr_node.is<ExpressionNode>() || !arg_type_id || !param_type_id) {
 		return false;
 	}
@@ -14883,7 +14883,10 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 		return false;
 	}
 	const ConstructorDeclarationNode& ctor = selected->function_decl.as<ConstructorDeclarationNode>();
-	if (ctor.is_implicit() || ctor.is_explicitly_defaulted() || ctor.parameter_nodes().empty()) {
+	if (ctor.parameter_nodes().empty()) {
+		return false;
+	}
+	if (!allow_implicit_special_member && (ctor.is_implicit() || ctor.is_explicitly_defaulted())) {
 		return false;
 	}
 	const ASTNode& first_param = ctor.parameter_nodes().front();
@@ -14908,11 +14911,15 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 	slot.value_category = ValueCategory::PRValue;
 	setSlot(key, slot);
 	stats_.slots_filled++;
+	// Publishing an implicit special member also marks it ODR-used; the call is a
+	// no-op for user-provided constructors, which are emitted from their body.
+	markOdrUsedImplicitSpecialMember(*struct_info, ctor);
 	publishInitializerConstructor(expr_node, cast_info_index);
 	return true;
 }
 
-bool SemanticAnalysis::tryAnnotateLocalInitSameTypeConstructor(const ASTNode& expr_node, CanonicalTypeId init_type_id, CanonicalTypeId target_type_id) {
+bool SemanticAnalysis::tryAnnotateLocalInitSameTypeConstructor(const ASTNode& expr_node, CanonicalTypeId init_type_id, CanonicalTypeId target_type_id,
+	bool allow_implicit_special_member) {
 	if (type_context_.get(target_type_id).ref_qualifier != ReferenceQualifier::None) {
 		return false;
 	}
@@ -14923,7 +14930,7 @@ bool SemanticAnalysis::tryAnnotateLocalInitSameTypeConstructor(const ASTNode& ex
 	source_type.set_reference_qualifier(ReferenceQualifier::None);
 	TypeSpecifierNode target_type = materializeTypeSpecifier(type_context_.get(target_type_id));
 	target_type.set_reference_qualifier(ReferenceQualifier::None);
-	return tryAnnotateSameTypeCopyInitConstructor(expr_node, init_type_id, target_type_id, source_type, target_type);
+	return tryAnnotateSameTypeCopyInitConstructor(expr_node, init_type_id, target_type_id, source_type, target_type, allow_implicit_special_member);
 }
 
 bool SemanticAnalysis::tryAnnotateCopyInitConvertingConstructor(const ASTNode& expr_node,
@@ -15263,8 +15270,11 @@ void SemanticAnalysis::tryAnnotateVariableInitializationConversion(
 	}
 
 	const CanonicalTypeId init_type_id = inferExpressionType(init_expr);
-	if (init_type_id && inferExpressionValueCategory(init_expr) == ValueCategory::XValue &&
-		tryAnnotateLocalInitSameTypeConstructor(init_expr, init_type_id, target_type_id)) {
+	// Both lvalues and xvalues select a same-type copy/move constructor. Publish
+	// that selection so lowering never has to reconstruct it from an initializer's
+	// overload-argument reference marker. Prvalues keep guaranteed copy elision.
+	if (init_type_id && inferExpressionValueCategory(init_expr) != ValueCategory::PRValue &&
+		tryAnnotateLocalInitSameTypeConstructor(init_expr, init_type_id, target_type_id, true)) {
 		return;
 	}
 	if (tryAnnotateCopyInitConvertingConstructor(init_expr, target_type_id, context_description, init_type_id)) {
@@ -15375,7 +15385,7 @@ void SemanticAnalysis::tryAnnotateReturnConversion(const ASTNode& expr_node, con
 			const CanonicalTypeId source_type_id = inferExpressionType(expr_node);
 			const bool names_local = lookupLocalType(identifier->getOrInternNameHandle()).value != 0;
 			if (!names_local && source_type_id &&
-				tryAnnotateLocalInitSameTypeConstructor(expr_node, source_type_id, *ctx.current_function_return_type_id)) {
+				tryAnnotateLocalInitSameTypeConstructor(expr_node, source_type_id, *ctx.current_function_return_type_id, false)) {
 				return;
 			}
 		}
@@ -16679,7 +16689,8 @@ void SemanticAnalysis::tryAnnotateSingleArgConversion(const ASTNode& arg,
 	// canonical_types_match returns true due to the hybrid pointer+array descriptor produced
 	// by inferResolvedSymbolType for identifier-based arrays.
 	const bool arg_is_array = arg_type_id && !type_context_.get(arg_type_id).array_dimensions.empty();
-	if (arg_binding_type.has_value() && tryAnnotateSameTypeCopyInitConstructor(arg, arg_type_id, param_type_id, *arg_binding_type, param_type)) {
+	if (arg_binding_type.has_value() &&
+		tryAnnotateSameTypeCopyInitConstructor(arg, arg_type_id, param_type_id, *arg_binding_type, param_type, false)) {
 		return;
 	}
 	if (arg_type_id && !arg_is_array && canonical_types_match(arg_type_id, param_type_id)) {

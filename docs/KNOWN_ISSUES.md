@@ -570,14 +570,20 @@ minimal MSVC translation unit is a useful API check.
 ## Assignment/init still has unresolved ownership paths
 
 Built-in assignment and comma result types, forwarding-deduction categories,
-same-type copy/move selection for published non-prvalue initializers, and throw
+same-type copy/move selection for published glvalue initializers, and throw
 operand canonical types now come from semantic analysis, as do top-level
-direct-call arguments in forwarding deduction. Calls nested under member access,
+direct-call arguments in forwarding deduction. Local copy-initialization from an
+lvalue or xvalue publishes the selected special member on the initializer
+expression, so lowering prefers that semantic fact, then the published source
+value category, before any `TypeSpecifierNode` marker fallback. The demonstrated
+behavior change is xvalue selection of an implicit move constructor. Same-type
+selection still uses `findPreferredSameTypeConstructor`, a prefer-move-else-copy
+heuristic that ignores source cv-qualification, access, and deleted overloads;
+aggregate-member clause lowering does not consume the published selection; and
+by-value parameter annotation keeps the existing plain-object-copy ABI. Return
+statements still use the marker fallback. Calls nested under member access,
 casts, or subscripts, and ternary arguments, still use the parser-local walk.
-Ordinary lvalue local copy-initialization and implicit special members still use
-the `TypeSpecifierNode` marker in IR because sema does not publish a selection
-for them. Other `*FromLowering` bridges remain before those query wrappers can
-be deleted.
+Other `*FromLowering` bridges remain before those query wrappers can be deleted.
 
 ## Long comma chains still misbehave
 
