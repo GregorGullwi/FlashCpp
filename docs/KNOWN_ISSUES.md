@@ -1251,7 +1251,9 @@ COFF function-template ids encode the published function primary plus canonical
 argument `TypeId`s as `??$Name@Args@`. This covers type-only explicit specializations,
 implicit namespace-scope and member instantiations with concrete type, expanded
 pack, and integral-like non-type arguments, including auto-deduced integral
-values. Member call and subscript operator templates use the same path with MSVC's operator code.
+values. Member operator templates whose operator is in `OverloadableOperator`
+use the same path with MSVC's operator code; conversion-function templates still
+use the source-name path.
 Data symbols still have compatibility encoders; remaining `$hash` readers are outside
 RTTI. Itanium class-template special members encode published `TemplateDeclId`s and
 argument `TypeId`s, including `aS` assignment operators in definitions and call
@@ -1391,10 +1393,19 @@ EH-table fix.
 
 Calling a static function-template explicit specialization lowers to garbage on
 both ABIs, although its COFF symbol now mangles correctly; the regression pins the
-symbol without calling it. Other member operator templates and non-integral
-non-type argument identities, including auto-deduced pointer and member-pointer
-values, still need canonical COFF mangling. Non-null pointer and structural values
-stay fail-closed until their carriers represent them.
+symbol without calling it. Explicit member operator calls with template
+arguments do not parse, and calls to explicit specializations of member operator
+templates still bind to the primary body. Non-integral non-type argument
+identities, including auto-deduced pointer and member-pointer values, still need
+canonical COFF mangling. Non-null pointer and structural values stay fail-closed
+until their carriers represent them.
+
+A class with three or more member operator templates can crash with a
+`std::bad_any_cast` to `FunctionDeclarationNode` once two of them are
+instantiated; two templates or one call do not reproduce it. A member
+`operator<=>` template crashes with the same error even when it is the only
+operator template. Free operator templates also still mangle their source name
+(`??$operator+@...`) instead of the MSVC operator code (`??$?H...`).
 
 ## COFF RTTI and EH still have legacy symbol spellings
 

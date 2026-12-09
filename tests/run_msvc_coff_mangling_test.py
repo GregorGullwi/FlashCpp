@@ -12,7 +12,7 @@ CORPUS = ROOT / 'tests' / 'abi_coff'
 STATIC_ADJUSTOR = re.compile(r'@[GOW](?:[0-9]|[A-P]+@)E[GH]?[A-D]')
 CALL_TARGET_PREFIXES = {
     'long_template_names': ('??@',),
-    'test_msvc_function_template_ids': ('??$?R', '??$?A'),
+    'test_msvc_function_template_ids': ('??$?',),
 }
 
 
@@ -165,7 +165,9 @@ def main():
                 if call_target_prefixes:
                     relocations = subprocess.check_output([args.readobj, '--relocations', obj], text=True)
                     for name in expected:
+                        # ??$?0 is a constructor-template id, not an operator template.
                         if any(name.startswith(prefix) for prefix in call_target_prefixes) and \
+                                not name.startswith('??$?0') and \
                                 f'IMAGE_REL_AMD64_REL32 {name.strip()} ' not in relocations:
                             print(f'{compiler}: missing call relocation to {name.strip()}')
                             passed = False
