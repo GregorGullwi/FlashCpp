@@ -102,6 +102,74 @@ struct ImplicitCastInfo {
 	StandardConversionKind trailing_standard_conversion = StandardConversionKind::None;
 };
 
+// --- Sema-owned same-type constructor-selection fact ---
+// The winner pointer is an emission handle only. Identity is the ExprId key plus
+// the owner/type IDs; no table is keyed by that pointer. Nothing here re-runs
+// selection: the fact records the choice sema already made.
+enum class ConstructorSelectionBinding : uint8_t {
+	None,
+	LValueReference,
+	ConstLValueReference,
+	RValueReference,
+	ByValue,
+	DerivedToBaseReference
+};
+
+enum class ConstructorSelectionWinnerFlags : uint8_t {
+	None = 0,
+	WinnerIsDeleted = 1 << 0,
+	WinnerIsNonPublic = 1 << 1,
+	WinnerIsImplicit = 1 << 2,
+	WinnerIsDefaulted = 1 << 3,
+	WinnerIsTemplate = 1 << 4,
+	WinnerIsInherited = 1 << 5,
+	WinnerIsConversionRoute = 1 << 6,
+};
+
+inline ConstructorSelectionWinnerFlags operator|(ConstructorSelectionWinnerFlags a, ConstructorSelectionWinnerFlags b) {
+	return static_cast<ConstructorSelectionWinnerFlags>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
+}
+
+inline bool hasFlag(ConstructorSelectionWinnerFlags flags, ConstructorSelectionWinnerFlags flag) {
+	return (static_cast<uint8_t>(flags) & static_cast<uint8_t>(flag)) != 0;
+}
+
+inline ConstructorSelectionWinnerFlags clearFlag(ConstructorSelectionWinnerFlags flags, ConstructorSelectionWinnerFlags flag) {
+	return static_cast<ConstructorSelectionWinnerFlags>(static_cast<uint8_t>(flags) & ~static_cast<uint8_t>(flag));
+}
+
+// Reference-specific implicit conversion sequence. The rank byte mirrors
+// ConversionRank (declared by OverloadResolution.h) to keep this header free of
+// that dependency and the ICS at 8 bytes.
+struct ConstructorSelectionIcs {
+	static constexpr uint8_t kNoMatchRank = 7;
+
+	uint8_t rank = kNoMatchRank;
+	ConstructorSelectionBinding binding = ConstructorSelectionBinding::None;
+	uint8_t referent_cv = 0;
+	uint8_t user_defined_conversion_count = 0;
+	bool binds_rvalue_to_rvalue_ref = false;
+	bool materializes_temporary = false;
+	bool derived_to_base = false;
+	bool direct_binding = false;
+};
+
+static_assert(sizeof(ConstructorSelectionIcs) == 8, "ConstructorSelectionIcs must be exactly 8 bytes");
+
+struct SemanticConstructorSelectionFact {
+	const ConstructorDeclarationNode* winner = nullptr;		 // emission handle, never a key
+	SourceLocation use_location{};
+	ConstructorSelectionIcs ics;
+	ExprId expression{};
+	TypeId owner_type_id{};
+	CanonicalTypeId source_type_id{};
+	CanonicalTypeId target_type_id{};
+	ValueCategory source_value_category = ValueCategory::PRValue;
+	ConstructorSelectionWinnerFlags flags = ConstructorSelectionWinnerFlags::None;
+};
+
+static_assert(sizeof(SemanticConstructorSelectionFact) == 48, "constructor selection fact must stay at 48 bytes");
+
 // --- Canonical type descriptor (stored in TypeContext, indexed by CanonicalTypeId) ---
 
 enum class CanonicalTypeFlags : uint8_t {
@@ -362,53 +430,147 @@ private:
 	ChunkedVector<SemanticExprInfo, kResultChunkSize> results_;
 };
 
+// Sparse ExprId-keyed facts stored in one pinned, chunked arena. Entries stay
+// sorted by ExprId, so binary search keeps lookups logarithmic without per-node
+// allocations and references remain stable when the arena grows. Re-publication
+// after rollback can arrive out of order, so insertion keeps the sorted position
+// instead of assuming append order.
+template <typename Fact, uint32_t ChunkSize>
+class SparseExprFactsTable {
+protected:
+	struct Entry {
+		uint32_t id = 0;
+		Fact fact{};
+	};
+
+	size_t findIndex(ExprId id) const {
+		if (!id) {
+			throw InternalError("sparse semantic facts: invalid ExprId");
+		}
+		size_t low = 0;
+		size_t high = entries_.size();
+		while (low < high) {
+			const size_t middle = low + (high - low) / 2;
+			if (entries_[middle].id < id.value) {
+				low = middle + 1;
+			} else {
+				high = middle;
+			}
+		}
+		return low;
+	}
+
+	const Fact* findEntry(ExprId id) const {
+		const size_t index = findIndex(id);
+		if (index == entries_.size() || entries_[index].id != id.value) {
+			return nullptr;
+		}
+		return &entries_[index].fact;
+	}
+
+	ExprId idAt(size_t index) const { return ExprId{entries_[index].id}; }
+
+	Fact& insertEntryAt(size_t index, ExprId id, const Fact& fact) {
+		entries_.emplace_back(Entry{});
+		for (size_t next = entries_.size() - 1; next > index; --next) {
+			entries_[next] = std::move(entries_[next - 1]);
+		}
+		entries_[index].id = id.value;
+		entries_[index].fact = fact;
+		return entries_[index].fact;
+	}
+
+	Fact& getOrCreateEntry(ExprId id) {
+		const size_t index = findIndex(id);
+		if (index < entries_.size() && idAt(index) == id) {
+			return entries_[index].fact;
+		}
+		return insertEntryAt(index, id, Fact{});
+	}
+
+	const Fact& publishEntry(ExprId id, const Fact& fact) {
+		const size_t index = findIndex(id);
+		if (index < entries_.size() && idAt(index) == id) {
+			entries_[index].fact = fact;
+			return entries_[index].fact;
+		}
+		return insertEntryAt(index, id, fact);
+	}
+
+	void eraseEntry(ExprId id) {
+		if (!id) {
+			return;
+		}
+		const size_t index = findIndex(id);
+		if (index < entries_.size() && entries_[index].id == id.value) {
+			// Entries are append-only in ExprId order; the matching entry is the
+			// last one that can be removed by truncation only when it is at the
+			// end. Other removals shift the tail inside the pinned arena.
+			for (size_t next = index + 1; next < entries_.size(); ++next) {
+				entries_[next - 1] = std::move(entries_[next]);
+			}
+			entries_.pop_back();
+		}
+	}
+
+	void eraseEntriesAfter(ExprId mark) {
+		while (!entries_.empty() && entries_[entries_.size() - 1].id > mark.value) {
+			entries_.pop_back();
+		}
+	}
+
+	size_t entryCount() const { return entries_.size(); }
+
+private:
+	ChunkedVector<Entry, ChunkSize> entries_;
+};
+
 // One facts record per published expression ExprId, allocated on first use.
-class SemanticBinaryOperationFactsTable {
+class SemanticBinaryOperationFactsTable : public SparseExprFactsTable<SemanticBinaryOperationFacts, 64> {
 public:
 	SemanticBinaryOperationFacts& getOrCreate(ExprId id) {
 		if (!id) {
 			throw InternalError("semantic binary operation facts: invalid ExprId");
 		}
-		return facts_[id.value];
+		return getOrCreateEntry(id);
 	}
 
 	const SemanticBinaryOperationFacts* find(ExprId id) const {
 		if (!id) {
 			return nullptr;
 		}
-		const auto it = facts_.find(id.value);
-		if (it == facts_.end() || !it->second.operand_common_type) {
-			return nullptr;
-		}
-		return &it->second;
+		const SemanticBinaryOperationFacts* facts = findEntry(id);
+		return facts != nullptr && facts->operand_common_type ? facts : nullptr;
 	}
 
-	void erase(ExprId id) {
-		if (id) {
-			facts_.erase(id.value);
-		}
-	}
+	void erase(ExprId id) { eraseEntry(id); }
 
 	// Rollback also has to drop facts whose ExprId already exceeds the published
 	// count; those come from stale holders that outlived an earlier rollback.
-	void eraseAfter(ExprId mark) {
-		for (auto it = facts_.begin(); it != facts_.end();) {
-			if (it->first > mark.value) {
-				it = facts_.erase(it);
-			} else {
-				++it;
-			}
+	void eraseAfter(ExprId mark) { eraseEntriesAfter(mark); }
+
+	size_t size() const { return entryCount(); }
+};
+
+// Sparse ExprId-keyed publication of same-type constructor-selection facts.
+// Shares the pinned sorted arena with the binary-operation facts table: only
+// expressions that publish a fact pay for it, and rollback truncates entries.
+class SemanticConstructorSelectionFactsTable : public SparseExprFactsTable<SemanticConstructorSelectionFact, 64> {
+public:
+	const SemanticConstructorSelectionFact& publish(const SemanticConstructorSelectionFact& fact) {
+		if (!fact.expression) {
+			throw InternalError("constructor selection fact: invalid ExprId");
 		}
+		return publishEntry(fact.expression, fact);
 	}
 
-	size_t size() const { return facts_.size(); }
+	const SemanticConstructorSelectionFact* find(ExprId id) const { return findEntry(id); }
 
-private:
-	// ExprId is global across all semantic expression results, so binary facts
-	// are sparse rather than dense by construction. A map avoids allocating a
-	// dense vector over every unrelated expression's ID; the value is trivially
-	// copyable and nodes are stable across growth.
-	std::unordered_map<uint32_t, SemanticBinaryOperationFacts> facts_;
+	void erase(ExprId id) { eraseEntry(id); }
+
+	void eraseAfter(ExprId mark) { eraseEntriesAfter(mark); }
+
+	size_t size() const { return entryCount(); }
 };
 
 // --- Conversion context (what kind of conversion site) ---

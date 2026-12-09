@@ -84,6 +84,38 @@ void printCandidates(const SemanticAnalysis& sema, const ConstructorDeclarationN
 	}
 }
 
+const char* constructorSelectionBindingName(ConstructorSelectionBinding binding) {
+	switch (binding) {
+		case ConstructorSelectionBinding::None:
+			return "none";
+		case ConstructorSelectionBinding::LValueReference:
+			return "lvalue-ref";
+		case ConstructorSelectionBinding::ConstLValueReference:
+			return "const-lvalue-ref";
+		case ConstructorSelectionBinding::RValueReference:
+			return "rvalue-ref";
+		case ConstructorSelectionBinding::ByValue:
+			return "by-value";
+		case ConstructorSelectionBinding::DerivedToBaseReference:
+			return "derived-to-base-ref";
+	}
+	return "unknown";
+}
+
+void printConstructorSelectionFact(const SemanticConstructorSelectionFact& fact) {
+	const std::string_view winner_name = fact.winner != nullptr ? StringTable::getStringView(fact.winner->name()) : std::string_view{};
+	FLASH_LOG_FORMAT(General, Info, "  ctor-selection expr={} winner='{}' owner_type={} source_cat={}", fact.expression.value,
+		winner_name, fact.owner_type_id.value, valueCategoryName(fact.source_value_category));
+	FLASH_LOG_FORMAT(General, Info, "    types source={} target={} binding={} rank={} rvalue_ref={} direct={}", fact.source_type_id.value,
+		fact.target_type_id.value, constructorSelectionBindingName(fact.ics.binding), conversionRankName(static_cast<ConversionRank>(fact.ics.rank)),
+		fact.ics.binds_rvalue_to_rvalue_ref, fact.ics.direct_binding);
+	FLASH_LOG_FORMAT(General, Info, "    ics cv={} udc={} implicit={} defaulted={} non_public={} template={} deleted={} use={}:{}",
+		static_cast<int>(fact.ics.referent_cv), static_cast<int>(fact.ics.user_defined_conversion_count),
+		hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsImplicit), hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsDefaulted),
+		hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsNonPublic), hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsTemplate),
+		hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsDeleted), fact.use_location.line, fact.use_location.column);
+}
+
 void printCast(const SemanticAnalysis& sema, CastInfoIndex index, ValueCategory source_category, const char* label) {
 	const auto casts = sema.castInfoTable();
 	if (!index || static_cast<size_t>(index.value - 1) >= casts.size()) {
@@ -115,6 +147,9 @@ void dumpPublishedFacts(const FrontendContext& context, const SemanticAnalysis& 
 			printCast(sema, info.cast_info_index, info.source_value_category, "cast");
 		}
 		printCast(sema, info.initializer_constructor_cast_info_index, info.source_value_category, "initializer-ctor");
+		if (const SemanticConstructorSelectionFact* fact = context.constructorSelectionFacts().find(ExprId{raw})) {
+			printConstructorSelectionFact(*fact);
+		}
 	}
 	FLASH_LOG(General, Info, "=== End semantic facts ===");
 }
