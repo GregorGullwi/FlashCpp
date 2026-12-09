@@ -1338,7 +1338,8 @@ private:
 	bool handleLValueCompoundAssignment(const ExprResult& lhs_operands,
 										const ExprResult& rhs_operands,
 										const Token& token,
-										std::string_view op);
+										std::string_view op,
+										const ExpressionNode& expression_node);
 
 	// Helper functions to emit store instructions
 	// These can be used by both the unified handler and special-case code

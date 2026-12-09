@@ -418,15 +418,6 @@ public:
 		return node.has_value() && normalized_root_nodes_.count(node.raw_pointer()) > 0;
 	}
 
-	// Look up the compound assignment back-conversion slot (keyed by BinaryOperatorNode address).
-	// Returns non-empty when sema annotated a commonType→lhsType result back-conversion.
-	std::optional<SemanticSlot> getCompoundAssignBackConv(const void* binop_key) const {
-		auto it = compound_assign_back_conv_.find(binop_key);
-		if (it == compound_assign_back_conv_.end())
-			return {};
-		return it->second;
-	}
-
 	// Look up the pre-resolved callable operator() for a call node.
 	// Returns nullptr when no positive annotation was stored. Use the Query variant
 	// when the caller must distinguish "not yet analyzed" from "analyzed and absent".
@@ -832,18 +823,6 @@ private:
 	// The caller may pass precomputed operand type IDs to avoid re-running inference on hot paths.
 	void tryAnnotateBinaryOperandConversions(const BinaryOperatorNode& bin_op, CanonicalTypeId lhs_type_id, CanonicalTypeId rhs_type_id);
 
-	// C++20 [expr.ass]/7: for compound assignment E1 op= E2, the result of the
-	// arithmetic is converted back from the common type to the LHS type
-	// (equivalent to static_cast<T1>(E1 op E2)).  Annotate this on the
-	// BinaryOperatorNode so codegen can verify sema ownership.
-	void tryAnnotateCompoundAssignBackConversion(const BinaryOperatorNode& bin_op,
-												 CanonicalTypeId lhs_type_id, CanonicalTypeId rhs_type_id);
-
-	// Shared helper: build a back-conversion SemanticSlot from source_type → target_type
-	// and store it in compound_assign_back_conv_ keyed on &bin_op.
-	void storeCompoundAssignBackConvSlot(const BinaryOperatorNode& bin_op,
-										 CanonicalTypeId source_type_id, CanonicalTypeId target_type_id);
-
 	// C++20 [expr.shift]: shift operands undergo independent integral promotions,
 	// NOT the usual arithmetic conversions.  Each operand is promoted separately
 	// (bool/char/short → int); the result type is the promoted LHS type.
@@ -1052,11 +1031,6 @@ private:
 
 	// Side table: expression node pointer → semantic slot.
 	std::unordered_map<const void*, SemanticSlot> semantic_slots_;
-
-	// Side table: BinaryOperatorNode pointer → back-conversion slot for compound assignments.
-	// Stores the commonType→lhsType conversion that C++20 [expr.ass]/7 requires after the
-	// arithmetic is performed in the promoted common type.
-	std::unordered_map<const void*, SemanticSlot> compound_assign_back_conv_;
 
 	// Side table: call-expression pointer -> resolved operator() declaration.
 	// Populated by tryResolveCallableOperator for struct-typed callable objects.

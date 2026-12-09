@@ -6685,36 +6685,10 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				}
 				if (is_shift && needs_binary_type_inference) {
 					tryAnnotateShiftOperandPromotions(e, lhs_type_id, rhs_type_id);
-					// C++20 [expr.ass]/7: shift compound assignment back-conversion
-					// from promoted LHS type to original LHS type.
-					if (is_compound_assign && lhs_type_id) {
-						const CanonicalTypeDesc& lhs_desc = type_context_.get(lhs_type_id);
-						if (!lhs_desc.pointer_levels.empty() || lhs_desc.category() == TypeCategory::Struct ||
-							lhs_desc.category() == TypeCategory::Invalid || isPlaceholderAutoType(lhs_desc.category())) {
-							// Skip non-primitive types
-						} else {
-							const TypeCategory lhs_cat = resolveEnumUnderlyingTypeCategory(lhs_desc.type_index);
-							const TypeCategory promoted_cat = promote_integer_type(lhs_cat);
-							if (promoted_cat != lhs_cat) {
-								CanonicalTypeDesc promoted_desc;
-								promoted_desc.type_index = nativeTypeIndex(promoted_cat);
-								const CanonicalTypeId promoted_id = type_context_.intern(promoted_desc);
-								CanonicalTypeDesc lhs_base_desc;
-								lhs_base_desc.type_index = nativeTypeIndex(lhs_cat);
-								const CanonicalTypeId lhs_base_id = type_context_.intern(lhs_base_desc);
-								storeCompoundAssignBackConvSlot(e, promoted_id, lhs_base_id);
-							}
-						}
-					}
 				} else if ((is_arithmetic || is_bitwise || is_comparison ||
 							(is_compound_assign && !is_shift)) &&
 						   needs_binary_type_inference) {
 					tryAnnotateBinaryOperandConversions(e, lhs_type_id, rhs_type_id);
-					// C++20 [expr.ass]/7: compound assignment back-conversion
-					// from common type to LHS type. Annotate so codegen can verify.
-					if (is_compound_assign) {
-						tryAnnotateCompoundAssignBackConversion(e, lhs_type_id, rhs_type_id);
-					}
 				}
 			} else if constexpr (std::is_same_v<T, UnaryOperatorNode>) {
 				// Resolve unary * on struct operands to operator*() before
@@ -11243,9 +11217,6 @@ void SemanticAnalysis::invalidatePublishedResultsAfter(ExprId mark) {
 	for (auto& entry : semantic_slots_) {
 		clear_stale(entry.second.expression_result_id);
 	}
-	for (auto& entry : compound_assign_back_conv_) {
-		clear_stale(entry.second.expression_result_id);
-	}
 	for (auto& entry : resolved_qualified_identifier_table_) {
 		clear_stale(entry.second.addressability_result_id);
 	}
@@ -15535,10 +15506,12 @@ void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, c
 		return;
 	}
 	const std::string_view op = bin_op.op();
-	// Assignment, comma, spaceship, logical operators, and overloaded operators
-	// have their own result rules; compound assignment also needs a separate
-	// back-conversion fact.
-	if (tok::isAssignmentOp(op) || tok::isLogicalOp(op) || op == "," || op == "<=>" ||
+	const bool is_compound_assignment = isCompoundAssignmentOp(op);
+	// Simple assignment, comma, spaceship, logical operators, and overloaded
+	// operators have their own result rules. A compound assignment still performs
+	// a builtin binary operation, so it publishes the operand facts of E1 op E2
+	// together with the [expr.ass]/7 back-conversion instead of being cleared.
+	if ((tok::isAssignmentOp(op) && !is_compound_assignment) || tok::isLogicalOp(op) || op == "," || op == "<=>" ||
 		bin_op.has_resolved_operator_overload()) {
 		clear();
 		return;
@@ -15558,18 +15531,27 @@ void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, c
 		clear();
 		return;
 	}
-	// Restrict facts to published builtin/enum operands. Pointer and array
-	// shapes have their own conversion rules and stay on the existing path.
-	if (!lhs_desc.structural_type_id || !rhs_desc.structural_type_id) {
+	// Restrict facts to builtin/enum scalar operands. Pointer and array shapes
+	// have their own conversion rules and stay on the existing path.
+	if (descriptorHasProjectablePointerOrArray(lhs_desc) || descriptorHasProjectablePointerOrArray(rhs_desc)) {
 		clear();
 		return;
 	}
 	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
-	auto is_scalar_operand = [&](TypeId type_id) {
-		const CanonicalTypeKind kind = nodeUnderQualifiersAndReferences(table, type_id).kind;
-		return kind == CanonicalTypeKind::Builtin || kind == CanonicalTypeKind::Enum;
+	auto is_scalar_operand = [&](const CanonicalTypeDesc& desc) {
+		// A primitive arithmetic type's TypeCategory is its canonical identity;
+		// by construction it carries no structural TypeId.
+		if (is_standard_arithmetic_type(desc.category())) {
+			return true;
+		}
+		// Enum identity is nominal, so it must be published structurally.
+		// Fail closed rather than classify an enum from its category alone.
+		if (desc.category() != TypeCategory::Enum || !desc.structural_type_id) {
+			return false;
+		}
+		return nodeUnderQualifiersAndReferences(table, desc.structural_type_id).kind == CanonicalTypeKind::Enum;
 	};
-	if (!is_scalar_operand(lhs_desc.structural_type_id) || !is_scalar_operand(rhs_desc.structural_type_id)) {
+	if (!is_scalar_operand(lhs_desc) || !is_scalar_operand(rhs_desc)) {
 		clear();
 		return;
 	}
@@ -15578,7 +15560,7 @@ void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, c
 	};
 	const TypeCategory promoted_lhs = promotedCategory(lhs_desc);
 	const TypeCategory promoted_rhs = promotedCategory(rhs_desc);
-	const bool is_shift = tok::isShiftOp(op);
+	const bool is_shift = tok::isShiftOp(op) || tok::isShiftAssignmentOp(op);
 	const TypeCategory common = is_shift ? promoted_lhs : get_common_type(promoted_lhs, promoted_rhs);
 	if (common == TypeCategory::Invalid) {
 		clear();
@@ -15592,6 +15574,28 @@ void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, c
 		CanonicalTypeDesc rhs_desc_promoted;
 		rhs_desc_promoted.type_index = nativeTypeIndex(promoted_rhs);
 		facts.rhs_conversion_type = type_context_.intern(rhs_desc_promoted);
+	}
+	if (is_compound_assignment) {
+		// [expr.ass]/7: the operation result converts back to E1's type. The LHS
+		// operand slot may already have been rewritten to the operation common
+		// type, so recover E1's own type from the source of the annotated
+		// conversion. Without an annotated conversion the operand type is
+		// unchanged and lhs_id is E1's type.
+		CanonicalTypeId left_type_id = lhs_id;
+		if (bin_op.get_lhs().is<ExpressionNode>()) {
+			const auto lhs_slot = getSlot(static_cast<const void*>(&bin_op.get_lhs().as<ExpressionNode>()));
+			if (lhs_slot.has_value() && lhs_slot->cast_info_index) {
+				left_type_id = cast_info_table_[lhs_slot->cast_info_index.value - 1].source_type_id;
+			}
+		}
+		const CanonicalTypeDesc& left_desc = type_context_.get(left_type_id);
+		if (common != left_desc.category()) {
+			// E1's own category, not its enum arithmetic type, is the conversion
+			// target; an enum left operand converts back to the enum type.
+			CanonicalTypeDesc lhs_back_desc;
+			lhs_back_desc.type_index = left_desc.type_index;
+			facts.compound_back_conversion_type = type_context_.intern(lhs_back_desc);
+		}
 	}
 	facts_table.getOrCreate(id) = facts;
 }
@@ -15686,91 +15690,6 @@ void SemanticAnalysis::tryAnnotateBinaryOperandConversions(const BinaryOperatorN
 
 	tryAnnotateConversionByTypeId(bin_op.get_lhs(), common_type_id, lhs_type_id);
 	tryAnnotateConversionByTypeId(bin_op.get_rhs(), common_type_id, rhs_type_id);
-}
-
-// --- Compound assignment back-conversion annotation ---
-// C++20 [expr.ass]/7: E1 op= E2 is equivalent to E1 = static_cast<T1>(E1 op E2).
-// When the common type differs from the LHS type, the arithmetic result must be
-// converted back from common type to LHS type.  Annotate this on the
-// BinaryOperatorNode so that codegen hard enforcement can verify sema ownership.
-
-// Shared helper: build an ImplicitCastInfo for source_type -> target_type and
-// store the resulting SemanticSlot in compound_assign_back_conv_ keyed on &bin_op.
-// Both shift and non-shift compound assignments use this same slot structure.
-void SemanticAnalysis::storeCompoundAssignBackConvSlot(const BinaryOperatorNode& bin_op,
-													   CanonicalTypeId source_type_id, CanonicalTypeId target_type_id) {
-	const CanonicalTypeDesc& src_desc = type_context_.get(source_type_id);
-	const CanonicalTypeDesc& tgt_desc = type_context_.get(target_type_id);
-	const CanonicalTypeAlias src_canonical = canonicalize_type_alias(src_desc.type_index);
-	const CanonicalTypeAlias tgt_canonical = canonicalize_type_alias(tgt_desc.type_index);
-	const ConversionPlan plan = buildConversionPlan(src_canonical.typeEnum(), tgt_canonical.typeEnum());
-	if (!plan.is_valid || plan.rank == ConversionRank::UserDefined)
-		return;
-
-	ImplicitCastInfo cast_info;
-	cast_info.source_type_id = source_type_id;
-	cast_info.target_type_id = target_type_id;
-	cast_info.cast_kind = plan.kind;
-	cast_info.value_category_after = ValueCategory::PRValue;
-
-	const CastInfoIndex idx = allocateCastInfo(cast_info);
-
-	SemanticSlot slot;
-	slot.type_id = target_type_id;
-	slot.cast_info_index = idx;
-	slot.value_category = ValueCategory::PRValue;
-
-	compound_assign_back_conv_[static_cast<const void*>(&bin_op)] = slot;
-	stats_.slots_filled++;
-
-	FLASH_LOG(General, Debug, "SemanticAnalysis: annotated compound assign back-conversion ",
-			  static_cast<int>(src_desc.category()), " -> ", static_cast<int>(tgt_desc.category()),
-			  " (kind=", static_cast<int>(plan.kind), ")");
-}
-
-void SemanticAnalysis::tryAnnotateCompoundAssignBackConversion(const BinaryOperatorNode& bin_op,
-															   CanonicalTypeId lhs_type_id, CanonicalTypeId rhs_type_id) {
-	if (!lhs_type_id)
-		lhs_type_id = inferExpressionType(bin_op.get_lhs());
-	if (!rhs_type_id)
-		rhs_type_id = inferExpressionType(bin_op.get_rhs());
-	if (!lhs_type_id || !rhs_type_id)
-		return;
-
-	const CanonicalTypeDesc& lhs_desc = type_context_.get(lhs_type_id);
-	const CanonicalTypeDesc& rhs_desc = type_context_.get(rhs_type_id);
-
-	// Same guards as tryAnnotateBinaryOperandConversions
-	if (!lhs_desc.pointer_levels.empty() || !rhs_desc.pointer_levels.empty())
-		return;
-	if (!lhs_desc.array_dimensions.empty() || !rhs_desc.array_dimensions.empty())
-		return;
-	if (lhs_desc.category() == TypeCategory::Struct || rhs_desc.category() == TypeCategory::Struct)
-		return;
-	if (lhs_desc.category() == TypeCategory::Invalid || rhs_desc.category() == TypeCategory::Invalid)
-		return;
-	if (isPlaceholderAutoType(lhs_desc.category()) || isPlaceholderAutoType(rhs_desc.category()))
-		return;
-
-	const TypeCategory lhs_cat = resolveEnumUnderlyingTypeCategory(lhs_desc.type_index);
-	const TypeCategory rhs_cat = resolveEnumUnderlyingTypeCategory(rhs_desc.type_index);
-
-	const TypeCategory common_cat = get_common_type(lhs_cat, rhs_cat);
-	if (common_cat == TypeCategory::Invalid)
-		return;
-	if (lhs_cat == common_cat)
-		return; // No back-conversion needed
-
-	// Build the back-conversion: common -> lhs_base
-	CanonicalTypeDesc common_desc;
-	common_desc.type_index = nativeTypeIndex(common_cat);
-	const CanonicalTypeId common_type_id = type_context_.intern(common_desc);
-
-	CanonicalTypeDesc lhs_base_desc;
-	lhs_base_desc.type_index = nativeTypeIndex(lhs_cat);
-	const CanonicalTypeId lhs_base_id = type_context_.intern(lhs_base_desc);
-
-	storeCompoundAssignBackConvSlot(bin_op, common_type_id, lhs_base_id);
 }
 
 // --- Shift operand independent promotion annotation ---

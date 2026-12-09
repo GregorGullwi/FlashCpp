@@ -296,14 +296,21 @@ struct SemanticExprInfo {
 	TypeId throw_operand_type_id{};
 };
 
-// Grammar facts for a binary expression, distinct from its result type.
-// [expr.arith.conv] and [expr.shift] determine operand conversion types;
-// [expr.ass], [expr.comma], and the logical/comparison rules determine the
-// result type separately.
+// Grammar facts for a binary expression, distinct from its result type. Each
+// field is a type the C++20 grammar distinguishes; none is a candidate for
+// another:
+// - operand_common_type: [expr.arith.conv] operation type, or the promoted LHS
+//   result type for [expr.shift].
+// - rhs_conversion_type: [expr.shift] promotes the RHS independently, so it is
+//   not the operation type.
+// - compound_back_conversion_type: [expr.ass]/7 converts the operation result
+//   back to E1's type, which is not the operation type.
+// [expr.comma], the logical operators, and the comparison/spaceship result
+// rules publish no operand facts.
 struct SemanticBinaryOperationFacts {
 	CanonicalTypeId operand_common_type{};
-	// [expr.shift] promotes the RHS independently of the result type.
 	CanonicalTypeId rhs_conversion_type{};
+	CanonicalTypeId compound_back_conversion_type{};
 };
 
 // Stable, context-owned semantic expression results. ExprId values remain
