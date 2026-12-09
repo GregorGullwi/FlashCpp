@@ -786,6 +786,8 @@ private:
 	// plain object copy. Local initialization publishes the selected special member
 	// even when it is implicit so the IR prefers that fact; a narrow
 	// TypeSpecifierNode marker fallback remains for shapes with no selection.
+	const StructMemberFunction* selectSameTypeInitializationConstructor(const StructTypeInfo& struct_info, const TypeSpecifierNode& source_type,
+		ValueCategory source_category, bool include_implicit, const Token& source_token) const;
 	bool tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
 		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type, bool allow_implicit_special_member);
 	void publishInitializerConstructor(const ASTNode& init_expr, CastInfoIndex cast_info_index);
