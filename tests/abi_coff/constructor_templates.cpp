@@ -57,6 +57,54 @@ struct ForwardingPack {
 	ForwardingPack(int value, Args&&...) : number(value) {}
 };
 
+template<class T, int N>
+struct ValueTag {
+	T value;
+	ValueTag(T input) : value(input) {}
+};
+
+struct DeducedValue {
+	long long number;
+	template<class T, int N>
+	DeducedValue(const ValueTag<T, N>& input) : number(input.value + N) {}
+};
+
+struct DefaultValues {
+	long long number;
+	template<int Bias = -3, unsigned Scale = 0, bool Enabled = true>
+	DefaultValues(short input) : number(input + Bias + Scale + Enabled) {}
+};
+
+template<class T>
+struct ValueOwner {
+	long long number;
+	template<int Bias = 5>
+	ValueOwner(T input) : number(input + Bias) {}
+};
+
+struct AutoValue {
+	long long number;
+	template<auto Bias = 3LL>
+	AutoValue(short input) : number(input + Bias) {}
+};
+
+template<int... Ns>
+struct ValueTags {
+	ValueTags(int) {}
+};
+
+struct ValuePacks {
+	long long number;
+	template<int... Ns>
+	ValuePacks(long long input, const ValueTags<Ns...>&) : number(input + sizeof...(Ns)) {}
+};
+
+struct EmptyValues {
+	long long number;
+	template<int... Ns>
+	EmptyValues(short input) : number(input + sizeof...(Ns)) {}
+};
+
 long long use_constructor_templates() {
 	const Payload first{3};
 	const Payload second{5};
@@ -84,5 +132,17 @@ long long use_constructor_packs() {
 	DefaultedPack empty(10LL);
 	DefaultedPack nonempty(11LL, 12);
 	return first.number + second.number + third.number + fourth.number + fifth.number + sixth.number + empty.number + nonempty.number;
+}
+
+long long use_constructor_values() {
+	ValueTag<short, -3> tag(static_cast<short>(45));
+	DeducedValue deduced(tag);
+	DefaultValues defaults(static_cast<short>(44));
+	ValueOwner<long long> owned(37LL);
+	AutoValue automatic(static_cast<short>(39));
+	ValueTags<2, -3> tags(0);
+	ValuePacks packed(40LL, tags);
+	EmptyValues empty_values(static_cast<short>(42));
+	return deduced.number + defaults.number + owned.number + automatic.number + packed.number + empty_values.number;
 }
 }

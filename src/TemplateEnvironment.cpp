@@ -375,15 +375,19 @@ TemplateEnvironmentSnapshot buildTemplateEnvironmentSnapshot(
 	return buildTemplateEnvironmentSnapshot(param_names, args, nullptr);
 }
 
-TemplateEnvironmentSnapshot tryBuildDeducedTypePackSnapshot(std::span<const TemplateParameterNode> params, std::span<const TemplateTypeArg> args,
+TemplateEnvironmentSnapshot tryBuildDeducedTemplatePackSnapshot(std::span<const TemplateParameterNode> params, std::span<const TemplateTypeArg> args,
 	const TemplateEnvironmentSnapshot* parent) {
-	if (std::ranges::count_if(params, &TemplateParameterNode::is_variadic) != 1 ||
-		std::ranges::any_of(params, [](const TemplateParameterNode& param) { return param.kind() != TemplateParameterKind::Type; })) {
+	if (std::ranges::count_if(params, &TemplateParameterNode::is_variadic) != 1) {
 		return {};
+	}
+	for (const TemplateParameterNode& param : params) {
+		if (param.kind() != TemplateParameterKind::Type && param.kind() != TemplateParameterKind::NonType) {
+			return {};
+		}
 	}
 	const size_t fixed_count = params.size() - 1;
 	if (args.size() < fixed_count) {
-		throw InternalError("Deduced constructor template is missing a type argument");
+		throw InternalError("Deduced constructor template is missing an argument");
 	}
 
 	// Successful deduction supplies a single argument for every fixed parameter.

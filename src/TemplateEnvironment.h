@@ -115,7 +115,7 @@ TemplateEnvironmentSnapshot buildTemplateEnvironmentSnapshot(
 TemplateEnvironmentSnapshot buildTemplateEnvironmentSnapshot(
 	std::span<const StringHandle> param_names,
 	std::span<const TypeInfo::TemplateArgInfo> args);
-TemplateEnvironmentSnapshot tryBuildDeducedTypePackSnapshot(std::span<const TemplateParameterNode> params, std::span<const TemplateTypeArg> args,
+TemplateEnvironmentSnapshot tryBuildDeducedTemplatePackSnapshot(std::span<const TemplateParameterNode> params, std::span<const TemplateTypeArg> args,
 	const TemplateEnvironmentSnapshot* parent);
 bool hasTemplateEnvironmentSnapshotBindings(const TemplateEnvironmentSnapshot& snapshot);
 void populateTemplateEnvironmentLegacyViews(
