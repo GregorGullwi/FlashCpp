@@ -564,6 +564,7 @@
     <ClInclude Include="src\StructHierarchyWalk.h" />
     <ClInclude Include="src\StructInfoSet.h" />
     <ClInclude Include="src\SemanticAnalysis.h" />
+    <ClInclude Include="src\SemanticFactsDump.h" />
     <ClInclude Include="src\SymbolTable.h" />
     <ClInclude Include="src\TemplateConstraintSubsumption.h" />
     <ClInclude Include="src\TemplateInstantiationHelper.h" />
