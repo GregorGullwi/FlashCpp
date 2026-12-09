@@ -88,6 +88,27 @@ template<class T> struct CallOperatorOwner {
 	template<class U> T operator()(U value) const & {
 		return offset + static_cast<T>(value);
 	}
+	template<class U> T operator[](U value) const & {
+		return offset - static_cast<T>(value);
+	}
+};
+
+template<int N> struct SubscriptIntTag {};
+template<class... Ts> struct SubscriptTypePack {};
+
+struct SubscriptOperator {
+	template<class T> T operator[](T value) const & {
+		return value;
+	}
+	template<int N> int operator[](SubscriptIntTag<N>) const & {
+		return N;
+	}
+};
+
+struct SubscriptPackOperator {
+	template<class... Ts> int operator[](SubscriptTypePack<Ts...>) const & {
+		return static_cast<int>(sizeof...(Ts));
+	}
 };
 
 int template_and_ordinary(int first, int second) {
@@ -155,6 +176,13 @@ int main() {
 	failures += callable(static_cast<short>(3)) != 3;
 	CallOperatorOwner<long long> class_template_callable{38LL};
 	failures += class_template_callable(static_cast<short>(4)) != 42LL;
+	SubscriptOperator subscriptable;
+	failures += subscriptable[static_cast<short>(3)] != 3;
+	failures += subscriptable[SubscriptIntTag<5>{}] != 5;
+	SubscriptPackOperator pack_subscriptable;
+	failures += pack_subscriptable[SubscriptTypePack<int, long>{}] != 2;
+	CallOperatorOwner<long long> class_template_subscriptable{38LL};
+	failures += class_template_subscriptable[static_cast<short>(4)] != 34LL;
 	failures += call_ordinary_before_template() != 3;
 	failures += template_and_ordinary(1) != 2;
 	failures += repeated_signature(8, 2L, 3) != 8;
