@@ -157,6 +157,22 @@ template<class First, class Second> First repeated_signature(First first, Second
 	return first;
 }
 
+struct FreeOperatorOperand {
+	int value;
+};
+
+template<class T> T operator+(const FreeOperatorOperand& operand, T value) {
+	return static_cast<T>(operand.value) + value;
+}
+
+template<class T> bool operator==(const FreeOperatorOperand& operand, T value) {
+	return operand.value == static_cast<int>(value);
+}
+
+template<class T> T operator^(const FreeOperatorOperand& operand, T value) {
+	return static_cast<T>(operand.value) ^ value;
+}
+
 template<int N> int implicit_nttp(int value) {
 	return N + value;
 }
@@ -222,6 +238,11 @@ int main() {
 	failures += (binary_owner + static_cast<short>(4)) != 42LL;
 	CallOperatorOwner<long long> class_template_subscriptable{38LL};
 	failures += class_template_subscriptable[static_cast<short>(4)] != 34LL;
+	FreeOperatorOperand free_operand{38};
+	failures += (free_operand + static_cast<short>(4)) != 42;
+	failures += test_msvc_function_template_ids::operator+(free_operand, static_cast<short>(4)) != 42;
+	failures += (free_operand == 38) != true;
+	failures += (free_operand ^ 4LL) != 34LL;
 	failures += call_ordinary_before_template() != 3;
 	failures += template_and_ordinary(1) != 2;
 	failures += repeated_signature(8, 2L, 3) != 8;

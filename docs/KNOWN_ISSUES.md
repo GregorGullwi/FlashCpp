@@ -1251,7 +1251,7 @@ COFF function-template ids encode the published function primary plus canonical
 argument `TypeId`s as `??$Name@Args@`. This covers type-only explicit specializations,
 implicit namespace-scope and member instantiations with concrete type, expanded
 pack, and integral-like non-type arguments, including auto-deduced integral
-values. Member operator templates whose operator is in `OverloadableOperator`
+values. Free and member operator templates whose operator is in `OverloadableOperator`
 use the same path with MSVC's operator code; conversion-function templates still
 use the source-name path.
 Data symbols still have compatibility encoders; remaining `$hash` readers are outside
@@ -1410,8 +1410,7 @@ a legacy approximation of `[over.match.oper]`, not C++20 rewriting. The long-ter
 fix belongs in architecture boundary 5's shared overload engine; boundary 4 must
 publish the selected `<=>` and its rewrite form on the expression result so IR
 lowering can emit `(a <=> b) < 0` and the synthesized comparison members can be
-deleted. Free operator templates also still mangle their source name
-(`??$operator+@...`) instead of the MSVC operator code (`??$?H...`).
+deleted.
 
 ## COFF RTTI and EH still have legacy symbol spellings
 

@@ -20,6 +20,13 @@
 ??$?6F@BinaryOperator@test_msvc_function_template_ids@@QEGBAFF@Z
 ??$?TF@BinaryOperator@test_msvc_function_template_ids@@QEGBAFF@Z
 ??$?_2F@CompoundAssignOperator@test_msvc_function_template_ids@@QEGBAFF@Z
+??$?HF@test_msvc_function_template_ids@@YAFAEBUFreeOperatorOperand@0@F@Z
+??$?8H@test_msvc_function_template_ids@@YA_NAEBUFreeOperatorOperand@0@H@Z
+??$?T_J@test_msvc_function_template_ids@@YA_JAEBUFreeOperatorOperand@0@_J@Z
+?use_free_operator@test_msvc_function_template_ids@@YAFXZ
+?use_qualified_free_operator@test_msvc_function_template_ids@@YAFXZ
+?use_free_comparison_operator@test_msvc_function_template_ids@@YA_NXZ
+?use_free_bitwise_operator@test_msvc_function_template_ids@@YA_JXZ
 ??$implicit_nttp@$02@test_msvc_function_template_ids@@YAHH@Z
 ??$implicit_type_pack@HJD@test_msvc_function_template_ids@@YAHHJD@Z
 ??$implicit_value_pack@$00$01$02@test_msvc_function_template_ids@@YAHXZ

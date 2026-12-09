@@ -4217,7 +4217,8 @@ public:
 	bool tryAppendFunctionTemplateHeadImpl(StringHandle primary_name, std::span<const TemplateTypeArg> args,
 		std::span<const TemplateParameterNode> parameters, const TypeInfo* owner_info, std::span<const std::string_view> namespaces, bool is_const,
 		ReferenceQualifier ref, bool is_static) {
-		if (!tryAppendFunctionTemplateId(primary_name, args, parameters, OverloadableOperator::None)) {
+		const OverloadableOperator operator_kind = overloadableOperatorFromFunctionName(primary_name.view());
+		if (!tryAppendFunctionTemplateId(primary_name, args, parameters, operator_kind)) {
 			return false;
 		}
 		if (owner_info != nullptr) {

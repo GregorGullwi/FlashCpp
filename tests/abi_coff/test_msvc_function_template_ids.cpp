@@ -182,6 +182,42 @@ long long use_class_template_subscript_operator() {
 	return subscriptable[static_cast<short>(4)];
 }
 
+struct FreeOperatorOperand {
+	int value;
+};
+
+template<class T> T operator+(const FreeOperatorOperand& operand, T value) {
+	return static_cast<T>(operand.value) + value;
+}
+
+template<class T> bool operator==(const FreeOperatorOperand& operand, T value) {
+	return operand.value == static_cast<int>(value);
+}
+
+template<class T> T operator^(const FreeOperatorOperand& operand, T value) {
+	return static_cast<T>(operand.value) ^ value;
+}
+
+short use_free_operator() {
+	FreeOperatorOperand operand{38};
+	return operand + static_cast<short>(4);
+}
+
+short use_qualified_free_operator() {
+	FreeOperatorOperand operand{38};
+	return test_msvc_function_template_ids::operator+(operand, static_cast<short>(4));
+}
+
+bool use_free_comparison_operator() {
+	FreeOperatorOperand operand{38};
+	return operand == 38;
+}
+
+long long use_free_bitwise_operator() {
+	FreeOperatorOperand operand{38};
+	return operand ^ 4LL;
+}
+
 template<int N> int implicit_nttp(int value) {
 	return N + value;
 }
