@@ -182,6 +182,40 @@ long long use_class_template_subscript_operator() {
 	return subscriptable[static_cast<short>(4)];
 }
 
+struct ConversionTemplate {
+	template<class T> operator T() const & {
+		return static_cast<T>(42);
+	}
+};
+
+template<class T> struct ConversionTemplateOwner {
+	T value;
+	template<class U> operator U() const & {
+		return static_cast<U>(value);
+	}
+};
+
+struct PointerConversionTemplate {
+	template<class T> operator T*() const {
+		return nullptr;
+	}
+};
+
+short use_conversion_template() {
+	ConversionTemplate source;
+	return static_cast<short>(source);
+}
+
+int use_class_template_conversion() {
+	ConversionTemplateOwner<long long> source{43LL};
+	return static_cast<int>(source);
+}
+
+int* use_pointer_conversion_template() {
+	PointerConversionTemplate source;
+	return static_cast<int*>(source);
+}
+
 struct FreeOperatorOperand {
 	int value;
 };

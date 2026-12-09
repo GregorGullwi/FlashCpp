@@ -157,6 +157,25 @@ template<class First, class Second> First repeated_signature(First first, Second
 	return first;
 }
 
+struct ConversionTemplate {
+	template<class T> operator T() const & {
+		return static_cast<T>(42);
+	}
+};
+
+template<class T> struct ConversionTemplateOwner {
+	T value;
+	template<class U> operator U() const & {
+		return static_cast<U>(value);
+	}
+};
+
+struct PointerConversionTemplate {
+	template<class T> operator T*() const {
+		return nullptr;
+	}
+};
+
 struct FreeOperatorOperand {
 	int value;
 };
@@ -241,6 +260,12 @@ int main() {
 	failures += (binary_owner + static_cast<short>(4)) != 42LL;
 	CallOperatorOwner<long long> class_template_subscriptable{38LL};
 	failures += class_template_subscriptable[static_cast<short>(4)] != 34LL;
+	ConversionTemplate conversion_source;
+	failures += static_cast<short>(conversion_source) != 42;
+	ConversionTemplateOwner<long long> class_template_conversion_source{43LL};
+	failures += static_cast<int>(class_template_conversion_source) != 43;
+	PointerConversionTemplate pointer_conversion_source;
+	failures += static_cast<int*>(pointer_conversion_source) != nullptr;
 	FreeOperatorOperand free_operand{38};
 	failures += (free_operand + static_cast<short>(4)) != 42;
 	failures += test_msvc_function_template_ids::operator+(free_operand, static_cast<short>(4)) != 42;

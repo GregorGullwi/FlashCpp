@@ -23,6 +23,12 @@
 ??$?HF@test_msvc_function_template_ids@@YAFAEBUFreeOperatorOperand@0@F@Z
 ??$?8H@test_msvc_function_template_ids@@YA_NAEBUFreeOperatorOperand@0@H@Z
 ??$?T_J@test_msvc_function_template_ids@@YA_JAEBUFreeOperatorOperand@0@_J@Z
+??$?BF@ConversionTemplate@test_msvc_function_template_ids@@QEGBAFXZ
+??$?BH@?$ConversionTemplateOwner@_J@test_msvc_function_template_ids@@QEGBAHXZ
+??$?BH@PointerConversionTemplate@test_msvc_function_template_ids@@QEBAPEAHXZ
+?use_conversion_template@test_msvc_function_template_ids@@YAFXZ
+?use_class_template_conversion@test_msvc_function_template_ids@@YAHXZ
+?use_pointer_conversion_template@test_msvc_function_template_ids@@YAPEAHXZ
 ?use_free_operator@test_msvc_function_template_ids@@YAFXZ
 ?use_qualified_free_operator@test_msvc_function_template_ids@@YAFXZ
 ?use_free_comparison_operator@test_msvc_function_template_ids@@YA_NXZ
