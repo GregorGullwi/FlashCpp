@@ -4415,6 +4415,26 @@ private:
 		return true;
 	}
 
+	bool tryAppendNullMemberPointerTemplateArgument(TypeId type) {
+		const CanonicalTypeKind kind = table_.node(type).kind;
+		if (kind != CanonicalTypeKind::MemberObjectPointer && kind != CanonicalTypeKind::MemberFunctionPointer) {
+			throw InternalError("MSVC null member-pointer argument requires a canonical member-pointer type");
+		}
+		int64_t null_value = 0;
+		if (kind == CanonicalTypeKind::MemberObjectPointer) {
+			const TypeId owner = resolvePublishedCanonicalOwner(table_, table_.memberPointerOwner(type));
+			if (!table_.hasRecordProperties(owner) || !table_.hasVirtualBaseSchema(owner)) {
+				return false;
+			}
+			// A vptr or virtual-base representation keeps offset zero distinct from a data member.
+			const auto facts = table_.recordProperties(owner).facts;
+			null_value = hasCanonicalRecordFact(facts, CanonicalRecordFacts::Polymorphic) || table_.virtualBaseCount(owner) != 0 ? 0 : -1;
+		}
+		out() += "$0";
+		appendMsvcNumber(out(), null_value);
+		return true;
+	}
+
 	// Integral and nullptr non-type values use MSVC's `$0` + number form; a parameter
 	// declared `auto`/`decltype(auto)` prefixes the deduced type with `$M`.
 	// Identities the ABI encodes as a symbol stay fail-closed until their target
@@ -4446,6 +4466,23 @@ private:
 			identity.kind != FlashCpp::NonTypeValueIdentityKind::Nullptr && !null_member_pointer) {
 			return false;
 		}
+		if ((identity.kind == FlashCpp::NonTypeValueIdentityKind::Nullptr || null_member_pointer) && parameter != nullptr && parameter->has_type() &&
+			!isPlaceholderAutoType(parameter->type_specifier_node().category())) {
+			TypeSpecifierNode declared = normalizeTypeSpecifierForMangling(parameter->type_specifier_node());
+			if (declared.category() == TypeCategory::MemberObjectPointer || declared.category() == TypeCategory::MemberFunctionPointer ||
+				declared.has_member_class() || declared.has_member_class_entity() || declared.has_member_class_type_id()) {
+				tryBindPublishedMemberClassEntity(declared);
+				const auto type = tryImportEncodableSyntaxType(declared);
+				if (!type) {
+					return false;
+				}
+				const TypeId unqualified = table_.withoutTopLevelQualifiers(*type);
+				const auto kind = table_.node(unqualified).kind;
+				if (kind == CanonicalTypeKind::MemberObjectPointer || kind == CanonicalTypeKind::MemberFunctionPointer) {
+					return tryAppendNullMemberPointerTemplateArgument(unqualified);
+				}
+			}
+		}
 		bool auto_typed = false;
 		if (parameter != nullptr && parameter->kind() == TemplateParameterKind::NonType && parameter->has_type()) {
 			const TypeSpecifierNode& declared = parameter->type_specifier_node();
@@ -4466,13 +4503,6 @@ private:
 			out() += auto_typed ? "0" : "$0";
 			appendMsvcNumber(out(), identity.value);
 			return true;
-		case FlashCpp::NonTypeValueIdentityKind::MemberPointer:
-			if (identity.isNullMemberPointer()) {
-				out() += auto_typed ? "0" : "$0";
-				appendMsvcNumber(out(), 0);
-				return true;
-			}
-			return false;
 		default:
 			return false;
 		}

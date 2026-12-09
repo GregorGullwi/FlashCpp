@@ -62,3 +62,13 @@
 ??$null_member@$M$$T0A@@NullValueMember@test_msvc_function_template_ids@@QEGBAFF@Z
 ??$null_member@$M$$T0A@@?$NullValueOwner@_J@test_msvc_function_template_ids@@QEGBA_JF@Z
 ?use_null_template_values@test_msvc_function_template_ids@@YAHXZ
+??$null_member_plain@$0?0@test_msvc_function_template_ids@@YAHF@Z
+??$null_member_multiple@$0?0@test_msvc_function_template_ids@@YAHF@Z
+??$null_member_polymorphic@$0A@@test_msvc_function_template_ids@@YAHF@Z
+??$null_member_virtual@$0A@@test_msvc_function_template_ids@@YAHF@Z
+??$null_member_indirect_virtual@$0A@@test_msvc_function_template_ids@@YAHF@Z
+??$null_member_template_owner@$0?0@test_msvc_function_template_ids@@YAHF@Z
+??$null_member_function@$0A@@test_msvc_function_template_ids@@YAHF@Z
+??$null_member_value@$0?0@NullReceiver@test_msvc_function_template_ids@@QEGBAFF@Z
+?use_null_member_template_values@test_msvc_function_template_ids@@YAHXZ
+??$null_member_single@$0?0@test_msvc_function_template_ids@@YAHF@Z

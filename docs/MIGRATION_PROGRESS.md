@@ -52,13 +52,17 @@ integral `auto` values, and `auto` values of type `decltype(nullptr)`. Free and
 member operator templates use MSVC operator codes; conversion templates use
 `?B` with the conversion target in the result type. Free-operator candidate
 selection probes signatures before materializing the selected body.
+Explicitly typed null member-pointer arguments use their canonical declared
+type. Data-member pointers select `-1` or `0` from the owner's published
+polymorphism and virtual-base facts; member-function pointers use `0`.
 
 Concrete class-template specializations use canonical COFF owners for
 constructors, destructors, and assignments. Virtual assignment definitions,
 vtable entries, and secondary adjustor thunks use `??4`. Constructor templates
 encode type and integral-like arguments, integral and nullptr `auto` values,
-and a single deduced type or value pack. Snapshot bindings preserve the pack's
-parameter kind and empty-pack marker independently of enclosing class arguments.
+explicitly typed null member pointers, and a single deduced type or value pack.
+Snapshot bindings preserve the pack's parameter kind and empty-pack marker
+independently of enclosing class arguments.
 Constructors with virtual bases emit one `??0` symbol with the hidden
 most-derived initialization flag.
 

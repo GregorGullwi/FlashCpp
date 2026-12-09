@@ -101,6 +101,16 @@ struct TypedNullValue {
 	TypedNullValue(long long input) : number(input) {}
 };
 
+struct NullMemberOwner {
+	int first;
+};
+
+struct NullMemberValue {
+	long long number;
+	template<int NullMemberOwner::* Member = nullptr>
+	NullMemberValue(short input) : number(Member == nullptr ? input : -1) {}
+};
+
 template<int... Ns>
 struct ValueTags {
 	ValueTags(int) {}
@@ -160,9 +170,11 @@ long long use_constructor_values() {
 	AutoValue automatic(static_cast<short>(39));
 	NullValue null_value(static_cast<short>(42));
 	TypedNullValue typed_null_value(42LL);
+	NullMemberValue null_member_value(static_cast<short>(42));
 	ValueTags<2, -3> tags(0);
 	ValuePacks packed(40LL, tags);
 	EmptyValues empty_values(static_cast<short>(42));
-	return deduced.number + defaults.number + owned.number + automatic.number + packed.number + empty_values.number + null_value.number + typed_null_value.number;
+	return deduced.number + defaults.number + owned.number + automatic.number + packed.number + empty_values.number + null_value.number
+		+ typed_null_value.number + null_member_value.number;
 }
 }
