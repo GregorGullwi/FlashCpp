@@ -5756,7 +5756,8 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 						}
 						const TemplateFunctionDeclarationNode& sibling =
 							entry.as<TemplateFunctionDeclarationNode>();
-						if (&sibling == &published_template || !sibling.has_template_decl_id()) {
+						if (&sibling == &published_template || !sibling.has_template_decl_id() ||
+							front_end.templateDecls().primaryFunctionTemplateOwner(sibling.template_decl_id()) != owner) {
 							continue;
 						}
 						stampFunctionTemplateOwnParameters(published_template, sibling.template_decl_id());

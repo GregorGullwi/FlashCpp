@@ -4134,13 +4134,16 @@ public:
 	// template-id owns a fresh back-reference scope; its completed spelling is
 	// copied into the symbol without entering the symbol's name table, matching
 	// the owner and signature tables that follow it.
-	void appendFunctionTemplateHead(StringHandle primary_name, std::span<const TemplateTypeArg> args, const TypeInfo* owner_info,
+	bool tryAppendFunctionTemplateHead(StringHandle primary_name, std::span<const TemplateTypeArg> args, const TypeInfo* owner_info,
 		std::span<const std::string_view> namespaces, bool is_const, ReferenceQualifier ref, bool is_static) {
 		out() += "??$";
 		template_scopes_.emplace_back();
 		appendName(StringTable::getStringView(primary_name));
 		if (!tryAppendFunctionTemplateArguments(args)) {
-			throw CompileError("MSVC function-template mangling: unsupported canonical type argument");
+			out().reset();
+			template_scopes_.pop_back();
+			output_.reset();
+			return false;
 		}
 		out() += '@';
 		const std::string template_id(out().preview());
@@ -4155,12 +4158,13 @@ public:
 			} else {
 				appendMsvcMemberFunctionNameQualifierCode(out(), is_const, ref);
 			}
-			return;
+			return true;
 		}
 		for (auto it = namespaces.rbegin(); it != namespaces.rend(); ++it) {
 			appendName(*it);
 		}
 		out() += "@YA";
+		return true;
 	}
 
 	void appendSyntaxType(const TypeSpecifierNode& syntax, MsvcTypeUse use) {
@@ -4976,12 +4980,56 @@ inline MangledName generateMsvcFunctionTemplateMangledName(std::string_view func
 	StringBuilder builder;
 	MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), !isTemplateInstantiationOwner(struct_name, namespace_path));
 	const bool is_static = owner_info != nullptr && publishedFunctionTemplateIsStatic(*primary, StringTable::getOrInternStringHandle(func_name));
-	context.appendFunctionTemplateHead(*primary_name, type_template_args, owner_info, namespace_path, is_const_method, function_ref_qualifier, is_static);
+	if (!context.tryAppendFunctionTemplateHead(*primary_name, type_template_args, owner_info, namespace_path, is_const_method, function_ref_qualifier,
+		is_static)) {
+		throw CompileError("MSVC function-template mangling: unsupported canonical type argument");
+	}
 	context.appendSyntaxType(return_type, MsvcTypeUse::Result);
 	for (const TypeSpecifierNode& param_type : param_types) {
 		context.appendSyntaxType(param_type, MsvcTypeUse::Parameter);
 	}
 	context.appendFunctionEnd(param_types.empty(), is_variadic, false);
+	return MangledName(builder.commit());
+}
+
+// The instantiator already selected the primary. Use its published namespace
+// and name while the deduced arguments and materialized signature are in scope.
+inline MangledName tryGenerateMsvcFreeFunctionTemplateInstantiationName(const TemplateFunctionDeclarationNode& primary,
+	const FunctionDeclarationNode& function, std::span<const TemplateTypeArg> args) {
+	if (!primary.has_template_decl_id() || primary.function_decl_node().is_member_function() || primary.function_decl_node().is_hidden_friend() ||
+		function.is_member_function() || function.linkage() == Linkage::C || primary.template_parameters().size() != args.size()) {
+		return {};
+	}
+	for (const TemplateParameterNode& parameter : primary.template_parameters()) {
+		if (parameter.kind() != TemplateParameterKind::Type || parameter.is_variadic()) {
+			return {};
+		}
+	}
+
+	FrontendContext& frontend = requireFrontendContext();
+	const TemplateDeclId primary_id = primary.template_decl_id();
+	const auto owner = frontend.templateDecls().primaryFunctionTemplateOwner(primary_id);
+	const auto name = frontend.templateDecls().primaryFunctionTemplateName(primary_id);
+	if (!owner || !name) {
+		throw InternalError("MSVC function-template instantiation has no published primary identity");
+	}
+	const NamespaceHandle ns = namespaceHandleFromOwnerId(*owner);
+	if (!ns.isValid()) {
+		// Class-owned primaries (including static member function templates) use
+		// the member-function-template encoder instead.
+		return {};
+	}
+	const auto namespace_path = buildNamespacePathFromHandle(ns);
+	StringBuilder builder;
+	MsvcManglingCtx context(builder, frontend.canonicalTypes(), true);
+	if (!context.tryAppendFunctionTemplateHead(*name, args, nullptr, namespace_path, false, ReferenceQualifier::None, false)) {
+		return {};
+	}
+	context.appendSyntaxType(function.decl_node().type_specifier_node(), MsvcTypeUse::Result);
+	for (const ASTNode& parameter : function.parameter_nodes()) {
+		context.appendSyntaxType(parameter.as<DeclarationNode>().type_specifier_node(), MsvcTypeUse::Parameter);
+	}
+	context.appendFunctionEnd(function.parameter_nodes().empty(), function.is_variadic(), false);
 	return MangledName(builder.commit());
 }
 

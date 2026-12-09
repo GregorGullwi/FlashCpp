@@ -59,4 +59,28 @@ struct StaticHolder {
 template<> long long StaticHolder::test_msvc_function_template_ids_scale<long long>(long long value) {
 	return value + value + 1LL;
 }
+
+template<class T, class U> T implicit_add(T wide, U small) {
+	return wide + static_cast<T>(small);
+}
+
+long long use_implicit() {
+	return implicit_add(40LL, static_cast<short>(2));
+}
+}
+
+namespace first_template_owner {
+template<class T> T repeated_primary(T value) { return value; }
+template<> int repeated_primary<int>(int value) { return value + 1; }
+}
+
+namespace second_template_owner {
+template<class T> T repeated_primary(T value) { return value; }
+template<> int repeated_primary<int>(int value) { return value + 2; }
+}
+
+int use_repeated_primary() {
+	short first = 3;
+	short second = 4;
+	return first_template_owner::repeated_primary(first) + second_template_owner::repeated_primary(second);
 }

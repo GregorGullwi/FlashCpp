@@ -5,3 +5,10 @@
 ??$test_msvc_function_template_ids_repeated@UNarrow@test_msvc_function_template_ids@@@test_msvc_function_template_ids@@YA?AUNarrow@0@U10@0@Z
 ??$test_msvc_function_template_ids_scale@_J@StaticHolder@test_msvc_function_template_ids@@SA_J_J@Z
 ?test_msvc_function_template_ids_control@test_msvc_function_template_ids@@YAHH@Z
+??$implicit_add@_JF@test_msvc_function_template_ids@@YA_J_JF@Z
+??$repeated_primary@F@first_template_owner@@YAFF@Z
+??$repeated_primary@F@second_template_owner@@YAFF@Z
+??$repeated_primary@H@first_template_owner@@YAHH@Z
+??$repeated_primary@H@second_template_owner@@YAHH@Z
+?use_implicit@test_msvc_function_template_ids@@YA_JXZ
+?use_repeated_primary@@YAHXZ
