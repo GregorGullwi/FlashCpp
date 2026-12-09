@@ -1,6 +1,7 @@
-# FlashCpp spellings. MSVC/clang-cl use ??$bump@H@@YAHH@Z and
-# ?set@?$StrongBox@H@@QEAAXH@Z / ?get@?$StrongBox@H@@QEBAHXZ (boundary 3B).
+# MSVC/clang-cl spellings. The free function-template id is canonical
+# (??$bump@H@@YAHH@Z); the class-template members still use the class
+# instantiation hash at this boundary.
 # These must be External SELECT_ANY so two TUs can both explicitly instantiate.
-?bump@@YAHH@Z
+??$bump@H@@YAHH@Z
 ?set@StrongBox$20e8b858dc128220@@QEAAXH@Z
 ?get@StrongBox$20e8b858dc128220@@QEBAHXZ

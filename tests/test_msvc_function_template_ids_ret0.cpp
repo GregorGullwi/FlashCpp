@@ -63,6 +63,15 @@ struct StaticHolder {
 template<> long long StaticHolder::test_msvc_function_template_ids_scale<long long>(long long value) {
 	return value + value + 1LL;
 }
+
+template<class T> struct Layer {};
+template<class T> using FourLayers = Layer<Layer<Layer<Layer<T>>>>;
+template<class T> using SixteenLayers = FourLayers<FourLayers<FourLayers<FourLayers<T>>>>;
+using Deep = SixteenLayers<SixteenLayers<SixteenLayers<SixteenLayers<int>>>>;
+
+template<class T> int deep_implicit(T*) {
+	return sizeof(T*) == 8 ? 12 : 1;
+}
 }
 
 int main() {
@@ -74,6 +83,7 @@ int main() {
 	failures += test_msvc_function_template_ids_repeated<long long>(7LL, 8LL) != 7LL;
 	failures += test_msvc_function_template_ids_control(6) != 6;
 	failures += Holder{}.test_msvc_function_template_ids_member<short>(static_cast<short>(8)) != static_cast<short>(11);
+	failures += deep_implicit(static_cast<Deep*>(nullptr)) != 12;
 	// The static specialization is deliberately not called here: FlashCpp's
 	// existing call lowering for static explicit specializations is incorrect.
 	// The pinned COFF corpus still checks its MSVC symbol.

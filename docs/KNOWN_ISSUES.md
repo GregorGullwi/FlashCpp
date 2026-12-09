@@ -1247,8 +1247,9 @@ unconstrained fallback rather than with a second constrained overload.
 
 ## Remaining Boundary 3B mangling paths
 
-COFF function-template ids now encode the published function primary plus canonical
-argument `TypeId`s as `??$Name@Args@`, including back-references and member qualifiers.
+COFF function-template ids encode the published function primary plus canonical
+argument `TypeId`s as `??$Name@Args@`. This covers type-only explicit specializations
+and implicit namespace-scope instantiations with concrete non-pack type arguments.
 Data symbols still have compatibility encoders; remaining `$hash` readers are outside
 RTTI. Itanium class-template special members encode published `TemplateDeclId`s and
 argument `TypeId`s, including `aS` assignment operators in definitions and call
@@ -1380,7 +1381,9 @@ EH-table fix.
 
 Calling a static function-template explicit specialization lowers to garbage on
 both ABIs, although its COFF symbol now mangles correctly; the regression pins the
-symbol without calling it. Two same-named function templates in different
-namespaces can reuse one `TemplateDeclId`, so MSVC mangling fails closed with
-"no published primary" for that shape. Both predate canonical function-template
-ids and need parser/declaration-identity fixes.
+symbol without calling it. Implicit member function templates, packs, and non-type
+arguments still need canonical COFF mangling.
+
+Very long COFF template names also need the MSVC long-name hash encoding.
+The 64-level function-template argument regression emits a full decorated
+name in FlashCpp, while Clang emits a `??@…@` symbol.

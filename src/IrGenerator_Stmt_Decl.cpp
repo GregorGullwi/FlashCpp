@@ -639,7 +639,9 @@ StringHandle AstToIr::resolveStaticStorageSymbol(std::string_view name) {
 		symbol = gSymbolTable.lookup(name);
 	}
 	if (symbol.has_value() && symbol->is<FunctionDeclarationNode>()) {
-		return StringTable::getOrInternStringHandle(generateMangledNameForCall(symbol->as<FunctionDeclarationNode>(), StringHandle{}, {}));
+		const FunctionDeclarationNode& function = symbol->as<FunctionDeclarationNode>();
+		return StringTable::getOrInternStringHandle(
+			function.has_mangled_name() ? function.mangled_name() : generateMangledNameForCall(function, StringHandle{}, {}));
 	}
 	const StringHandle simple_name_handle = StringTable::getOrInternStringHandle(name);
 	auto it = global_variable_names_.find(simple_name_handle);
