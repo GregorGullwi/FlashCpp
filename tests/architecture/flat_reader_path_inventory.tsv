@@ -300,7 +300,6 @@ src/Parser_Templates_Inst_ClassTemplate.cpp	if (type_spec.is_pointer() || type_s
 src/Parser_Templates_Inst_ClassTemplate.cpp	if (type_spec.is_pointer() || type_spec.is_reference() || type_spec.is_rvalue_reference()) {	1	boundary6-template-argument-identity
 src/Parser_Templates_Inst_ClassTemplate.cpp	original_type_spec->array_dimensions());	1	boundary6-template-argument-identity
 src/Parser_Templates_Inst_ClassTemplate.cpp	pointer_index < source.pointer_levels().size()	1	boundary6-template-argument-identity
-src/Parser_Templates_Inst_ClassTemplate.cpp	published.pointee_array_declarator, published.array_dimensions) != published.canonical_type_id) {	1	boundary6-template-argument-identity
 src/Parser_Templates_Inst_ClassTemplate.cpp	size_t ptr_depth = substituted_member_type_spec.pointer_depth();	1	boundary6-template-argument-identity
 src/Parser_Templates_Inst_ClassTemplate.cpp	static_member.array_dimensions,	8	boundary6-template-argument-identity
 src/Parser_Templates_Inst_ClassTemplate.cpp	stored_member.array_dimensions = resolved_array_dimensions;	1	boundary6-template-argument-identity
@@ -445,10 +444,9 @@ src/SemanticAnalysis.cpp	if (!desc.pointer_levels.empty()) {	1	flat-projection-f
 src/SemanticAnalysis.cpp	if (!from_desc.array_dimensions.empty() && !to_desc.pointer_levels.empty() && (direct_array_decay || decay_followed_by_void_pointer_conversion)) {	2	flat-projection-field-deletion
 src/SemanticAnalysis.cpp	if (!from_desc.array_dimensions.empty()) {	1	flat-projection-field-deletion
 src/SemanticAnalysis.cpp	if (!from_desc.pointer_levels.empty() || !to_desc.pointer_levels.empty())	4	flat-projection-field-deletion
-src/SemanticAnalysis.cpp	if (!lhs_desc.array_dimensions.empty() || !rhs_desc.array_dimensions.empty())	6	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!lhs_desc.array_dimensions.empty() || !rhs_desc.array_dimensions.empty())	4	flat-projection-field-deletion
 src/SemanticAnalysis.cpp	if (!lhs_desc.pointer_levels.empty() || !lhs_desc.array_dimensions.empty())	2	flat-projection-field-deletion
-src/SemanticAnalysis.cpp	if (!lhs_desc.pointer_levels.empty() || !rhs_desc.pointer_levels.empty())	6	flat-projection-field-deletion
-src/SemanticAnalysis.cpp	if (!lhs_desc.pointer_levels.empty() || lhs_desc.category() == TypeCategory::Struct ||	1	flat-projection-field-deletion
+src/SemanticAnalysis.cpp	if (!lhs_desc.pointer_levels.empty() || !rhs_desc.pointer_levels.empty())	4	flat-projection-field-deletion
 src/SemanticAnalysis.cpp	if (!object_desc.pointer_levels.empty() || !object_desc.array_dimensions.empty())	2	flat-projection-field-deletion
 src/SemanticAnalysis.cpp	if (!operand.pointer_levels.empty()) {	1	flat-projection-field-deletion
 src/SemanticAnalysis.cpp	if (!operand_desc.array_dimensions.empty())	1	flat-projection-field-deletion
