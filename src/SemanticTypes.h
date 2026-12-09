@@ -212,6 +212,14 @@ class TypeContext {
 public:
 	CanonicalTypeId intern(const CanonicalTypeDesc& desc);
 	const CanonicalTypeDesc& get(CanonicalTypeId id) const;
+	// Non-asserting lookup for ids that may be stale after template replay or
+	// speculative parsing.
+	const CanonicalTypeDesc* find(CanonicalTypeId id) const {
+		if (!id || id.value > types_.size()) {
+			return nullptr;
+		}
+		return &types_[id.value - 1];
+	}
 	size_t size() const { return types_.size(); }
 
 private:

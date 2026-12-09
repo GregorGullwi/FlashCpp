@@ -789,12 +789,14 @@ private:
 												  CanonicalTypeId target_type_id,
 												  const char* context_description,
 												  CanonicalTypeId expr_type_id);
-	// [dcl.init]/17.6.1: a by-value parameter initialized from a glvalue of the
-	// same class needs its copy/move constructor published for codegen. Only
-	// user-provided copy/move constructors are annotated; an implicit copy is a
-	// plain object copy that the existing by-value ABI already performs.
+	// [dcl.init]/17.6.1: a glvalue of the same class initializes its destination
+	// through a copy/move constructor that codegen must consume as a semantic fact.
+	// By-value parameters keep the existing ABI: an implicit copy there is still a
+	// plain object copy. Local initialization publishes the selected special member
+	// even when it is implicit so the IR prefers that fact; a narrow
+	// TypeSpecifierNode marker fallback remains for shapes with no selection.
 	bool tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
-		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type);
+		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type, bool allow_implicit_special_member);
 	void publishInitializerConstructor(const ASTNode& init_expr, CastInfoIndex cast_info_index);
 	// Publish a named-storage fact at resolution time so it survives expressions
 	// that never receive a general type/category result slot. The slot remains
@@ -813,7 +815,8 @@ private:
 	const SemanticExprInfo* findUsablePublishedResult(ExprId id, SemanticExprFlags required_flag) const;
 	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultTypeFromDeclaration(const BinaryOperatorNode& binary,
 		const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
-	bool tryAnnotateLocalInitSameTypeConstructor(const ASTNode& expr_node, CanonicalTypeId init_type_id, CanonicalTypeId target_type_id);
+	bool tryAnnotateLocalInitSameTypeConstructor(const ASTNode& expr_node, CanonicalTypeId init_type_id, CanonicalTypeId target_type_id,
+		bool allow_implicit_special_member);
 	bool isSameTypeConstructorCallInitialization(const ASTNode& expr_node,
 												 CanonicalTypeId target_type_id);
 	void tryAnnotateVariableInitializationConversion(const ASTNode& init_expr,
