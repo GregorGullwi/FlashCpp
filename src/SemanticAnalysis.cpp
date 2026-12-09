@@ -11019,6 +11019,66 @@ void SemanticAnalysis::publishThrowOperandType(const ASTNode& operand) {
 	setSlot(key, published);
 }
 
+namespace {
+
+static_assert(ConstructorSelectionIcs::kNoMatchRank == static_cast<uint8_t>(ConversionRank::NoMatch), "ICS rank byte must mirror ConversionRank::NoMatch");
+
+ConstructorSelectionIcs makeConstructorSelectionIcs(const ConstructorDeclarationNode& winner, ValueCategory source_category) {
+	const auto& parameters = winner.parameter_nodes();
+	if (parameters.empty() || !parameters[0].is<DeclarationNode>()) {
+		throw InternalError("constructor selection fact: winner has no same-type parameter");
+	}
+	const TypeSpecifierNode& parameter = parameters[0].as<DeclarationNode>().type_specifier_node();
+	ConstructorSelectionIcs ics;
+	ics.referent_cv = static_cast<uint8_t>(parameter.cv_qualifier());
+	const bool referent_is_const = hasCVQualifier(parameter.cv_qualifier(), CVQualifier::Const);
+	if (parameter.is_rvalue_reference()) {
+		ics.binding = ConstructorSelectionBinding::RValueReference;
+		ics.direct_binding = true;
+		ics.binds_rvalue_to_rvalue_ref = source_category != ValueCategory::LValue;
+	} else if (parameter.is_reference()) {
+		ics.binding = referent_is_const ? ConstructorSelectionBinding::ConstLValueReference : ConstructorSelectionBinding::LValueReference;
+		ics.direct_binding = true;
+	} else {
+		ics.binding = ConstructorSelectionBinding::ByValue;
+		ics.materializes_temporary = true;
+	}
+	ics.rank = static_cast<uint8_t>(ics.referent_cv != 0 ? ConversionRank::QualificationAdjustment : ConversionRank::ExactMatch);
+	return ics;
+}
+
+SemanticConstructorSelectionFact makeConstructorSelectionFact(const ASTNode& init_expr, ExprId expression_id, const ImplicitCastInfo& cast_info,
+	ValueCategory source_category, TypeId owner_type_id) {
+	if (!expression_id || cast_info.selected_constructor == nullptr) {
+		throw InternalError("constructor selection fact: missing winner or expression id");
+	}
+	const ConstructorDeclarationNode& winner = *cast_info.selected_constructor;
+	SemanticConstructorSelectionFact fact;
+	fact.expression = expression_id;
+	fact.winner = &winner;
+	fact.owner_type_id = owner_type_id;
+	fact.source_type_id = cast_info.source_type_id;
+	fact.target_type_id = cast_info.target_type_id;
+	fact.source_value_category = source_category;
+	fact.use_location = SourceLocation::fromToken(FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(init_expr).value_or(Token{}));
+	fact.ics = makeConstructorSelectionIcs(winner, source_category);
+	if (winner.is_implicit()) {
+		fact.flags = fact.flags | ConstructorSelectionWinnerFlags::WinnerIsImplicit;
+	}
+	if (winner.is_explicitly_defaulted()) {
+		fact.flags = fact.flags | ConstructorSelectionWinnerFlags::WinnerIsDefaulted;
+	}
+	if (winner.access() != AccessSpecifier::Public) {
+		fact.flags = fact.flags | ConstructorSelectionWinnerFlags::WinnerIsNonPublic;
+	}
+	if (winner.has_template_parameters()) {
+		fact.flags = fact.flags | ConstructorSelectionWinnerFlags::WinnerIsTemplate;
+	}
+	return fact;
+}
+
+} // namespace
+
 const ConstructorDeclarationNode* SemanticAnalysis::getPublishedInitializerConstructor(const ASTNode& init_expr) const {
 	if (!init_expr.is<ExpressionNode>()) {
 		return nullptr;
@@ -11028,7 +11088,16 @@ const ConstructorDeclarationNode* SemanticAnalysis::getPublishedInitializerConst
 		return nullptr;
 	}
 	const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsInitializerConstructorPublished);
-	if (published == nullptr || !published->initializer_constructor_cast_info_index) {
+	if (published == nullptr) {
+		return nullptr;
+	}
+	if (const SemanticConstructorSelectionFact* fact = requireFrontendContext().constructorSelectionFacts().find(slot->expression_result_id)) {
+		if (fact->winner != nullptr) {
+			return fact->winner;
+		}
+	}
+	// Compatibility fallback for shapes published before the fact table existed.
+	if (!published->initializer_constructor_cast_info_index) {
 		return nullptr;
 	}
 	const CastInfoIndex index = published->initializer_constructor_cast_info_index;
@@ -11044,7 +11113,8 @@ void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, C
 		return;
 	}
 	const ImplicitCastInfo& cast_info = castInfoTable()[cast_info_index.value - 1];
-	if (!cast_info.selected_constructor) {
+	const ConstructorDeclarationNode* const winner = cast_info.selected_constructor;
+	if (winner == nullptr) {
 		return;
 	}
 	const void* key = getExpressionKey(init_expr);
@@ -11063,19 +11133,26 @@ void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, C
 	if (!slot.expression_result_id) {
 		slot.expression_result_id = results.publish(result);
 		setSlot(key, slot);
-		return;
+	} else {
+		SemanticExprInfo* existing = results.findMutable(slot.expression_result_id);
+		if (existing == nullptr) {
+			return;
+		}
+		// Keep the expression's other published flags and named-storage fact; the
+		// general type, category, and cast stay in sync with the slot so later
+		// setSlot calls do not drop the constructor authority merely because this
+		// expression was re-normalized.
+		result.addressability = existing->addressability;
+		result.flags = existing->flags | SemanticExprFlags::IsInitializerConstructorPublished;
+		*existing = result;
 	}
-	SemanticExprInfo* existing = results.findMutable(slot.expression_result_id);
-	if (existing == nullptr) {
-		return;
+	TypeId owner_type_id{};
+	const TypeInfo* owner_info = winner->owning_type_index().is_valid() ? tryGetTypeInfo(winner->owning_type_index()) : nullptr;
+	if (owner_info != nullptr && owner_info->getStructInfo() != nullptr) {
+		owner_type_id = structuralTypeIdForStruct(*owner_info->getStructInfo());
 	}
-	// Keep the expression's other published flags and named-storage fact; the
-	// general type, category, and cast stay in sync with the slot so later
-	// setSlot calls do not drop the constructor authority merely because this
-	// expression was re-normalized.
-	result.addressability = existing->addressability;
-	result.flags = existing->flags | SemanticExprFlags::IsInitializerConstructorPublished;
-	*existing = result;
+	requireFrontendContext().constructorSelectionFacts().publish(
+		makeConstructorSelectionFact(init_expr, slot.expression_result_id, cast_info, result.source_value_category, owner_type_id));
 }
 
 const CallArgReferenceBindingInfo* SemanticAnalysis::getCallRefBinding(const void* key, size_t arg_index) const {
@@ -11221,6 +11298,7 @@ void SemanticAnalysis::invalidatePublishedResultsAfter(ExprId mark) {
 	for (auto& entry : resolved_qualified_identifier_table_) {
 		clear_stale(entry.second.addressability_result_id);
 	}
+	requireFrontendContext().constructorSelectionFacts().eraseAfter(mark);
 }
 
 void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
@@ -11256,6 +11334,7 @@ void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
 			published->flags = clearFlag(published->flags, SemanticExprFlags::IsThrowOperandPublished);
 			published->initializer_constructor_cast_info_index = {};
 			published->throw_operand_type_id = {};
+			requireFrontendContext().constructorSelectionFacts().erase(stored.expression_result_id);
 		}
 	}
 	semantic_slots_[key] = stored;

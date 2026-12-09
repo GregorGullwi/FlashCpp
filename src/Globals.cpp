@@ -497,6 +497,7 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 		sema->invalidatePublishedResultsAfter(semantic_mark);
 	}
 	context.binaryOperationFacts().eraseAfter(semantic_mark);
+	context.constructorSelectionFacts().eraseAfter(semantic_mark);
 	while (context.scope_records_.size() > mark.scope_count) context.scope_records_.pop_back();
 	context.current_scope_id_ = mark.current_scope_id;
 	gNamespaceRegistry.rollbackPublicationTransaction(mark.namespace_depth);

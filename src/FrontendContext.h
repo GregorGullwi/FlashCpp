@@ -622,6 +622,14 @@ public:
 		return binary_operation_facts_;
 	}
 
+	SemanticConstructorSelectionFactsTable& constructorSelectionFacts() {
+		return constructor_selection_facts_;
+	}
+
+	const SemanticConstructorSelectionFactsTable& constructorSelectionFacts() const {
+		return constructor_selection_facts_;
+	}
+
 	TemplateDeclTable& templateDecls() {
 		return template_decls_;
 	}
@@ -940,6 +948,7 @@ private:
 	DependentExpressionTable dependent_expressions_;
 	TransactionalSemanticExpressionResults semantic_expression_results_;
 	SemanticBinaryOperationFactsTable binary_operation_facts_;
+	SemanticConstructorSelectionFactsTable constructor_selection_facts_;
 	TemplateDeclTable template_decls_;
 	DeclarationBuilder declaration_builder_{canonical_types_, semantic_accounting_};
 	ChunkedVector<ScopeRecord, kScopeArenaChunkSize> scope_records_;

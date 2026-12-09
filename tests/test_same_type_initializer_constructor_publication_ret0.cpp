@@ -46,6 +46,23 @@ struct Holder {
 	Holder(Payload&& source) : member(static_cast<Payload&&>(source)) {}
 };
 
+// Class-template instantiation with mixed native widths and a nested struct:
+// copy/move must be recorded on the initializer expression, just like Payload.
+template<typename T>
+struct Box {
+	T value;
+	char marker;
+
+	Box(T v) : value(v), marker(0) {}
+	Box(const Box& other) : value(other.value), marker(1) {
+		copy_calls += 1;
+	}
+	Box(Box&& other) : value(other.value), marker(2) {
+		move_calls += 1;
+		other.marker = 3;
+	}
+};
+
 Payload global_source(2);
 
 Payload fromNamespaceScope() {
@@ -98,6 +115,25 @@ int main() {
 	Payload elided = Payload(20);
 	if (copy_calls != 4 || move_calls != 3 || elided.value != 20) {
 		return 8;
+	}
+
+	Box<short> box_source(7);
+	Box<short> box_copy = box_source;
+	if (copy_calls != 5 || box_copy.value != 7 || box_copy.marker != 1 || box_source.marker != 0) {
+		return 9;
+	}
+
+	Box<long long> box_move_source(9);
+	Box<long long> box_move = static_cast<Box<long long>&&>(box_move_source);
+	if (move_calls != 4 || box_move.value != 9 || box_move.marker != 2 || box_move_source.marker != 3) {
+		return 10;
+	}
+
+	Part nested_part{3, 44};
+	Box<Part> nested_source(nested_part);
+	Box<Part> nested_copy = nested_source;
+	if (copy_calls != 6 || nested_copy.value.tag != 3 || nested_copy.value.weight != 44 || nested_copy.marker != 1) {
+		return 11;
 	}
 
 	return 0;
