@@ -54,6 +54,18 @@ struct AutoValue {
 	AutoValue(short input) : number(input + Bias) {}
 };
 
+struct NullValue {
+	long long number;
+	template<auto Value = nullptr>
+	NullValue(short input) : number(Value == nullptr ? input : -1) {}
+};
+
+struct TypedNullValue {
+	long long number;
+	template<decltype(nullptr) Value = nullptr>
+	TypedNullValue(long long input) : number(Value == nullptr ? input : -1LL) {}
+};
+
 template<int... Ns>
 struct ValueTags {
 	ValueTags(int) {}
@@ -126,6 +138,8 @@ int main() {
 	abi_ctor_template::DefaultValues defaults(static_cast<short>(44));
 	abi_ctor_template::ValueOwner<long long> owned(37LL);
 	abi_ctor_template::AutoValue automatic(static_cast<short>(39));
+	abi_ctor_template::NullValue null_value(static_cast<short>(42));
+	abi_ctor_template::TypedNullValue typed_null_value(42LL);
 	abi_ctor_template::ValueTags<2, -3> tags(0);
 	abi_ctor_template::ValuePacks packed(40LL, tags);
 	abi_ctor_template::EmptyValues empty_values(static_cast<short>(42));
@@ -138,6 +152,9 @@ int main() {
 		mixed_sizeof_operands<short, 3LL>() != 100 * sizeof(short) + 11 * sizeof(long long) ||
 		mixed_sizeof_operands<long long, static_cast<short>(3)>() != 100 * sizeof(long long) + 11 * sizeof(short)) {
 		return 6;
+	}
+	if (null_value.number != 42 || typed_null_value.number != 42) {
+		return 7;
 	}
 	return 0;
 }

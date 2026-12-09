@@ -252,6 +252,45 @@ long long use_free_bitwise_operator() {
 	return operand ^ 4LL;
 }
 
+template<auto Value>
+int auto_null_argument(short input) {
+	return Value == nullptr ? input + 7 : -1;
+}
+
+template<decltype(nullptr) Value>
+int typed_null_argument(short input) {
+	return Value == nullptr ? input + 7 : -1;
+}
+
+template<auto... Values>
+int mixed_null_pack() {
+	return static_cast<int>(sizeof...(Values));
+}
+
+struct NullValueMember {
+	template<auto Value>
+	short null_member(short input) const & {
+		return Value == nullptr ? input : static_cast<short>(-1);
+	}
+};
+
+template<class T>
+struct NullValueOwner {
+	T base;
+	template<auto Value>
+	T null_member(short input) const & {
+		return Value == nullptr ? base + input : static_cast<T>(-1);
+	}
+};
+
+int use_null_template_values() {
+	NullValueMember member;
+	NullValueOwner<long long> owner{35LL};
+	return auto_null_argument<nullptr>(static_cast<short>(35)) + typed_null_argument<nullptr>(static_cast<short>(35))
+		+ member.null_member<nullptr>(static_cast<short>(42)) + static_cast<int>(owner.null_member<nullptr>(static_cast<short>(7)))
+		+ mixed_null_pack<nullptr, static_cast<short>(2), 3LL, nullptr>() + mixed_null_pack<>();
+}
+
 template<int N> int implicit_nttp(int value) {
 	return N + value;
 }
