@@ -813,4 +813,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        # Keep the same RESULT sentinel used by the other architecture gates so
+        # CI logs and agents can tell a rejected mutation from a passing run.
+        print(f"RESULT: FAILED - canonical adapter and mutation checks: {error}")
+        raise
+    print("RESULT: OK - canonical adapter and mutation checks passed")
