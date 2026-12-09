@@ -1,4 +1,4 @@
-// Phase 17: Verify compound assignment back-conversion (commonType -> lhsType)
+// Verify compound assignment back-conversion (commonType -> lhsType)
 // is annotated by sema. C++20 [expr.ass]/7: E1 op= E2 is equivalent to
 // E1 = static_cast<T1>(E1 op E2) where T1 is the type of E1.
 

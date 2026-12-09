@@ -1,4 +1,4 @@
-// Phase 17: Verify inferExpressionType handles NewExpressionNode.
+// Verify inferExpressionType handles NewExpressionNode.
 // new T returns T*, new T[n] returns T*.
 
 int main() {

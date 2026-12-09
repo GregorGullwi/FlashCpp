@@ -1,4 +1,4 @@
-// Phase 17: Verify scoped enum constructor argument diagnostic.
+// Verify scoped enum constructor argument diagnostic.
 // Scoped enums cannot be implicitly converted in constructor arguments.
 
 enum class Color { Red,

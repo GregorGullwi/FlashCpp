@@ -1,4 +1,4 @@
-// Phase 17: Verify that a constructor accepting the same scoped enum type
+// Verify that a constructor accepting the same scoped enum type
 // compiles and runs correctly. This is valid C++ — the scoped enum diagnostic
 // must NOT fire when the constructor parameter matches the argument type.
 
