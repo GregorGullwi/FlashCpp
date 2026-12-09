@@ -12,6 +12,11 @@ struct Value {
 		number = other.number + 2;
 		return *this;
 	}
+
+	Value& operator=(T other) {
+		number = other;
+		return *this;
+	}
 };
 
 long long use_assignment() {
@@ -22,6 +27,8 @@ long long use_assignment() {
 	moved = static_cast<Value<long long>&&>(copy);
 	copy.operator=(first);
 	moved.operator=(static_cast<Value<long long>&&>(copy));
+	copy = 21LL;
+	moved.operator=(34LL);
 	return copy.number + moved.number;
 }
 }
