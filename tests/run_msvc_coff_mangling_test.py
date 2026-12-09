@@ -10,6 +10,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / 'tests' / 'abi_coff'
 STATIC_ADJUSTOR = re.compile(r'@[GOW](?:[0-9]|[A-P]+@)E[GH]?[A-D]')
+CALL_TARGET_PREFIXES = {
+    'long_template_names': '??@',
+    'test_msvc_function_template_ids': '??$?R',
+}
 
 
 def defined_functions(nm, obj, special_member_prefixes, pinned_names):
@@ -157,12 +161,14 @@ def main():
                     listing = subprocess.check_output([args.nm, '--undefined-only', obj], text=True)
                     undefined = sorted(line.split()[-1] + '\n' for line in listing.splitlines())
                     passed &= compare(expected_undefined, undefined, f'{stem} undefined ({compiler})')
-                if stem == 'long_template_names':
+                call_target_prefix = CALL_TARGET_PREFIXES.get(stem)
+                if call_target_prefix:
                     relocations = subprocess.check_output([args.readobj, '--relocations', obj], text=True)
                     for name in expected:
-                        if name.startswith('??@') and f'IMAGE_REL_AMD64_REL32 {name.strip()} ' not in relocations:
+                        if name.startswith(call_target_prefix) and f'IMAGE_REL_AMD64_REL32 {name.strip()} ' not in relocations:
                             print(f'{compiler}: missing call relocation to {name.strip()}')
                             passed = False
+                if stem == 'long_template_names':
                     passed &= check_long_name_boundary(compiler, command, args.nm, args.readobj, Path(tmp))
                     passed &= check_long_rtti_names(compiler, command, args.nm, Path(tmp))
             print(f'{stem}: checked {len(expected)} decorated COFF functions against Clang')

@@ -1255,9 +1255,9 @@ unconstrained fallback rather than with a second constrained overload.
 
 COFF function-template ids encode the published function primary plus canonical
 argument `TypeId`s as `??$Name@Args@`. This covers type-only explicit specializations,
-implicit namespace-scope and ordinary member instantiations with concrete type,
-expanded pack, and integral-like non-type arguments, including auto-deduced
-integral values.
+implicit namespace-scope and member instantiations with concrete type, expanded
+pack, and integral-like non-type arguments, including auto-deduced integral
+values. Member call operator templates use the same path with MSVC's operator code.
 Data symbols still have compatibility encoders; remaining `$hash` readers are outside
 RTTI. Itanium class-template special members encode published `TemplateDeclId`s and
 argument `TypeId`s, including `aS` assignment operators in definitions and call
@@ -1397,10 +1397,10 @@ EH-table fix.
 
 Calling a static function-template explicit specialization lowers to garbage on
 both ABIs, although its COFF symbol now mangles correctly; the regression pins the
-symbol without calling it. Operator member templates and non-integral non-type
-argument identities, including auto-deduced pointer and member-pointer values,
-still need canonical COFF mangling; non-null pointer and structural values stay
-fail-closed until their carriers represent them.
+symbol without calling it. Other member operator templates and non-integral
+non-type argument identities, including auto-deduced pointer and member-pointer
+values, still need canonical COFF mangling. Non-null pointer and structural values
+stay fail-closed until their carriers represent them.
 
 ## COFF RTTI and EH still have legacy symbol spellings
 
