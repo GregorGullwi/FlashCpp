@@ -79,6 +79,9 @@ template<class T> struct GenericHolder {
 	template<class U> T operator()(U small) const & {
 		return offset + static_cast<T>(small);
 	}
+	template<class U> T operator[](U small) const & {
+		return offset - static_cast<T>(small);
+	}
 };
 
 long long use_implicit_member() {
@@ -100,6 +103,36 @@ short use_call_operator() {
 long long use_class_template_call_operator() {
 	GenericHolder<long long> callable{38LL};
 	return callable(static_cast<short>(4));
+}
+
+template<int N> struct SubscriptIntTag {};
+template<class... Ts> struct SubscriptTypePack {};
+
+struct SubscriptOperator {
+	template<class T> T operator[](T value) const & {
+		return value;
+	}
+	template<int N> int operator[](SubscriptIntTag<N>) const & {
+		return N;
+	}
+};
+
+struct SubscriptPackOperator {
+	template<class... Ts> int operator[](SubscriptTypePack<Ts...>) const & {
+		return static_cast<int>(sizeof...(Ts));
+	}
+};
+
+short use_subscript_operator() {
+	SubscriptOperator subscriptable;
+	SubscriptPackOperator pack_subscriptable;
+	return static_cast<short>(subscriptable[static_cast<short>(3)] + subscriptable[SubscriptIntTag<5>{}] +
+		pack_subscriptable[SubscriptTypePack<int, long>{}]);
+}
+
+long long use_class_template_subscript_operator() {
+	GenericHolder<long long> subscriptable{38LL};
+	return subscriptable[static_cast<short>(4)];
 }
 
 template<int N> int implicit_nttp(int value) {

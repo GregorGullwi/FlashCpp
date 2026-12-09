@@ -10,6 +10,10 @@
 ??$pass_member@F@?$GenericHolder@_J@test_msvc_function_template_ids@@SAFF@Z
 ??$?RF@CallOperator@test_msvc_function_template_ids@@QEGBAFF@Z
 ??$?RF@?$GenericHolder@_J@test_msvc_function_template_ids@@QEGBA_JF@Z
+??$?AF@SubscriptOperator@test_msvc_function_template_ids@@QEGBAFF@Z
+??$?AF@?$GenericHolder@_J@test_msvc_function_template_ids@@QEGBA_JF@Z
+??$?A$04@SubscriptOperator@test_msvc_function_template_ids@@QEGBAHU?$SubscriptIntTag@$04@1@@Z
+??$?AHJ@SubscriptPackOperator@test_msvc_function_template_ids@@QEGBAHU?$SubscriptTypePack@HJ@1@@Z
 ??$implicit_nttp@$02@test_msvc_function_template_ids@@YAHH@Z
 ??$implicit_type_pack@HJD@test_msvc_function_template_ids@@YAHHJD@Z
 ??$implicit_value_pack@$00$01$02@test_msvc_function_template_ids@@YAHXZ
@@ -24,6 +28,8 @@
 ?use_implicit_member@test_msvc_function_template_ids@@YA_JXZ
 ?use_call_operator@test_msvc_function_template_ids@@YAFXZ
 ?use_class_template_call_operator@test_msvc_function_template_ids@@YA_JXZ
+?use_class_template_subscript_operator@test_msvc_function_template_ids@@YA_JXZ
+?use_subscript_operator@test_msvc_function_template_ids@@YAFXZ
 ?use_implicit_pack_and_nttp@test_msvc_function_template_ids@@YAHXZ
 ?use_implicit_empty_packs@test_msvc_function_template_ids@@YAHXZ
 ?use_repeated_primary@@YAHXZ

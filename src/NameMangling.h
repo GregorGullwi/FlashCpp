@@ -4187,8 +4187,9 @@ public:
 		std::span<const TemplateParameterNode> parameters, const TypeInfo& owner, const StructMemberFunction& member, const FunctionDeclarationNode& function) {
 		const TypeId owner_type = tryImportSpecialMemberOwner(owner);
 		// Class-template replay can register the primary as an ordinary member.
-		const auto operator_kind = overloadableOperatorFromFunctionName(primary_name.view()) == OverloadableOperator::Call
-			? OverloadableOperator::Call : member.operator_kind;
+		const OverloadableOperator spelled_operator = overloadableOperatorFromFunctionName(primary_name.view());
+		const auto operator_kind = spelled_operator == OverloadableOperator::Call || spelled_operator == OverloadableOperator::Subscript
+			? spelled_operator : member.operator_kind;
 		if (!owner_type || !tryAppendFunctionTemplateId(primary_name, args, parameters, operator_kind)) {
 			return false;
 		}
@@ -4282,13 +4283,15 @@ private:
 
 	bool tryAppendFunctionTemplateId(StringHandle primary_name, std::span<const TemplateTypeArg> args,
 		std::span<const TemplateParameterNode> parameters, OverloadableOperator operator_kind) {
-		if (operator_kind != OverloadableOperator::None && operator_kind != OverloadableOperator::Call) {
+		if (operator_kind != OverloadableOperator::None && operator_kind != OverloadableOperator::Call && operator_kind != OverloadableOperator::Subscript) {
 			return false;
 		}
 		out() += "??$";
 		template_scopes_.emplace_back();
 		if (operator_kind == OverloadableOperator::Call) {
 			out() += "?R";
+		} else if (operator_kind == OverloadableOperator::Subscript) {
+			out() += "?A";
 		} else {
 			appendName(primary_name.view());
 		}
@@ -5271,7 +5274,8 @@ inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const Templa
 		const auto found = std::ranges::find_if(layout->member_functions, [primary_id](const StructMemberFunction& candidate) {
 			const auto* declaration = candidate.function_decl.get_if<TemplateFunctionDeclarationNode>();
 			return declaration != nullptr && declaration->template_decl_id() == primary_id &&
-				(candidate.operator_kind == OverloadableOperator::None || candidate.operator_kind == OverloadableOperator::Call);
+				(candidate.operator_kind == OverloadableOperator::None || candidate.operator_kind == OverloadableOperator::Call ||
+				 candidate.operator_kind == OverloadableOperator::Subscript);
 		});
 		if (found == layout->member_functions.end()) {
 			return {};

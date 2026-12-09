@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / 'tests' / 'abi_coff'
 STATIC_ADJUSTOR = re.compile(r'@[GOW](?:[0-9]|[A-P]+@)E[GH]?[A-D]')
 CALL_TARGET_PREFIXES = {
-    'long_template_names': '??@',
-    'test_msvc_function_template_ids': '??$?R',
+    'long_template_names': ('??@',),
+    'test_msvc_function_template_ids': ('??$?R', '??$?A'),
 }
 
 
@@ -161,11 +161,12 @@ def main():
                     listing = subprocess.check_output([args.nm, '--undefined-only', obj], text=True)
                     undefined = sorted(line.split()[-1] + '\n' for line in listing.splitlines())
                     passed &= compare(expected_undefined, undefined, f'{stem} undefined ({compiler})')
-                call_target_prefix = CALL_TARGET_PREFIXES.get(stem)
-                if call_target_prefix:
+                call_target_prefixes = CALL_TARGET_PREFIXES.get(stem, ())
+                if call_target_prefixes:
                     relocations = subprocess.check_output([args.readobj, '--relocations', obj], text=True)
                     for name in expected:
-                        if name.startswith(call_target_prefix) and f'IMAGE_REL_AMD64_REL32 {name.strip()} ' not in relocations:
+                        if any(name.startswith(prefix) for prefix in call_target_prefixes) and \
+                                f'IMAGE_REL_AMD64_REL32 {name.strip()} ' not in relocations:
                             print(f'{compiler}: missing call relocation to {name.strip()}')
                             passed = False
                 if stem == 'long_template_names':
