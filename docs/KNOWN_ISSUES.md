@@ -525,8 +525,9 @@ source category published on `SemanticExprInfo` via `FrontendContext::expression
 type-level callers without an expression node pass an explicit category after
 peeling the legacy marker. `sourceValueCategory` and `byValueSource` are deleted,
 and no marker stripping remains in the planner body. `getExpressionTypeQuery`
-still synthesizes parser-facing type markers from slot categories for identifiers
-and literals; removing that slot-as-authority path is a separate slice.
+now reads published expression results for identifiers and literals as well as
+operator expressions; only unpublished or rolled-back slots still fall back to
+the legacy slot category.
 
 ## Named-storage reference returns use published addressability
 
