@@ -434,6 +434,14 @@ inline std::string_view msvcOperatorNameCode(OverloadableOperator op) {
 	}
 }
 
+inline std::string_view msvcFunctionTemplateNameCode(StringHandle primary_name, OverloadableOperator operator_kind) {
+	// The conversion target is encoded as the result type after the member qualifiers.
+	if (operator_kind == OverloadableOperator::None && primary_name.view().starts_with("operator ")) {
+		return "?B";
+	}
+	return msvcOperatorNameCode(operator_kind);
+}
+
 template <typename OutputType>
 inline void appendMsvcTemplateArgCode(OutputType& output, const TypeInfo::TemplateArgInfo& arg);
 
@@ -4218,7 +4226,7 @@ public:
 		std::span<const TemplateParameterNode> parameters, const TypeInfo* owner_info, std::span<const std::string_view> namespaces, bool is_const,
 		ReferenceQualifier ref, bool is_static) {
 		const OverloadableOperator operator_kind = overloadableOperatorFromFunctionName(primary_name.view());
-		if (!tryAppendFunctionTemplateId(primary_name, args, parameters, operator_kind)) {
+		if (!tryAppendFunctionTemplateId(primary_name, args, parameters, msvcFunctionTemplateNameCode(primary_name, operator_kind))) {
 			return false;
 		}
 		if (owner_info != nullptr) {
@@ -4244,7 +4252,7 @@ public:
 		// Class-template replay can register the primary as an ordinary member.
 		const OverloadableOperator spelled_operator = overloadableOperatorFromFunctionName(primary_name.view());
 		const auto operator_kind = !msvcOperatorNameCode(spelled_operator).empty() ? spelled_operator : member.operator_kind;
-		if (!owner_type || !tryAppendFunctionTemplateId(primary_name, args, parameters, operator_kind)) {
+		if (!owner_type || !tryAppendFunctionTemplateId(primary_name, args, parameters, msvcFunctionTemplateNameCode(primary_name, operator_kind))) {
 			return false;
 		}
 		CVQualifier cv = function.is_const_member_function() ? CVQualifier::Const : CVQualifier::None;
@@ -4335,18 +4343,14 @@ private:
 		appendMsvcCallingConventionCode(out(), calling_convention);
 	}
 
-	bool tryAppendFunctionTemplateId(StringHandle primary_name, std::span<const TemplateTypeArg> args,
-		std::span<const TemplateParameterNode> parameters, OverloadableOperator operator_kind) {
-		const std::string_view operator_code = msvcOperatorNameCode(operator_kind);
-		if (operator_kind != OverloadableOperator::None && operator_code.empty()) {
-			return false;
-		}
+	bool tryAppendFunctionTemplateId(StringHandle primary_name, std::span<const TemplateTypeArg> args, std::span<const TemplateParameterNode> parameters,
+		std::string_view name_code) {
 		out() += "??$";
 		template_scopes_.emplace_back();
-		if (operator_code.empty()) {
+		if (name_code.empty()) {
 			appendName(primary_name.view());
 		} else {
-			out() += operator_code;
+			out() += name_code;
 		}
 		const bool encoded = parameters.empty() ? tryAppendFunctionTemplateArguments(args)
 												: tryAppendFunctionTemplateArguments(args, parameters);
