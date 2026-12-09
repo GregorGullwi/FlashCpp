@@ -4014,7 +4014,8 @@ inline void generateItaniumMangledName(OutputType& output, std::string_view func
 }
 
 enum class MsvcTypeUse : uint8_t { Type, Parameter, Result, Pointee, TemplateArgument };
-enum class MsvcMemberVirtuality : uint8_t { NonVirtual, Virtual };
+// Offsets from the private, protected, and public member function codes.
+enum class MsvcMemberFunctionKind : uint8_t { NonVirtual = 0, Static = 2, Virtual = 4 };
 enum class MsvcAdjustingThunkKind : uint8_t { NamedMember, Assignment, DeletingDestructor };
 
 // A symbol owns two independent, ten-slot back-reference tables. A callable's
@@ -4070,18 +4071,18 @@ public:
 	// Special-member codes do not occupy a name back-reference slot. The
 	// canonical owner overload is the authority for migrated special members.
 	bool tryAppendSpecialMemberHead(std::string_view code, TypeId type, AccessSpecifier access, ReferenceQualifier ref, CVQualifier cv,
-		CallingConvention calling_convention, MsvcMemberVirtuality virtuality) {
+		CallingConvention calling_convention, MsvcMemberFunctionKind kind) {
 		if (!type) {
 			return false;
 		}
 		out() += code;
-		appendSpecialMemberOwnerAndQualifiers(type, access, ref, cv, calling_convention, virtuality);
+		appendMemberOwnerAndQualifiers(type, access, ref, cv, calling_convention, kind);
 		return true;
 	}
 
 	bool tryAppendSpecialMemberHead(std::string_view code, const TypeInfo& owner, AccessSpecifier access, ReferenceQualifier ref, CVQualifier cv,
-		CallingConvention calling_convention, MsvcMemberVirtuality virtuality) {
-		return tryAppendSpecialMemberHead(code, tryImportSpecialMemberOwner(owner), access, ref, cv, calling_convention, virtuality);
+		CallingConvention calling_convention, MsvcMemberFunctionKind kind) {
+		return tryAppendSpecialMemberHead(code, tryImportSpecialMemberOwner(owner), access, ref, cv, calling_convention, kind);
 	}
 
 	bool tryAppendConstructorTemplateHead(const TypeInfo& owner, AccessSpecifier access, std::span<const TemplateParameterNode> parameters,
@@ -4104,8 +4105,8 @@ public:
 		symbol_references_.names.clear();
 		symbol_references_.parameters.clear();
 		out() += '@';
-		appendSpecialMemberOwnerAndQualifiers(type, access, ReferenceQualifier::None, CVQualifier::None, CallingConvention::Default,
-			MsvcMemberVirtuality::NonVirtual);
+		appendMemberOwnerAndQualifiers(type, access, ReferenceQualifier::None, CVQualifier::None, CallingConvention::Default,
+			MsvcMemberFunctionKind::NonVirtual);
 		return true;
 	}
 
@@ -4143,20 +4144,9 @@ public:
 	// the owner and signature tables that follow it.
 	bool tryAppendFunctionTemplateHead(StringHandle primary_name, std::span<const TemplateTypeArg> args, const TypeInfo* owner_info,
 		std::span<const std::string_view> namespaces, bool is_const, ReferenceQualifier ref, bool is_static) {
-		out() += "??$";
-		template_scopes_.emplace_back();
-		appendName(StringTable::getStringView(primary_name));
-		if (!tryAppendFunctionTemplateArguments(args)) {
-			out().reset();
-			template_scopes_.pop_back();
-			output_.reset();
+		if (!tryAppendFunctionTemplateId(primary_name, args)) {
 			return false;
 		}
-		out() += '@';
-		const std::string template_id(out().preview());
-		template_scopes_.back().builder.reset();
-		template_scopes_.pop_back();
-		output_.append(template_id);
 		if (owner_info != nullptr) {
 			appendQualifiedName(getQualifiedTypeInfoName(*owner_info));
 			out() += '@';
@@ -4171,6 +4161,21 @@ public:
 			appendName(*it);
 		}
 		out() += "@YA";
+		return true;
+	}
+
+	bool tryAppendCanonicalMemberFunctionTemplateHead(StringHandle primary_name, std::span<const TemplateTypeArg> args, const TypeInfo& owner,
+		AccessSpecifier access, const FunctionDeclarationNode& function) {
+		const TypeId owner_type = tryImportSpecialMemberOwner(owner);
+		if (!owner_type || !tryAppendFunctionTemplateId(primary_name, args)) {
+			return false;
+		}
+		CVQualifier cv = function.is_const_member_function() ? CVQualifier::Const : CVQualifier::None;
+		if (function.is_volatile_member_function()) {
+			cv |= CVQualifier::Volatile;
+		}
+		const auto kind = function.is_static() ? MsvcMemberFunctionKind::Static : MsvcMemberFunctionKind::NonVirtual;
+		appendMemberOwnerAndQualifiers(owner_type, access, function.function_reference_qualifier(), cv, function.calling_convention(), kind);
 		return true;
 	}
 
@@ -4240,15 +4245,35 @@ private:
 		return type;
 	}
 
-	void appendSpecialMemberOwnerAndQualifiers(TypeId type, AccessSpecifier access, ReferenceQualifier ref, CVQualifier cv,
-		CallingConvention calling_convention, MsvcMemberVirtuality virtuality) {
+	void appendMemberOwnerAndQualifiers(TypeId type, AccessSpecifier access, ReferenceQualifier ref, CVQualifier cv,
+		CallingConvention calling_convention, MsvcMemberFunctionKind kind) {
 		std::vector<Work> pending;
 		appendNominal(pending, type, false);
 		emitWorklist(pending);
 		const char function_class = access == AccessSpecifier::Private ? 'A' : (access == AccessSpecifier::Protected ? 'I' : 'Q');
-		out() += static_cast<char>(function_class + (virtuality == MsvcMemberVirtuality::Virtual ? 4 : 0));
-		appendMsvcThisQualifierCode(out(), ref, cv);
+		out() += static_cast<char>(function_class + static_cast<uint8_t>(kind));
+		if (kind != MsvcMemberFunctionKind::Static) {
+			appendMsvcThisQualifierCode(out(), ref, cv);
+		}
 		appendMsvcCallingConventionCode(out(), calling_convention);
+	}
+
+	bool tryAppendFunctionTemplateId(StringHandle primary_name, std::span<const TemplateTypeArg> args) {
+		out() += "??$";
+		template_scopes_.emplace_back();
+		appendName(primary_name.view());
+		if (!tryAppendFunctionTemplateArguments(args)) {
+			out().reset();
+			template_scopes_.pop_back();
+			output_.reset();
+			return false;
+		}
+		out() += '@';
+		const std::string template_id(out().preview());
+		out().reset();
+		template_scopes_.pop_back();
+		output_.append(template_id);
+		return true;
 	}
 
 	std::optional<TypeId> tryImportEncodableSyntaxType(TypeSpecifierNode& syntax) {
@@ -4999,12 +5024,11 @@ inline MangledName generateMsvcFunctionTemplateMangledName(std::string_view func
 	return MangledName(builder.commit());
 }
 
-// The instantiator already selected the primary. Use its published namespace
-// and name while the deduced arguments and materialized signature are in scope.
-inline MangledName tryGenerateMsvcFreeFunctionTemplateInstantiationName(const TemplateFunctionDeclarationNode& primary,
+// The instantiator supplies the selected primary and the materialized signature.
+inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const TemplateFunctionDeclarationNode& primary,
 	const FunctionDeclarationNode& function, std::span<const TemplateTypeArg> args) {
-	if (!primary.has_template_decl_id() || primary.function_decl_node().is_member_function() || primary.function_decl_node().is_hidden_friend() ||
-		function.is_member_function() || function.linkage() == Linkage::C || primary.template_parameters().size() != args.size()) {
+	if (!primary.has_template_decl_id() || primary.function_decl_node().is_hidden_friend() || function.linkage() == Linkage::C ||
+		primary.template_parameters().size() != args.size() || primary.function_decl_node().is_member_function() != function.is_member_function()) {
 		return {};
 	}
 	for (const TemplateParameterNode& parameter : primary.template_parameters()) {
@@ -5020,17 +5044,39 @@ inline MangledName tryGenerateMsvcFreeFunctionTemplateInstantiationName(const Te
 	if (!owner || !name) {
 		throw InternalError("MSVC function-template instantiation has no published primary identity");
 	}
-	const NamespaceHandle ns = namespaceHandleFromOwnerId(*owner);
-	if (!ns.isValid()) {
-		// Class-owned primaries (including static member function templates) use
-		// the member-function-template encoder instead.
-		return {};
+	// Static member function templates are class-owned even though the parser
+	// does not flag them as member functions, so choose the encoder by owner.
+	const bool use_member_encoder = function.is_member_function() || !namespaceHandleFromOwnerId(*owner).isValid();
+	const TypeInfo* owner_info = nullptr;
+	const StructMemberFunction* member = nullptr;
+	if (use_member_encoder) {
+		owner_info = tryGetTypeInfo(function.access_owner_type_index());
+		const StructTypeInfo* layout = owner_info != nullptr ? owner_info->getStructInfo() : nullptr;
+		if (layout == nullptr) {
+			return {};
+		}
+		const auto found = std::ranges::find_if(layout->member_functions, [primary_id](const StructMemberFunction& candidate) {
+			const auto* declaration = candidate.function_decl.get_if<TemplateFunctionDeclarationNode>();
+			return declaration != nullptr && declaration->template_decl_id() == primary_id && candidate.operator_kind == OverloadableOperator::None;
+		});
+		if (found == layout->member_functions.end()) {
+			return {};
+		}
+		member = &*found;
 	}
-	const auto namespace_path = buildNamespacePathFromHandle(ns);
 	StringBuilder builder;
 	MsvcManglingCtx context(builder, frontend.canonicalTypes(), true);
-	if (!context.tryAppendFunctionTemplateHead(*name, args, nullptr, namespace_path, false, ReferenceQualifier::None, false)) {
-		return {};
+	if (use_member_encoder) {
+		if (!context.tryAppendCanonicalMemberFunctionTemplateHead(*name, args, *owner_info, member->access, function)) {
+			builder.reset();
+			return {};
+		}
+	} else {
+		const NamespaceHandle ns = namespaceHandleFromOwnerId(*owner);
+		const auto namespace_path = buildNamespacePathFromHandle(ns);
+		if (!context.tryAppendFunctionTemplateHead(*name, args, nullptr, namespace_path, false, ReferenceQualifier::None, false)) {
+			return {};
+		}
 	}
 	context.appendSyntaxType(function.decl_node().type_specifier_node(), MsvcTypeUse::Result);
 	for (const ASTNode& parameter : function.parameter_nodes()) {
@@ -5298,7 +5344,7 @@ inline MangledName tryGenerateMsvcAssignmentName(const FunctionDeclarationNode& 
 		}
 		StringBuilder builder;
 		MsvcManglingCtx context(builder, table, true);
-		const auto virtuality = member.is_virtual || member.is_override ? MsvcMemberVirtuality::Virtual : MsvcMemberVirtuality::NonVirtual;
+		const auto virtuality = member.is_virtual || member.is_override ? MsvcMemberFunctionKind::Virtual : MsvcMemberFunctionKind::NonVirtual;
 		if (!context.tryAppendSpecialMemberHead("??4", owner_type, member.access, member.ref_qualifier, member.cv_qualifier, function.calling_convention(),
 			virtuality)) {
 			builder.reset();
@@ -5566,7 +5612,7 @@ inline MangledName generateMangledNameForConstructor(const TypeInfo& owner, cons
 		appended = snapshot != nullptr && context.tryAppendConstructorTemplateHead(mangling_owner, access, source->template_parameters(), snapshot->bindings);
 	} else {
 		appended = context.tryAppendSpecialMemberHead("??0", mangling_owner_type, access, ReferenceQualifier::None, CVQualifier::None,
-			CallingConvention::Default, MsvcMemberVirtuality::NonVirtual);
+			CallingConvention::Default, MsvcMemberFunctionKind::NonVirtual);
 	}
 	if (!appended) {
 		builder.reset();
@@ -5634,7 +5680,7 @@ inline MangledName generateMsvcDestructorBodyName(StringHandle owner_name, Destr
 		const bool complete_object_variant = variant == DestructorVariant::CompleteObject && !record->virtual_bases.empty();
 		const bool declared_virtual = destructor != nullptr && (destructor->is_virtual || (!record->base_classes.empty() && hasStructVirtualDestructor(record)));
 		const bool is_virtual = !complete_object_variant && (implicit_virtual || declared_virtual);
-		const auto virtuality = is_virtual ? MsvcMemberVirtuality::Virtual : MsvcMemberVirtuality::NonVirtual;
+		const auto virtuality = is_virtual ? MsvcMemberFunctionKind::Virtual : MsvcMemberFunctionKind::NonVirtual;
 		const auto access = destructor != nullptr ? destructor->access : AccessSpecifier::Public;
 		StringBuilder builder;
 		MsvcManglingCtx context(builder, requireFrontendContext().canonicalTypes(), true);

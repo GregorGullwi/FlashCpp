@@ -1249,7 +1249,8 @@ unconstrained fallback rather than with a second constrained overload.
 
 COFF function-template ids encode the published function primary plus canonical
 argument `TypeId`s as `??$Name@Args@`. This covers type-only explicit specializations
-and implicit namespace-scope instantiations with concrete non-pack type arguments.
+and implicit namespace-scope and ordinary member instantiations with concrete
+non-pack type arguments.
 Data symbols still have compatibility encoders; remaining `$hash` readers are outside
 RTTI. Itanium class-template special members encode published `TemplateDeclId`s and
 argument `TypeId`s, including `aS` assignment operators in definitions and call
@@ -1384,7 +1385,7 @@ EH-table fix.
 
 Calling a static function-template explicit specialization lowers to garbage on
 both ABIs, although its COFF symbol now mangles correctly; the regression pins the
-symbol without calling it. Implicit member function templates, packs, and non-type
+symbol without calling it. Operator member templates, packs, and non-type
 arguments still need canonical COFF mangling.
 
 Very long COFF template names also need the MSVC long-name hash encoding.

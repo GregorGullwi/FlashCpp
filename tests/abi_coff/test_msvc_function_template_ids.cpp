@@ -67,6 +67,21 @@ template<class T, class U> T implicit_add(T wide, U small) {
 long long use_implicit() {
 	return implicit_add(40LL, static_cast<short>(2));
 }
+
+template<class T> struct GenericHolder {
+	T offset;
+	template<class U> T add_member(U small) const & {
+		return offset + static_cast<T>(small);
+	}
+	template<class U> static U pass_member(U value) {
+		return value;
+	}
+};
+
+long long use_implicit_member() {
+	GenericHolder<long long> holder{38LL};
+	return holder.add_member(static_cast<short>(2)) + GenericHolder<long long>::pass_member<short>(2);
+}
 }
 
 namespace first_template_owner {
