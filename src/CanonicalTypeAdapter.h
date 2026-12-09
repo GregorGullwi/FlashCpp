@@ -1347,6 +1347,18 @@ inline CanonicalTypeImport importCanonicalShapedBase(CanonicalTypeTable& table,
 	return applyCanonicalPointerArrayReference(table, id, syntax, context, has_ordinary_array, has_pointee_array);
 }
 
+// Read the published binding for an unwrapped parameter without interning a type.
+inline std::optional<uint32_t> tryGetUnqualifiedCanonicalTemplateParameterIndex(const TypeSpecifierNode& syntax, TemplateDeclId owner) {
+	if (!owner || syntax.template_decl_id() != owner || syntax.cv_qualifier() != CVQualifier::None ||
+		syntax.is_pointer() || syntax.is_reference() || syntax.is_array() || syntax.has_pointee_array_declarator() ||
+		!syntax.array_dimensions().empty() || syntax.has_ordered_declarator() || syntax.has_function_signature() ||
+		syntax.has_member_class() || syntax.is_pack_expansion() || syntax.has_concept_constraint() ||
+		syntax.has_dependent_name_type() || syntax.has_template_specialization()) {
+		return std::nullopt;
+	}
+	return syntax.template_parameter_index();
+}
+
 // Opaque type-template-parameter import. Spelling-only bindings stay Unresolved
 // until TemplateDeclId + parameter index are published onto the specifier.
 inline CanonicalTypeImport importCanonicalTemplateParameter(CanonicalTypeTable& table,
