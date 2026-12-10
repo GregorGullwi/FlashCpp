@@ -891,14 +891,6 @@ struct StructTypeInfo {
 	// include_implicit=true to also consider implicitly generated special members.
 	const StructMemberFunction* findMoveConstructor(bool include_implicit = false) const;
 
-	// Find the preferred same-type constructor for initialization.
-	// For xvalue/prvalue sources, prefer move and fall back to copy.
-	// For lvalue sources, use copy only. Respects deleted-ctor flags.
-	// Implicit constructors participate when include_implicit=true.
-	const StructMemberFunction* findPreferredSameTypeConstructor(
-		bool prefer_move,
-		bool include_implicit = true) const;
-
 	// Collect constructor candidates matching argument count.
 	OverloadVector<const StructMemberFunction*, 4>
 	getConstructorsByParameterCount(size_t parameter_count, bool skip_implicit) const;

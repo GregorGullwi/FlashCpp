@@ -2922,9 +2922,8 @@ bool StructTypeInfo::isOwnTypeIndex(TypeIndex param_type_index) const {
 // rvalue, selected by want_move) to the struct's own type.  Constructors
 // with additional defaulted parameters also qualify (min-required == 1).
 //
-// This single helper replaces the three ad-hoc loops that previously lived
-// in findCopyConstructor, findMoveConstructor, and
-// findPreferredSameTypeConstructor, fixing two latent issues:
+// This single helper replaces the two ad-hoc loops that previously lived in
+// findCopyConstructor and findMoveConstructor, fixing two latent issues:
 //   1. findCopyConstructor used is_reference() which matched rvalue-refs.
 //   2. None of the finders accepted ctors with default arguments
 //      (e.g. Foo(const Foo&, int = 0)).
@@ -2978,28 +2977,6 @@ const StructMemberFunction* StructTypeInfo::findCopyConstructor(bool include_imp
 
 const StructMemberFunction* StructTypeInfo::findMoveConstructor(bool include_implicit) const {
 	return findSameTypeConstructorCore(/*want_move=*/true, include_implicit);
-}
-
-// Preferred same-type constructor: try move (if not deleted) then copy (if not
-// deleted), with optional implicit-ctor participation.
-const StructMemberFunction* StructTypeInfo::findPreferredSameTypeConstructor(
-	bool prefer_move,
-	bool include_implicit) const {
-	if (prefer_move && !isMoveConstructorDeleted()) {
-		if (const StructMemberFunction* move_ctor =
-				findSameTypeConstructorCore(true, include_implicit)) {
-			return move_ctor;
-		}
-	}
-
-	if (!isCopyConstructorDeleted()) {
-		if (const StructMemberFunction* copy_ctor =
-				findSameTypeConstructorCore(false, include_implicit)) {
-			return copy_ctor;
-		}
-	}
-
-	return nullptr;
 }
 
 namespace {

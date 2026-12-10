@@ -3,6 +3,7 @@
 #include "IrGenerator.h"
 #include "OverloadResolution.h"
 #include "FrontendContext.h"
+#include "SemanticAnalysis.h"
 #include "ConstExprEvalHelpers.h"
 #include "InlineVector.h"
 
@@ -10,6 +11,16 @@ namespace {
 // Compiler-owned target helper with a private register ABI, never a source
 // declaration or a type lookup fallback. Its COFF symbol is object-local.
 constexpr std::string_view kWindowsStackProbeSymbol = "$flashcpp_stack_probe";
+
+const ConstructorDeclarationNode* selectSameTypeConstructorForLateIr(const StructTypeInfo& struct_info, bool prefer_move) {
+	SemanticAnalysis* sema = requireFrontendContext().semanticAnalysis();
+	if (sema == nullptr) {
+		return nullptr;
+	}
+	SemanticConstructorSelectionDetails selection_details;
+	return sema->selectSameTypeConstructorForClass(struct_info, prefer_move ? ValueCategory::XValue : ValueCategory::LValue,
+		CVQualifier::None, Token{}, selection_details);
+}
 
 const TypeInfo* constructorTargetTypeInfo(const ConstructorCallOp& call) {
 	if (const TypeInfo* target = tryGetTypeInfo(call.target_type_index)) {
@@ -5642,21 +5653,20 @@ bool IrToObjConverter<TWriterClass>::emitSameTypeCopyOrMoveConstructorCall(TypeI
 		return false;
 	}
 
-	const StructMemberFunction* selected_ctor = struct_info->findPreferredSameTypeConstructor(prefer_move);
+	const ConstructorDeclarationNode* ctor_node = selectSameTypeConstructorForLateIr(*struct_info, prefer_move);
 
-	if (!selected_ctor) {
+	if (ctor_node == nullptr) {
 		return false;
 	}
 
-	const auto& ctor_node = selected_ctor->function_decl.as<ConstructorDeclarationNode>();
-	if (ctor_node.parameter_nodes().empty() || !ctor_node.parameter_nodes()[0].is<DeclarationNode>()) {
+	if (ctor_node->parameter_nodes().empty() || !ctor_node->parameter_nodes()[0].is<DeclarationNode>()) {
 		return false;
 	}
 
 		// If the constructor has more than 1 parameter (e.g. Foo(const Foo&, int=0)),
 		// fall through to the handleConstructorCall path which supports
 		// fillInConstructorDefaultArguments for multi-param ctors.
-	if (ctor_node.parameter_nodes().size() > 1) {
+	if (ctor_node->parameter_nodes().size() > 1) {
 		return false;
 	}
 
@@ -5670,7 +5680,7 @@ bool IrToObjConverter<TWriterClass>::emitSameTypeCopyOrMoveConstructorCall(TypeI
 	}
 
 	const bool has_most_derived_flag = std::is_same_v<TWriterClass, ObjectFileWriter> && NameMangling::usesMsvcMostDerivedConstructorFlag(struct_info);
-	const bool flag_before_argument = has_most_derived_flag && ctor_node.is_variadic();
+	const bool flag_before_argument = has_most_derived_flag && ctor_node->is_variadic();
 	X64Register source_reg = getIntParamReg<TWriterClass>(flag_before_argument ? 2 : 1);
 	if (std::holds_alternative<TempVar>(source_arg.value)) {
 		TempVar source_temp = std::get<TempVar>(source_arg.value);
@@ -5708,7 +5718,7 @@ bool IrToObjConverter<TWriterClass>::emitSameTypeCopyOrMoveConstructorCall(TypeI
 			emitMovImm32(getIntParamReg<TWriterClass>(flag_before_argument ? 1 : 2), 1);
 		}
 	}
-	const auto mangled_name = NameMangling::generateMangledNameForConstructor(type_info, &ctor_node, NameMangling::ConstructorVariant::Complete);
+	const auto mangled_name = NameMangling::generateMangledNameForConstructor(type_info, ctor_node, NameMangling::ConstructorVariant::Complete);
 	emitCall(std::string(mangled_name.view()));
 
 	regAlloc.invalidateCallerSavedRegisters();

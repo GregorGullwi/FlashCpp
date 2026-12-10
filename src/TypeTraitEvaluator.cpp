@@ -12,6 +12,7 @@
 #include "FrontendContext.h"
 #include "MigrationStats.h"
 #include "OverloadResolution.h"
+#include "SemanticAnalysis.h"
 #include "StructHierarchyWalk.h"
 #include "CanonicalShapeTelemetry.h"
 #include "StructInfoSet.h"
@@ -1834,18 +1835,20 @@ const ConstructorDeclarationNode* defaultInitializerResolvedConstructor(const AS
 bool recordNothrowCopyOrMoveConstruction(const StructTypeInfo& root, bool prefer_move) {
 	const StructWalkOutcome outcome = walkStructSubobjects(&root, StructWalkOptions{StructWalkFlags::FollowMembers, StructWalkOrder::MembersFirst},
 		[&](const StructTypeInfo& info, StructWalkQueue&) {
-			const StructMemberFunction* constructor = info.findPreferredSameTypeConstructor(prefer_move, true);
-			if (constructor != nullptr && constructor->access != AccessSpecifier::Public) {
+			SemanticAnalysis* sema = requireFrontendContext().semanticAnalysis();
+			SemanticConstructorSelectionDetails details;
+			const ConstructorDeclarationNode* constructor = sema != nullptr
+				? sema->selectSameTypeConstructorForClass(info, prefer_move ? ValueCategory::XValue : ValueCategory::LValue,
+					prefer_move ? CVQualifier::None : CVQualifier::Const, Token{}, details)
+				: nullptr;
+			if (constructor != nullptr && constructor->access() != AccessSpecifier::Public) {
 				return StructWalkAction::Stop;
 			}
-			if (constructor != nullptr && constructor->function_decl.is<ConstructorDeclarationNode>()) {
-				const ConstructorDeclarationNode& declaration = constructor->function_decl.as<ConstructorDeclarationNode>();
-				if (!declaration.is_implicit() && !declaration.is_explicitly_defaulted()) {
-					if (!declaration.is_noexcept()) {
-						return StructWalkAction::Stop;
-					}
-					return StructWalkAction::SkipSubtree;
+			if (constructor != nullptr && !constructor->is_implicit() && !constructor->is_explicitly_defaulted()) {
+				if (!constructor->is_noexcept()) {
+					return StructWalkAction::Stop;
 				}
+				return StructWalkAction::SkipSubtree;
 			}
 			return StructWalkAction::Continue;
 		});
