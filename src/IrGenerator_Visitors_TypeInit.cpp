@@ -190,11 +190,11 @@ AstToIr::AstToIr(
 	// materialization gateway. Refresh sema's idempotent records for any newly
 	// admitted class entities before lowering them.
 	sema_.finalizeImplicitDefaultConstructors();
-	// Lower sema-owned implicit default-constructor records before the main AST
-	// walk so variable initialization can reference their synthetic definitions.
-	// Variable initialization lowers default construction to ConstructorCallOp, so
-	// these synthetic ctor bodies must exist before the main AST walk starts.
-	generateTrivialDefaultConstructors();
+	// Validate the sema-owned implicit default-constructor records before the
+	// main AST walk. Bodies are emitted on the first construction of their class
+	// (finalizeConstructorCallOp requests them), so an unused class contributes
+	// neither a constructor nor a vftable/RTTI definition.
+	validateImplicitDefaultConstructorEntities();
 }
 
 void AstToIr::visit(const ASTNode& node) {
@@ -2355,7 +2355,7 @@ void AstToIr::emitImplicitDefaultBaseConstructorCall(const ImplicitDefaultBaseIn
 	emitTrackedSubobjectConstruction(std::move(call_op), *base_type_info, owner_flag, ConstructorSubobject::Base, source_token);
 }
 
-void AstToIr::generateTrivialDefaultConstructors() {
+void AstToIr::validateImplicitDefaultConstructorEntities() {
 	for (const StructTypeInfo* struct_info : sema_.codegenReadyTypes()) {
 		if (!struct_info || !struct_info->isSemaReady() || !struct_info->isProgramEntity()) {
 			throw InternalError("SemanticAnalysis exposed a non-ready class entity to codegen");
@@ -2370,6 +2370,45 @@ void AstToIr::generateTrivialDefaultConstructors() {
 		if (type_info->is_incomplete_instantiation_) {
 			throw InternalError("Incomplete class instantiation entered codegen-ready type collection");
 		}
+		const ImplicitDefaultConstructorSemanticRecord& default_constructor = struct_info->implicit_default_constructor;
+		if (!default_constructor.is_finalized) {
+			throw InternalError("Sema-ready class entity has no finalized special-member record");
+		}
+		if (!default_constructor.requires_synthetic_ir) {
+			continue;
+		}
+		if (!default_constructor.exists) {
+			throw InternalError("Sema requested IR for a nonexistent implicit default constructor");
+		}
+		if (default_constructor.has_unresolved_base_initialization) {
+			throw InternalError("Sema exposed an implicit default-constructor plan with unresolved base identity");
+		}
+	}
+}
+
+void AstToIr::requestTrivialDefaultConstructor(const StructTypeInfo& struct_info) {
+	if (!struct_info.implicit_default_constructor.requires_synthetic_ir) {
+		return;
+	}
+	if (!struct_info.own_type_index_.has_value()) {
+		throw InternalError("Synthetic default constructor owner has no owning TypeIndex");
+	}
+	const TypeIndex identity = *struct_info.own_type_index_;
+	if (!requested_trivial_default_constructors_.insert(identity)) {
+		return;
+	}
+	pending_trivial_default_constructors_.push_back(identity);
+}
+
+void AstToIr::generateTrivialDefaultConstructors() {
+	while (!pending_trivial_default_constructors_.empty()) {
+		const TypeIndex identity = pending_trivial_default_constructors_.back();
+		pending_trivial_default_constructors_.pop_back();
+		const TypeInfo* type_info = tryGetTypeInfo(identity);
+		if (!type_info || !type_info->isStruct() || type_info->getStructInfo() == nullptr) {
+			throw InternalError("Synthetic default constructor owner has no published class layout");
+		}
+		const StructTypeInfo* struct_info = type_info->getStructInfo();
 		const StringHandle type_name = type_info->name();
 
 		const ImplicitDefaultConstructorSemanticRecord& default_constructor =

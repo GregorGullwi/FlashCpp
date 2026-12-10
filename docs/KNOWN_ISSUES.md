@@ -1399,15 +1399,26 @@ vftables and the base and hierarchy descriptors. Long symbols hash those
 existing spellings. Class exception metadata still uses FlashCpp-private
 labels. Native symbol parity for these cases requires updating the producers.
 
-## Unused polymorphic classes still emit a vftable and RTTI
+## Eager inline member bodies and local classes still emit a vftable
 
-Naming a polymorphic class only as a pointer-to-member owner does not ODR-use
-the class, but codegen still emits its vftable and RTTI. Under COFF that adds
-external `??_7type_info@@6B@` and `_purecall` references that Clang does not
-emit for the same translation unit. Gate vftable and RTTI emission on actual
-ODR-use of the class, then remove the FlashCpp-only undefined-symbol pin in
-`tests/abi_coff/test_msvc_function_template_ids.undefined.flashcpp`. Until then
-the pin records the difference explicitly rather than hiding it.
+Implicitly-declared default constructors are now emitted only when the
+translation unit constructs the class, so a class named only as a
+pointer-to-member owner contributes no constructor body and therefore no
+vftable or RTTI. Two eager paths still publish a vftable for a class this
+translation unit never ODR-uses:
+
+  * An inline virtual member body defined in the class is lowered eagerly, and
+    the "compiled a member body for this class" ownership heuristic then emits
+    the vftable even though the body itself does not reference it. Free inline
+    functions already wait for ODR-use; member bodies do not.
+  * A function-local class reaches `visitNonStructOrNamespaceNode` rather than
+    the class-member walk, so its implicit default constructor bypasses the
+    ODR-use deferral and still emits a constructor and vftable.
+
+Fix both by routing member bodies and local-class special members through the
+same ODR-use deferral. The COFF fixture
+`tests/abi_coff/test_msvc_function_template_ids` no longer needs its
+undefined-symbol pin.
 
 ## Non-template preference only covers identical ABI parameter lists
 

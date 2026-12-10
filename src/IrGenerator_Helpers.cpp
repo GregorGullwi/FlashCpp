@@ -845,22 +845,17 @@ void AstToIr::generateDeferredInlineFunctions() {
 	}
 }
 
-bool AstToIr::shouldDeferImplicitConstructorCodegen(const StructTypeInfo& struct_info, const ConstructorDeclarationNode& ctor) const {
+bool AstToIr::shouldDeferImplicitConstructorCodegen(const ConstructorDeclarationNode& ctor) const {
 	if (!ctor.is_implicit()) {
 		return false;
 	}
-	// [class.copy.ctor]/8: an implicitly-declared (or explicitly-defaulted)
-	// copy/move constructor is defined only when it is ODR-used, independent of
-	// whether the class is trivially copyable. Every implicit constructor with a
-	// parameter is such a same-type constructor; default arguments cannot turn a
-	// default constructor into a copy/move constructor.
-	if (!ctor.parameter_nodes().empty()) {
-		return true;
-	}
-	// Implicit default constructors keep their separate eager/deferred split:
-	// only trivial ones can wait for ODR use, because a nontrivial default
-	// constructor is the sole definition that runs default member initializers.
-	return isStructTrivial(&struct_info);
+	// [class.copy.ctor]/8 and [class.default.ctor]/1: implicitly-declared
+	// copy, move, and default constructors are inline functions. Their bodies
+	// are needed only when this TU ODR-uses the class through a constructor
+	// call, which queues the declaration from finalizeConstructorCallOp.
+	// Gating default constructors on `std::is_trivial` kept polymorphic classes
+	// eager, because a class with a vtable is never trivially default-constructible.
+	return true;
 }
 
 void AstToIr::exitScope() {

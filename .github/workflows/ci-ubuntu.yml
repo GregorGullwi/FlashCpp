@@ -54,3 +54,6 @@ jobs:
           bash tests/run_migration_counters.sh
           bash tests/run_migration_dollar_inventory.sh
           bash tests/run_flat_projection_reader.sh
+
+      - name: Unused polymorphic vftable ODR-use gating
+        run: bash tests/run_unused_polymorphic_vftable_test.sh x64/Sharded/FlashCpp
