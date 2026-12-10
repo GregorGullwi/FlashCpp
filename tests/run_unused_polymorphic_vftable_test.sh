@@ -13,7 +13,7 @@ FLASHCPP="${1:-$REPO_ROOT/x64/Debug/FlashCpp}"
 CXX="${CXX:-clang++}"
 NM="${NM:-nm}"
 
-workdir="$(mktemp -d /tmp/opencode/flashcpp_unused_vftable_XXXXXX)"
+workdir="$(mktemp -d "${TMPDIR:-/tmp}/flashcpp_unused_vftable_XXXXXX")"
 trap 'rm -rf "$workdir"' EXIT
 
 cat > "$workdir/unused.cpp" <<'EOF'
