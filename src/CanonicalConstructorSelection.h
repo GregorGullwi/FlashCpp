@@ -150,7 +150,8 @@ inline bool isUsableCanonicalClassCopyConstructor(CanonicalTypeTable& table, Typ
 	const CanonicalRecordConstructor constructor = table.recordConstructorAt(owner, index);
 	if (constructor.status != CanonicalRecordConstructorStatus::Complete || constructor.parameter_count != 1 ||
 		hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::NonPublic) ||
-		hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Explicit)) {
+		hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Explicit) ||
+		hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted)) {
 		return false;
 	}
 	const CanonicalTypeNode parameter = table.node(table.recordConstructorParameterAt(owner, index, 0));
