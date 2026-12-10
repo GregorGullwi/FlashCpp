@@ -3464,12 +3464,13 @@ inline bool tryPublishCanonicalRecordConstructors(CanonicalTypeTable& table, Typ
 		}
 		append_constructor(*deleted.declaration, deleted.access, true);
 	}
-	// A user-declared deleted copy/move replaces the compiler's implicit copy
-	// and move twins. Suppress those twins by canonical parameter shape, not by
-	// declaration order or spelling, so the schema has one candidate per real
-	// overload.
+	// A deleted copy/move replaces the compiler's implicit twin only when its
+	// signature is a copy/move constructor: the first parameter is a reference
+	// to the class and all remaining parameters have defaults. An explicitly
+	// defaulted declaration is a real overload and must stay visible even when
+	// a deleted twin is present.
 	const auto selfReferenceKind = [&](const PendingConstructor& entry) -> DeletedConstructorFlags {
-		if (entry.status != CanonicalRecordConstructorStatus::Complete || entry.parameter_types.empty()) {
+		if (entry.status != CanonicalRecordConstructorStatus::Complete || entry.parameter_types.empty() || entry.minimum_parameter_count != 1) {
 			return DeletedConstructorFlags::None;
 		}
 		const CanonicalTypeNode parameter = table.node(entry.parameter_types[0]);
@@ -3477,8 +3478,7 @@ inline bool tryPublishCanonicalRecordConstructors(CanonicalTypeTable& table, Typ
 			!parameter.child || table.withoutTopLevelQualifiers(parameter.child) != type) {
 			return DeletedConstructorFlags::None;
 		}
-		return parameter.kind == CanonicalTypeKind::RValueReference
-			? DeletedConstructorFlags::Move : DeletedConstructorFlags::Copy;
+		return parameter.kind == CanonicalTypeKind::RValueReference ? DeletedConstructorFlags::Move : DeletedConstructorFlags::Copy;
 	};
 	DeletedConstructorFlags deleted_self_kinds = DeletedConstructorFlags::None;
 	for (const PendingConstructor& entry : pending) {
@@ -3487,7 +3487,8 @@ inline bool tryPublishCanonicalRecordConstructors(CanonicalTypeTable& table, Typ
 		}
 	}
 	std::erase_if(pending, [&](const PendingConstructor& entry) {
-		if (!hasCanonicalRecordFunctionFlag(entry.flags, CanonicalRecordFunctionFlags::Implicit)) {
+		const bool explicitly_defaulted = hasCanonicalRecordFunctionFlag(entry.flags, CanonicalRecordFunctionFlags::ExplicitlyDefaulted);
+		if (!hasCanonicalRecordFunctionFlag(entry.flags, CanonicalRecordFunctionFlags::Implicit) || explicitly_defaulted) {
 			return false;
 		}
 		return selfReferenceKind(entry) != DeletedConstructorFlags::None && deleted_self_kinds != DeletedConstructorFlags::None;

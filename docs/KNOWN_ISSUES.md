@@ -599,8 +599,9 @@ declarations from their real signatures with reference kind, cv, and the canonic
 referent as parameter TypeIds, so canonical constructibility sees the deleted
 same-type candidate. Deleted special-member classification for the compact
 class-level flags is still spelling-based in `classifyDeletedSpecialConstructor`;
-alias or qualified spellings can leave that mask unset, though canonical schemas
-and same-type AST selection follow declarations and canonical parameter shapes.
+alias or qualified spellings can leave that mask unset. `findPreferredSameTypeConstructor`
+and sema's implicit-twin filter still consult those spelling-based flags, while
+the canonical schema follows declarations and canonical parameter shapes.
 Canonical constructibility still defers to the compatibility resolver when an
 argument is a reference to a class-template specialization because strict
 canonical import does not recover its published entity. The remaining consumer

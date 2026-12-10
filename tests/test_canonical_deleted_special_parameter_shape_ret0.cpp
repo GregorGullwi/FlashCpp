@@ -29,6 +29,39 @@ struct AliasDeletedMove : ShapeBase {
 	AliasDeletedMove(Self&& other) = delete;
 };
 
+// An explicitly defaulted copy constructor is a real overload that a deleted
+// move does not suppress; const- and non-const lvalue arguments are both viable.
+struct DefaultedCopyDeletedMoveWide {
+	long long payload;
+	DefaultedCopyDeletedMoveWide() : payload(0) {}
+	DefaultedCopyDeletedMoveWide(const DefaultedCopyDeletedMoveWide&) = default;
+	DefaultedCopyDeletedMoveWide(DefaultedCopyDeletedMoveWide&&) = delete;
+};
+
+// Requiring a second argument makes this deleted declaration a non-special
+// constructor, so the implicit copy constructor remains viable.
+struct DeletedNonSpecialCopyShape {
+	char tag;
+	DeletedNonSpecialCopyShape() : tag(0) {}
+	DeletedNonSpecialCopyShape(DeletedNonSpecialCopyShape&, int) = delete;
+};
+
+// A deleted non-const copy constructor does not suppress an explicitly
+// defaulted const copy constructor.
+struct DeletedLvalueCopyDefaultedConstCopy {
+	short payload;
+	DeletedLvalueCopyDefaultedConstCopy() : payload(0) {}
+	DeletedLvalueCopyDefaultedConstCopy(DeletedLvalueCopyDefaultedConstCopy&) = delete;
+	DeletedLvalueCopyDefaultedConstCopy(const DeletedLvalueCopyDefaultedConstCopy&) = default;
+};
+
+struct DefaultedCopyDeletedMoveNarrow {
+	char payload;
+	DefaultedCopyDeletedMoveNarrow() : payload(0) {}
+	DefaultedCopyDeletedMoveNarrow(const DefaultedCopyDeletedMoveNarrow&) = default;
+	DefaultedCopyDeletedMoveNarrow(DefaultedCopyDeletedMoveNarrow&&) = delete;
+};
+
 int main() {
 	int failures = 0;
 	if (__is_constructible(WideDeletedCopy, WideDeletedCopy&)) {
@@ -45,6 +78,18 @@ int main() {
 	}
 	if (__is_constructible(AliasDeletedMove, AliasDeletedMove&&)) {
 		failures |= 16;
+	}
+	if (!__is_constructible(DefaultedCopyDeletedMoveWide, const DefaultedCopyDeletedMoveWide&)) {
+		failures |= 32;
+	}
+	if (!__is_constructible(DeletedNonSpecialCopyShape, DeletedNonSpecialCopyShape&)) {
+		failures |= 64;
+	}
+	if (!__is_constructible(DeletedLvalueCopyDefaultedConstCopy, const DeletedLvalueCopyDefaultedConstCopy&)) {
+		failures |= 128;
+	}
+	if (!__is_constructible(DefaultedCopyDeletedMoveNarrow, DefaultedCopyDeletedMoveNarrow&)) {
+		failures |= 256;
 	}
 	return failures;
 }
