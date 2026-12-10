@@ -4420,7 +4420,14 @@ private:
 	// Identities the ABI encodes as a symbol stay fail-closed until their target
 	// is published.
 	bool tryAppendTemplateValueArgument(const TemplateTypeArg& arg, const TemplateParameterNode* parameter) {
-		const FlashCpp::NonTypeValueIdentity identity = arg.valueIdentity();
+		FlashCpp::NonTypeValueIdentity identity = arg.valueIdentity();
+		// An `auto` parameter deduced from nullptr can carry an Integral zero whose
+		// value type is nullptr_t. That is a null pointer constant, so normalize it
+		// before ABI encoding.
+		if (identity.kind == FlashCpp::NonTypeValueIdentityKind::Integral && identity.value == 0 &&
+			identity.value_type_index.category() == TypeCategory::Nullptr) {
+			identity = FlashCpp::NonTypeValueIdentity::makeNullptr(identity.value_type_index);
+		}
 		if (identity.is_dependent) {
 			return false;
 		}

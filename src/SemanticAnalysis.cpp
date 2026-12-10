@@ -11349,7 +11349,7 @@ std::optional<CanonicalTypeDesc> SemanticAnalysis::resolveDependentMemberTypeBin
 
 CanonicalTypeDesc SemanticAnalysis::materializeMemberTypeDesc(const StructMember& member, CVQualifier object_cv) const {
 	CanonicalTypeDesc desc = canonicalTypeDescFromStructMember(member, object_cv);
-	if (desc.pointer_levels.empty() && !desc.structural_type_id && !member.is_array &&
+	if (member.pointer_depth == 0 && !desc.structural_type_id && !member.is_array &&
 		member.reference_qualifier == ReferenceQualifier::None) {
 		if (std::optional<CanonicalTypeDesc> bound = resolveDependentMemberTypeBinding(member); bound.has_value()) {
 			CanonicalTypeDesc resolved = *bound;
