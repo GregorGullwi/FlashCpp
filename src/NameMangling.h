@@ -4421,12 +4421,21 @@ private:
 	// is published.
 	bool tryAppendTemplateValueArgument(const TemplateTypeArg& arg, const TemplateParameterNode* parameter) {
 		FlashCpp::NonTypeValueIdentity identity = arg.valueIdentity();
-		// An `auto` parameter deduced from nullptr can carry an Integral zero whose
-		// value type is nullptr_t. That is a null pointer constant, so normalize it
-		// before ABI encoding.
-		if (identity.kind == FlashCpp::NonTypeValueIdentityKind::Integral && identity.value == 0 &&
-			identity.value_type_index.category() == TypeCategory::Nullptr) {
-			identity = FlashCpp::NonTypeValueIdentity::makeNullptr(identity.value_type_index);
+		// A null pointer constant can be stamped as an Integral zero whose value type
+		// is nullptr_t or a member pointer. A pointer-to-member parameter declared
+		// through an alias can also flatten its value type to the pointee while
+		// keeping the member-class owner. The ABI encoder keys its nullptr and typed
+		// null-member-pointer paths off the identity kind, so normalize those forms
+		// before encoding.
+		if (identity.kind == FlashCpp::NonTypeValueIdentityKind::Integral && identity.value == 0) {
+			const TypeCategory value_category = identity.value_type_index.category();
+			const bool member_pointer_parameter = parameter != nullptr && parameter->has_type() &&
+				(parameter->type_specifier_node().has_member_class() || parameter->type_specifier_node().has_member_class_entity() ||
+					parameter->type_specifier_node().has_member_class_type_id());
+			if (value_category == TypeCategory::Nullptr || value_category == TypeCategory::MemberObjectPointer ||
+				value_category == TypeCategory::MemberFunctionPointer || member_pointer_parameter) {
+				identity = FlashCpp::NonTypeValueIdentity::makeNullptr(identity.value_type_index);
+			}
 		}
 		if (identity.is_dependent) {
 			return false;
