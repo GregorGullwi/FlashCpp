@@ -145,6 +145,14 @@ void IrToObjConverter<TWriterClass>::convert(const Ir& ir, const std::string_vie
 		// High-level timing (always enabled when show_timing=true)
 	auto convert_start = std::chrono::high_resolution_clock::now();
 
+	// IR generation fills the global TempVar metadata one function at a time and
+	// clears it before the next function, so only the final function's entries
+	// survive. Backend lowering numbers temporaries per function as well, and a
+	// surviving entry from the last function would silently describe an identically
+	// numbered temporary of every earlier function. Start from an empty map; the
+	// backend rebuilds the storage facts it needs from its own stack-side maps.
+	GlobalTempVarMetadataStorage::instance().clear();
+
 		// Pre-allocate text section buffer based on IR instruction count.
 		// Empirical worst case: ~33 bytes of machine code per IR instruction
 		// (variadic functions with complex calling conventions).

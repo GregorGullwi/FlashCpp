@@ -421,6 +421,11 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 
 	FLASH_LOG(Codegen, Debug, "=== generateMemberFunctionCallIr START ===");
 
+	// ODR-use: an in-class member definition is inline, so this call is what
+	// requires its body. Virtual dispatch through a published vftable requests
+	// its slot bodies separately.
+	requestInlineFunctionEmission(member_func_decl);
+
 	// Get the object expression
 	ASTNode object_node = callExprNode.receiver();
 	auto emitReceiver = [&](const ASTNode& receiver_node) -> ExprResult {
@@ -2611,6 +2616,9 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 			called_member_func->function_decl.is<FunctionDeclarationNode>()) {
 			actual_func_decl = &called_member_func->function_decl.as<FunctionDeclarationNode>();
 		}
+		// A function-pointer or member-pointer target defined in class is inline;
+		// this indirect call is its ODR-use.
+		requestInlineFunctionEmission(*actual_func_decl);
 
 		callExprNode.arguments().visit([&](ASTNode argument) {
 			CallParamView param_view = resolveCallParamView(
@@ -2662,6 +2670,7 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 					// make the codegen look the name up in the local variables map (where
 					// it is not present), causing a code-generation error.
 					const auto& fp_func_decl = symbol->as<FunctionDeclarationNode>();
+					requestInlineFunctionEmission(fp_func_decl);
 					std::string_view fp_mangled = generateMangledNameForCall(fp_func_decl, StringHandle{}, {});
 					TempVar func_addr_var = var_counter.next();
 					FunctionAddressOp fa_op;

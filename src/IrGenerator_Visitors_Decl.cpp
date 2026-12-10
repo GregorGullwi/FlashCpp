@@ -358,6 +358,14 @@ void AstToIr::visitFunctionDeclarationNode(const FunctionDeclarationNode& node) 
 			enclosing_struct_type_index = type_it->second->type_index_;
 		}
 	}
+	// Compiling a body for this class publishes its vftable, whose slots must name
+	// emitted definitions rather than deferred ones.
+	if (enclosing_struct_type_index.is_valid()) {
+		if (const TypeInfo* owner_type_info = tryGetTypeInfo(enclosing_struct_type_index);
+			owner_type_info != nullptr && owner_type_info->getStructInfo() != nullptr) {
+			requestVtableSlotMemberBodies(*owner_type_info->getStructInfo());
+		}
+	}
 	auto resolve_param_type_for_codegen = [&](const DeclarationNode& param_decl) {
 		TypeSpecifierNode resolved = param_decl.type_specifier_node();
 		if (enclosing_struct_type_index.is_valid()) {
@@ -730,6 +738,7 @@ void AstToIr::visitFunctionDeclarationNode(const FunctionDeclarationNode& node) 
 								if (mf.operator_kind == OverloadableOperator::Spaceship) {
 									if (mf.function_decl.is<FunctionDeclarationNode>()) {
 										const auto& spaceship_func = mf.function_decl.as<FunctionDeclarationNode>();
+										requestInlineFunctionEmission(spaceship_func);
 										member_spaceship_flow_flags = functionCallFlowFlags(spaceship_func);
 											// Use generateMangledNameForCall for consistent mangling across platforms
 										StringHandle member_struct_name = member_type_info->name();
@@ -1004,6 +1013,7 @@ void AstToIr::visitFunctionDeclarationNode(const FunctionDeclarationNode& node) 
 					if (mf.operator_kind == OverloadableOperator::Spaceship) {
 						if (mf.function_decl.is<FunctionDeclarationNode>()) {
 							const auto& spaceship_func = mf.function_decl.as<FunctionDeclarationNode>();
+							requestInlineFunctionEmission(spaceship_func);
 							spaceship_flow_flags = functionCallFlowFlags(spaceship_func);
 							// Use generateMangledNameForCall for consistent mangling across platforms
 							spaceship_mangled = StringTable::getOrInternStringHandle(
@@ -1079,6 +1089,7 @@ void AstToIr::visitFunctionDeclarationNode(const FunctionDeclarationNode& node) 
 						for (const auto& mf : member_struct_info->member_functions) {
 							if (mf.operator_kind == OverloadableOperator::Equal && mf.function_decl.is<FunctionDeclarationNode>()) {
 								const auto& equal_func = mf.function_decl.as<FunctionDeclarationNode>();
+								requestInlineFunctionEmission(equal_func);
 								member_equal_flow_flags = functionCallFlowFlags(equal_func);
 								StringHandle member_struct_name = member_type_info->name();
 								member_equal_mangled = StringTable::getOrInternStringHandle(
@@ -1339,6 +1350,7 @@ void AstToIr::visitFunctionDeclarationNode(const FunctionDeclarationNode& node) 
 						};
 						auto emit_member_assignment_call = [&](TypeIndex type_index, const StructTypeInfo& info,
 							const FunctionDeclarationNode& assignment, TempVar source_address, TempVar destination_address) {
+							requestInlineFunctionEmission(assignment);
 							const std::string_view assignment_name =
 								NameMangling::generateMangledNameFromNode(assignment, info.namespace_handle).view();
 							const TypeSpecifierNode& return_type = assignment.decl_node().type_specifier_node();
@@ -1635,6 +1647,7 @@ bool AstToIr::beginStructDeclarationCodegen(const StructDeclarationNode& node) {
 			info.struct_name = current_struct_name_;
 			info.enclosing_function_name = frame.saved_enclosing_function;
 			info.member_function_node = member_func.function_declaration;
+			info.operator_kind = member_func.operator_kind;
 			collected_local_struct_members_.push_back(std::move(info));
 		}
 	} else {
@@ -1694,6 +1707,14 @@ bool AstToIr::beginStructDeclarationCodegen(const StructDeclarationNode& node) {
 						// ODR-used lazy member before codegen. If fn still has no body here,
 						// it is either implicit or a pattern-only/SFINAE-only stub that
 						// visitFunctionDeclarationNode will ignore.
+						if (fn.is_inline() && fn.is_materialized() && !fn.is_implicit() && !fn.is_hidden_friend() &&
+							needed_inline_function_nodes_.count(static_cast<const void*>(&fn)) == 0) {
+							// [class.mfct]/1: an in-class definition is an inline function, so its
+							// body is emitted only when this TU ODR-uses it. The vftable this class
+							// publishes requests its own virtual slot bodies explicitly.
+							FLASH_LOG(Codegen, Debug, "[STRUCT] ", struct_name, " - deferring inline member body until ODR-use");
+							continue;
+						}
 						visitFunctionDeclarationNode(fn);
 					} else {
 						FLASH_LOG(Codegen, Debug, "[STRUCT] ", struct_name, " - skipping member function with auto params (will be instantiated on call)");
@@ -1703,6 +1724,13 @@ bool AstToIr::beginStructDeclarationCodegen(const StructDeclarationNode& node) {
 					if (current_struct_info &&
 						shouldDeferImplicitConstructorCodegen(ctor)) {
 						FLASH_LOG(Codegen, Debug, "[STRUCT] ", struct_name, " - deferring implicit constructor emission until ODR-use");
+						continue;
+					}
+					if (ctor.is_inline() && ctor.is_materialized() &&
+						needed_inline_function_nodes_.count(static_cast<const void*>(&ctor)) == 0) {
+						// [class.ctor]/1: an in-class constructor body is inline, so a class
+						// this TU never constructs contributes no constructor and no vftable.
+						FLASH_LOG(Codegen, Debug, "[STRUCT] ", struct_name, " - deferring inline constructor emission until ODR-use");
 						continue;
 					}
 					// Skip constructors with unresolved auto parameters (member function templates)
@@ -1748,7 +1776,15 @@ bool AstToIr::beginStructDeclarationCodegen(const StructDeclarationNode& node) {
 						FLASH_LOG(Codegen, Debug, "[STRUCT] ", struct_name, " - skipping constructor with auto/unresolved params or unbound template params (will be instantiated on call)");
 					}
 				} else if (func_decl.is<DestructorDeclarationNode>()) {
-					visitDestructorDeclarationNode(func_decl.as<DestructorDeclarationNode>());
+					const auto& dtor = func_decl.as<DestructorDeclarationNode>();
+					if (dtor.is_inline() && dtor.is_materialized() &&
+						needed_inline_function_nodes_.count(static_cast<const void*>(&dtor)) == 0) {
+						// [class.dtor]/1: an in-class destructor body is inline, so only a
+						// destructor call (or a published vftable slot) requires it.
+						FLASH_LOG(Codegen, Debug, "[STRUCT] ", struct_name, " - deferring inline destructor emission until ODR-use");
+						continue;
+					}
+					visitDestructorDeclarationNode(dtor);
 				} else if (func_decl.is<TemplateFunctionDeclarationNode>()) {
 					// For member functions of class template instantiations that are wrapped in
 					// TemplateFunctionDeclarationNode. If the inner function has a definition,
@@ -2236,6 +2272,11 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 	const StructTypeInfo* enclosing_struct_info = enclosing_type_info ? enclosing_type_info->getStructInfo() : nullptr;
 	const TypeIndex enclosing_struct_type_index =
 		enclosing_type_info ? enclosing_type_info->type_index_ : TypeIndex{};
+	// Constructing the class is a member-body emission for it, so its vftable is
+	// published and every virtual slot needs an emitted definition.
+	if (enclosing_struct_info != nullptr) {
+		requestVtableSlotMemberBodies(*enclosing_struct_info);
+	}
 	auto resolve_ctor_param_type_for_codegen = [&](const DeclarationNode& param_decl) {
 		TypeSpecifierNode resolved = param_decl.type_specifier_node();
 		if (enclosing_struct_type_index.is_valid()) {
@@ -3826,6 +3867,11 @@ void AstToIr::visitDestructorDeclarationNode(const DestructorDeclarationNode& no
 	auto type_it = getTypesByNameMap().find(node.struct_name());
 	const TypeInfo* struct_type_info = type_it != getTypesByNameMap().end() ? type_it->second : nullptr;
 	const StructTypeInfo* struct_info = struct_type_info != nullptr ? struct_type_info->getStructInfo() : nullptr;
+	// Compiling the destructor body publishes the class vftable, so any deferred
+	// inline bodies in its slots must be emitted too.
+	if (struct_info != nullptr) {
+		requestVtableSlotMemberBodies(*struct_info);
+	}
 	const bool emit_split_destructor_variants = struct_info != nullptr && !struct_info->virtual_bases.empty();
 	const auto body_variant = emit_split_destructor_variants ? NameMangling::DestructorVariant::BaseObject : NameMangling::DestructorVariant::CompleteObject;
 	const StringHandle base_dtor_name = StringTable::getOrInternStringHandle(NameMangling::generateDestructorVariantName(node, body_variant));

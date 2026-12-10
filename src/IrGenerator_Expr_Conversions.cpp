@@ -2491,6 +2491,7 @@ std::optional<ExprResult> AstToIr::generateUnaryIncDecOverloadCall(
 
 	const StructMemberFunction& member_func = *matched_func;
 	const FunctionDeclarationNode& func_decl = member_func.function_decl.as<FunctionDeclarationNode>();
+	requestInlineFunctionEmission(func_decl);
 	std::string_view struct_name = StringTable::getStringView(operand_type_info->name());
 	TypeSpecifierNode return_type = func_decl.decl_node().type_specifier_node();
 	resolveSelfReferentialType(return_type, operand_type_index);

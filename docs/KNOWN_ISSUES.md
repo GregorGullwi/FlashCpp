@@ -1399,26 +1399,16 @@ vftables and the base and hierarchy descriptors. Long symbols hash those
 existing spellings. Class exception metadata still uses FlashCpp-private
 labels. Native symbol parity for these cases requires updating the producers.
 
-## Eager inline member bodies and local classes still emit a vftable
+## Throw and catch do not diagnose a deleted same-type constructor
 
-Implicitly-declared default constructors are now emitted only when the
-translation unit constructs the class, so a class named only as a
-pointer-to-member owner contributes no constructor body and therefore no
-vftable or RTTI. Two eager paths still publish a vftable for a class this
-translation unit never ODR-uses:
-
-  * An inline virtual member body defined in the class is lowered eagerly, and
-    the "compiled a member body for this class" ownership heuristic then emits
-    the vftable even though the body itself does not reference it. Free inline
-    functions already wait for ODR-use; member bodies do not.
-  * A function-local class reaches `visitNonStructOrNamespaceNode` rather than
-    the class-member walk, so its implicit default constructor bypasses the
-    ODR-use deferral and still emits a constructor and vftable.
-
-Fix both by routing member bodies and local-class special members through the
-same ODR-use deferral. The COFF fixture
-`tests/abi_coff/test_msvc_function_template_ids` no longer needs its
-undefined-symbol pin.
+Copy-initializing the exception object for `throw` and binding a catch-by-value
+parameter select the class's preferred same-type constructor during code
+generation. Semantic analysis does not check that selection, so a class whose
+copy constructor is deleted is copied through a synthesized same-type
+constructor instead of producing the required diagnostic.
+`AstToIr::requestSameTypeConstructorBodies` excludes deleted members (the
+selection helper never returns one), so the fix belongs in semantic analysis,
+not codegen.
 
 ## Non-template preference only covers identical ABI parameter lists
 
