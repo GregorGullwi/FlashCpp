@@ -594,8 +594,17 @@ Other `*FromLowering` bridges remain before those query wrappers can be deleted.
 the current AST for a limited set (own-type reference constructors currently in
 `member_functions` and `deleted_constructors`); the ranks are not stored in the
 fact, and inherited/base candidates and template provenance are not shown.
-The remaining consumer migration is recorded in
-[migration progress](MIGRATION_PROGRESS.md).
+Canonical record constructor schemas now publish deleted copy/move/default
+declarations from their real signatures with reference kind, cv, and the canonical
+referent as parameter TypeIds, so canonical constructibility sees the deleted
+same-type candidate. Deleted special-member classification for the compact
+class-level flags is still spelling-based in `classifyDeletedSpecialConstructor`;
+alias or qualified spellings can leave that mask unset, though canonical schemas
+and same-type AST selection follow declarations and canonical parameter shapes.
+Canonical constructibility still defers to the compatibility resolver when an
+argument is a reference to a class-template specialization because strict
+canonical import does not recover its published entity. The remaining consumer
+migration is recorded in [migration progress](MIGRATION_PROGRESS.md).
 
 ## Long comma chains still misbehave
 
