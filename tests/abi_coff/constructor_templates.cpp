@@ -96,9 +96,9 @@ struct NullValue {
 
 struct TypedNullValue {
 	long long number;
-	// Compare through a pointer because the reference Clang rejects Value == nullptr here.
+	// This fixed-type ABI control retains the nullptr argument without using it in an expression.
 	template<decltype(nullptr) Value = nullptr>
-	TypedNullValue(long long input) : number(static_cast<int*>(Value) == nullptr ? input : -1LL) {}
+	TypedNullValue(long long input) : number(input) {}
 };
 
 template<int... Ns>

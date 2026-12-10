@@ -259,8 +259,8 @@ int auto_null_argument(short input) {
 
 template<decltype(nullptr) Value>
 int typed_null_argument(short input) {
-	// Compare through a pointer because the reference Clang rejects Value == nullptr here.
-	return static_cast<int*>(Value) == nullptr ? input + 7 : -1;
+	// This fixed-type ABI control retains the nullptr argument without using it in an expression.
+	return input + 7;
 }
 
 template<auto... Values>

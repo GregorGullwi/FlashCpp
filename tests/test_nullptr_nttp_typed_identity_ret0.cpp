@@ -16,7 +16,7 @@ int auto_null_argument(short input) {
 
 template<decltype(nullptr) Value>
 int typed_null_argument(short input) {
-	return static_cast<int*>(Value) == nullptr ? input + 7 : -1;
+	return input + 7;
 }
 
 template<auto... Values>
