@@ -443,6 +443,40 @@ void AstToIr::generateCollectedLambdas() {
 
 void AstToIr::generateCollectedLocalStructMembers() {
 	for (const auto& member_info : collected_local_struct_members_) {
+		// A function-local class obeys the same ODR-use rules as a namespace-scope
+		// one: implicit special members and in-class inline bodies are emitted only
+		// when the enclosing function ODR-uses them.
+		const ASTNode& member_node = member_info.member_function_node;
+		if (member_node.is<ConstructorDeclarationNode>()) {
+			const auto& constructor = member_node.as<ConstructorDeclarationNode>();
+			if (shouldDeferImplicitConstructorCodegen(constructor)) {
+				continue;
+			}
+			if (constructor.is_inline() && constructor.is_materialized() &&
+				needed_inline_function_nodes_.count(static_cast<const void*>(&constructor)) == 0) {
+				continue;
+			}
+		}
+		if (member_node.is<DestructorDeclarationNode>()) {
+			const auto& destructor = member_node.as<DestructorDeclarationNode>();
+			if (destructor.is_inline() && destructor.is_materialized() &&
+				needed_inline_function_nodes_.count(static_cast<const void*>(&destructor)) == 0) {
+				continue;
+			}
+		}
+		if (member_node.is<FunctionDeclarationNode>()) {
+			const auto& member_function = member_node.as<FunctionDeclarationNode>();
+			if (member_function.is_implicit() &&
+				(member_info.operator_kind == OverloadableOperator::CopyAssign ||
+				 member_info.operator_kind == OverloadableOperator::MoveAssign)) {
+				continue;
+			}
+			if (member_function.is_inline() && member_function.is_materialized() && !member_function.is_implicit() &&
+				needed_inline_function_nodes_.count(static_cast<const void*>(&member_function)) == 0) {
+				continue;
+			}
+		}
+
 		// Temporarily restore context
 		StringHandle saved_function = current_function_name_;
 		current_struct_name_ = member_info.struct_name;
@@ -491,9 +525,11 @@ void AstToIr::generateDeferredMemberFunctions() {
 						.append("'")
 						.commit()));
 				}
-				recordCodegenToParserCallback();
-				parser_.enqueuePendingSemanticRootIfNeeded(info.function_node);
-				normalizePendingSemanticRoots();
+				if (func.ownership_phase() != AstOwnershipPhase::SemaNormalized) {
+					recordCodegenToParserCallback();
+					parser_.enqueuePendingSemanticRootIfNeeded(info.function_node);
+					normalizePendingSemanticRoots();
+				}
 				visitFunctionDeclarationNode(func);
 			} else if (info.function_node.is<ConstructorDeclarationNode>()) {
 				const ConstructorDeclarationNode& ctor = info.function_node.as<ConstructorDeclarationNode>();
@@ -520,15 +556,21 @@ void AstToIr::generateDeferredMemberFunctions() {
 						continue;
 					}
 				}
-				recordCodegenToParserCallback();
-				parser_.enqueuePendingSemanticRootIfNeeded(info.function_node);
-				normalizePendingSemanticRoots();
+				if (!ctor.is_materialized() ||
+					(!ctor.is_implicit() && ctor.ownership_phase() != AstOwnershipPhase::SemaNormalized)) {
+					recordCodegenToParserCallback();
+					parser_.enqueuePendingSemanticRootIfNeeded(info.function_node);
+					normalizePendingSemanticRoots();
+				}
 				visitConstructorDeclarationNode(info.function_node.as<ConstructorDeclarationNode>());
 			} else if (info.function_node.is<DestructorDeclarationNode>()) {
-				recordCodegenToParserCallback();
-				parser_.enqueuePendingSemanticRootIfNeeded(info.function_node);
-				normalizePendingSemanticRoots();
-				visitDestructorDeclarationNode(info.function_node.as<DestructorDeclarationNode>());
+				const DestructorDeclarationNode& destructor = info.function_node.as<DestructorDeclarationNode>();
+				if (!destructor.is_materialized() || destructor.ownership_phase() != AstOwnershipPhase::SemaNormalized) {
+					recordCodegenToParserCallback();
+					parser_.enqueuePendingSemanticRootIfNeeded(info.function_node);
+					normalizePendingSemanticRoots();
+				}
+				visitDestructorDeclarationNode(destructor);
 			} else if (info.function_node.is<TemplateFunctionDeclarationNode>()) {
 				const auto& tmpl = info.function_node.as<TemplateFunctionDeclarationNode>();
 				if (tmpl.function_declaration().is<FunctionDeclarationNode>()) {

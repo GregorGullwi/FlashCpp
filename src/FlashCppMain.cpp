@@ -792,21 +792,41 @@ int main_impl(int argc, char* argv[]) {
 	if (!has_compile_errors) {
 		PhaseTimer deferred_timer("Deferred Gen", false, &deferred_gen_time, FlashCpp::AllocationPhase::DeferredGen);
 		converter.generateCollectedLambdas();
+		// Destructor bodies of in-class inline destructors wait for a destructor
+		// call. Scan the IR generated so far before the first local-struct and
+		// deferred-body passes so those bodies are emitted in the same drains.
+		converter.requestOdrUsedDestructorBodies();
 		converter.generateCollectedLocalStructMembers();
 
 		// Generate remaining deferred member functions and ODR-used free inlines.
 		// Emitting either queue can enqueue the other, so alternate until both drain.
 		converter.queueOdrUsedSpecialMembers();
-		while (converter.deferredMemberFunctionsPending() > 0 ||
-			   converter.deferredInlineFunctionsPending() > 0 ||
-			   converter.pendingTrivialDefaultConstructors() > 0 ||
-			   converter.hasPendingOdrUsedSpecialMembers()) {
+		while (true) {
+			converter.requestOdrUsedDestructorBodies();
+			if (converter.deferredMemberFunctionsPending() == 0 &&
+				converter.deferredInlineFunctionsPending() == 0 &&
+				converter.pendingTrivialDefaultConstructors() == 0 &&
+				!converter.hasPendingOdrUsedSpecialMembers()) {
+				break;
+			}
 			converter.generateDeferredMemberFunctions();
 			converter.generateDeferredInlineFunctions();
 			converter.generateTrivialDefaultConstructors();
 			converter.queueOdrUsedSpecialMembers();
+			// Deferred bodies can define function-local lambdas, which are collected
+			// while their enclosing body is lowered and need their own emission pass.
+			converter.generateCollectedLambdas();
 		}
 		converter.generateImplicitDestructors();
+		// Synthesized destructors call member and base destructors, whose inline
+		// bodies may still be waiting for that ODR-use.
+		while (true) {
+			converter.requestOdrUsedDestructorBodies();
+			if (converter.deferredMemberFunctionsPending() == 0) {
+				break;
+			}
+			converter.generateDeferredMemberFunctions();
+		}
 
 		// Note: Template instantiations happen during parsing, not here
 	}

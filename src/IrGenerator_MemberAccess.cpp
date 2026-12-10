@@ -1716,6 +1716,7 @@ ExprResult AstToIr::generateMemberAccessIr(const MemberAccessNode& memberAccessN
 
 				const StructMemberFunction& member_func = *overload_result.member_overload;
 				const FunctionDeclarationNode& func_decl = member_func.function_decl.as<FunctionDeclarationNode>();
+				requestInlineFunctionEmission(func_decl);
 
 				// Get the return type from the function declaration (should be a pointer)
 				const TypeSpecifierNode& return_type = func_decl.decl_node().type_specifier_node();
@@ -1986,6 +1987,7 @@ ExprResult AstToIr::generateMemberAccessIr(const MemberAccessNode& memberAccessN
 		if (overload_result.has_match) {
 			const StructMemberFunction& member_func = *overload_result.member_overload;
 			const FunctionDeclarationNode& func_decl = member_func.function_decl.as<FunctionDeclarationNode>();
+			requestInlineFunctionEmission(func_decl);
 			const TypeSpecifierNode& return_type = func_decl.decl_node().type_specifier_node();
 			auto mangled_name = getOperatorArrowMangledName(func_decl, base_type_index);
 			int base_size_bits = getStructObjectSizeBits(base_type_index);
@@ -3254,6 +3256,10 @@ std::optional<ExprResult> AstToIr::emitConversionOperatorCall(
 	std::optional<LocalVarId> result_destination, StandardConversionKind trailing_conversion) {
 	const TypeSpecifierNode& conversion_return_type = func_decl.decl_node().type_specifier_node();
 	const bool decays_array = trailing_conversion == StandardConversionKind::ArrayToPointer;
+
+	// ODR-use: a conversion operator defined in class is inline; this call needs
+	// its body even though the source never names the operator.
+	requestInlineFunctionEmission(func_decl);
 
 	// Phase 5 Slice K: historical lazy-conversion-operator materialize-and-queue
 	// fallback removed. Sema's `tryAnnotateConversion` now eagerly materializes the

@@ -1515,22 +1515,31 @@ void AstToIr::finalizeConstructorCallOp(
 	// Source-level ODR use is published by sema (see
 	// `SemanticAnalysis::odrUsedSpecialMembers`). A constructor call emitted while
 	// generating a synthesized implicit body (for example a base or member copy)
-	// is a definition dependency instead, so queue it here as well.
-	if (ctor_op.resolved_constructor &&
-		shouldDeferImplicitConstructorCodegen(*ctor_op.resolved_constructor)) {
-		for (const auto& member_func : target_struct_info.member_functions) {
-			if (!member_func.is_constructor ||
-				!member_func.function_decl.is<ConstructorDeclarationNode>()) {
-				continue;
-			}
+	// is a definition dependency instead, so queue it here as well. An explicitly
+	// written in-class constructor body is inline too, so the construction site is
+	// its ODR-use.
+	if (ctor_op.resolved_constructor) {
+		const bool defer_implicit_body = shouldDeferImplicitConstructorCodegen(*ctor_op.resolved_constructor);
+		const bool defer_inline_body = !defer_implicit_body &&
+			ctor_op.resolved_constructor->is_inline() && ctor_op.resolved_constructor->is_materialized();
+		if (defer_implicit_body || defer_inline_body) {
+			for (const auto& member_func : target_struct_info.member_functions) {
+				if (!member_func.is_constructor ||
+					!member_func.function_decl.is<ConstructorDeclarationNode>()) {
+					continue;
+				}
 
-			const auto& candidate_ctor = member_func.function_decl.as<ConstructorDeclarationNode>();
-			if (&candidate_ctor == ctor_op.resolved_constructor) {
-				queueDeferredMemberFunctionFromNode(
-					target_struct_info.name,
-					member_func.function_decl,
-					buildNamespaceHandleForStructName(target_struct_info.name));
-				break;
+				const auto& candidate_ctor = member_func.function_decl.as<ConstructorDeclarationNode>();
+				if (&candidate_ctor == ctor_op.resolved_constructor) {
+					if (defer_inline_body) {
+						needed_inline_function_nodes_.insert(static_cast<const void*>(&candidate_ctor));
+					}
+					queueDeferredMemberFunctionFromNode(
+						target_struct_info.name,
+						member_func.function_decl,
+						buildNamespaceHandleForStructName(target_struct_info.name));
+					break;
+				}
 			}
 		}
 	}
@@ -3208,6 +3217,7 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 			if (func_decl.is_deleted()) {
 				throwDeletedOperatorFunctionDiagnostic(*context_, binaryOperatorNode.get_token(), op);
 			}
+			requestInlineFunctionEmission(func_decl);
 			const TypeSpecifierNode return_type = materializeCanonicalTypeSpecifier(sema_.typeContext().get(selected_target.return_type));
 			const auto& param_types = selected_parameters;
 			const StringHandle mangled_name = selected_target.symbol;
@@ -3313,6 +3323,7 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 			if (func_decl.is_deleted()) {
 				throwDeletedOperatorFunctionDiagnostic(*context_, binaryOperatorNode.get_token(), op);
 			}
+			requestInlineFunctionEmission(func_decl);
 
 			TypeIndex owner_type_index = overload_result.compatibility_declaring_type_index;
 			if (!owner_type_index.is_valid() && overload_result.declaring_type) {
@@ -3526,6 +3537,7 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 
 				if (spaceship_op && spaceship_op->function_decl.is<FunctionDeclarationNode>()) {
 					const auto& func_decl = spaceship_op->function_decl.as<FunctionDeclarationNode>();
+					requestInlineFunctionEmission(func_decl);
 
 					// Generate a member function call: lhs.operator<=>(rhs)
 					TempVar result_var = var_counter.next();

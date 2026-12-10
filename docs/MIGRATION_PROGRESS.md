@@ -42,6 +42,21 @@ data members, unqualified globals, and function-local statics; qualified lowerin
 uses one designator path, and reference returns consume explicit address temps.
 Aggregates and arrays keep their established designator lowering.
 
+In-class member bodies are inline functions, so IR lowering emits them only for
+classes this translation unit ODR-uses. The deferral covers virtual and
+non-virtual member functions, explicit and implicit constructors, destructors,
+assignment operators, and the special members of function-local classes. A
+class named only as a pointer-to-member owner, only as an unused inline body, or
+only as an unconstructed function-local class contributes no constructor,
+vftable, or RTTI. When a member body is compiled for a class, the same pass
+requests every primary and secondary vftable slot body in its hierarchy, and an
+object definition requires its complete-object vftable. Throw operands and
+catch-by-value parameters request the same-type constructor the backend copies
+with. Backend lowering starts from an empty `TempVar` metadata map instead of
+inheriting the last lowered function's entries, which previously made earlier
+functions' identically numbered temporaries order-dependent. Remaining gaps are
+tracked in [known issues](KNOWN_ISSUES.md).
+
 ## Boundary 3B implemented coverage
 
 Canonical COFF callable and class-template parameter encoders consume published

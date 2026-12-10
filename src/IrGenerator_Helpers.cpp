@@ -807,16 +807,130 @@ void AstToIr::queueConstructorDefinition(
 }
 
 void AstToIr::requestInlineFunctionEmission(const FunctionDeclarationNode& node) {
-	if (!node.is_inline() || !node.is_materialized() || node.is_member_function()) {
+	if (!node.is_inline() || !node.is_materialized()) {
 		return;
 	}
 	const void* node_key = static_cast<const void*>(&node);
 	if (!needed_inline_function_nodes_.insert(node_key).second) {
 		return;
 	}
+	if (node.is_member_function()) {
+		// [class.mfct]/1: an in-class member definition is inline, so its body is
+		// needed only when this TU ODR-uses it. Emit through the member queue so
+		// the owning class and namespace context survive until the deferred pass.
+		StringHandle owner_name = StringTable::getOrInternStringHandle(node.parent_struct_name());
+		if (!owner_name.isValid()) {
+			owner_name = current_struct_name_;
+		}
+		if (!owner_name.isValid()) {
+			throw InternalError("Inline member function ODR-use has no owning class");
+		}
+		queueDeferredMemberFunctionFromNode(owner_name, ASTNode(&node), node.namespace_handle());
+		return;
+	}
 	auto deferred_it = deferred_inline_function_nodes_.find(node_key);
 	if (deferred_it != deferred_inline_function_nodes_.end()) {
 		inline_emission_worklist_.push_back(deferred_it->second);
+	}
+}
+
+void AstToIr::requestVtableSlotMemberBodies(const StructTypeInfo& struct_info) {
+	if (!struct_info.has_vtable) {
+		return;
+	}
+	// A published vftable names every non-pure virtual function it dispatches to,
+	// including the primary and secondary slots inherited from base subobjects, so
+	// the same ODR-use that compiles one member body also needs the deferred inline
+	// bodies of the whole hierarchy. Walk explicitly to keep virtual-base diamonds
+	// from repeating a class.
+	std::vector<const StructTypeInfo*> pending{&struct_info};
+	while (!pending.empty()) {
+		const StructTypeInfo* current = pending.back();
+		pending.pop_back();
+		if (current == nullptr || !current->has_vtable ||
+			!vtable_slot_bodies_requested_.insert(current).second) {
+			continue;
+		}
+		for (const StructMemberFunction& member : current->member_functions) {
+			if (member.is_pure_virtual || (member.vtable_index < 0 && member.secondary_vtable_index < 0)) {
+				continue;
+			}
+			if (member.is_destructor) {
+				requestDestructorBody(current->name);
+				continue;
+			}
+			if (member.function_decl.is<FunctionDeclarationNode>()) {
+				requestInlineFunctionEmission(member.function_decl.as<FunctionDeclarationNode>());
+			}
+		}
+		for (const BaseClassSpecifier& base : current->base_classes) {
+			if (const TypeInfo* base_type_info = tryGetTypeInfo(base.type_index);
+				base_type_info != nullptr && base_type_info->getStructInfo() != nullptr) {
+				pending.push_back(base_type_info->getStructInfo());
+			}
+		}
+		for (const BaseClassSpecifier& virtual_base : current->virtual_bases) {
+			if (const TypeInfo* base_type_info = tryGetTypeInfo(virtual_base.type_index);
+				base_type_info != nullptr && base_type_info->getStructInfo() != nullptr) {
+				pending.push_back(base_type_info->getStructInfo());
+			}
+		}
+	}
+}
+
+void AstToIr::requestDestructorBody(StringHandle owner_name) {
+	if (!owner_name.isValid()) {
+		return;
+	}
+	const TypeInfo* type_info = findTypeByName(owner_name);
+	const StructTypeInfo* struct_info = type_info != nullptr ? type_info->getStructInfo() : nullptr;
+	const StructMemberFunction* destructor = struct_info != nullptr ? struct_info->findDestructor() : nullptr;
+	if (destructor == nullptr || !destructor->function_decl.is<DestructorDeclarationNode>()) {
+		return;
+	}
+	const DestructorDeclarationNode& node = destructor->function_decl.as<DestructorDeclarationNode>();
+	if (!node.is_inline() || !node.is_materialized()) {
+		return;
+	}
+	if (!needed_inline_function_nodes_.insert(static_cast<const void*>(&node)).second) {
+		return;
+	}
+	queueDeferredMemberFunctionFromNode(owner_name, destructor->function_decl, NamespaceHandle{});
+}
+
+void AstToIr::requestOdrUsedDestructorBodies() {
+	const std::span<const IrInstruction> instructions = ir_.getInstructions();
+	const size_t instruction_count = instructions.size();
+	if (destructor_use_scan_processed_ > instruction_count) {
+		// A rolled-back member body truncated the IR; only scan what remains.
+		destructor_use_scan_processed_ = instruction_count;
+	}
+	for (size_t index = destructor_use_scan_processed_; index < instruction_count; ++index) {
+		const IrInstruction& instruction = instructions[index];
+		if (instruction.getOpcode() != IrOpcode::DestructorCall) {
+			continue;
+		}
+		requestDestructorBody(instruction.getTypedPayload<DestructorCallOp>().struct_name);
+	}
+	destructor_use_scan_processed_ = instruction_count;
+}
+
+void AstToIr::requestSameTypeConstructorBodies(const StructTypeInfo& struct_info) {
+	// The backend selects findPreferredSameTypeConstructor(prefer_move) for both
+	// the throw operand and catch-by-value copies, so request the same choice for
+	// each preference. Duplicate requests collapse on the queue's node identity.
+	// findPreferredSameTypeConstructor already excludes deleted copy and move
+	// members, so this request never queues a body-less deleted constructor. A
+	// throw or catch that copies a class with a deleted same-type constructor is
+	// currently accepted rather than diagnosed; see KNOWN_ISSUES.
+	for (const bool prefer_move : {false, true}) {
+		const StructMemberFunction* selected = struct_info.findPreferredSameTypeConstructor(prefer_move);
+		if (selected == nullptr || !selected->function_decl.is<ConstructorDeclarationNode>()) {
+			continue;
+		}
+		const ConstructorDeclarationNode& constructor = selected->function_decl.as<ConstructorDeclarationNode>();
+		needed_inline_function_nodes_.insert(static_cast<const void*>(&constructor));
+		queueDeferredMemberFunctionFromNode(struct_info.name, selected->function_decl, struct_info.namespace_handle);
 	}
 }
 

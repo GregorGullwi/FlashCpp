@@ -801,6 +801,17 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 	const bool is_member_pointer_object =
 		type_node.is_member_function_pointer() ||
 		type_node.is_member_object_pointer_type();
+	// Defining an object of a polymorphic class ODR-uses the class. A namespace-
+	// scope or static object is laid out with a vptr referring to the complete
+	// object's vftable, so this TU must publish the vftable and the inline bodies
+	// its slots name. Pointers and references do not define the class object.
+	if (runtime_pointer_depth == 0 && !type_node.is_reference() && !type_node.is_rvalue_reference() &&
+		type_node.category() == TypeCategory::Struct && type_node.type_index().is_valid()) {
+		if (const TypeInfo* object_type_info = tryGetTypeInfo(type_node.type_index());
+			object_type_info != nullptr && object_type_info->getStructInfo() != nullptr) {
+			requestVtableSlotMemberBodies(*object_type_info->getStructInfo());
+		}
+	}
 	// A projectable ordered spine lowers through the flat projection (its
 	// pointer/array fields and cold signature carry the complete shape), so only
 	// a non-projectable array/outer-callable object stays fail-closed here.

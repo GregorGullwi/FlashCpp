@@ -126,9 +126,29 @@ public:
 	const ConstructorDeclarationNode* ensureSynthesizedBaseConstructor(const TypeInfo& base_type_info, StructTypeInfo& base_struct_info, bool move);
 	const FunctionDeclarationNode* ensureSynthesizedAssignment(const TypeInfo& type_info, StructTypeInfo& struct_info, bool move);
 
-	// ODR-use emission for free inline/__inline definitions: skip bodies until
-	// a call (or other use) marks them needed, then emit from the deferred queue.
+	// ODR-use emission for inline definitions: skip bodies until a call (or other
+	// use) marks them needed, then emit from the deferred queue. In-class member
+	// definitions are implicitly inline ([class.mfct]/1) and are queued on the
+	// deferred member-function queue so they keep their owning class context.
 	void requestInlineFunctionEmission(const FunctionDeclarationNode& node);
+
+	// A class this TU compiled a member body for publishes a vftable that names
+	// every virtual slot ([basic.def.odr]/4, [class.virtual]/11). Request the
+	// deferred inline bodies of those slots so the definition references only
+	// functions this TU emits.
+	void requestVtableSlotMemberBodies(const StructTypeInfo& struct_info);
+
+	// [class.dtor]/1: an in-class destructor definition is inline, so its body is
+	// emitted only for classes this TU destroys. Destructor calls are IR
+	// instructions, so the ODR-use scan only visits instructions appended since
+	// the previous drain iteration.
+	void requestDestructorBody(StringHandle owner_name);
+	void requestOdrUsedDestructorBodies();
+
+	// The backend copies a class object for a throw operand and for a catch-by-value
+	// parameter outside any ConstructorCallOp. Those same-type constructors are
+	// inline and ODR-used here nevertheless, so request their bodies explicitly.
+	void requestSameTypeConstructorBodies(const StructTypeInfo& struct_info);
 	void generateDeferredInlineFunctions();
 	size_t deferredMemberFunctionsPending() const {
 		return deferred_member_functions_.size() - deferred_member_functions_processed_;
@@ -1880,6 +1900,7 @@ private:
 		StringHandle struct_name;
 		StringHandle enclosing_function_name;
 		ASTNode member_function_node;
+		OverloadableOperator operator_kind = OverloadableOperator::None;
 	};
 
 	// Collected local struct member functions for deferred generation
@@ -1908,6 +1929,13 @@ private:
 	std::unordered_set<const void*> needed_inline_function_nodes_;
 	std::vector<ASTNode> inline_emission_worklist_;
 	size_t inline_emission_worklist_processed_ = 0;
+
+	// Classes whose vftable-slot bodies were requested because this TU compiled a
+	// member body for the class and therefore publishes its vftable definition.
+	std::unordered_set<const StructTypeInfo*> vtable_slot_bodies_requested_;
+
+	// IR instruction count already scanned for ODR-used destructor calls.
+	size_t destructor_use_scan_processed_ = 0;
 
 	// Structure to hold template instantiation info for deferred generation
 	struct TemplateInstantiationInfo {

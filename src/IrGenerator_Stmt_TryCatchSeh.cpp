@@ -220,6 +220,12 @@ void AstToIr::visitTryStatementNode(const TryStatementNode& node) {
 					decl_op.use_copy_constructor = !type_node.is_reference() &&
 												   type_node.category() == TypeCategory::Struct &&
 												   type_index.is_valid();
+					if (decl_op.use_copy_constructor) {
+						if (const TypeInfo* exception_type_info = tryGetTypeInfo(type_index);
+							exception_type_info != nullptr && exception_type_info->getStructInfo() != nullptr) {
+							requestSameTypeConstructorBodies(*exception_type_info->getStructInfo());
+						}
+					}
 
 					decl_op.ref_qualifier = ((type_node.is_rvalue_reference() ? CVReferenceQualifier::RValueReference : ((type_node.is_reference()) ? CVReferenceQualifier::LValueReference : CVReferenceQualifier::None)));
 					if (decl_op.is_reference()) {
@@ -311,6 +317,14 @@ void AstToIr::visitThrowStatementNode(const ThrowStatementNode& node) {
 
 			// Extract TypeIndex from ExprResult (.type_index carries legacy slot-4 metadata)
 		TypeIndex exception_type_index = expr_result.type_index;
+		if (expr_type == TypeCategory::Struct && exception_type_index.is_valid()) {
+			// The backend copy-initializes the exception object with the class's
+			// preferred same-type constructor, which is an inline ODR-use here.
+			if (const TypeInfo* exception_type_info = tryGetTypeInfo(exception_type_index);
+				exception_type_info != nullptr && exception_type_info->getStructInfo() != nullptr) {
+				requestSameTypeConstructorBodies(*exception_type_info->getStructInfo());
+			}
+		}
 
 		IrValue exception_value;
 		bool is_rvalue = !std::holds_alternative<StringHandle>(expr_result.value) &&
