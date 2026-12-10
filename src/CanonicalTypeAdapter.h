@@ -3454,6 +3454,9 @@ inline bool tryPublishCanonicalRecordConstructors(CanonicalTypeTable& table, Typ
 		append_constructor(member.function_declaration.as<ConstructorDeclarationNode>(), member.access, false);
 	}
 	for (const StructTypeInfo::DeletedConstructor& deleted : self_info.deleted_constructors) {
+		if (deleted.kind != DeletedConstructorFlags::None) {
+			continue;
+		}
 		if (deleted.declaration != nullptr) {
 			append_constructor(*deleted.declaration, deleted.access, true);
 		}

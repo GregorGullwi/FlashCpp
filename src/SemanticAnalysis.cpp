@@ -41,6 +41,9 @@
 #include "StructInfoSet.h"
 #include "TypeVisitSets.h"
 
+namespace {
+SemanticConstructorSelectionDetails detailsFromFact(const SemanticConstructorSelectionFact& fact);
+}
 
 std::optional<size_t> tryGetCanonicalObjectSizeBytes(
 	const CanonicalTypeTable& canonical_types,
@@ -7162,13 +7165,15 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 						result.addressability = existing->addressability;
 						result.flags = result.flags | SemanticExprFlags::IsAddressabilityPublished;
 					}
-					const bool had_constructor_publication = hasFlag(existing->flags, SemanticExprFlags::IsInitializerConstructorPublished);
-					const CastInfoIndex constructor_index = existing->initializer_constructor_cast_info_index;
+					const SemanticConstructorSelectionFact* prior_selection =
+						requireFrontendContext().constructorSelectionFacts().find(slot->expression_result_id);
 					// Re-normalization (template substitution, generic replay) can
-					// change the result; refresh the published record in place.
+					// change the result; refresh the published record in place and
+					// re-publish the fact that was already authoritative for it.
 					*existing = result;
-					if (had_constructor_publication && constructor_index) {
-						publishInitializerConstructor(node, constructor_index);
+					if (prior_selection != nullptr) {
+						publishInitializerConstructor(node, detailsFromFact(*prior_selection), prior_selection->source_type_id, prior_selection->target_type_id,
+							prior_selection->source_value_category, prior_selection->owner_type_id, prior_selection->use_location);
 					}
 				} else {
 					SemanticSlot published = *slot;
@@ -11023,12 +11028,8 @@ namespace {
 
 static_assert(ConstructorSelectionIcs::kNoMatchRank == static_cast<uint8_t>(ConversionRank::NoMatch), "ICS rank byte must mirror ConversionRank::NoMatch");
 
-ConstructorSelectionIcs makeConstructorSelectionIcs(const ConstructorDeclarationNode& winner, ValueCategory source_category) {
-	const auto& parameters = winner.parameter_nodes();
-	if (parameters.empty() || !parameters[0].is<DeclarationNode>()) {
-		throw InternalError("constructor selection fact: winner has no same-type parameter");
-	}
-	const TypeSpecifierNode& parameter = parameters[0].as<DeclarationNode>().type_specifier_node();
+ConstructorSelectionIcs makeConstructorSelectionIcs(const TypeSpecifierNode& parameter, ValueCategory source_category, ConversionRank rank,
+	bool derived_to_base, uint8_t user_defined_conversion_count) {
 	ConstructorSelectionIcs ics;
 	ics.referent_cv = static_cast<uint8_t>(parameter.cv_qualifier());
 	const bool referent_is_const = hasCVQualifier(parameter.cv_qualifier(), CVQualifier::Const);
@@ -11043,38 +11044,83 @@ ConstructorSelectionIcs makeConstructorSelectionIcs(const ConstructorDeclaration
 		ics.binding = ConstructorSelectionBinding::ByValue;
 		ics.materializes_temporary = true;
 	}
-	ics.rank = static_cast<uint8_t>(ics.referent_cv != 0 ? ConversionRank::QualificationAdjustment : ConversionRank::ExactMatch);
+	ics.rank = static_cast<uint8_t>(rank == ConversionRank::NoMatch
+		? (ics.referent_cv != 0 ? ConversionRank::QualificationAdjustment : ConversionRank::ExactMatch) : rank);
+	ics.user_defined_conversion_count = user_defined_conversion_count;
+	ics.derived_to_base = derived_to_base;
 	return ics;
 }
 
-SemanticConstructorSelectionFact makeConstructorSelectionFact(const ASTNode& init_expr, ExprId expression_id, const ImplicitCastInfo& cast_info,
-	ValueCategory source_category, TypeId owner_type_id) {
-	if (!expression_id || cast_info.selected_constructor == nullptr) {
-		throw InternalError("constructor selection fact: missing winner or expression id");
+const TypeSpecifierNode& sameTypeConstructorParameter(const ConstructorDeclarationNode& winner) {
+	const auto& parameters = winner.parameter_nodes();
+	if (parameters.empty() || !parameters[0].is<DeclarationNode>()) {
+		throw InternalError("constructor selection fact: winner has no same-type parameter");
 	}
-	const ConstructorDeclarationNode& winner = *cast_info.selected_constructor;
-	SemanticConstructorSelectionFact fact;
-	fact.expression = expression_id;
-	fact.winner = &winner;
-	fact.owner_type_id = owner_type_id;
-	fact.source_type_id = cast_info.source_type_id;
-	fact.target_type_id = cast_info.target_type_id;
-	fact.source_value_category = source_category;
-	fact.use_location = SourceLocation::fromToken(FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(init_expr).value_or(Token{}));
-	fact.ics = makeConstructorSelectionIcs(winner, source_category);
+	return parameters[0].as<DeclarationNode>().type_specifier_node();
+}
+
+ConstructorSelectionWinnerFlags makeConstructorSelectionFlags(const ConstructorDeclarationNode& winner, bool is_deleted, bool is_inherited,
+	bool is_conversion_route) {
+	ConstructorSelectionWinnerFlags flags = ConstructorSelectionWinnerFlags::None;
 	if (winner.is_implicit()) {
-		fact.flags = fact.flags | ConstructorSelectionWinnerFlags::WinnerIsImplicit;
+		flags = flags | ConstructorSelectionWinnerFlags::WinnerIsImplicit;
 	}
 	if (winner.is_explicitly_defaulted()) {
-		fact.flags = fact.flags | ConstructorSelectionWinnerFlags::WinnerIsDefaulted;
+		flags = flags | ConstructorSelectionWinnerFlags::WinnerIsDefaulted;
 	}
 	if (winner.access() != AccessSpecifier::Public) {
-		fact.flags = fact.flags | ConstructorSelectionWinnerFlags::WinnerIsNonPublic;
+		flags = flags | ConstructorSelectionWinnerFlags::WinnerIsNonPublic;
 	}
 	if (winner.has_template_parameters()) {
-		fact.flags = fact.flags | ConstructorSelectionWinnerFlags::WinnerIsTemplate;
+		flags = flags | ConstructorSelectionWinnerFlags::WinnerIsTemplate;
 	}
+	if (is_deleted) {
+		flags = flags | ConstructorSelectionWinnerFlags::WinnerIsDeleted;
+	}
+	if (is_inherited) {
+		flags = flags | ConstructorSelectionWinnerFlags::WinnerIsInherited;
+	}
+	if (is_conversion_route) {
+		flags = flags | ConstructorSelectionWinnerFlags::WinnerIsConversionRoute;
+	}
+	return flags;
+}
+
+SemanticConstructorSelectionDetails makeConstructorSelectionDetails(const ConstructorDeclarationNode& winner, ValueCategory source_category,
+	ConversionRank rank, bool derived_to_base, uint8_t user_defined_conversion_count, bool is_deleted, bool is_inherited, bool is_conversion_route) {
+	SemanticConstructorSelectionDetails details;
+	details.winner = &winner;
+	details.ics = makeConstructorSelectionIcs(sameTypeConstructorParameter(winner), source_category, rank, derived_to_base, user_defined_conversion_count);
+	details.flags = makeConstructorSelectionFlags(winner, is_deleted, is_inherited, is_conversion_route);
+	details.access = winner.access();
+	return details;
+}
+
+SemanticConstructorSelectionFact makeConstructorSelectionFact(const SemanticConstructorSelectionDetails& details, ExprId expression_id,
+	CanonicalTypeId source_type_id, CanonicalTypeId target_type_id, ValueCategory source_category, TypeId owner_type_id, SourceLocation use_location) {
+	if (!expression_id || details.winner == nullptr) {
+		throw InternalError("constructor selection fact: missing winner or expression id");
+	}
+	SemanticConstructorSelectionFact fact;
+	fact.expression = expression_id;
+	fact.winner = details.winner;
+	fact.owner_type_id = owner_type_id;
+	fact.source_type_id = source_type_id;
+	fact.target_type_id = target_type_id;
+	fact.source_value_category = source_category;
+	fact.use_location = use_location;
+	fact.ics = details.ics;
+	fact.flags = details.flags;
 	return fact;
+}
+
+SemanticConstructorSelectionDetails detailsFromFact(const SemanticConstructorSelectionFact& fact) {
+	SemanticConstructorSelectionDetails details;
+	details.winner = fact.winner;
+	details.ics = fact.ics;
+	details.flags = fact.flags;
+	details.access = hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsNonPublic) ? AccessSpecifier::Private : AccessSpecifier::Public;
+	return details;
 }
 
 } // namespace
@@ -11091,45 +11137,27 @@ const ConstructorDeclarationNode* SemanticAnalysis::getPublishedInitializerConst
 	if (published == nullptr) {
 		return nullptr;
 	}
-	if (const SemanticConstructorSelectionFact* fact = requireFrontendContext().constructorSelectionFacts().find(slot->expression_result_id)) {
-		if (fact->winner != nullptr) {
-			return fact->winner;
-		}
-	}
-	// Compatibility fallback for shapes published before the fact table existed.
-	if (!published->initializer_constructor_cast_info_index) {
-		return nullptr;
-	}
-	const CastInfoIndex index = published->initializer_constructor_cast_info_index;
-	if (index.value > castInfoTable().size()) {
-		return nullptr;
-	}
-	const ImplicitCastInfo& cast_info = castInfoTable()[index.value - 1];
-	return cast_info.selected_constructor;
+	const SemanticConstructorSelectionFact* fact = requireFrontendContext().constructorSelectionFacts().find(slot->expression_result_id);
+	return fact != nullptr ? fact->winner : nullptr;
 }
 
-void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, CastInfoIndex cast_info_index) {
-	if (!init_expr.is<ExpressionNode>() || !cast_info_index || cast_info_index.value > castInfoTable().size()) {
-		return;
-	}
-	const ImplicitCastInfo& cast_info = castInfoTable()[cast_info_index.value - 1];
-	const ConstructorDeclarationNode* const winner = cast_info.selected_constructor;
-	if (winner == nullptr) {
+void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, const SemanticConstructorSelectionDetails& details,
+	CanonicalTypeId source_type_id, CanonicalTypeId target_type_id, ValueCategory source_category, TypeId owner_type_id, SourceLocation use_location) {
+	if (!init_expr.is<ExpressionNode>() || details.winner == nullptr) {
 		return;
 	}
 	const void* key = getExpressionKey(init_expr);
 	auto& results = requireFrontendContext().semanticExpressionResults();
 	SemanticSlot slot = getSlot(key).value_or(SemanticSlot{});
 	if (!slot.has_type()) {
-		slot.type_id = cast_info.target_type_id ? cast_info.target_type_id : cast_info.source_type_id;
+		slot.type_id = target_type_id ? target_type_id : source_type_id;
 	}
 	SemanticExprInfo result;
 	result.type_id = slot.type_id;
 	result.value_category = slot.value_category;
-	result.source_value_category = inferExpressionValueCategory(init_expr);
+	result.source_value_category = source_category;
 	result.cast_info_index = slot.cast_info_index;
 	result.flags = SemanticExprFlags::IsResultPublished | SemanticExprFlags::IsInitializerConstructorPublished;
-	result.initializer_constructor_cast_info_index = cast_info_index;
 	if (!slot.expression_result_id) {
 		slot.expression_result_id = results.publish(result);
 		setSlot(key, slot);
@@ -11146,13 +11174,8 @@ void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, C
 		result.flags = existing->flags | SemanticExprFlags::IsInitializerConstructorPublished;
 		*existing = result;
 	}
-	TypeId owner_type_id{};
-	const TypeInfo* owner_info = winner->owning_type_index().is_valid() ? tryGetTypeInfo(winner->owning_type_index()) : nullptr;
-	if (owner_info != nullptr && owner_info->getStructInfo() != nullptr) {
-		owner_type_id = structuralTypeIdForStruct(*owner_info->getStructInfo());
-	}
 	requireFrontendContext().constructorSelectionFacts().publish(
-		makeConstructorSelectionFact(init_expr, slot.expression_result_id, cast_info, result.source_value_category, owner_type_id));
+		makeConstructorSelectionFact(details, slot.expression_result_id, source_type_id, target_type_id, source_category, owner_type_id, use_location));
 }
 
 const CallArgReferenceBindingInfo* SemanticAnalysis::getCallRefBinding(const void* key, size_t arg_index) const {
@@ -14901,9 +14924,9 @@ void SemanticAnalysis::markOdrUsedSameTypeConstructor(const StructTypeInfo& stru
 // [over.match.ctor]/[over.ics.ref]: select the constructor a same-class glvalue
 // initializer actually binds to. The argument keeps its expression value
 // category, so a const lvalue cannot bind to `T&` and an xvalue prefers `T&&`.
-const StructMemberFunction* SemanticAnalysis::selectSameTypeInitializationConstructor(
+const ConstructorDeclarationNode* SemanticAnalysis::selectSameTypeInitializationConstructor(
 	const StructTypeInfo& struct_info, const TypeSpecifierNode& source_type, ValueCategory source_category, bool include_implicit,
-	const Token& source_token) const {
+	const Token& source_token, SemanticConstructorSelectionDetails& selection_details) {
 	TypeSpecifierNode argument_type = source_type;
 	switch (source_category) {
 		case ValueCategory::LValue:
@@ -14927,15 +14950,104 @@ const StructMemberFunction* SemanticAnalysis::selectSameTypeInitializationConstr
 		}
 		return count;
 	};
-	const StructMemberFunction* best = nullptr;
-	const TypeSpecifierNode* best_parameter = nullptr;
-	ConversionRank best_rank = ConversionRank::NoMatch;
+	struct SameTypeCandidate {
+		const ConstructorDeclarationNode* declaration = nullptr;
+		const TypeSpecifierNode* parameter = nullptr;
+		AccessSpecifier access = AccessSpecifier::Public;
+		ConversionRank rank = ConversionRank::NoMatch;
+		uint8_t cv_bits = 0;
+		bool rvalue_ref = false;
+		bool is_template = false;
+		bool is_deleted = false;
+	};
+	SameTypeCandidate best;
+	bool have_best = false;
 	bool ambiguous = false;
+	auto consider = [&](const SameTypeCandidate& candidate) {
+		if (candidate.declaration == nullptr || candidate.rank == ConversionRank::NoMatch) {
+			return;
+		}
+		if (!have_best) {
+			best = candidate;
+			have_best = true;
+			ambiguous = false;
+			return;
+		}
+		if (candidate.rank != best.rank) {
+			if (candidate.rank < best.rank) {
+				best = candidate;
+				ambiguous = false;
+			}
+			return;
+		}
+		bool candidate_wins = false;
+		bool best_wins = false;
+		// [over.ics.rank]/3.2.3: an rvalue binding to an rvalue reference beats
+		// an lvalue reference; then the less cv-qualified referent wins. A
+		// non-template wins over a template specialization on equal conversion.
+		if (source_category != ValueCategory::LValue && candidate.rvalue_ref != best.rvalue_ref) {
+			candidate_wins = candidate.rvalue_ref;
+			best_wins = best.rvalue_ref;
+		} else if (candidate.cv_bits != best.cv_bits) {
+			candidate_wins = candidate.cv_bits < best.cv_bits;
+			best_wins = best.cv_bits < candidate.cv_bits;
+		} else if (candidate.is_template != best.is_template) {
+			candidate_wins = !candidate.is_template;
+			best_wins = !best.is_template;
+		}
+		if (candidate_wins) {
+			best = candidate;
+			ambiguous = false;
+		} else if (!best_wins) {
+			ambiguous = true;
+		}
+	};
+	auto addCandidate = [&](const ConstructorDeclarationNode& ctor, AccessSpecifier access, bool is_deleted) {
+		const auto& parameters = ctor.parameter_nodes();
+		if (parameters.empty() || !parameters[0].is<DeclarationNode>() || countMinRequiredArgs(ctor) > 1) {
+			return;
+		}
+		const TypeSpecifierNode& parameter = parameters[0].as<DeclarationNode>().type_specifier_node();
+		if ((!parameter.is_reference() && !parameter.is_rvalue_reference()) || parameter.runtime_pointer_depth() != 0 ||
+			parameter.is_array() || !struct_info.isOwnTypeIndex(parameter.type_index())) {
+			return;
+		}
+		// A deleted special member has a real declaration in deleted_constructors;
+		// the compiler-generated twin must not also enter the overload set.
+		if (!is_deleted && ctor.is_implicit()) {
+			if (parameter.is_rvalue_reference() && struct_info.isMoveConstructorDeleted()) {
+				return;
+			}
+			if (parameter.is_lvalue_reference() && struct_info.isCopyConstructorDeleted()) {
+				return;
+			}
+		}
+		const TypeConversionResult conversion = can_convert_type(argument_type, parameter);
+		if (!conversion.is_valid) {
+			return;
+		}
+		SameTypeCandidate candidate;
+		candidate.declaration = &ctor;
+		candidate.parameter = &parameter;
+		candidate.access = access;
+		candidate.rank = conversion.rank;
+		candidate.cv_bits = cvBitCount(parameter);
+		candidate.rvalue_ref = parameter.is_rvalue_reference();
+		candidate.is_template = ctor.has_template_parameters() || ctor.template_specialization_source() != nullptr;
+		candidate.is_deleted = is_deleted;
+		consider(candidate);
+	};
+	const size_t member_count_before_templates = struct_info.member_functions.size();
+	bool has_constructor_template = false;
 	for (const StructMemberFunction& member : struct_info.member_functions) {
 		if (!member.is_constructor || !member.function_decl.is<ConstructorDeclarationNode>()) {
 			continue;
 		}
 		const ConstructorDeclarationNode& ctor = member.function_decl.as<ConstructorDeclarationNode>();
+		if (ctor.has_template_parameters()) {
+			has_constructor_template = true;
+			continue;
+		}
 		if (!include_implicit && (ctor.is_implicit() || ctor.is_explicitly_defaulted())) {
 			continue;
 		}
@@ -14943,45 +15055,47 @@ const StructMemberFunction* SemanticAnalysis::selectSameTypeInitializationConstr
 		if (ctor.is_explicit()) {
 			continue;
 		}
-		const auto& parameters = ctor.parameter_nodes();
-		if (parameters.empty() || !parameters[0].is<DeclarationNode>() || countMinRequiredArgs(ctor) > 1) {
+		addCandidate(ctor, member.access, false);
+	}
+	// Deleted copy/move declarations are not in member_functions; they still
+	// participate in overload resolution and win like any other candidate.
+	for (const StructTypeInfo::DeletedConstructor& deleted : struct_info.deleted_constructors) {
+		if (deleted.declaration == nullptr || deleted.declaration->is_explicit()) {
 			continue;
 		}
-		const TypeSpecifierNode& parameter_type = parameters[0].as<DeclarationNode>().type_specifier_node();
-		if ((!parameter_type.is_reference() && !parameter_type.is_rvalue_reference()) ||
-			parameter_type.runtime_pointer_depth() != 0 || !struct_info.isOwnTypeIndex(parameter_type.type_index())) {
-			continue;
+		addCandidate(*deleted.declaration, deleted.access, true);
+	}
+	if (has_constructor_template) {
+		bool template_ambiguous = false;
+		const ConstructorDeclarationNode* materialized = parser().templateEngine().materializeMatchingConstructorTemplate(
+			struct_info.getName(), struct_info, std::span<const TypeSpecifierNode>(&argument_type, 1), nullptr, template_ambiguous,
+			TemplateEngine::ConstructorArgumentValidation::AlreadyRanked);
+		if (template_ambiguous) {
+			throw makeStructuredCompileError(context_.diagnostics(), DiagnosticId::AmbiguousConstructorCall, DiagnosticSeverity::Error,
+				SourceLocation::fromToken(source_token), "Ambiguous same-type constructor selection", {});
 		}
-		const TypeConversionResult conversion = can_convert_type(argument_type, parameter_type);
-		if (!conversion.is_valid) {
-			continue;
-		}
-		if (best == nullptr || conversion.rank < best_rank) {
-			best = &member;
-			best_parameter = &parameter_type;
-			best_rank = conversion.rank;
-			ambiguous = false;
-			continue;
-		}
-		if (conversion.rank != best_rank) {
-			continue;
-		}
-		// [over.ics.rank]/3.2.3: an rvalue binding to an rvalue reference beats an
-		// lvalue reference; otherwise the less cv-qualified referenced type wins.
-		const bool candidate_rvalue = parameter_type.is_rvalue_reference();
-		const bool best_rvalue = best_parameter->is_rvalue_reference();
-		bool candidate_wins = false;
-		if (source_category != ValueCategory::LValue && candidate_rvalue != best_rvalue) {
-			candidate_wins = candidate_rvalue;
-		} else {
-			candidate_wins = cvBitCount(parameter_type) < cvBitCount(*best_parameter);
-		}
-		if (candidate_wins) {
-			best = &member;
-			best_parameter = &parameter_type;
-			ambiguous = false;
-		} else if (cvBitCount(parameter_type) == cvBitCount(*best_parameter) && candidate_rvalue == best_rvalue) {
-			ambiguous = true;
+		if (materialized != nullptr) {
+			bool already_considered = false;
+			size_t member_index = 0;
+			for (const StructMemberFunction& member : struct_info.member_functions) {
+				if (member_index++ >= member_count_before_templates) {
+					break;
+				}
+				if (member.function_decl.raw_pointer() == static_cast<const void*>(materialized)) {
+					already_considered = true;
+					break;
+				}
+			}
+			if (!already_considered) {
+				AccessSpecifier template_access = AccessSpecifier::Public;
+				for (const StructMemberFunction& member : struct_info.member_functions) {
+					if (member.function_decl.raw_pointer() == static_cast<const void*>(materialized->template_specialization_source())) {
+						template_access = member.access;
+						break;
+					}
+				}
+				addCandidate(*materialized, template_access, false);
+			}
 		}
 	}
 	if (ambiguous) {
@@ -14989,7 +15103,21 @@ const StructMemberFunction* SemanticAnalysis::selectSameTypeInitializationConstr
 			context_.diagnostics(), DiagnosticId::AmbiguousConstructorCall, DiagnosticSeverity::Error,
 			SourceLocation::fromToken(source_token), "Ambiguous same-type constructor selection", {});
 	}
-	return best;
+	if (!have_best) {
+		selection_details = SemanticConstructorSelectionDetails{};
+		return nullptr;
+	}
+	selection_details.winner = best.declaration;
+	selection_details.ics = makeConstructorSelectionIcs(*best.parameter, source_category, best.rank, false, 0);
+	selection_details.flags = makeConstructorSelectionFlags(*best.declaration, best.is_deleted, false, false);
+	if (best.is_template) {
+		selection_details.flags = selection_details.flags | ConstructorSelectionWinnerFlags::WinnerIsTemplate;
+	}
+	if (best.access != AccessSpecifier::Public) {
+		selection_details.flags = selection_details.flags | ConstructorSelectionWinnerFlags::WinnerIsNonPublic;
+	}
+	selection_details.access = best.access;
+	return best.declaration;
 }
 
 bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
@@ -15023,43 +15151,31 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 		return false;
 	}
 	const Token source_token = FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(expr_node).value_or(Token{});
-	const StructMemberFunction* const selected =
-		selectSameTypeInitializationConstructor(*struct_info, arg_type, source_category, allow_implicit_special_member, source_token);
-	if (selected == nullptr || !selected->function_decl.is<ConstructorDeclarationNode>()) {
-		// The selector only ranks non-explicit same-type reference constructors.
-		// A diagnostic is justified only when no other candidate could make the
-		// initialization valid. Base classes and member templates leave the
-		// candidate set incomplete, so keep the compatibility path in those cases
-		// rather than rejecting valid code.
-		bool selection_is_authoritative =
-			allow_implicit_special_member && source_desc.type_index == target_desc.type_index && struct_info->base_classes.empty();
-		bool has_user_provided_same_type_constructor = false;
-		if (selection_is_authoritative) {
-			for (const StructMemberFunction& member : struct_info->member_functions) {
-				if (member.function_decl.is<TemplateFunctionDeclarationNode>()) {
-					selection_is_authoritative = false;
-					break;
-				}
-				if (!member.is_constructor || !member.function_decl.is<ConstructorDeclarationNode>()) {
-					continue;
-				}
-				const ConstructorDeclarationNode& ctor = member.function_decl.as<ConstructorDeclarationNode>();
-				if (ctor.has_template_parameters()) {
-					selection_is_authoritative = false;
-					break;
-				}
-				if (ctor.is_implicit() || ctor.parameter_nodes().empty() ||
-					!ctor.parameter_nodes()[0].is<DeclarationNode>()) {
-					continue;
-				}
-				const TypeSpecifierNode& parameter_type = ctor.parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
-				if ((parameter_type.is_reference() || parameter_type.is_rvalue_reference()) &&
-					struct_info->isOwnTypeIndex(parameter_type.type_index())) {
-					has_user_provided_same_type_constructor = true;
-				}
+	SemanticConstructorSelectionDetails selection_details;
+	const ConstructorDeclarationNode* const selected =
+		selectSameTypeInitializationConstructor(*struct_info, arg_type, source_category, allow_implicit_special_member, source_token, selection_details);
+	if (selected == nullptr) {
+		// The candidate set is complete: explicit special members, deleted
+		// declarations, constructor templates, and inherited/base constructors
+		// are all ranked before this point. No viable same-type constructor is
+		// therefore a real error, not a gap in the ranking.
+		bool has_declared_same_type_constructor = struct_info->isCopyConstructorDeleted() || struct_info->isMoveConstructorDeleted();
+		for (const StructMemberFunction& member : struct_info->member_functions) {
+			if (!member.is_constructor || !member.function_decl.is<ConstructorDeclarationNode>()) {
+				continue;
+			}
+			const auto& ctor = member.function_decl.as<ConstructorDeclarationNode>();
+			if (ctor.parameter_nodes().empty() || !ctor.parameter_nodes()[0].is<DeclarationNode>()) {
+				continue;
+			}
+			const TypeSpecifierNode& parameter_type = ctor.parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
+			if ((parameter_type.is_reference() || parameter_type.is_rvalue_reference()) &&
+				struct_info->isOwnTypeIndex(parameter_type.type_index())) {
+				has_declared_same_type_constructor = true;
+				break;
 			}
 		}
-		if (selection_is_authoritative && has_user_provided_same_type_constructor) {
+		if (allow_implicit_special_member && has_declared_same_type_constructor) {
 			throw makeStructuredCompileError(
 				context_.diagnostics(),
 				DiagnosticId::NoMatchingConstructor,
@@ -15074,28 +15190,27 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 		}
 		return false;
 	}
-	const ConstructorDeclarationNode& ctor = selected->function_decl.as<ConstructorDeclarationNode>();
+	const ConstructorDeclarationNode& ctor = *selected;
 	if (ctor.parameter_nodes().empty()) {
 		return false;
 	}
 	if (!allow_implicit_special_member && (ctor.is_implicit() || ctor.is_explicitly_defaulted())) {
 		return false;
 	}
-	// Deleted declarations are not in the member list, so the implicit special
-	// member can look viable here even though the class deleted it. Only the
-	// implicit candidate is subject to the class-level deleted flags: a
-	// user-provided constructor is a real, non-deleted declaration (deleted
-	// user constructors are skipped when the class is built), and diagnosing it
-	// from those flags would reject a valid selected overload.
-	if (ctor.is_implicit()) {
-		TypeSpecifierNode argument_type = arg_type;
-		argument_type.set_reference_qualifier(source_category == ValueCategory::LValue ? ReferenceQualifier::LValueReference
-			: source_category == ValueCategory::XValue ? ReferenceQualifier::RValueReference : ReferenceQualifier::None);
-		diagnoseDeletedSameTypeConstructorUsage(*struct_info, argument_type, SourceLocation::fromToken(source_token));
+	if (hasFlag(selection_details.flags, ConstructorSelectionWinnerFlags::WinnerIsDeleted)) {
+		const bool is_move = sameTypeConstructorParameter(ctor).is_rvalue_reference();
+		const std::string_view message = StringBuilder()
+			.append("Call to deleted ")
+			.append(is_move ? "move" : "copy")
+			.append(" constructor of '")
+			.append(StringTable::getStringView(struct_info->getName()))
+			.append("'")
+			.commit();
+		throw makeStructuredCompileError(context_.diagnostics(), is_move ? DiagnosticId::DeletedMoveConstructor : DiagnosticId::DeletedCopyConstructor,
+			DiagnosticSeverity::Error, SourceLocation::fromToken(source_token), message, {});
 	}
-	// The object being initialized is the target class, which matters for
-	// protected constructor access from inside the class hierarchy.
-	checkMemberAccess(selected->access, *struct_info, source_token, selected->name, false, target_desc.type_index, TypeIndex{});
+	// Access follows the selected declaration, not a class-wide flag.
+	checkMemberAccess(selection_details.access, *struct_info, source_token, ctor.name(), false, target_desc.type_index, TypeIndex{});
 	ImplicitCastInfo cast_info;
 	cast_info.source_type_id = arg_type_id;
 	cast_info.target_type_id = param_type_id;
@@ -15113,7 +15228,9 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 	// Publishing an implicit special member also marks it ODR-used; the call is a
 	// no-op for user-provided constructors, which are emitted from their body.
 	markOdrUsedImplicitSpecialMember(*struct_info, ctor);
-	publishInitializerConstructor(expr_node, cast_info_index);
+	TypeId owner_type_id = structuralTypeIdForStruct(*struct_info);
+	publishInitializerConstructor(expr_node, selection_details, arg_type_id, param_type_id, source_category, owner_type_id,
+		SourceLocation::fromToken(source_token));
 	return true;
 }
 
@@ -18838,13 +18955,19 @@ const ConstructorDeclarationNode* SemanticAnalysis::tryAnnotateConstructorArgRef
 		getPublishedInitializerConstructor(arguments.front()) != selected_ctor) {
 		TypeSpecifierNode argument_type = arg_types.front();
 		argument_type.set_reference_qualifier(ReferenceQualifier::None);
+		const CanonicalTypeId source_type_id = canonicalizeType(argument_type);
+		const ValueCategory source_category = inferExpressionValueCategory(arguments.front());
+		const SemanticConstructorSelectionDetails details = makeConstructorSelectionDetails(*selected_ctor, source_category, ConversionRank::ExactMatch,
+			false, 0, false, false, false);
 		ImplicitCastInfo ctor_selection;
-		ctor_selection.source_type_id = canonicalizeType(argument_type);
-		ctor_selection.target_type_id = ctor_selection.source_type_id;
+		ctor_selection.source_type_id = source_type_id;
+		ctor_selection.target_type_id = source_type_id;
 		ctor_selection.cast_kind = StandardConversionKind::UserDefined;
 		ctor_selection.value_category_after = ValueCategory::PRValue;
 		ctor_selection.selected_constructor = selected_ctor;
-		publishInitializerConstructor(arguments.front(), allocateCastInfo(ctor_selection));
+		allocateCastInfo(ctor_selection);
+		publishInitializerConstructor(arguments.front(), details, source_type_id, source_type_id, source_category, structuralTypeIdForStruct(struct_info),
+			SourceLocation::fromToken(FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(arguments.front()).value_or(Token{})));
 	}
 	auto& ref_bindings = call_ref_bindings_[binding_key];
 	ref_bindings.clear();

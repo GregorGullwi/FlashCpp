@@ -170,6 +170,16 @@ struct SemanticConstructorSelectionFact {
 
 static_assert(sizeof(SemanticConstructorSelectionFact) == 48, "constructor selection fact must stay at 48 bytes");
 
+// Sema-owned ranking result before an expression key is attached. It carries
+// the complete conversion sequence and the winner's declaration-level flags so
+// publication never has to reconstruct selection from a compatibility cast.
+struct SemanticConstructorSelectionDetails {
+	const ConstructorDeclarationNode* winner = nullptr;
+	ConstructorSelectionIcs ics;
+	ConstructorSelectionWinnerFlags flags = ConstructorSelectionWinnerFlags::None;
+	AccessSpecifier access = AccessSpecifier::Public;
+};
+
 // --- Canonical type descriptor (stored in TypeContext, indexed by CanonicalTypeId) ---
 
 enum class CanonicalTypeFlags : uint8_t {
