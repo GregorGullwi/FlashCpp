@@ -11125,7 +11125,7 @@ SemanticConstructorSelectionDetails detailsFromFact(const SemanticConstructorSel
 
 } // namespace
 
-const ConstructorDeclarationNode* SemanticAnalysis::getPublishedInitializerConstructor(const ASTNode& init_expr) const {
+const SemanticConstructorSelectionFact* SemanticAnalysis::findPublishedConstructorSelectionFact(const ASTNode& init_expr) const {
 	if (!init_expr.is<ExpressionNode>()) {
 		return nullptr;
 	}
@@ -11137,7 +11137,11 @@ const ConstructorDeclarationNode* SemanticAnalysis::getPublishedInitializerConst
 	if (published == nullptr) {
 		return nullptr;
 	}
-	const SemanticConstructorSelectionFact* fact = requireFrontendContext().constructorSelectionFacts().find(slot->expression_result_id);
+	return requireFrontendContext().constructorSelectionFacts().find(slot->expression_result_id);
+}
+
+const ConstructorDeclarationNode* SemanticAnalysis::getPublishedInitializerConstructor(const ASTNode& init_expr) const {
+	const SemanticConstructorSelectionFact* fact = findPublishedConstructorSelectionFact(init_expr);
 	return fact != nullptr ? fact->winner : nullptr;
 }
 
@@ -11176,6 +11180,39 @@ void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, c
 	}
 	requireFrontendContext().constructorSelectionFacts().publish(
 		makeConstructorSelectionFact(details, slot.expression_result_id, source_type_id, target_type_id, source_category, owner_type_id, use_location));
+}
+
+const ConstructorDeclarationNode* SemanticAnalysis::selectSameTypeConstructorForClass(const StructTypeInfo& struct_info,
+	ValueCategory source_category, CVQualifier source_cv, const Token& source_token, SemanticConstructorSelectionDetails& selection_details) {
+	// The canonical TypeId is the class-level key. Without it there is no
+	// authoritative candidate set, so report no winner instead of guessing from
+	// member_functions declaration order.
+	const TypeId owner_type_id = structuralTypeIdForStruct(struct_info);
+	if (!owner_type_id || !struct_info.own_type_index_.has_value() || !struct_info.own_type_index_->is_valid()) {
+		selection_details = SemanticConstructorSelectionDetails{};
+		return nullptr;
+	}
+	const CanonicalTypeNode owner_node = requireFrontendContext().canonicalTypes().node(owner_type_id);
+	if (owner_node.kind != CanonicalTypeKind::Record && owner_node.kind != CanonicalTypeKind::TemplateSpecialization) {
+		selection_details = SemanticConstructorSelectionDetails{};
+		return nullptr;
+	}
+	// A class descriptor's flat category is the structural projection of its
+	// layout, so build the same-type argument from the class's own TypeIndex
+	// instead of that projection. The canonical class identity gates the view.
+	TypeSpecifierNode argument_type(*struct_info.own_type_index_, struct_info.sizeInBits().value, Token{}, source_cv, ReferenceQualifier::None);
+	return rankSameTypeConstructorCandidates(struct_info, argument_type, source_category, true, source_token, selection_details);
+}
+
+const ConstructorDeclarationNode* SemanticAnalysis::selectSameTypeConstructorForInitializer(const ASTNode& init_expr,
+	const StructTypeInfo& struct_info, ValueCategory source_category, CVQualifier source_cv, const Token& source_token,
+	SemanticConstructorSelectionDetails& selection_details) {
+	if (const SemanticConstructorSelectionFact* fact = findPublishedConstructorSelectionFact(init_expr);
+		fact != nullptr && fact->winner != nullptr && struct_info.isOwnTypeIndex(sameTypeConstructorParameter(*fact->winner).type_index())) {
+		selection_details = detailsFromFact(*fact);
+		return fact->winner;
+	}
+	return selectSameTypeConstructorForClass(struct_info, source_category, source_cv, source_token, selection_details);
 }
 
 const CallArgReferenceBindingInfo* SemanticAnalysis::getCallRefBinding(const void* key, size_t arg_index) const {
@@ -14025,11 +14062,15 @@ const ConstructorDeclarationNode* selectTrailingBaseConstructor(
 		*target_struct_info, target_desc.type_index, *target_type_info, target_struct_info->name);
 	const TypeSpecifierNode conversion_return_type = selected_conversion.function->decl_node().type_specifier_node();
 	const bool prefer_move_ctor = !conversion_return_type.is_lvalue_reference();
-	const StructMemberFunction* same_type_ctor = target_struct_info->findPreferredSameTypeConstructor(prefer_move_ctor, true);
-	if (same_type_ctor == nullptr || !same_type_ctor->function_decl.is<ConstructorDeclarationNode>()) {
+	SemanticAnalysis* sema = requireFrontendContext().semanticAnalysis();
+	if (sema == nullptr) {
 		return nullptr;
 	}
-	return &same_type_ctor->function_decl.as<ConstructorDeclarationNode>();
+	SemanticConstructorSelectionDetails selection_details;
+	const ConstructorDeclarationNode* same_type_ctor = sema->selectSameTypeConstructorForClass(*target_struct_info,
+		prefer_move_ctor ? ValueCategory::XValue : ValueCategory::LValue,
+		conversion_return_type.cv_qualifier(), Token{}, selection_details);
+	return same_type_ctor;
 }
 
 bool SemanticAnalysis::annotateSelectedConversionOperator(const ASTNode& expr_node, CanonicalTypeId expr_type_id, CanonicalTypeId target_type_id,
@@ -14802,7 +14843,7 @@ bool SemanticAnalysis::annotateConversionImpl(const ASTNode& expr_node, Canonica
 	return true;
 }
 
-TypeId SemanticAnalysis::structuralTypeIdForStruct(const StructTypeInfo& struct_info) {
+TypeId SemanticAnalysis::structuralTypeIdForStruct(const StructTypeInfo& struct_info) const {
 	if (!struct_info.own_type_index_.has_value()) {
 		return TypeId{};
 	}
@@ -14936,11 +14977,14 @@ void SemanticAnalysis::markOdrUsedImplicitAssignment(TypeId owner_type_id, const
 }
 
 void SemanticAnalysis::markOdrUsedSameTypeConstructor(const StructTypeInfo& struct_info, bool prefer_move) {
-	const StructMemberFunction* selected = struct_info.findPreferredSameTypeConstructor(prefer_move, true);
-	if (selected == nullptr || !selected->function_decl.is<ConstructorDeclarationNode>()) {
+	SemanticConstructorSelectionDetails selection_details;
+	const ConstructorDeclarationNode* selected = selectSameTypeConstructorForClass(struct_info,
+		prefer_move ? ValueCategory::XValue : ValueCategory::LValue,
+		CVQualifier::None, Token{}, selection_details);
+	if (selected == nullptr) {
 		return;
 	}
-	markOdrUsedImplicitSpecialMember(struct_info, selected->function_decl.as<ConstructorDeclarationNode>());
+	markOdrUsedImplicitSpecialMember(struct_info, *selected);
 }
 
 // [over.match.ctor]/[over.ics.ref]: select the constructor a same-class glvalue
@@ -14951,7 +14995,12 @@ void SemanticAnalysis::markOdrUsedSameTypeConstructor(const StructTypeInfo& stru
 const ConstructorDeclarationNode* SemanticAnalysis::selectSameTypeInitializationConstructor(
 	const StructTypeInfo& struct_info, const TypeSpecifierNode& source_type, ValueCategory source_category, bool include_implicit,
 	const Token& source_token, SemanticConstructorSelectionDetails& selection_details) {
-	TypeSpecifierNode argument_type = source_type;
+	return rankSameTypeConstructorCandidates(struct_info, source_type, source_category, include_implicit, source_token, selection_details);
+}
+
+const ConstructorDeclarationNode* SemanticAnalysis::rankSameTypeConstructorCandidates(
+	const StructTypeInfo& struct_info, TypeSpecifierNode argument_type, ValueCategory source_category, bool include_implicit,
+	const Token& source_token, SemanticConstructorSelectionDetails& selection_details) {
 	switch (source_category) {
 		case ValueCategory::LValue:
 			argument_type.set_reference_qualifier(ReferenceQualifier::LValueReference);
@@ -15182,9 +15231,8 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 		// The ranked set here is non-explicit same-type reference constructors in
 		// member_functions, retained deleted declarations, and materialized
 		// constructor templates. Explicit constructors and inherited/base
-		// constructors are outside this selector, and the remaining
-		// findPreferredSameTypeConstructor consumers still use their own
-		// first-match rule, so this diagnostic is scoped to the published path.
+		// constructors are outside this selector, so this diagnostic is scoped
+		// to the published path.
 		bool has_declared_same_type_constructor = struct_info->isCopyConstructorDeleted() || struct_info->isMoveConstructorDeleted();
 		for (const StructMemberFunction& member : struct_info->member_functions) {
 			if (!member.is_constructor || !member.function_decl.is<ConstructorDeclarationNode>()) {
@@ -15445,17 +15493,17 @@ bool SemanticAnalysis::tryAnnotateCopyInitConvertingConstructor(const ASTNode& e
 			if (base_conversion.kind == DerivedBaseConversionKind::UniquePublicNonVirtual ||
 				base_conversion.kind == DerivedBaseConversionKind::PublicVirtual) {
 				const bool prefer_move_ctor = !arg_type.is_lvalue_reference();
-				const StructMemberFunction* same_type_ctor =
-					struct_info->findPreferredSameTypeConstructor(prefer_move_ctor, true);
-				if (same_type_ctor &&
-					same_type_ctor->function_decl.is<ConstructorDeclarationNode>()) {
+				SemanticConstructorSelectionDetails selection_details;
+				const ConstructorDeclarationNode* same_type_ctor = selectSameTypeConstructorForClass(*struct_info,
+					prefer_move_ctor ? ValueCategory::XValue : ValueCategory::LValue,
+					arg_type.cv_qualifier(), FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(expr_node).value_or(Token{}), selection_details);
+				if (same_type_ctor != nullptr && !hasFlag(selection_details.flags, ConstructorSelectionWinnerFlags::WinnerIsDeleted)) {
 					ImplicitCastInfo cast_info;
 					cast_info.source_type_id = expr_type_id;
 					cast_info.target_type_id = target_type_id;
 					cast_info.cast_kind = StandardConversionKind::DerivedToBase;
 					cast_info.value_category_after = ValueCategory::PRValue;
-					cast_info.selected_constructor =
-						&same_type_ctor->function_decl.as<ConstructorDeclarationNode>();
+					cast_info.selected_constructor = same_type_ctor;
 					markOdrUsedImplicitSpecialMember(*struct_info, *cast_info.selected_constructor);
 
 					const CastInfoIndex idx = allocateCastInfo(cast_info);
@@ -19313,15 +19361,16 @@ void SemanticAnalysis::tryAnnotateInitListConstructorArgs(
 		diagnoseDeletedSameTypeConstructorUsage(struct_info, arg_types.front(), SourceLocation());
 
 		const bool prefer_move_ctor = source_is_xvalue;
-
-		const StructMemberFunction* same_type_ctor =
-			struct_info.findPreferredSameTypeConstructor(prefer_move_ctor, true);
-		if (same_type_ctor == nullptr ||
-			!same_type_ctor->function_decl.is<ConstructorDeclarationNode>()) {
-			return nullptr;
+		const Token source_token = FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(initializers.front()).value_or(Token{});
+		SemanticConstructorSelectionDetails selection_details;
+		const ConstructorDeclarationNode* same_type_ctor = selectSameTypeConstructorForInitializer(
+			initializers.front(), struct_info, prefer_move_ctor ? ValueCategory::XValue : ValueCategory::LValue,
+			source_type.cv_qualifier(), source_token, selection_details);
+		if (same_type_ctor != nullptr) {
+			diagnoseDeletedOrInaccessibleSameTypeConstructor(struct_info, *same_type_ctor, selection_details, source_token);
 		}
 
-		return &same_type_ctor->function_decl.as<ConstructorDeclarationNode>();
+		return same_type_ctor;
 	};
 
 	if (const ConstructorDeclarationNode* same_type_ctor = try_select_same_type_ctor()) {
@@ -19541,6 +19590,23 @@ void SemanticAnalysis::diagnoseDeletedSameTypeConstructorUsage(
 	} else if (source_is_lvalue && struct_info.isCopyConstructorDeleted()) {
 		throw_deleted_constructor(false);
 	}
+}
+
+void SemanticAnalysis::diagnoseDeletedOrInaccessibleSameTypeConstructor(const StructTypeInfo& struct_info,
+	const ConstructorDeclarationNode& ctor, const SemanticConstructorSelectionDetails& details, const Token& source_token) const {
+	if (hasFlag(details.flags, ConstructorSelectionWinnerFlags::WinnerIsDeleted)) {
+		const bool is_move = sameTypeConstructorParameter(ctor).is_rvalue_reference();
+		const std::string_view message = StringBuilder()
+			.append("Call to deleted ")
+			.append(is_move ? "move" : "copy")
+			.append(" constructor of '")
+			.append(StringTable::getStringView(struct_info.getName()))
+			.append("'")
+			.commit();
+		throw makeStructuredCompileError(context_.diagnostics(), is_move ? DiagnosticId::DeletedMoveConstructor : DiagnosticId::DeletedCopyConstructor,
+			DiagnosticSeverity::Error, SourceLocation::fromToken(source_token), message, {});
+	}
+	checkMemberAccess(details.access, struct_info, source_token, ctor.name(), false, TypeIndex{}, TypeIndex{});
 }
 
 void SemanticAnalysis::tryAnnotateTernaryBranchConversions(const TernaryOperatorNode& ternary_node) {

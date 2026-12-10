@@ -3372,8 +3372,16 @@ void AstToIr::generateNestedMemberStores(
 		if (!converted.has_value()) {
 			throw InternalError("Sema-selected aggregate conversion could not be emitted");
 		}
-		const StructMemberFunction* same_type_ctor = target_info.findPreferredSameTypeConstructor(true, true);
-		if (same_type_ctor == nullptr || !same_type_ctor->function_decl.is<ConstructorDeclarationNode>()) {
+		SemanticConstructorSelectionDetails selection_details;
+		const ConstructorDeclarationNode* same_type_ctor = nullptr;
+		if (const ConstructorDeclarationNode* published = sema_.getPublishedInitializerConstructor(clause);
+			published != nullptr && resolvedConstructorMatchesTargetType(*published, target_info.own_type_index_.value_or(TypeIndex{}))) {
+			same_type_ctor = published;
+		} else {
+			same_type_ctor = sema_.selectSameTypeConstructorForClass(
+				target_info, ValueCategory::PRValue, CVQualifier::None, token, selection_details);
+		}
+		if (same_type_ctor == nullptr) {
 			throw InternalError("Converted aggregate element has no same-type constructor");
 		}
 		ConstructorCallOp ctor_op;
@@ -3381,7 +3389,7 @@ void AstToIr::generateNestedMemberStores(
 		ctor_op.is_heap_allocated = frame.base_object_is_pointer;
 		ctor_op.base_class_offset = target_offset;
 		ctor_op.call_base_object_variant = !target_info.virtual_bases.empty();
-		ctor_op.resolved_constructor = &same_type_ctor->function_decl.as<ConstructorDeclarationNode>();
+		ctor_op.resolved_constructor = same_type_ctor;
 		ctor_op.arguments.push_back(toTypedValue(*converted));
 		finalizeConstructorCallOp(ctor_op, target_info, token);
 		ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), token));

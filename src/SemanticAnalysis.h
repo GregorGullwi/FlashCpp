@@ -513,9 +513,28 @@ public:
 	// Returns the same-type copy/move constructor published on an initializer
 	// expression, or nullptr when no valid publication exists. The ExprId arena
 	// record is the authority for published initializer expressions; the pointer
-	// only bridges the syntax node to it. Other consumers still use their own
-	// selection helpers.
+	// only bridges the syntax node to it.
 	const ConstructorDeclarationNode* getPublishedInitializerConstructor(const ASTNode& init_expr) const;
+	// Class-level view over the same candidate set as the published initializer
+	// fact, for paths that have no initializer expression (implicit constructor
+	// bodies, traits, catch parameters, late IR). The source shape is the target
+	// class itself with the given value category and referent cv-qualification.
+	// Ranking is shared with selectSameTypeInitializationConstructor, so the
+	// winner agrees with a published fact for the same source shape. No canonical
+	// class identity means no winner: callers must not fall back to a first-match
+	// declaration order rule.
+	const ConstructorDeclarationNode* selectSameTypeConstructorForClass(const StructTypeInfo& struct_info, ValueCategory source_category,
+		CVQualifier source_cv, const Token& source_token, SemanticConstructorSelectionDetails& selection_details);
+	// Expression-facing selection: consume the published fact when one exists,
+	// otherwise rank the class-level view. Used by consumers that have a source
+	// expression but no guaranteed publication.
+	const ConstructorDeclarationNode* selectSameTypeConstructorForInitializer(const ASTNode& init_expr, const StructTypeInfo& struct_info,
+		ValueCategory source_category, CVQualifier source_cv, const Token& source_token,
+		SemanticConstructorSelectionDetails& selection_details);
+	// Diagnostics for a selected same-type constructor follow that declaration's
+	// deleted/access state instead of a class-wide deleted flag.
+	void diagnoseDeletedOrInaccessibleSameTypeConstructor(const StructTypeInfo& struct_info, const ConstructorDeclarationNode& ctor,
+		const SemanticConstructorSelectionDetails& selection_details, const Token& source_token) const;
 
 	const CallArgReferenceBindingInfo* getCallExprRefBinding(const CallExprNode* key, size_t arg_index) const;
 
@@ -770,7 +789,7 @@ private:
 	// move constructors and assignment operators. Identity is the owner's
 	// canonical TypeId; the selected declaration is retained only as the codegen
 	// emission handle.
-	TypeId structuralTypeIdForStruct(const StructTypeInfo& struct_info);
+	TypeId structuralTypeIdForStruct(const StructTypeInfo& struct_info) const;
 	TypeId canonicalOwnerTypeIdForDeclaration(const FunctionDeclarationNode& function);
 	void recordOdrUsedSpecialMember(TypeId owner_type_id, const StructTypeInfo& struct_info, SpecialMemberKind kind, ASTNode declaration);
 	void markOdrUsedImplicitSpecialMember(const StructTypeInfo& struct_info, const ConstructorDeclarationNode& ctor);
@@ -790,6 +809,9 @@ private:
 	// TypeSpecifierNode marker fallback remains for shapes with no selection.
 	const ConstructorDeclarationNode* selectSameTypeInitializationConstructor(const StructTypeInfo& struct_info, const TypeSpecifierNode& source_type,
 		ValueCategory source_category, bool include_implicit, const Token& source_token, SemanticConstructorSelectionDetails& selection_details);
+	const ConstructorDeclarationNode* rankSameTypeConstructorCandidates(const StructTypeInfo& struct_info, TypeSpecifierNode argument_type,
+		ValueCategory source_category, bool include_implicit, const Token& source_token, SemanticConstructorSelectionDetails& selection_details);
+	const SemanticConstructorSelectionFact* findPublishedConstructorSelectionFact(const ASTNode& init_expr) const;
 	bool tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
 		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type, bool allow_implicit_special_member);
 	void publishInitializerConstructor(const ASTNode& init_expr, const SemanticConstructorSelectionDetails& details, CanonicalTypeId source_type_id,

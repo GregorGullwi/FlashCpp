@@ -8,6 +8,13 @@
 
 namespace {
 
+const ConstructorDeclarationNode* selectImplicitSameTypeConstructor(SemanticAnalysis& sema, const StructTypeInfo& struct_info,
+	bool is_move, const Token& token) {
+	SemanticConstructorSelectionDetails selection_details;
+	return sema.selectSameTypeConstructorForClass(struct_info, is_move ? ValueCategory::XValue : ValueCategory::LValue,
+		is_move ? CVQualifier::None : CVQualifier::Const, token, selection_details);
+}
+
 [[noreturn]] void throwNarrowingBuiltinBraceInitCompileError(
 	CompileContext& context,
 	TypeCategory source,
@@ -2422,10 +2429,9 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 			ctor_op.call_base_object_variant = shouldCallBaseObjectVariant(base_struct_info);
 			if ((is_implicit_copy_constructor || is_implicit_move_constructor) && base_struct_info) {
 				const ConstructorDeclarationNode* base_same_type_ctor = nullptr;
-				if (const StructMemberFunction* selected =
-						base_struct_info->findPreferredSameTypeConstructor(is_implicit_move_constructor, true);
-					selected && selected->function_decl.is<ConstructorDeclarationNode>()) {
-					base_same_type_ctor = &selected->function_decl.as<ConstructorDeclarationNode>();
+				if (const ConstructorDeclarationNode* selected =
+						selectImplicitSameTypeConstructor(sema_, *base_struct_info, is_implicit_move_constructor, node.name_token())) {
+					base_same_type_ctor = selected;
 				} else {
 					base_same_type_ctor = ensureSynthesizedBaseConstructor(
 						*base_type_info, *base_struct_info, is_implicit_move_constructor);
@@ -2433,6 +2439,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 				if (base_same_type_ctor == nullptr) {
 					continue;
 				}
+				queueConstructorDefinition(*base_type_info, base_same_type_ctor);
 				ctor_op.resolved_constructor = base_same_type_ctor;
 				ctor_op.source_base_class_offset = static_cast<int>(virtual_base.offset);
 				TypedValue other_arg;
@@ -2727,10 +2734,9 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 						ConstructorCallOp ctor_op;
 						ctor_op.object = StringTable::getOrInternStringHandle("this");
 						const ConstructorDeclarationNode* base_same_type_ctor = nullptr;
-						if (const StructMemberFunction* selected =
-								base_struct_info->findPreferredSameTypeConstructor(is_implicit_move_constructor, true);
-							selected && selected->function_decl.is<ConstructorDeclarationNode>()) {
-							base_same_type_ctor = &selected->function_decl.as<ConstructorDeclarationNode>();
+						if (const ConstructorDeclarationNode* selected =
+								selectImplicitSameTypeConstructor(sema_, *base_struct_info, is_implicit_move_constructor, node.name_token())) {
+							base_same_type_ctor = selected;
 						} else {
 							base_same_type_ctor = ensureSynthesizedBaseConstructor(
 								*base_type_info, *base_struct_info, is_implicit_move_constructor);
@@ -2738,6 +2744,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 						if (base_same_type_ctor == nullptr) {
 							continue;
 						}
+						queueConstructorDefinition(*base_type_info, base_same_type_ctor);
 						ctor_op.resolved_constructor = base_same_type_ctor;
 						// For multiple inheritance, the 'this' pointer must be adjusted to point to the base subobject
 						assert(base.offset <= static_cast<size_t>(std::numeric_limits<int>::max()) && "Base class offset exceeds int range");
@@ -2775,7 +2782,8 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 							if (member.type_index.category() == TypeCategory::Struct) {
 								const TypeInfo* member_type_info = tryGetTypeInfo(member.type_index);
 								const StructTypeInfo* member_struct_info = member_type_info ? member_type_info->getStructInfo() : nullptr;
-								if (member_struct_info && member_struct_info->findPreferredSameTypeConstructor(is_implicit_move_constructor)) {
+								if (member_struct_info &&
+								selectImplicitSameTypeConstructor(sema_, *member_struct_info, is_implicit_move_constructor, node.name_token()) != nullptr) {
 									TempVar member_source_addr = var_counter.next();
 									AddressOfMemberOp addr_member_op;
 									addr_member_op.result = member_source_addr;
@@ -2787,11 +2795,10 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 
 									ConstructorCallOp ctor_op;
 									ctor_op.object = StringTable::getOrInternStringHandle("this");
-									if (const StructMemberFunction* member_same_type_ctor =
-											member_struct_info->findPreferredSameTypeConstructor(is_implicit_move_constructor, true);
-										member_same_type_ctor && member_same_type_ctor->function_decl.is<ConstructorDeclarationNode>()) {
-										ctor_op.resolved_constructor =
-											&member_same_type_ctor->function_decl.as<ConstructorDeclarationNode>();
+									if (const ConstructorDeclarationNode* member_same_type_ctor =
+											selectImplicitSameTypeConstructor(sema_, *member_struct_info, is_implicit_move_constructor, node.name_token())) {
+										queueConstructorDefinition(*member_type_info, member_same_type_ctor);
+									ctor_op.resolved_constructor = member_same_type_ctor;
 									}
 									assert(member.offset <= static_cast<size_t>(std::numeric_limits<int>::max()) && "Member offset exceeds int range");
 									ctor_op.base_class_offset = static_cast<int>(member.offset);

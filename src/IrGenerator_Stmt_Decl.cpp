@@ -155,46 +155,12 @@ private:
 		{});
 }
 
-[[noreturn]] void throwDeletedSameTypeConstructorCompileError(
-	CompileContext& context,
-	const StructTypeInfo& struct_info,
-	bool prefer_move,
-	const Token& token) {
-	const char* ctor_kind = prefer_move ? "move" : "copy";
-	std::string_view error_msg = StringBuilder()
-									 .append("Call to deleted ")
-									 .append(ctor_kind)
-									 .append(" constructor of '")
-									 .append(StringTable::getStringView(struct_info.name))
-									 .append("'")
-									 .commit();
-	throw makeStructuredCompileError(
-		context.diagnostics(),
-		prefer_move ? DiagnosticId::DeletedMoveConstructor : DiagnosticId::DeletedCopyConstructor,
-		DiagnosticSeverity::Error,
-		SourceLocation::fromToken(token),
-		error_msg,
-		{});
+const ConstructorDeclarationNode* selectSameTypeConstructorForCodegen(SemanticAnalysis& sema, const StructTypeInfo& struct_info,
+	bool prefer_move, const Token& token, SemanticConstructorSelectionDetails& selection_details) {
+	return sema.selectSameTypeConstructorForClass(struct_info, prefer_move ? ValueCategory::XValue : ValueCategory::LValue,
+		CVQualifier::None, token, selection_details);
 }
 
-void diagnoseDeletedSameTypeConstructorUsage(
-	CompileContext& context,
-	const StructTypeInfo& struct_info,
-	bool prefer_move,
-	const Token& token) {
-	if (prefer_move) {
-		if (struct_info.isMoveConstructorDeleted()) {
-			throwDeletedSameTypeConstructorCompileError(context, struct_info, true, token);
-		}
-		if (struct_info.findMoveConstructor(true)) {
-			return;
-		}
-	}
-
-	if (struct_info.isCopyConstructorDeleted()) {
-		throwDeletedSameTypeConstructorCompileError(context, struct_info, false, token);
-	}
-}
 
 bool isExprResultXValue(const ExprResult& expr_result) {
 	if (const auto* temp_var = std::get_if<TempVar>(&expr_result.value)) {
@@ -356,6 +322,15 @@ std::string_view describeOverloadArgExprShape(const ASTNode& arg) {
 }
 
 } // namespace
+
+const ConstructorDeclarationNode* AstToIr::selectPublishedOrClassSameTypeConstructor(const ASTNode& init_expr,
+	const TypeSpecifierNode& target_type, const StructTypeInfo& struct_info, bool prefer_move, const Token& token,
+	SemanticConstructorSelectionDetails& selection_details) {
+	if (const ConstructorDeclarationNode* published = getPublishedSameTypeConstructor(init_expr, target_type)) {
+		return published;
+	}
+	return selectSameTypeConstructorForCodegen(sema_, struct_info, prefer_move, token, selection_details);
+}
 
 std::optional<TypeSpecifierNode> AstToIr::buildCodegenOverloadResolutionArgType(const ASTNode& arg) const {
 	const bool has_exact_sema_type_slot = [&]() {
@@ -2873,12 +2848,13 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 										}
 
 										if (init_is_same_struct_type) {
-											diagnoseDeletedSameTypeConstructorUsage(*context_, struct_info, prefer_move_ctor, decl.identifier_token());
-											const StructMemberFunction* same_type_ctor =
-												struct_info.findPreferredSameTypeConstructor(prefer_move_ctor, true);
-											if (same_type_ctor && same_type_ctor->function_decl.is<ConstructorDeclarationNode>()) {
+											SemanticConstructorSelectionDetails selection_details;
+											const ConstructorDeclarationNode* same_type_ctor = selectPublishedOrClassSameTypeConstructor(
+												init_expr, type_node, struct_info, prefer_move_ctor, decl.identifier_token(), selection_details);
+											if (same_type_ctor != nullptr) {
+												sema_.diagnoseDeletedOrInaccessibleSameTypeConstructor(struct_info, *same_type_ctor, selection_details, decl.identifier_token());
 												has_matching_constructor = true;
-												matching_ctor = &same_type_ctor->function_decl.as<ConstructorDeclarationNode>();
+												matching_ctor = same_type_ctor;
 												FLASH_LOG(Codegen, Debug, "Matched ", prefer_move_ctor ? "move" : "copy", " constructor for ", struct_info.name);
 											}
 										}
@@ -3655,7 +3631,12 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 							const TypeInfo* target_type_info = tryGetTypeInfo(type_node.type_index());
 							const StructTypeInfo* target_struct_info = target_type_info ? target_type_info->getStructInfo() : nullptr;
 							if (target_struct_info) {
-								diagnoseDeletedSameTypeConstructorUsage(*context_, *target_struct_info, true, decl.identifier_token());
+								SemanticConstructorSelectionDetails selection_details;
+								if (const ConstructorDeclarationNode* selected = selectPublishedOrClassSameTypeConstructor(
+									init_node, type_node, *target_struct_info, true, decl.identifier_token(), selection_details)) {
+									sema_.diagnoseDeletedOrInaccessibleSameTypeConstructor(
+										*target_struct_info, *selected, selection_details, decl.identifier_token());
+								}
 							}
 							// A sema-published same-type constructor must run for an xvalue
 							// initializer. Leave the local uninitialized here so the copy-init
@@ -4123,11 +4104,13 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 
 									// Only select same-type special members if argument is of the same struct type
 									if (arg_is_same_struct_type) {
-										diagnoseDeletedSameTypeConstructorUsage(*context_, *type_info->getStructInfo(), prefer_move_ctor, decl.identifier_token());
-										const StructMemberFunction* same_type_ctor_func =
-											type_info->getStructInfo()->findPreferredSameTypeConstructor(prefer_move_ctor, true);
-										if (same_type_ctor_func && same_type_ctor_func->function_decl.is<ConstructorDeclarationNode>()) {
-											matching_ctor = &same_type_ctor_func->function_decl.as<ConstructorDeclarationNode>();
+										SemanticConstructorSelectionDetails selection_details;
+										const ConstructorDeclarationNode* same_type_ctor = selectPublishedOrClassSameTypeConstructor(
+											first_arg, type_node, *type_info->getStructInfo(), prefer_move_ctor, decl.identifier_token(), selection_details);
+										if (same_type_ctor != nullptr) {
+											sema_.diagnoseDeletedOrInaccessibleSameTypeConstructor(
+												*type_info->getStructInfo(), *same_type_ctor, selection_details, decl.identifier_token());
+											matching_ctor = same_type_ctor;
 											FLASH_LOG(Codegen, Debug, "Matched ", prefer_move_ctor ? "move" : "copy", " constructor for ", type_info->name());
 										}
 									}
@@ -4685,13 +4668,15 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 							const bool prefer_move_ctor =
 								isSameTypeXValueSource(init_node, init_operands, type_node);
 							const bool is_prvalue_same_type_source = isExprResultPRValue(init_operands);
-							if (!is_prvalue_same_type_source) {
-								diagnoseDeletedSameTypeConstructorUsage(*context_, *type_info->getStructInfo(), prefer_move_ctor, decl.identifier_token());
+							SemanticConstructorSelectionDetails selection_details;
+							const ConstructorDeclarationNode* same_type_ctor = selectPublishedOrClassSameTypeConstructor(
+								init_node, type_node, *type_info->getStructInfo(), prefer_move_ctor, decl.identifier_token(), selection_details);
+							if (!is_prvalue_same_type_source && same_type_ctor != nullptr) {
+								sema_.diagnoseDeletedOrInaccessibleSameTypeConstructor(
+									*type_info->getStructInfo(), *same_type_ctor, selection_details, decl.identifier_token());
 							}
-							const StructMemberFunction* same_type_ctor =
-								type_info->getStructInfo()->findPreferredSameTypeConstructor(prefer_move_ctor, true);
-							if (same_type_ctor && same_type_ctor->function_decl.is<ConstructorDeclarationNode>()) {
-								const auto& matched_ctor = same_type_ctor->function_decl.as<ConstructorDeclarationNode>();
+							if (same_type_ctor != nullptr) {
+								const ConstructorDeclarationNode& matched_ctor = *same_type_ctor;
 								selected_ctor = &matched_ctor;
 								if (!matched_ctor.parameter_nodes().empty() &&
 									matched_ctor.parameter_nodes()[0].is<DeclarationNode>()) {
