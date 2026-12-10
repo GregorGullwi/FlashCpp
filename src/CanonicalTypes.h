@@ -671,8 +671,11 @@ enum class CanonicalRecordConstructorStatus : uint8_t {
 // `parameter_begin`/`parameter_count` index the table's flat parameter arena;
 // minimum_parameter_count accounts for trailing default arguments. The 2-bit
 // fields in default_exception_bits classify at most 16 defaults relative to
-// minimum_parameter_count; later defaults stay Unknown. Non-complete status
-// entries carry only an arity range: they have no parameter types.
+// minimum_parameter_count; later defaults stay Unknown. A deleted declaration
+// whose signature imports is Complete with the Deleted flag and carries its
+// real parameter types, so a deleted copy and a deleted move stay distinct by
+// canonical shape rather than by spelling. Only non-complete status entries
+// carry an arity range without parameter types.
 enum class CanonicalDefaultException : uint8_t {
 	Unknown = 0,
 	Nothrow = 1,

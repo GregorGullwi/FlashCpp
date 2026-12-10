@@ -152,8 +152,9 @@ struct StructTypeInfo {
 	struct DeletedConstructor {
 		const ConstructorDeclarationNode* declaration = nullptr;
 		AccessSpecifier access = AccessSpecifier::Public;
-		// Special copy/move declarations also get a flag-based canonical record,
-		// so the canonical importer must not append their parameter types twice.
+		// Class-level summary of the declared special member. The canonical
+		// importer publishes every declaration's real parameter types, so this
+		// tag is not an identity or a source of canonical parameter shapes.
 		DeletedConstructorFlags kind = DeletedConstructorFlags::None;
 	};
 

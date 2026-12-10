@@ -3453,38 +3453,45 @@ inline bool tryPublishCanonicalRecordConstructors(CanonicalTypeTable& table, Typ
 		}
 		append_constructor(member.function_declaration.as<ConstructorDeclarationNode>(), member.access, false);
 	}
+	// Every deleted declaration is published from its real signature. Special
+	// copy/move declarations therefore carry the substituted first parameter:
+	// reference kind, cv, and the canonical referent. The class-level flag mask
+	// stays the compact summary for class-level views and never replaces a
+	// declaration with an arity-only record that has no parameter types.
 	for (const StructTypeInfo::DeletedConstructor& deleted : self_info.deleted_constructors) {
-		if (deleted.kind != DeletedConstructorFlags::None) {
-			continue;
+		if (deleted.declaration == nullptr) {
+			throw InternalError("canonical record: deleted constructor has no declaration");
 		}
-		if (deleted.declaration != nullptr) {
-			append_constructor(*deleted.declaration, deleted.access, true);
+		append_constructor(*deleted.declaration, deleted.access, true);
+	}
+	// A user-declared deleted copy/move replaces the compiler's implicit copy
+	// and move twins. Suppress those twins by canonical parameter shape, not by
+	// declaration order or spelling, so the schema has one candidate per real
+	// overload.
+	const auto selfReferenceKind = [&](const PendingConstructor& entry) -> DeletedConstructorFlags {
+		if (entry.status != CanonicalRecordConstructorStatus::Complete || entry.parameter_types.empty()) {
+			return DeletedConstructorFlags::None;
+		}
+		const CanonicalTypeNode parameter = table.node(entry.parameter_types[0]);
+		if ((parameter.kind != CanonicalTypeKind::LValueReference && parameter.kind != CanonicalTypeKind::RValueReference) ||
+			!parameter.child || table.withoutTopLevelQualifiers(parameter.child) != type) {
+			return DeletedConstructorFlags::None;
+		}
+		return parameter.kind == CanonicalTypeKind::RValueReference
+			? DeletedConstructorFlags::Move : DeletedConstructorFlags::Copy;
+	};
+	DeletedConstructorFlags deleted_self_kinds = DeletedConstructorFlags::None;
+	for (const PendingConstructor& entry : pending) {
+		if (hasCanonicalRecordFunctionFlag(entry.flags, CanonicalRecordFunctionFlags::Deleted)) {
+			deleted_self_kinds |= selfReferenceKind(entry);
 		}
 	}
-	if (hasDeletedConstructorFlag(self_info.deleted_special_members, DeletedConstructorFlags::Default)) {
-		PendingConstructor entry;
-		entry.status = CanonicalRecordConstructorStatus::Deleted;
-		entry.is_noexcept = true;
-		entry.parameter_count = 0;
-		entry.minimum_parameter_count = 0;
-		pending.push_back(std::move(entry));
-	}
-	if (hasDeletedConstructorFlag(self_info.deleted_special_members, DeletedConstructorFlags::Copy)) {
-		PendingConstructor entry;
-		entry.status = CanonicalRecordConstructorStatus::Deleted;
-		entry.is_noexcept = true;
-		entry.parameter_count = 1;
-		entry.minimum_parameter_count = 1;
-		pending.push_back(std::move(entry));
-	}
-	if (hasDeletedConstructorFlag(self_info.deleted_special_members, DeletedConstructorFlags::Move)) {
-		PendingConstructor entry;
-		entry.status = CanonicalRecordConstructorStatus::Deleted;
-		entry.is_noexcept = true;
-		entry.parameter_count = 1;
-		entry.minimum_parameter_count = 1;
-		pending.push_back(std::move(entry));
-	}
+	std::erase_if(pending, [&](const PendingConstructor& entry) {
+		if (!hasCanonicalRecordFunctionFlag(entry.flags, CanonicalRecordFunctionFlags::Implicit)) {
+			return false;
+		}
+		return selfReferenceKind(entry) != DeletedConstructorFlags::None && deleted_self_kinds != DeletedConstructorFlags::None;
+	});
 	if (pending.empty()) {
 		return false;  // no constructor facts: leave the schema unpublished
 	}
