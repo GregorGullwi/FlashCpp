@@ -1832,14 +1832,14 @@ const ConstructorDeclarationNode* defaultInitializerResolvedConstructor(const AS
 // own exception specification; an implicit or defaulted one is followed
 // recursively. Uses an explicit worklist so subobject depth stays off the native
 // stack.
-bool recordNothrowCopyOrMoveConstruction(const StructTypeInfo& root, bool prefer_move) {
+bool recordNothrowCopyOrMoveConstruction(const StructTypeInfo& root, bool prefer_move, CVQualifier source_cv) {
 	const StructWalkOutcome outcome = walkStructSubobjects(&root, StructWalkOptions{StructWalkFlags::FollowMembers, StructWalkOrder::MembersFirst},
 		[&](const StructTypeInfo& info, StructWalkQueue&) {
 			SemanticAnalysis* sema = requireFrontendContext().semanticAnalysis();
 			SemanticConstructorSelectionDetails details;
 			const ConstructorDeclarationNode* constructor = sema != nullptr
 				? sema->selectSameTypeConstructorForClass(info, prefer_move ? ValueCategory::XValue : ValueCategory::LValue,
-					prefer_move ? CVQualifier::None : CVQualifier::Const, Token{}, details)
+					source_cv, Token{}, details)
 				: nullptr;
 			if (constructor != nullptr && constructor->access() != AccessSpecifier::Public) {
 				return StructWalkAction::Stop;
@@ -1866,7 +1866,7 @@ std::optional<bool> defaultInitializerConstructorThrows(const ASTNode& initializ
 		return std::nullopt;
 	}
 	if (selected->is_implicit() || selected->is_explicitly_defaulted()) {
-		return !recordNothrowCopyOrMoveConstruction(member_type, true);
+		return !recordNothrowCopyOrMoveConstruction(member_type, true, CVQualifier::None);
 	}
 	return !selected->is_noexcept();
 }
@@ -4262,9 +4262,12 @@ TypeTraitResult evaluateRecordConstructibleFromArgs(TypeTraitKind kind, const St
 		}
 		if (selected != nullptr) {
 			// An implicit or defaulted selection is a copy or move, so its
-			// exception specification derives from the subobjects.
+			// exception specification derives from the subobjects. The source
+			// cv-qualification decides which copy constructor is viable: a
+			// non-const lvalue can select M(M&), which a const source cannot.
 			const bool prefer_move = !arguments.empty() && arguments.front().is_rvalue_reference();
-			return recordNothrowCopyOrMoveConstruction(struct_info, prefer_move) ? TypeTraitResult::success_true() : TypeTraitResult::success_false();
+			const CVQualifier source_cv = arguments.empty() ? CVQualifier::None : arguments.front().cv_qualifier();
+			return recordNothrowCopyOrMoveConstruction(struct_info, prefer_move, source_cv) ? TypeTraitResult::success_true() : TypeTraitResult::success_false();
 		}
 	}
 	if (kind == TypeTraitKind::IsTriviallyConstructible) {

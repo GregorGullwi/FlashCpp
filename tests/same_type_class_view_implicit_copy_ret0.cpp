@@ -1,8 +1,9 @@
 // Implicit copy constructors have no initializer expression, so the class-level
-// view must rank the same candidates as the published initializer fact. Every
-// member declares a mutable-reference copy constructor before a forwarding
-// constructor template; from a const member lvalue the template is the viable
-// winner. The old first-match helper picked the mutable-reference constructor.
+// view must rank the same candidates as the published initializer fact. Each
+// member declares a const-volatile copy constructor before a forwarding template;
+// from a const member lvalue the template is the better conversion and wins.
+// A mutable-reference copy constructor would make the enclosing implicit copy
+// constructor take a non-const reference, which cannot copy a const source.
 int narrow_calls = 0;
 int wide_calls = 0;
 
@@ -10,24 +11,24 @@ struct NarrowBox {
 	short value;
 	int route;
 	NarrowBox(short v) : value(v), route(0) {}
-	NarrowBox(NarrowBox& other) : value(other.value), route(1) { narrow_calls += 1; }
-	template <typename U> NarrowBox(const U& other) : value(other.value), route(3) { narrow_calls += 10; }
+	NarrowBox(const volatile NarrowBox& other) : value(other.value), route(1) { narrow_calls += 1; }
+	template <typename U> NarrowBox(const U& other) noexcept : value(other.value), route(3) { narrow_calls += 10; }
 };
 
 struct WideBox {
 	long long value;
 	int route;
 	WideBox(long long v) : value(v), route(0) {}
-	WideBox(WideBox& other) : value(other.value), route(1) { wide_calls += 1; }
-	template <typename U> WideBox(const U& other) : value(other.value), route(3) { wide_calls += 10; }
+	WideBox(const volatile WideBox& other) : value(other.value), route(1) { wide_calls += 1; }
+	template <typename U> WideBox(const U& other) noexcept : value(other.value), route(3) { wide_calls += 10; }
 };
 
 struct CharBox {
 	char value;
 	int route;
 	CharBox(char v) : value(v), route(0) {}
-	CharBox(CharBox& other) : value(other.value), route(1) { narrow_calls += 1; }
-	template <typename U> CharBox(const U& other) : value(other.value), route(3) { narrow_calls += 10; }
+	CharBox(const volatile CharBox& other) : value(other.value), route(1) { narrow_calls += 1; }
+	template <typename U> CharBox(const U& other) noexcept : value(other.value), route(3) { narrow_calls += 10; }
 };
 
 struct MixedWidth {

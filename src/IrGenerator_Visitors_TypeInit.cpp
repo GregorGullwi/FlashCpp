@@ -3381,8 +3381,8 @@ void AstToIr::generateNestedMemberStores(
 			same_type_ctor = sema_.selectSameTypeConstructorForClass(
 				target_info, ValueCategory::PRValue, CVQualifier::None, token, selection_details);
 		}
-		if (same_type_ctor == nullptr) {
-			throw InternalError("Converted aggregate element has no same-type constructor");
+		if (same_type_ctor == nullptr || (selection_details.winner != nullptr && selection_details.winner != same_type_ctor)) {
+			throw InternalError("Converted aggregate element has no consistent same-type constructor");
 		}
 		ConstructorCallOp ctor_op;
 		ctor_op.object = frame.base_object;
