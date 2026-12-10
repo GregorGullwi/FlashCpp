@@ -413,8 +413,8 @@ These seed adjacent slices; the authoritative inventory is
   or base candidates and template provenance are not shown. Canonical record
   constructor schemas now publish deleted copy/move/default declarations from
   their real signatures, carrying reference kind, cv, and the canonical referent
-  as parameter TypeIds; the class-level deleted-special-member mask remains only
-  a compact summary. See the
+  as parameter TypeIds; the class-level deleted-special-member mask also still
+  governs implicit constructor synthesis and sema's implicit-twin suppression. See the
   [rearchitecture plan](2026-08-24-front-end-rearchitecture-plan.md#same-type-constructor-selection-within-boundary-4).
   Remaining behavior gaps are in
   [known issues](KNOWN_ISSUES.md#assignmentinit-still-has-unresolved-ownership-paths).
