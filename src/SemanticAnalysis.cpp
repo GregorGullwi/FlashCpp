@@ -11414,6 +11414,31 @@ CanonicalTypeId SemanticAnalysis::lookupLocalType(StringHandle name) const {
 	return {};
 }
 
+std::optional<CanonicalTypeDesc> SemanticAnalysis::resolveDependentMemberTypeBinding(const StructMember& member) const {
+	const TypeInfo* member_type_info = tryGetTypeInfo(member.type_index);
+	if (member_type_info == nullptr || !member_type_info->isDependentPlaceholder() || !member_type_info->name().isValid()) {
+		return std::nullopt;
+	}
+	const CanonicalTypeId bound_id = lookupLocalType(member_type_info->name());
+	if (!bound_id || bound_id.value > type_context_.size()) {
+		return std::nullopt;
+	}
+	return type_context_.get(bound_id);
+}
+
+CanonicalTypeDesc SemanticAnalysis::materializeMemberTypeDesc(const StructMember& member, CVQualifier object_cv) const {
+	CanonicalTypeDesc desc = canonicalTypeDescFromStructMember(member, object_cv);
+	if (desc.pointer_levels.empty() && !desc.structural_type_id && !member.is_array &&
+		member.reference_qualifier == ReferenceQualifier::None) {
+		if (std::optional<CanonicalTypeDesc> bound = resolveDependentMemberTypeBinding(member); bound.has_value()) {
+			CanonicalTypeDesc resolved = *bound;
+			resolved.base_cv |= desc.base_cv;
+			return resolved;
+		}
+	}
+	return desc;
+}
+
 CanonicalTypeId SemanticAnalysis::inferResolvedSymbolType(const ASTNode& symbol) {
 	const DeclarationNode* decl = nullptr;
 	if (symbol.is<DeclarationNode>()) {
@@ -11629,8 +11654,7 @@ CanonicalTypeId SemanticAnalysis::inferExpressionType(const ASTNode& node) {
 				// fallback so sema resolves implicit this->member types without
 				// needing parser_.get_expression_type for that binding category.
 				if (auto member_result = tryResolveIdentifierMember(e); member_result.has_value()) {
-					return type_context_.intern(canonicalTypeDescFromStructMember(
-						*member_result->member, CVQualifier::None));
+					return type_context_.intern(materializeMemberTypeDesc(*member_result->member, CVQualifier::None));
 				}
 
 				// Phase 6: the parser_.get_expression_type fallback is now removed.
@@ -11674,8 +11698,7 @@ CanonicalTypeId SemanticAnalysis::inferExpressionType(const ASTNode& node) {
 				// Prefer sema query-state payload in finalized/normalized-sensitive
 				// paths so callers can distinguish absent from not-yet-analyzed.
 				if (member_access_query.hasValue()) {
-					return type_context_.intern(canonicalTypeDescFromStructMember(
-						*member_access_query.member, object_info->object_desc.base_cv));
+					return type_context_.intern(materializeMemberTypeDesc(*member_access_query.member, object_info->object_desc.base_cv));
 				}
 
 				// Fallback for pre-analysis flows where this path may run before
@@ -11684,8 +11707,7 @@ CanonicalTypeId SemanticAnalysis::inferExpressionType(const ASTNode& node) {
 					const StructTypeInfo* owner_struct_info = nullptr;
 					const StructMember* member = nullptr;
 					if (resolveOrGetMemberAccess(e, owner_struct_info, member)) {
-						return type_context_.intern(canonicalTypeDescFromStructMember(
-							*member, object_info->object_desc.base_cv));
+						return type_context_.intern(materializeMemberTypeDesc(*member, object_info->object_desc.base_cv));
 					}
 				}
 

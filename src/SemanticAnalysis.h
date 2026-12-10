@@ -996,6 +996,12 @@ private:
 	void popScope();
 	void addLocalType(StringHandle name, CanonicalTypeId type_id);
 	CanonicalTypeId lookupLocalType(StringHandle name) const;
+	// A member declared with a template parameter type can keep the dependent
+	// placeholder as its legacy TypeIndex after class-template instantiation.
+	// Resolve it through the enclosing function's outer template bindings so
+	// expression type inference sees the substituted type.
+	std::optional<CanonicalTypeDesc> resolveDependentMemberTypeBinding(const StructMember& member) const;
+	CanonicalTypeDesc materializeMemberTypeDesc(const StructMember& member, CVQualifier object_cv) const;
 
 	// Diagnose implicit conversion from scoped enum.
 	// C++11+: scoped enums do not allow implicit conversion to other types.
