@@ -392,9 +392,10 @@ These seed adjacent slices; the authoritative inventory is
   `const void*` inventory ratchets legacy sema, parser, and codegen sites and
   rejects new ones. Same-type initializer constructor selection is published on
   the initializer expression as the sole authority for published initializer
-  expressions; IR, trait, and other legacy consumers still use their own
-  first-match helpers. Template pattern access checks use a journaled bit on
-  the declaration because those bodies publish no canonical identity.
+  expressions; lowering, traits, catch parameters, and late IR consume that fact
+  when a published initializer expression exists and otherwise use the sema-owned
+  class-level view over the same candidate set. Template pattern access checks use
+  a journaled bit on the declaration because those bodies publish no canonical identity.
 - **Boundary 4 follow-up - constructor selection:** for published initializer
   expressions, sema now ranks same-type initializers by real reference binding:
   non-explicit own-type reference constructors, retained deleted declarations,
@@ -403,10 +404,10 @@ These seed adjacent slices; the authoritative inventory is
   location), and deleted/access diagnoses follow the selected declaration on
   that path. Inherited/base constructors are not ranked (copy/move constructors
   are not inherited per [class.inhctor]/1), explicit constructors are excluded
-  ([over.match.ctor]), and IR, trait, and other consumers still call
-  `findPreferredSameTypeConstructor`, which picks the first matching
-  declaration. The fact is the sole authority only for published initializer
-  expressions until those consumers migrate. `--dump-sema-facts` prints the
+  ([over.match.ctor]), and all remaining consumers read the published
+  `ExprId`-keyed fact or the sema-owned class-level view over the same candidate
+  set; `findPreferredSameTypeConstructor` has been retired. The fact is the sole
+  authority for published initializer expressions. `--dump-sema-facts` prints the
   winner fact plus candidate ranks recomputed from the current AST for the
   limited set of own-type reference constructors in `member_functions` and
   `deleted_constructors`; the ranks are not stored in the fact, and inherited

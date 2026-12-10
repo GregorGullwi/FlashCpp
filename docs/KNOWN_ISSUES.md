@@ -578,34 +578,42 @@ materialized constructor templates are ranked by conversion rank, referent cv,
 rvalue-reference binding, and non-template preference. The published winner
 carries its ICS, flags, and use-site location, and deleted/access diagnoses
 follow the selected declaration on that path. The fact is the sole authority
-only for published initializer expressions. Inherited/base constructors are not
+for published initializer expressions. Inherited/base constructors are not
 ranked by this selector (copy/move constructors are not inherited per
-[class.inhctor]/1), and template selection on paths without such a fact can
-still differ. Deleted diagnosis elsewhere still relies on class-level flags,
-and a volatile source can still take the older acceptance path. IR-side, trait,
-and other consumers still call `findPreferredSameTypeConstructor` directly,
-which picks the first matching declaration and can disagree with the fact;
-aggregate-member clause lowering does not consume the published selection;
-by-value parameter annotation keeps the existing plain-object-copy ABI. Return
-statements still use the marker fallback. Calls nested under member access,
-casts, or subscripts, and ternary arguments, still use the parser-local walk.
-Other `*FromLowering` bridges remain before those query wrappers can be deleted.
-`--dump-sema-facts` prints the winner fact and candidate ranks recomputed from
-the current AST for a limited set (own-type reference constructors currently in
-`member_functions` and `deleted_constructors`); the ranks are not stored in the
-fact, and inherited/base candidates and template provenance are not shown.
-Canonical record constructor schemas now publish deleted copy/move/default
-declarations from their real signatures with reference kind, cv, and the canonical
-referent as parameter TypeIds, so canonical constructibility sees the deleted
-same-type candidate. Deleted special-member classification for the compact
-class-level flags is still spelling-based in `classifyDeletedSpecialConstructor`;
-alias or qualified spellings can leave that mask unset. `findPreferredSameTypeConstructor`
-and sema's implicit-twin filter still consult those spelling-based flags, while
-the canonical schema follows declarations and canonical parameter shapes.
-Canonical constructibility still defers to the compatibility resolver when an
-argument is a reference to a class-template specialization because strict
-canonical import does not recover its published entity. The remaining consumer
-migration is recorded in [migration progress](MIGRATION_PROGRESS.md).
+[class.inhctor]/1). Paths without a published initializer expression use a
+sema-owned class-level view over the same candidate set, so
+`findPreferredSameTypeConstructor` has been retired. Deleted and access
+diagnoses on migrated paths follow the selected declaration; one legacy
+class-wide deleted pre-check remains in sema init-list annotation for
+compatibility. A volatile source can still take the older acceptance path,
+and by-value parameter annotation keeps the existing plain-object-copy ABI.
+Return statements still use the marker fallback. Calls nested under member
+access, casts, or subscripts, and ternary arguments, still use the parser-local
+walk. Other `*FromLowering` bridges remain before those query wrappers can be
+deleted. `--dump-sema-facts` prints the winner fact and candidate ranks
+recomputed from the current AST for a limited set (own-type reference
+constructors currently in `member_functions` and `deleted_constructors`); the
+ranks are not stored in the fact, and inherited/base candidates and template
+provenance are not shown. Canonical record constructor schemas now publish
+deleted copy/move/default declarations from their real signatures with
+reference kind, cv, and the canonical referent as parameter TypeIds, so
+canonical constructibility sees the deleted same-type candidate. Deleted
+special-member classification for the compact class-level flags is still
+spelling-based in `classifyDeletedSpecialConstructor`; alias or qualified
+spellings can leave that mask unset, and sema's implicit-twin filter still
+consults those flags while the canonical schema follows declarations and
+canonical parameter shapes. Canonical constructibility still defers to the
+compatibility resolver when an argument is a reference to a class-template
+specialization because strict canonical import does not recover its published
+entity. The implicit copy constructor still hardcodes a `const` parameter
+instead of deriving its cv from subobject copy constructors
+([class.copy.ctor]/8); the class-view regressions use `const volatile`
+subobject copy constructors so they do not depend on that unresolved bug. A
+pre-existing `__is_constructible(D, const D&)` case with a deleted noexcept
+copy and a viable template still reports true, and the modular
+`-fstack-usage` build fails on undeclared `canonicalArrayExtentCount` and
+`canonicalCopyArrayExtents` in `src/AstNodeTypes.cpp`. Remaining identity and
+signature work is recorded in [migration progress](MIGRATION_PROGRESS.md).
 
 ## Long comma chains still misbehave
 
