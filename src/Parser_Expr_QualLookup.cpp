@@ -1,4 +1,5 @@
 #include "Parser.h"
+#include "IrGenerator.h"
 #include "MigrationStats.h"
 #include "AstTraversal.h"
 #include "CallNodeHelpers.h"

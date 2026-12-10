@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "AstNodeTypes.h"
+#include "CanonicalShapeQueries.h"
 #include "CanonicalTypeAdapter.h"
 #include "FrontendContext.h"
 #include "MemberFunctionLookupShared.h"

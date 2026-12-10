@@ -4582,7 +4582,6 @@ Parser::AliasTemplateMaterializationResult Parser::materializePrimaryTemplateOwn
 	return materialized_owner;
 }
 
-namespace {
 ASTNode makeFunctionalCastTypeSpecifierNode(
 	const TypeInfo& instantiated_type_info,
 	const Token& inst_type_token) {
@@ -4602,7 +4601,6 @@ ASTNode makeFunctionalCastTypeSpecifierNode(
 		inst_type_token,
 		CVQualifier::None,
 		ReferenceQualifier::None);
-}
 }
 
 ParseResult Parser::parseMaterializedTemplateFunctionalCast(

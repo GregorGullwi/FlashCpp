@@ -5,6 +5,7 @@
 #include "ExpressionSubstitutor.h"
 #include "NameMangling.h"
 #include "OverloadResolution.h"
+#include "ParserTemplateHelpers.h"
 #include "RebindStaticMemberAst.h"
 #include "TemplateArgumentMaterialization.h"
 #include "TemplateEnvironment.h"

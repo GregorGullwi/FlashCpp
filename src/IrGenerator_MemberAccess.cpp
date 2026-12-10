@@ -1,5 +1,6 @@
 #include "Parser.h"
 #include "IrGenerator.h"
+#include "IROperandHelpers.h"
 #include "MigrationStats.h"
 #include "SemanticAnalysis.h"
 #include "CallNodeHelpers.h"
