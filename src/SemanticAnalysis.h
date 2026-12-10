@@ -512,7 +512,9 @@ public:
 	const CallArgReferenceBindingInfo* getCallRefBinding(const void* key, size_t arg_index) const;
 	// Returns the same-type copy/move constructor published on an initializer
 	// expression, or nullptr when no valid publication exists. The ExprId arena
-	// record is the authority; the pointer only bridges the syntax node to it.
+	// record is the authority for published initializer expressions; the pointer
+	// only bridges the syntax node to it. Other consumers still use their own
+	// selection helpers.
 	const ConstructorDeclarationNode* getPublishedInitializerConstructor(const ASTNode& init_expr) const;
 
 	const CallArgReferenceBindingInfo* getCallExprRefBinding(const CallExprNode* key, size_t arg_index) const;

@@ -1,6 +1,7 @@
-// Base and inherited constructors must not disturb same-type selection. A
-// derived copy/move still calls the base's own copy/move constructor, whose
-// observable changes and mixed-width members are visible after the call.
+// Control only: this checks that inherited constructors do not disturb the
+// derived class's own copy/move selection. It does not rank an inherited or
+// base constructor against them: [class.inhctor]/1 excludes inherited copy and
+// move constructors, so there is no same-type base candidate to compare here.
 struct BasePart {
 	short tag;
 	long long weight;
