@@ -391,19 +391,26 @@ These seed adjacent slices; the authoritative inventory is
 - **Raw-pointer-keyed semantic tables:** no migration-era table remains; the
   `const void*` inventory ratchets legacy sema, parser, and codegen sites and
   rejects new ones. Same-type initializer constructor selection is published on
-  the initializer expression, and template pattern access checks use a journaled
-  bit on the declaration because those bodies publish no canonical identity.
-- **Boundary 4 follow-up - constructor selection:** sema now ranks same-type
-  initializers by real reference binding, but IR and trait consumers still call
-  `findPreferredSameTypeConstructor`, and deleted, template, and base/inherited
-  constructors are missing from the candidate set. The next slice should publish
-  one `ExprId`-keyed selection fact (winner, reference-specific conversion
-  sequence, source location) from a complete sema-owned candidate set, move all
-  consumers onto that fact, and retire the old heuristic. The
-  `--dump-sema-facts` flag now prints the published result arena, selected
-  constructors, and candidate ranks, so ranking can be inspected without
-  instrument-and-rebuild cycles; a per-fact source location waits for the
-  single-fact publication. See the
+  the initializer expression as the sole authority for published initializer
+  expressions; IR, trait, and other legacy consumers still use their own
+  first-match helpers. Template pattern access checks use a journaled bit on
+  the declaration because those bodies publish no canonical identity.
+- **Boundary 4 follow-up - constructor selection:** for published initializer
+  expressions, sema now ranks same-type initializers by real reference binding:
+  non-explicit own-type reference constructors, retained deleted declarations,
+  and materialized constructor templates. It publishes one `ExprId`-keyed fact
+  (winner, reference-specific conversion sequence, winner flags, source
+  location), and deleted/access diagnoses follow the selected declaration on
+  that path. Inherited/base constructors are not ranked (copy/move constructors
+  are not inherited per [class.inhctor]/1), explicit constructors are excluded
+  ([over.match.ctor]), and IR, trait, and other consumers still call
+  `findPreferredSameTypeConstructor`, which picks the first matching
+  declaration. The fact is the sole authority only for published initializer
+  expressions until those consumers migrate. `--dump-sema-facts` prints the
+  winner fact plus candidate ranks recomputed from the current AST for the
+  limited set of own-type reference constructors in `member_functions` and
+  `deleted_constructors`; the ranks are not stored in the fact, and inherited
+  or base candidates and template provenance are not shown. See the
   [rearchitecture plan](2026-08-24-front-end-rearchitecture-plan.md#same-type-constructor-selection-within-boundary-4).
   Remaining behavior gaps are in
   [known issues](KNOWN_ISSUES.md#assignmentinit-still-has-unresolved-ownership-paths).

@@ -570,20 +570,31 @@ direct-call arguments in forwarding deduction. Local copy-initialization from an
 lvalue or xvalue publishes the selected special member on the initializer
 expression, so lowering prefers that semantic fact, then the published source
 value category, before any `TypeSpecifierNode` marker fallback. The demonstrated
-behavior change is xvalue selection of an implicit move constructor. Sema now
-selects the same-type constructor by real reference binding, honoring source cv
-and access on the selected constructor. The candidate set is still limited to
-non-explicit same-type reference constructors: constructor templates, base-class
-and inherited constructors, and deleted declarations can still be mis-selected.
-Deleted diagnosis for implicit special members relies on class-level flags, and
-a volatile source can still take the older acceptance path. IR-side and trait
-consumers still call `findPreferredSameTypeConstructor` directly, and
+behavior change is xvalue selection of an implicit move constructor. For the
+published-initializer path, sema selects the same-type constructor by real
+reference binding: non-explicit own-type reference constructors in
+`member_functions`, retained deleted special-member declarations, and
+materialized constructor templates are ranked by conversion rank, referent cv,
+rvalue-reference binding, and non-template preference. The published winner
+carries its ICS, flags, and use-site location, and deleted/access diagnoses
+follow the selected declaration on that path. The fact is the sole authority
+only for published initializer expressions. Inherited/base constructors are not
+ranked by this selector (copy/move constructors are not inherited per
+[class.inhctor]/1), and template selection on paths without such a fact can
+still differ. Deleted diagnosis elsewhere still relies on class-level flags,
+and a volatile source can still take the older acceptance path. IR-side, trait,
+and other consumers still call `findPreferredSameTypeConstructor` directly,
+which picks the first matching declaration and can disagree with the fact;
 aggregate-member clause lowering does not consume the published selection;
 by-value parameter annotation keeps the existing plain-object-copy ABI. Return
 statements still use the marker fallback. Calls nested under member access,
 casts, or subscripts, and ternary arguments, still use the parser-local walk.
 Other `*FromLowering` bridges remain before those query wrappers can be deleted.
-The planned single-fact constructor-selection cleanup is recorded in
+`--dump-sema-facts` prints the winner fact and candidate ranks recomputed from
+the current AST for a limited set (own-type reference constructors currently in
+`member_functions` and `deleted_constructors`); the ranks are not stored in the
+fact, and inherited/base candidates and template provenance are not shown.
+The remaining consumer migration is recorded in
 [migration progress](MIGRATION_PROGRESS.md).
 
 ## Long comma chains still misbehave
@@ -1302,10 +1313,12 @@ Unresolved, non-type, template-template, and dependent shapes still fail closed.
 
 No migration-era semantic table is keyed by a raw pointer. Same-type initializer
 constructor selection is published on the initializer expression's `ExprId`
-result, and template-pattern access checks use a journaled bit on the function
-declaration: pattern bodies publish no `TemplateDeclId` or `EntityId`, so they
-cannot be keyed canonically. Legacy pointer-keyed sema, parser, and codegen state
-predates the plan and is tracked separately.
+result as the sole authority for published initializer expressions; other
+consumers still use their own selection helpers. Template-pattern access checks
+use a journaled bit on the function declaration: pattern bodies publish no
+`TemplateDeclId` or `EntityId`, so they cannot be keyed canonically. Legacy
+pointer-keyed sema, parser, and codegen state predates the plan and is tracked
+separately.
 `tests/architecture/check_const_void_key_tables.py` inventories every site and
 fails on growth or uncategorized tables.
 
