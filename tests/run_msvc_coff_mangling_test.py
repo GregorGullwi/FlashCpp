@@ -158,10 +158,17 @@ def main():
                     return result.returncode
                 actual = [name + '\n' for name in defined_functions(args.nm, obj, special_member_prefixes, set(expected))]
                 passed &= compare(expected, actual, f'{stem} ({compiler})')
-                if expected_undefined is not None:
+                # A compiler can emit an unused class's vftable/RTTI even when the
+                # reference compiler does not. Allow a per-compiler pin alongside
+                # the shared one so those extra externals stay visible and explicit.
+                compiler_undefined = fixture.with_suffix(f'.undefined.{compiler.lower()}')
+                expected_for_compiler = expected_undefined
+                if compiler_undefined.exists():
+                    expected_for_compiler = sorted(compiler_undefined.read_text(encoding='ascii').splitlines(keepends=True))
+                if expected_for_compiler is not None:
                     listing = subprocess.check_output([args.nm, '--undefined-only', obj], text=True)
                     undefined = sorted(line.split()[-1] + '\n' for line in listing.splitlines())
-                    passed &= compare(expected_undefined, undefined, f'{stem} undefined ({compiler})')
+                    passed &= compare(expected_for_compiler, undefined, f'{stem} undefined ({compiler})')
                 call_target_prefixes = CALL_TARGET_PREFIXES.get(stem, ())
                 if call_target_prefixes:
                     relocations = subprocess.check_output([args.readobj, '--relocations', obj], text=True)
