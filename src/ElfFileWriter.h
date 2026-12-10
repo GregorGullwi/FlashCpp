@@ -114,13 +114,10 @@ public:
 		}
 
 		// Get symbol accessor
-		auto sym_sec = getSectionByName(".symtab");
-		if (!sym_sec) {
+		if (getSectionByName(".symtab") == nullptr) {
 			throw std::runtime_error("Symbol table not found");
 		}
-
-		auto* accessor = getSymbolAccessor();
-		if (!accessor) {
+		if (getSymbolAccessor() == nullptr) {
 			throw std::runtime_error("Failed to get symbol accessor");
 		}
 
@@ -130,20 +127,13 @@ public:
 		if (it != function_signatures_.end()) {
 			is_inline = is_inline || it->second.is_inline;
 		}
+		const unsigned char bind = is_inline ? ELFIO::STB_WEAK : ELFIO::STB_GLOBAL;
 
-		// Add function symbol
-		ELFIO::Elf64_Addr value = section_offset;
-		ELFIO::Elf_Xword size = 0;  // Size will be updated later
-		unsigned char bind = is_inline ? ELFIO::STB_WEAK : ELFIO::STB_GLOBAL;
-		unsigned char type = ELFIO::STT_FUNC;  // Function type
-		unsigned char other = ELFIO::STV_DEFAULT;  // Default visibility
-		ELFIO::Elf_Half section_index = text_section_->get_index();
-
-		// Convert string_view to std::string to ensure null-termination for C API
-		std::string mangled_name_str(mangled_name);
-		ELFIO::Elf_Word sym_idx = accessor->add_symbol(*string_accessor_, mangled_name_str.c_str(), value, size, bind, type, other, section_index);
-		// Keep symbol cache in sync for O(1) lookups in finalize phase
-		symbol_index_cache_[mangled_name_str] = sym_idx;
+		// Add function symbol. A call emitted before the definition (deferred
+		// inline bodies, ODR-used implicit constructors) already created an
+		// undefined entry; getOrCreateSymbol promotes that entry instead of
+		// appending a duplicate symbol with the same name.
+		getOrCreateSymbol(mangled_name, ELFIO::STT_FUNC, bind, text_section_->get_index(), section_offset, 0);
 
 		// Track for debug info
 		debug_pending_text_offset_ = section_offset;

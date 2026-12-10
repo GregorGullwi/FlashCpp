@@ -143,7 +143,18 @@ public:
 
 	void generateStaticMemberDeclarations();
 
+	// Validate the special-member records of every sema-ready class entity
+	// without emitting anything. Implicit default-constructor bodies are
+	// emitted only on ODR-use, so the eager pass is limited to invariant checks.
+	void validateImplicitDefaultConstructorEntities();
+
+	// [class.default.ctor]/1: an implicit default constructor is an inline
+	// function, so its body is emitted only for classes this TU constructs.
+	void requestTrivialDefaultConstructor(const StructTypeInfo& struct_info);
 	void generateTrivialDefaultConstructors();
+	size_t pendingTrivialDefaultConstructors() const {
+		return pending_trivial_default_constructors_.size();
+	}
 
 	/// Recursion depth cap for typeIndexContainsDependentPlaceholder checks.
 	/// Public so that file-local helpers outside the class can use the same limit.
@@ -675,7 +686,7 @@ private:
 	bool isScalarType(TypeCategory type, bool is_reference, size_t pointer_depth) const;
 	bool isArithmeticType(TypeCategory type) const;
 	bool isFundamentalType(TypeCategory type) const;
-	bool shouldDeferImplicitConstructorCodegen(const StructTypeInfo& struct_info, const ConstructorDeclarationNode& ctor) const;
+	bool shouldDeferImplicitConstructorCodegen(const ConstructorDeclarationNode& ctor) const;
 	ExprResult generateTypeTraitIr(const TypeTraitExprNode& traitNode);
 	ExprResult generateNewExpressionIr(const NewExpressionNode& newExpr);
 	ExprResult generateDeleteExpressionIr(const DeleteExpressionNode& deleteExpr);
@@ -1856,6 +1867,10 @@ private:
 	std::unordered_set<StringHandle> generated_function_names_;
 	std::vector<TypeIndex> pending_implicit_destructors_;
 	TypeIndexSet requested_implicit_destructors_;
+	// Synthetic implicit default-constructor bodies wait for the first
+	// construction of their class in this TU.
+	std::vector<TypeIndex> pending_trivial_default_constructors_;
+	TypeIndexSet requested_trivial_default_constructors_;
 
 	// Member-function-pointer descriptors already emitted in this translation unit.
 	std::unordered_set<StringHandle> emitted_member_function_pointer_descriptors_;

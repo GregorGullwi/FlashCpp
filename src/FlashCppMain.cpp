@@ -799,9 +799,11 @@ int main_impl(int argc, char* argv[]) {
 		converter.queueOdrUsedSpecialMembers();
 		while (converter.deferredMemberFunctionsPending() > 0 ||
 			   converter.deferredInlineFunctionsPending() > 0 ||
+			   converter.pendingTrivialDefaultConstructors() > 0 ||
 			   converter.hasPendingOdrUsedSpecialMembers()) {
 			converter.generateDeferredMemberFunctions();
 			converter.generateDeferredInlineFunctions();
+			converter.generateTrivialDefaultConstructors();
 			converter.queueOdrUsedSpecialMembers();
 		}
 		converter.generateImplicitDestructors();

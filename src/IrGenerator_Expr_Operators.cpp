@@ -1488,6 +1488,12 @@ void AstToIr::finalizeConstructorCallOp(
 		ctor_op.arguments.empty() &&
 		target_struct_info.implicit_default_constructor.requires_synthetic_ir &&
 		!target_struct_info.implicit_default_constructor.is_deleted;
+	if (is_metadata_free_implicit_default_ctor) {
+		// This construction is the ODR-use that needs the synthesized body.
+		// Classes the TU never constructs keep neither the constructor nor the
+		// vftable and RTTI that the constructor's vptr store would require.
+		requestTrivialDefaultConstructor(target_struct_info);
+	}
 	if (!ctor_op.resolved_constructor && !is_metadata_free_implicit_default_ctor) {
 		throw InternalError(std::string(StringBuilder()
 											.append("ConstructorCallOp missing resolved constructor for '")
@@ -1511,7 +1517,7 @@ void AstToIr::finalizeConstructorCallOp(
 	// generating a synthesized implicit body (for example a base or member copy)
 	// is a definition dependency instead, so queue it here as well.
 	if (ctor_op.resolved_constructor &&
-		shouldDeferImplicitConstructorCodegen(target_struct_info, *ctor_op.resolved_constructor)) {
+		shouldDeferImplicitConstructorCodegen(*ctor_op.resolved_constructor)) {
 		for (const auto& member_func : target_struct_info.member_functions) {
 			if (!member_func.is_constructor ||
 				!member_func.function_decl.is<ConstructorDeclarationNode>()) {

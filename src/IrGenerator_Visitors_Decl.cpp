@@ -1708,7 +1708,7 @@ bool AstToIr::beginStructDeclarationCodegen(const StructDeclarationNode& node) {
 				} else if (func_decl.is<ConstructorDeclarationNode>()) {
 					const auto& ctor = func_decl.as<ConstructorDeclarationNode>();
 					if (current_struct_info &&
-						shouldDeferImplicitConstructorCodegen(*current_struct_info, ctor)) {
+						shouldDeferImplicitConstructorCodegen(ctor)) {
 						FLASH_LOG(Codegen, Debug, "[STRUCT] ", struct_name, " - deferring implicit constructor emission until ODR-use");
 						continue;
 					}
