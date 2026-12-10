@@ -2,7 +2,6 @@
 // does not ODR-use the class, so this translation unit must not emit its
 // constructor body, vftable, or RTTI. The constructed classes below must keep
 // their vftable and RTTI so virtual dispatch and typeid stay correct.
-#include <typeinfo>
 
 struct NullPolymorphic {
 	virtual int inspect() const = 0;
