@@ -5,17 +5,7 @@
 #include "LambdaHelpers.h"
 #include "SemanticAnalysis.h"
 #include "CanonicalShapeTelemetry.h"
-
-namespace {
-void markAddressOnlyResult(TempVar result_var, TypeIndex value_type_index, SizeInBits value_size_bits) {
-	setTempVarMetadata(
-		result_var,
-		TempVarMetadata::makeAddressOnly(
-			value_type_index,
-			value_size_bits,
-			ValueCategory::PRValue));
-}
-}
+#include "IROperandHelpers.h"
 
 ExprResult AstToIr::emitNonZeroBoolValue(ExprResult operand, const Token& source_token) {
 	// An array lvalue reaches here as a ContainsAddress result whose recorded

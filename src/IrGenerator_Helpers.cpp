@@ -916,21 +916,22 @@ void AstToIr::requestOdrUsedDestructorBodies() {
 }
 
 void AstToIr::requestSameTypeConstructorBodies(const StructTypeInfo& struct_info) {
-	// The backend selects findPreferredSameTypeConstructor(prefer_move) for both
-	// the throw operand and catch-by-value copies, so request the same choice for
-	// each preference. Duplicate requests collapse on the queue's node identity.
-	// findPreferredSameTypeConstructor already excludes deleted copy and move
-	// members, so this request never queues a body-less deleted constructor. A
-	// throw or catch that copies a class with a deleted same-type constructor is
+	// The backend selects through sema's class-level view for both the throw
+	// operand and catch-by-value copies, so request the same choice for each
+	// preference. Duplicate requests collapse on the queue's node identity.
+	// A deleted winner has no body to emit, so it is skipped here. A throw or
+	// catch that copies a class with a deleted same-type constructor is
 	// currently accepted rather than diagnosed; see KNOWN_ISSUES.
 	for (const bool prefer_move : {false, true}) {
-		const StructMemberFunction* selected = struct_info.findPreferredSameTypeConstructor(prefer_move);
-		if (selected == nullptr || !selected->function_decl.is<ConstructorDeclarationNode>()) {
+		SemanticConstructorSelectionDetails selection_details;
+		const ConstructorDeclarationNode* selected = sema_.selectSameTypeConstructorForClass(struct_info,
+			prefer_move ? ValueCategory::XValue : ValueCategory::LValue,
+			CVQualifier::None, Token{}, selection_details);
+		if (selected == nullptr || hasFlag(selection_details.flags, ConstructorSelectionWinnerFlags::WinnerIsDeleted)) {
 			continue;
 		}
-		const ConstructorDeclarationNode& constructor = selected->function_decl.as<ConstructorDeclarationNode>();
-		needed_inline_function_nodes_.insert(static_cast<const void*>(&constructor));
-		queueDeferredMemberFunctionFromNode(struct_info.name, selected->function_decl, struct_info.namespace_handle);
+		needed_inline_function_nodes_.insert(static_cast<const void*>(selected));
+		queueDeferredMemberFunctionFromNode(struct_info.name, ASTNode(selected), struct_info.namespace_handle);
 	}
 }
 

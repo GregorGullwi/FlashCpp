@@ -54,6 +54,8 @@
 
 using namespace std::literals::string_view_literals;
 
+ASTNode makeFunctionalCastTypeSpecifierNode(const TypeInfo& instantiated_type_info, const Token& inst_type_token);
+
 enum class ConstraintSatisfaction : uint8_t;
 
 // A non-type template argument expression whose semantic identity is fully

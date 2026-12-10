@@ -58,7 +58,7 @@ TYPE_SPEC_RECEIVERS = re.compile(
 FUNCTION_ALLOWLIST_SPANS: dict[str, list[tuple[int, int]]] = {
 	"src/Parser_Expr_QualLookup.cpp": [(5389, 5600)],  # Parser::type_to_string
 	"src/AstNodeTypes.cpp": [(2270, 2342)],  # readableFunctionDeclarator spelling
-	"src/IrGenerator_Visitors_Decl.cpp": [(390, 410)],  # debug FLASH_LOG loop
+	"src/IrGenerator_Visitors_Decl.cpp": [(411, 412)],  # debug FLASH_LOG loop
 }
 
 

@@ -12,6 +12,7 @@
 #include "MigrationStats.h"
 #include "NameMangling.h"
 #include "OverloadResolution.h"
+#include "Parser_FunctionTypeHelpers.h"
 #include "ParserTemplateClassShared.h"
 #include "TypeTraitEvaluator.h"
 

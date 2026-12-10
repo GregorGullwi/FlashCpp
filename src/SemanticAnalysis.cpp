@@ -13412,7 +13412,7 @@ struct SemanticAnalysis::ConversionFunctionTemplateCandidate {
 std::vector<SemanticAnalysis::ConversionFunctionTemplateCandidate> SemanticAnalysis::collectConversionFunctionTemplates(
 	const TypeSpecifierNode& source_type, ValueCategory source_value_category) {
 	std::vector<ConversionFunctionTemplateCandidate> candidates;
-	const StructTypeInfo* source = structInfoFromTypeIndex(source_type.type_index());
+	const StructTypeInfo* source = structInfoFromWalkTypeIndex(source_type.type_index());
 	if (!source || source_type.runtime_pointer_depth() != 0 || source_type.is_array_object()) {
 		return candidates;
 	}

@@ -12,6 +12,10 @@
 // This file only contains helper functions for working with those types
 // PointerDepth is defined in IRTypes_Core.h (included transitively via IRTypes.h)
 
+inline void markAddressOnlyResult(TempVar result_var, TypeIndex value_type_index, SizeInBits value_size_bits) {
+	setTempVarMetadata(result_var, TempVarMetadata::makeAddressOnly(value_type_index, value_size_bits, ValueCategory::PRValue));
+}
+
 // ============================================================================
 // Compound assignment operator → base binary opcode mapping.
 //
