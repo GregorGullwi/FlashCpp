@@ -2782,8 +2782,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 							if (member.type_index.category() == TypeCategory::Struct) {
 								const TypeInfo* member_type_info = tryGetTypeInfo(member.type_index);
 								const StructTypeInfo* member_struct_info = member_type_info ? member_type_info->getStructInfo() : nullptr;
-								if (member_struct_info &&
-								selectImplicitSameTypeConstructor(sema_, *member_struct_info, is_implicit_move_constructor, node.name_token()) != nullptr) {
+								if (member_struct_info && selectImplicitSameTypeConstructor(sema_, *member_struct_info, is_implicit_move_constructor, node.name_token()) != nullptr) {
 									TempVar member_source_addr = var_counter.next();
 									AddressOfMemberOp addr_member_op;
 									addr_member_op.result = member_source_addr;
@@ -2798,7 +2797,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 									if (const ConstructorDeclarationNode* member_same_type_ctor =
 											selectImplicitSameTypeConstructor(sema_, *member_struct_info, is_implicit_move_constructor, node.name_token())) {
 										queueConstructorDefinition(*member_type_info, member_same_type_ctor);
-									ctor_op.resolved_constructor = member_same_type_ctor;
+										ctor_op.resolved_constructor = member_same_type_ctor;
 									}
 									assert(member.offset <= static_cast<size_t>(std::numeric_limits<int>::max()) && "Member offset exceeds int range");
 									ctor_op.base_class_offset = static_cast<int>(member.offset);
