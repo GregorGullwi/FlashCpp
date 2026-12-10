@@ -14944,8 +14944,10 @@ void SemanticAnalysis::markOdrUsedSameTypeConstructor(const StructTypeInfo& stru
 }
 
 // [over.match.ctor]/[over.ics.ref]: select the constructor a same-class glvalue
-// initializer actually binds to. The argument keeps its expression value
-// category, so a const lvalue cannot bind to `T&` and an xvalue prefers `T&&`.
+// initializer binds to for the published-initializer path. The argument keeps
+// its expression value category, so a const lvalue cannot bind to `T&` and an
+// xvalue prefers `T&&`. Inherited/base constructors are not in this candidate
+// set; copy/move constructors are not inherited ([class.inhctor]/1).
 const ConstructorDeclarationNode* SemanticAnalysis::selectSameTypeInitializationConstructor(
 	const StructTypeInfo& struct_info, const TypeSpecifierNode& source_type, ValueCategory source_category, bool include_implicit,
 	const Token& source_token, SemanticConstructorSelectionDetails& selection_details) {
@@ -15177,10 +15179,12 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 	const ConstructorDeclarationNode* const selected =
 		selectSameTypeInitializationConstructor(*struct_info, arg_type, source_category, allow_implicit_special_member, source_token, selection_details);
 	if (selected == nullptr) {
-		// The candidate set is complete: explicit special members, deleted
-		// declarations, constructor templates, and inherited/base constructors
-		// are all ranked before this point. No viable same-type constructor is
-		// therefore a real error, not a gap in the ranking.
+		// The ranked set here is non-explicit same-type reference constructors in
+		// member_functions, retained deleted declarations, and materialized
+		// constructor templates. Explicit constructors and inherited/base
+		// constructors are outside this selector, and the remaining
+		// findPreferredSameTypeConstructor consumers still use their own
+		// first-match rule, so this diagnostic is scoped to the published path.
 		bool has_declared_same_type_constructor = struct_info->isCopyConstructorDeleted() || struct_info->isMoveConstructorDeleted();
 		for (const StructMemberFunction& member : struct_info->member_functions) {
 			if (!member.is_constructor || !member.function_decl.is<ConstructorDeclarationNode>()) {

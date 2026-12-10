@@ -1,14 +1,16 @@
-// The deleted copy constructor is a real candidate: it wins for an lvalue
-// even when an unrelated converting constructor is present, and the diagnostic
-// follows the selected declaration rather than a class-wide deleted flag.
+// A deleted copy constructor is a real overload candidate. From a mutable
+// lvalue, the deleted S(S&) binds exactly and beats a viable S(const S&), so
+// the diagnostic must follow the selected declaration rather than a
+// class-level deleted flag that only sees whether some copy was deleted.
 struct DeletedCopySelected {
-	DeletedCopySelected() = default;
-	DeletedCopySelected(int) {}
-	DeletedCopySelected(const DeletedCopySelected&) = delete;
+	int marker;
+	DeletedCopySelected() : marker(0) {}
+	DeletedCopySelected(const DeletedCopySelected& other) : marker(other.marker + 1) {}
+	DeletedCopySelected(DeletedCopySelected& other) = delete;
 };
 
 int main() {
-	DeletedCopySelected source(1);
+	DeletedCopySelected source;
 	DeletedCopySelected copy = source;
-	return 0;
+	return copy.marker == 1 ? 0 : 2;
 }

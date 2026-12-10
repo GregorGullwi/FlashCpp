@@ -1,8 +1,12 @@
 #pragma once
 
 // Opt-in diagnostic view of the facts semantic analysis actually published.
-// It reads the ExprId result arena and cast side table directly and never
-// infers a fact from syntax, so a missing line is itself useful evidence.
+// The winner, ICS, flags, and use site come from the ExprId-keyed fact arena.
+// Candidate ranks are recomputed from the current AST; they are not stored in
+// the fact. The recomputed view only covers own-type reference constructors
+// present in member_functions and deleted_constructors; it does not reconstruct
+// inherited/base candidates or template provenance. A missing winner line is
+// itself useful evidence.
 namespace SemanticFactsDump {
 
 constexpr const char* valueCategoryName(ValueCategory category) {
@@ -39,6 +43,11 @@ constexpr const char* conversionRankName(ConversionRank rank) {
 	return "unknown";
 }
 
+// Recomputes ranks from the current AST for the fact's owner and source
+// category. The fact itself stores only the winner and its conversion data;
+// this limited view covers own-type reference constructors currently present
+// in member_functions and deleted_constructors, not inherited/base candidates
+// or template provenance.
 void printCandidates(const SemanticAnalysis& sema, const SemanticConstructorSelectionFact& fact) {
 	const StructTypeInfo* owner = nullptr;
 	for (const StructTypeInfo* candidate : sema.codegenReadyTypes()) {
@@ -64,7 +73,7 @@ void printCandidates(const SemanticAnalysis& sema, const SemanticConstructorSele
 		FLASH_LOG(General, Info, "  ctor candidates: owner not published for codegen");
 		return;
 	}
-	FLASH_LOG(General, Info, "  ctor candidates for '", StringTable::getStringView(owner->getName()), "'");
+	FLASH_LOG(General, Info, "  ctor candidates (recomputed, not fact-backed) for '", StringTable::getStringView(owner->getName()), "'");
 	if (!fact.source_type_id) {
 		return;
 	}
@@ -115,6 +124,8 @@ const char* constructorSelectionBindingName(ConstructorSelectionBinding binding)
 	return "unknown";
 }
 
+// Prints the published winner fact first; any candidate lines beneath it are
+// recomputed from the current AST by printCandidates.
 void printConstructorSelectionFact(const SemanticAnalysis& sema, const SemanticConstructorSelectionFact& fact) {
 	const std::string_view winner_name = fact.winner != nullptr ? StringTable::getStringView(fact.winner->name()) : std::string_view{};
 	FLASH_LOG_FORMAT(General, Info, "  ctor-selection expr={} winner='{}' owner_type={} source_cat={}", fact.expression.value,
