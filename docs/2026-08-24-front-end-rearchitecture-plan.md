@@ -1008,13 +1008,15 @@ Exit criteria:
 Same-type copy/move initialization is the first constructor-selection family to move fully onto
 the boundary-4 expression result. Sema ranks the candidates and publishes the winner declaration,
 a reference-specific implicit conversion sequence, and the use-site location on the initializer
-expression; lowering and traits consume that fact. The candidate set includes user-declared and
-implicit special members, deleted declarations, constructor templates, and inherited or base-class
-constructors. Deleted and access diagnoses follow the selected declaration rather than class-wide
-flags, and `findPreferredSameTypeConstructor` is retired once no consumer remains. Paths with no
-initializer expression (implicit constructor bodies, traits, catch parameters, late IR) use a
-class-level view over the same candidate set as a staged bridge. `--dump-sema-facts` prints the
-published result arena and candidate ranks for inspection.
+expression; lowering and traits consume that fact. The complete target candidate set includes
+user-declared and implicit special members, deleted declarations, constructor templates, and
+inherited or base-class constructors; current publication ranks non-explicit own-type reference
+constructors, retained deleted declarations, and materialized constructor templates. Deleted and
+access diagnoses follow the selected declaration rather than class-wide flags, and
+`findPreferredSameTypeConstructor` has been retired. Paths with no initializer expression (implicit
+constructor bodies, traits, catch parameters, late IR) use a sema-owned class-level view over the
+same candidate set. `--dump-sema-facts` prints the published fact plus candidate ranks recomputed
+from the current AST.
 
 ## Architecture boundary 5: lookup, overload resolution, and access control
 
