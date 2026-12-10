@@ -4592,9 +4592,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 										struct_ref.mark_deleted_default_constructor();
 									}
 									struct_info->markConstructorDeleted(deleted_kind);
-									if (deleted_kind == DeletedConstructorFlags::None) {
-										struct_info->deleted_constructors.push_back({&ctor_ref, current_access});
-									}
+									struct_info->deleted_constructors.push_back({&ctor_ref, current_access, deleted_kind});
 									FLASH_LOG(Templates, Trace, "Marked deleted constructor in partial specialization: ", instantiated_name,
 											  " kind=", static_cast<int>(deleted_kind));
 
@@ -7055,9 +7053,7 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 							member_struct_ref.mark_deleted_default_constructor();
 						}
 						member_pattern_struct_info->markConstructorDeleted(deleted_kind);
-						if (deleted_kind == DeletedConstructorFlags::None) {
-							member_pattern_struct_info->deleted_constructors.push_back({&constructor_ref, current_access});
-						}
+						member_pattern_struct_info->deleted_constructors.push_back({&constructor_ref, current_access, deleted_kind});
 						FLASH_LOG(Templates, Trace, "Marked deleted constructor in member partial specialization: ",
 							qualified_pattern_name, " kind=", static_cast<int>(deleted_kind));
 						continue;

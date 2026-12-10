@@ -2489,7 +2489,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			pack_param_info_.resize(saved_pack_info);
 			copyInstantiatedConstructorDeclarationFlags(orig_ctor, new_ctor_ref, template_params, template_args);
 			materializeInstantiatedConstructorNoexcept(new_ctor_ref, orig_ctor, template_params, template_args);
-			target.deleted_constructors.push_back({&new_ctor_ref, deleted.access});
+			target.deleted_constructors.push_back({&new_ctor_ref, deleted.access, deleted.kind});
 		}
 	};
 

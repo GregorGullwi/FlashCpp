@@ -152,6 +152,9 @@ struct StructTypeInfo {
 	struct DeletedConstructor {
 		const ConstructorDeclarationNode* declaration = nullptr;
 		AccessSpecifier access = AccessSpecifier::Public;
+		// Special copy/move declarations also get a flag-based canonical record,
+		// so the canonical importer must not append their parameter types twice.
+		DeletedConstructorFlags kind = DeletedConstructorFlags::None;
 	};
 
 	StringHandle name;

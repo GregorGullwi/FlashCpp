@@ -2688,9 +2688,7 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 								const DeletedConstructorFlags deleted_kind = classifyDeletedSpecialConstructor(
 									params.parameters, StringTable::getStringView(struct_name), StringTable::getStringView(qualified_struct_name));
 								struct_info->markConstructorDeleted(deleted_kind);
-								if (deleted_kind == DeletedConstructorFlags::None) {
-									struct_info->deleted_constructors.push_back({&ctor_ref, current_access});
-								}
+								struct_info->deleted_constructors.push_back({&ctor_ref, current_access, deleted_kind});
 							}
 
 							// ctor_scope automatically exits scope on continue

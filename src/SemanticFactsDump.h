@@ -39,14 +39,21 @@ constexpr const char* conversionRankName(ConversionRank rank) {
 	return "unknown";
 }
 
-void printCandidates(const SemanticAnalysis& sema, const ConstructorDeclarationNode& selected, const ImplicitCastInfo& cast,
-	ValueCategory source_category) {
+void printCandidates(const SemanticAnalysis& sema, const SemanticConstructorSelectionFact& fact) {
 	const StructTypeInfo* owner = nullptr;
 	for (const StructTypeInfo* candidate : sema.codegenReadyTypes()) {
 		for (const StructMemberFunction& member : candidate->member_functions) {
-			if (member.function_decl.raw_pointer() == static_cast<const void*>(&selected)) {
+			if (member.function_decl.raw_pointer() == static_cast<const void*>(fact.winner)) {
 				owner = candidate;
 				break;
+			}
+		}
+		if (owner == nullptr) {
+			for (const StructTypeInfo::DeletedConstructor& deleted : candidate->deleted_constructors) {
+				if (deleted.declaration == fact.winner) {
+					owner = candidate;
+					break;
+				}
 			}
 		}
 		if (owner != nullptr) {
@@ -58,29 +65,35 @@ void printCandidates(const SemanticAnalysis& sema, const ConstructorDeclarationN
 		return;
 	}
 	FLASH_LOG(General, Info, "  ctor candidates for '", StringTable::getStringView(owner->getName()), "'");
-	if (!cast.source_type_id) {
+	if (!fact.source_type_id) {
 		return;
 	}
-	TypeSpecifierNode argument = materializeCanonicalTypeSpecifier(sema.typeContext().get(cast.source_type_id));
-	argument.set_reference_qualifier(source_category == ValueCategory::LValue ? ReferenceQualifier::LValueReference
-		: source_category == ValueCategory::XValue ? ReferenceQualifier::RValueReference : ReferenceQualifier::None);
-	for (const StructMemberFunction& member : owner->member_functions) {
-		if (!member.is_constructor || !member.function_decl.is<ConstructorDeclarationNode>()) {
-			continue;
-		}
-		const ConstructorDeclarationNode& ctor = member.function_decl.as<ConstructorDeclarationNode>();
+	TypeSpecifierNode argument = materializeCanonicalTypeSpecifier(sema.typeContext().get(fact.source_type_id));
+	argument.set_reference_qualifier(fact.source_value_category == ValueCategory::LValue ? ReferenceQualifier::LValueReference
+		: fact.source_value_category == ValueCategory::XValue ? ReferenceQualifier::RValueReference : ReferenceQualifier::None);
+	auto printCandidate = [&](const ConstructorDeclarationNode& ctor, bool is_deleted) {
 		if (ctor.parameter_nodes().empty() || !ctor.parameter_nodes()[0].is<DeclarationNode>()) {
-			continue;
+			return;
 		}
 		const TypeSpecifierNode& parameter = ctor.parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
 		if ((!parameter.is_reference() && !parameter.is_rvalue_reference()) || !owner->isOwnTypeIndex(parameter.type_index())) {
-			continue;
+			return;
 		}
 		const TypeConversionResult conversion = can_convert_type(argument, parameter);
-		FLASH_LOG(General, Info, "    ctor=", StringTable::getStringView(ctor.name()), " selected=", &ctor == &selected,
+		FLASH_LOG(General, Info, "    ctor=", StringTable::getStringView(ctor.name()), " selected=", &ctor == fact.winner,
 			" ref=", parameter.is_rvalue_reference() ? "&&" : "&", " cv=", static_cast<int>(parameter.cv_qualifier()),
 			" rank=", conversionRankName(conversion.rank), " viable=", conversion.is_valid, " implicit=", ctor.is_implicit(),
-			" template=", ctor.has_template_parameters());
+			" template=", ctor.has_template_parameters(), " deleted=", is_deleted);
+	};
+	for (const StructMemberFunction& member : owner->member_functions) {
+		if (member.is_constructor && member.function_decl.is<ConstructorDeclarationNode>()) {
+			printCandidate(member.function_decl.as<ConstructorDeclarationNode>(), false);
+		}
+	}
+	for (const StructTypeInfo::DeletedConstructor& deleted : owner->deleted_constructors) {
+		if (deleted.declaration != nullptr) {
+			printCandidate(*deleted.declaration, true);
+		}
 	}
 }
 
@@ -102,21 +115,25 @@ const char* constructorSelectionBindingName(ConstructorSelectionBinding binding)
 	return "unknown";
 }
 
-void printConstructorSelectionFact(const SemanticConstructorSelectionFact& fact) {
+void printConstructorSelectionFact(const SemanticAnalysis& sema, const SemanticConstructorSelectionFact& fact) {
 	const std::string_view winner_name = fact.winner != nullptr ? StringTable::getStringView(fact.winner->name()) : std::string_view{};
 	FLASH_LOG_FORMAT(General, Info, "  ctor-selection expr={} winner='{}' owner_type={} source_cat={}", fact.expression.value,
 		winner_name, fact.owner_type_id.value, valueCategoryName(fact.source_value_category));
 	FLASH_LOG_FORMAT(General, Info, "    types source={} target={} binding={} rank={} rvalue_ref={} direct={}", fact.source_type_id.value,
 		fact.target_type_id.value, constructorSelectionBindingName(fact.ics.binding), conversionRankName(static_cast<ConversionRank>(fact.ics.rank)),
 		fact.ics.binds_rvalue_to_rvalue_ref, fact.ics.direct_binding);
-	FLASH_LOG_FORMAT(General, Info, "    ics cv={} udc={} implicit={} defaulted={} non_public={} template={} deleted={} use={}:{}",
+	FLASH_LOG_FORMAT(General, Info, "    ics cv={} udc={} implicit={} defaulted={} non_public={} template={} deleted={} inherited={} conv_route={} use={}:{}",
 		static_cast<int>(fact.ics.referent_cv), static_cast<int>(fact.ics.user_defined_conversion_count),
 		hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsImplicit), hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsDefaulted),
 		hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsNonPublic), hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsTemplate),
-		hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsDeleted), fact.use_location.line, fact.use_location.column);
+		hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsDeleted), hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsInherited),
+		hasFlag(fact.flags, ConstructorSelectionWinnerFlags::WinnerIsConversionRoute), fact.use_location.line, fact.use_location.column);
+	if (fact.winner != nullptr) {
+		printCandidates(sema, fact);
+	}
 }
 
-void printCast(const SemanticAnalysis& sema, CastInfoIndex index, ValueCategory source_category, const char* label) {
+void printCast(const SemanticAnalysis& sema, CastInfoIndex index, const char* label) {
 	const auto casts = sema.castInfoTable();
 	if (!index || static_cast<size_t>(index.value - 1) >= casts.size()) {
 		return;
@@ -129,7 +146,6 @@ void printCast(const SemanticAnalysis& sema, CastInfoIndex index, ValueCategory 
 		FLASH_LOG(General, Info, "  selected ctor='", StringTable::getStringView(cast.selected_constructor->name()),
 			"' implicit=", cast.selected_constructor->is_implicit(),
 			" defaulted=", cast.selected_constructor->is_explicitly_defaulted());
-		printCandidates(sema, *cast.selected_constructor, cast, source_category);
 	}
 }
 
@@ -144,11 +160,10 @@ void dumpPublishedFacts(const FrontendContext& context, const SemanticAnalysis& 
 			" result_published=", hasFlag(info.flags, SemanticExprFlags::IsResultPublished),
 			" ctor_published=", hasFlag(info.flags, SemanticExprFlags::IsInitializerConstructorPublished));
 		if (info.cast_info_index && info.cast_info_index != info.initializer_constructor_cast_info_index) {
-			printCast(sema, info.cast_info_index, info.source_value_category, "cast");
+			printCast(sema, info.cast_info_index, "cast");
 		}
-		printCast(sema, info.initializer_constructor_cast_info_index, info.source_value_category, "initializer-ctor");
 		if (const SemanticConstructorSelectionFact* fact = context.constructorSelectionFacts().find(ExprId{raw})) {
-			printConstructorSelectionFact(*fact);
+			printConstructorSelectionFact(sema, *fact);
 		}
 	}
 	FLASH_LOG(General, Info, "=== End semantic facts ===");
