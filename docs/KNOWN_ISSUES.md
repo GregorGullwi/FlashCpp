@@ -1379,6 +1379,16 @@ vftables and the base and hierarchy descriptors. Long symbols hash those
 existing spellings. Class exception metadata still uses FlashCpp-private
 labels. Native symbol parity for these cases requires updating the producers.
 
+## Unused polymorphic classes still emit a vftable and RTTI
+
+Naming a polymorphic class only as a pointer-to-member owner does not ODR-use
+the class, but codegen still emits its vftable and RTTI. Under COFF that adds
+external `??_7type_info@@6B@` and `_purecall` references that Clang does not
+emit for the same translation unit. Gate vftable and RTTI emission on actual
+ODR-use of the class, then remove the FlashCpp-only undefined-symbol pin in
+`tests/abi_coff/test_msvc_function_template_ids.undefined.flashcpp`. Until then
+the pin records the difference explicitly rather than hiding it.
+
 ## Non-template preference only covers identical ABI parameter lists
 
 When a non-template function and a function-template specialization are both
