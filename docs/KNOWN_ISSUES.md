@@ -564,10 +564,10 @@ member initializers, return statements, and by-value parameters; by-value parame
 annotation still keeps the existing plain-object-copy ABI.
 Return statements read the published same-type constructor/selection result and
 the published source category; `AstToIr::getSameTypeConstructorPreference` no
-longer recovers a category from a `TypeSpecifierNode` reference marker. A return
-that does use a user-declared `T(volatile T&)` currently byte-copies the source
-instead of running the constructor body, so observable side effects in that
-constructor are lost on the return path. Calls
+longer recovers a category from a `TypeSpecifierNode` reference marker. A
+returned parameter is not an elision candidate, so its constructor is selected
+with the [class.copy.elision]/3 rvalue-first phase for by-value parameters and
+the lvalue phase for reference parameters. Calls
 nested under member access, casts, or subscripts and ternary arguments read the
 shared expression-type query, with casts using the published source category.
 `*FromLowering` bridges are deleted. Remaining parser-local type walks are
