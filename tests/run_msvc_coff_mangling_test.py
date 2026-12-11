@@ -124,6 +124,37 @@ def check_long_rtti_names(compiler, command, nm, tmp):
     return not missing
 
 
+def check_anonymous_nested_owner_compatibility(command, nm, tmp):
+    # COFF still uses the same compatibility spelling for a plain nested owner
+    # in either scope. Replace this check when anonymous-namespace identity is
+    # represented in the COFF encoder and can be compared with the native ABI.
+    symbols = []
+    declaration = 'struct Outer { struct Inner { int value; }; };\n'
+    for scope in ('global', 'anonymous'):
+        fixture = tmp / f'nested-owner-{scope}.cpp'
+        owner = declaration if scope == 'global' else f'namespace {{ {declaration}}}\n'
+        fixture.write_text(
+            owner + 'template<class T> int read_nested(T value) { return value.value; }\n'
+            'int use_nested() { Outer::Inner value{7}; return read_nested(value); }\n',
+            encoding='ascii',
+        )
+        obj = tmp / f'nested-owner-{scope}.obj'
+        result = subprocess.run([*command, '-std=c++20', '-c', fixture, '-o', obj], capture_output=True, text=True)
+        if result.returncode:
+            print(result.stdout + result.stderr)
+            return False
+        listing = subprocess.check_output([nm, '--defined-only', obj], text=True)
+        names = [line.split()[-1] for line in listing.splitlines() if line.split() and line.split()[-1].startswith('??$read_nested@')]
+        if len(names) != 1:
+            print(f'{scope}: expected one nested-owner template symbol, got {names}')
+            return False
+        symbols.append(names[0])
+    if symbols[0] != symbols[1]:
+        print(f'anonymous nested owner changed COFF compatibility spelling: {symbols}')
+        return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description='Compare x64 COFF function symbols with pinned Clang/MSVC names.')
     parser.add_argument('corpora', nargs='*', help='Fixture stems from tests/abi_coff (default: all)')
@@ -184,6 +215,8 @@ def main():
                     passed &= check_long_name_boundary(compiler, command, args.nm, args.readobj, Path(tmp))
                     passed &= check_long_rtti_names(compiler, command, args.nm, Path(tmp))
             print(f'{stem}: checked {len(expected)} decorated COFF functions against Clang')
+        if 'callable' in stems:
+            passed &= check_anonymous_nested_owner_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
     return 0 if passed else 1
 
 
