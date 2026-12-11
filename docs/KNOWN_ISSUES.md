@@ -511,15 +511,7 @@ equivalent to the corresponding C-style cast, which may perform a const_cast.
 The direct `StringHandle` global-return path and other name-based load and
 assignment LEA sites still require migration to published declaration identity.
 
-## Binary lowering still has a local common-type bridge
-
-`SemanticBinaryOperationFacts` publishes the [expr.arith.conv] operation type,
-the independent [expr.shift] RHS promotion, and the [expr.ass]/7 compound
-back-conversion type. AST-to-IR still calls `computeBinaryCommonTypeInfo` when
-no facts are published: pointer, struct, function-pointer, simple-assignment,
-logical, comma, spaceship, overloaded-operator, and synthesized expressions.
-Opcode selection (floating-point versus signed/unsigned variants) stays in
-lowering because it is a machine-level decision.
+## Binary expression results still share the pointer-keyed slot table
 
 The `SemanticExprInfo` result arena is not yet the sole authority for
 expression results; the pointer-keyed `semantic_slots_` side table remains.

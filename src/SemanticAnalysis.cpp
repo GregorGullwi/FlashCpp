@@ -16056,6 +16056,202 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBuiltinAssignmentOrCom
 
 // --- Binary operation facts ---
 
+// The single policy for the operation types of a binary expression. Publication
+// stores its answer; codegen-synthesized expressions resolve it on demand from
+// the operand types codegen registered with sema. Each returned field is a type
+// the C++20 grammar distinguishes, so none substitutes for another:
+// - operand_common_type: [expr.arith.conv], the promoted LHS for [expr.shift],
+//   the composite pointer type of [expr.eq]/[expr.rel], or the class type of a
+//   same-type class comparison.
+// - rhs_conversion_type: the independent [expr.shift] RHS promotion.
+// - compound_back_conversion_type: the [expr.ass]/7 conversion back to E1.
+std::optional<SemanticBinaryOperationFacts> SemanticAnalysis::resolveBinaryOperationFacts(
+	const BinaryOperatorNode& bin_op, CanonicalTypeId lhs_id, const CanonicalTypeDesc& lhs_desc, const CanonicalTypeDesc& rhs_desc) {
+	const std::string_view op = bin_op.op();
+	const bool is_shift = tok::isShiftOp(op) || tok::isShiftAssignmentOp(op);
+	const bool is_compound_assignment = isCompoundAssignmentOp(op);
+	auto pointerLike = [](const CanonicalTypeDesc& desc) {
+		return descriptorHasProjectablePointerOrArray(desc) || desc.function_signature.has_value() ||
+			desc.category() == TypeCategory::FunctionPointer ||
+			desc.category() == TypeCategory::MemberObjectPointer ||
+			desc.category() == TypeCategory::MemberFunctionPointer;
+	};
+	auto isNullPointerConstant = [](const ASTNode& operand, const CanonicalTypeDesc& desc) {
+		if (desc.category() == TypeCategory::Nullptr) {
+			return true;
+		}
+		if (!operand.is<ExpressionNode>()) {
+			return false;
+		}
+		const ExpressionNode& expression = operand.as<ExpressionNode>();
+		if (const auto* identifier = std::get_if<IdentifierNode>(&expression)) {
+			return identifier->name() == "nullptr";
+		}
+		if (const auto* literal = std::get_if<NumericLiteralNode>(&expression)) {
+			const NumericLiteralValue value = literal->value();
+			const auto* integer = std::get_if<unsigned long long>(&value);
+			return integer != nullptr && *integer == 0;
+		}
+		return false;
+	};
+	const bool is_comparison = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
+	if (is_comparison) {
+		CanonicalTypeDesc operation_type;
+		bool has_operation_type = false;
+		if (pointerLike(lhs_desc) || pointerLike(rhs_desc)) {
+			const std::optional<CanonicalTypeDesc> common_pointer = tryGetConditionalPointerType(
+				lhs_desc, rhs_desc, isNullPointerConstant(bin_op.get_lhs(), lhs_desc), isNullPointerConstant(bin_op.get_rhs(), rhs_desc));
+			if (common_pointer.has_value()) {
+				operation_type = *common_pointer;
+				has_operation_type = true;
+			} else if (pointerLike(lhs_desc) && pointerLike(rhs_desc)) {
+				// The comparison reads both pointer representations and emits no
+				// conversion, so a derived-to-base adjustment that the conditional
+				// helper cannot represent is still a valid comparison operand type.
+				operation_type = lhs_desc;
+				has_operation_type = true;
+			}
+		} else if (lhs_desc.category() == TypeCategory::Nullptr && rhs_desc.category() == TypeCategory::Nullptr) {
+			operation_type = lhs_desc;
+			has_operation_type = true;
+		} else if ((lhs_desc.category() == TypeCategory::Nullptr && isNullPointerConstant(bin_op.get_rhs(), rhs_desc)) ||
+			(rhs_desc.category() == TypeCategory::Nullptr && isNullPointerConstant(bin_op.get_lhs(), lhs_desc))) {
+			// [expr.eq]/2: nullptr compares equal to any null pointer constant.
+			// The nullptr operand supplies the comparison's composite type.
+			operation_type = lhs_desc.category() == TypeCategory::Nullptr ? lhs_desc : rhs_desc;
+			has_operation_type = true;
+		} else if (lhs_desc.category() == TypeCategory::Struct && rhs_desc.category() == TypeCategory::Struct &&
+			lhs_desc.type_index == rhs_desc.type_index) {
+			operation_type = lhs_desc;
+			has_operation_type = true;
+		}
+		if (has_operation_type) {
+			// A callable or member pointer's flat declarator projection spells the
+			// pointee category plus one pointer level. Lowering compares pointer
+			// representations, so the operation category is the pointer's own class,
+			// never the pointee's floating or record category.
+			auto pointer_operation_category = [&]() -> std::optional<TypeCategory> {
+				if (lhs_desc.category() == TypeCategory::MemberObjectPointer || rhs_desc.category() == TypeCategory::MemberObjectPointer) {
+					return TypeCategory::MemberObjectPointer;
+				}
+				if (lhs_desc.category() == TypeCategory::MemberFunctionPointer ||
+					rhs_desc.category() == TypeCategory::MemberFunctionPointer) {
+					return TypeCategory::MemberFunctionPointer;
+				}
+				CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+				for (const CanonicalTypeDesc* operand : {&lhs_desc, &rhs_desc}) {
+					if (!operand->structural_type_id) {
+						continue;
+					}
+					const CanonicalTypeKind kind = nodeUnderQualifiersAndReferences(table, operand->structural_type_id).kind;
+					if (kind == CanonicalTypeKind::MemberObjectPointer) {
+						return TypeCategory::MemberObjectPointer;
+					}
+					if (kind == CanonicalTypeKind::MemberFunctionPointer) {
+						return TypeCategory::MemberFunctionPointer;
+					}
+				}
+				if (lhs_desc.category() == TypeCategory::FunctionPointer || rhs_desc.category() == TypeCategory::FunctionPointer ||
+					operation_type.function_signature.has_value()) {
+					return TypeCategory::FunctionPointer;
+				}
+				return std::nullopt;
+			}();
+			if (pointer_operation_category.has_value()) {
+				operation_type = CanonicalTypeDesc{};
+				operation_type.type_index = nativeTypeIndex(*pointer_operation_category);
+			}
+			SemanticBinaryOperationFacts facts;
+			facts.operand_common_type = type_context_.intern(operation_type);
+			return facts;
+		}
+	}
+	if (is_compound_assignment && pointerLike(lhs_desc)) {
+		// Pointer compound assignment performs the operation on the pointer and a
+		// scaled integer offset. The operation type is the integer arithmetic type
+		// that scale/add use, matching [expr.add] rather than the pointee category.
+		SemanticBinaryOperationFacts facts;
+		CanonicalTypeDesc operation_desc;
+		operation_desc.type_index = nativeTypeIndex(TypeCategory::Int);
+		facts.operand_common_type = type_context_.intern(operation_desc);
+		if (is_shift) {
+			CanonicalTypeDesc rhs_desc_promoted;
+			rhs_desc_promoted.type_index = nativeTypeIndex(promote_integer_type(rhs_desc.category()));
+			facts.rhs_conversion_type = type_context_.intern(rhs_desc_promoted);
+		}
+		return facts;
+	}
+	auto promotedCategory = [](const CanonicalTypeDesc& desc) {
+		if (desc.category() == TypeCategory::Enum) {
+			return promote_integer_type(resolveEnumUnderlyingTypeCategory(desc.type_index));
+		}
+		return promote_integer_type(desc.category());
+	};
+	auto is_scalar_operand = [](const CanonicalTypeDesc& desc) {
+		// A primitive arithmetic type's TypeCategory is its canonical identity;
+		// by construction it carries no structural TypeId.
+		if (is_standard_arithmetic_type(desc.category())) {
+			return true;
+		}
+		// Enum identity is nominal. A valid TypeIndex resolves the underlying type;
+		// an enum without one cannot be promoted and stays unpublished.
+		return desc.category() == TypeCategory::Enum && desc.type_index.is_valid();
+	};
+	// An unresolved nominal operand (template placeholder) carries no arithmetic
+	// rank. When the other operand is a concrete arithmetic type, that type is the
+	// operation type; a real class operand with an operator was cleared as an
+	// overload above, and builtin arithmetic on a class is ill-formed.
+	auto is_opaque_nominal = [](TypeCategory category) {
+		return category == TypeCategory::UserDefined || category == TypeCategory::TypeAlias ||
+			category == TypeCategory::Template;
+	};
+	const bool lhs_is_operand = is_scalar_operand(lhs_desc) ||
+		(is_opaque_nominal(lhs_desc.category()) && is_standard_arithmetic_type(rhs_desc.category()));
+	const bool rhs_is_operand = is_scalar_operand(rhs_desc) ||
+		(is_opaque_nominal(rhs_desc.category()) && is_standard_arithmetic_type(lhs_desc.category()));
+	if (!lhs_is_operand || !rhs_is_operand) {
+		return std::nullopt;
+	}
+	const TypeCategory promoted_lhs = promotedCategory(lhs_desc);
+	const TypeCategory promoted_rhs = promotedCategory(rhs_desc);
+	const TypeCategory common = is_shift ? promoted_lhs : get_common_type(promoted_lhs, promoted_rhs);
+	if (common == TypeCategory::Invalid) {
+		return std::nullopt;
+	}
+	SemanticBinaryOperationFacts facts;
+	CanonicalTypeDesc common_desc;
+	common_desc.type_index = nativeTypeIndex(common);
+	facts.operand_common_type = type_context_.intern(common_desc);
+	if (is_shift) {
+		CanonicalTypeDesc rhs_desc_promoted;
+		rhs_desc_promoted.type_index = nativeTypeIndex(promoted_rhs);
+		facts.rhs_conversion_type = type_context_.intern(rhs_desc_promoted);
+	}
+	if (is_compound_assignment) {
+		// [expr.ass]/7: the operation result converts back to E1's type. The LHS
+		// operand slot may already have been rewritten to the operation common
+		// type, so recover E1's own type from the source of the annotated
+		// conversion. Without an annotated conversion the operand type is
+		// unchanged and lhs_id is E1's type.
+		CanonicalTypeId left_type_id = lhs_id;
+		if (bin_op.get_lhs().is<ExpressionNode>()) {
+			const auto lhs_slot = getSlot(static_cast<const void*>(&bin_op.get_lhs().as<ExpressionNode>()));
+			if (lhs_slot.has_value() && lhs_slot->cast_info_index) {
+				left_type_id = cast_info_table_[lhs_slot->cast_info_index.value - 1].source_type_id;
+			}
+		}
+		const CanonicalTypeDesc& left_desc = type_context_.get(left_type_id);
+		if (common != left_desc.category()) {
+			// E1's own category, not its enum arithmetic type, is the conversion
+			// target; an enum left operand converts back to the enum type.
+			CanonicalTypeDesc lhs_back_desc;
+			lhs_back_desc.type_index = left_desc.type_index;
+			facts.compound_back_conversion_type = type_context_.intern(lhs_back_desc);
+		}
+	}
+	return facts;
+}
+
 void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op) {
 	const auto slot = getSlot(static_cast<const void*>(&node));
 	if (!slot.has_value() || !slot->expression_result_id) {
@@ -16087,91 +16283,56 @@ void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, c
 		clear();
 		return;
 	}
-	const CanonicalTypeDesc& lhs_desc = type_context_.get(lhs_id);
-	const CanonicalTypeDesc& rhs_desc = type_context_.get(rhs_id);
-	if (!lhs_desc.type_index.is_valid() || !rhs_desc.type_index.is_valid() ||
-		lhs_desc.category() == TypeCategory::Struct || rhs_desc.category() == TypeCategory::Struct ||
-		lhs_desc.category() == TypeCategory::Invalid || rhs_desc.category() == TypeCategory::Invalid ||
-		isPlaceholderAutoType(lhs_desc.category()) || isPlaceholderAutoType(rhs_desc.category())) {
+	const std::optional<SemanticBinaryOperationFacts> facts = resolveBinaryOperationFacts(
+		bin_op, lhs_id, type_context_.get(lhs_id), type_context_.get(rhs_id));
+	if (!facts.has_value()) {
 		clear();
 		return;
 	}
-	// Restrict facts to builtin/enum scalar operands. Pointer and array shapes
-	// have their own conversion rules and stay on the existing path.
-	if (descriptorHasProjectablePointerOrArray(lhs_desc) || descriptorHasProjectablePointerOrArray(rhs_desc)) {
-		clear();
-		return;
-	}
-	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
-	auto is_scalar_operand = [&](const CanonicalTypeDesc& desc) {
-		// A primitive arithmetic type's TypeCategory is its canonical identity;
-		// by construction it carries no structural TypeId.
-		if (is_standard_arithmetic_type(desc.category())) {
-			return true;
-		}
-		// Enum identity is nominal, so it must be published structurally.
-		// Fail closed rather than classify an enum from its category alone.
-		if (desc.category() != TypeCategory::Enum || !desc.structural_type_id) {
-			return false;
-		}
-		return nodeUnderQualifiersAndReferences(table, desc.structural_type_id).kind == CanonicalTypeKind::Enum;
-	};
-	if (!is_scalar_operand(lhs_desc) || !is_scalar_operand(rhs_desc)) {
-		clear();
-		return;
-	}
-	auto promotedCategory = [&](const CanonicalTypeDesc& desc) {
-		return promote_integer_type(resolveEnumUnderlyingTypeCategory(desc.type_index));
-	};
-	const TypeCategory promoted_lhs = promotedCategory(lhs_desc);
-	const TypeCategory promoted_rhs = promotedCategory(rhs_desc);
-	const bool is_shift = tok::isShiftOp(op) || tok::isShiftAssignmentOp(op);
-	const TypeCategory common = is_shift ? promoted_lhs : get_common_type(promoted_lhs, promoted_rhs);
-	if (common == TypeCategory::Invalid) {
-		clear();
-		return;
-	}
-	CanonicalTypeDesc common_desc;
-	common_desc.type_index = nativeTypeIndex(common);
-	SemanticBinaryOperationFacts facts;
-	facts.operand_common_type = type_context_.intern(common_desc);
-	if (is_shift) {
-		CanonicalTypeDesc rhs_desc_promoted;
-		rhs_desc_promoted.type_index = nativeTypeIndex(promoted_rhs);
-		facts.rhs_conversion_type = type_context_.intern(rhs_desc_promoted);
-	}
-	if (is_compound_assignment) {
-		// [expr.ass]/7: the operation result converts back to E1's type. The LHS
-		// operand slot may already have been rewritten to the operation common
-		// type, so recover E1's own type from the source of the annotated
-		// conversion. Without an annotated conversion the operand type is
-		// unchanged and lhs_id is E1's type.
-		CanonicalTypeId left_type_id = lhs_id;
-		if (bin_op.get_lhs().is<ExpressionNode>()) {
-			const auto lhs_slot = getSlot(static_cast<const void*>(&bin_op.get_lhs().as<ExpressionNode>()));
-			if (lhs_slot.has_value() && lhs_slot->cast_info_index) {
-				left_type_id = cast_info_table_[lhs_slot->cast_info_index.value - 1].source_type_id;
-			}
-		}
-		const CanonicalTypeDesc& left_desc = type_context_.get(left_type_id);
-		if (common != left_desc.category()) {
-			// E1's own category, not its enum arithmetic type, is the conversion
-			// target; an enum left operand converts back to the enum type.
-			CanonicalTypeDesc lhs_back_desc;
-			lhs_back_desc.type_index = left_desc.type_index;
-			facts.compound_back_conversion_type = type_context_.intern(lhs_back_desc);
-		}
-	}
-	facts_table.getOrCreate(id) = facts;
+	facts_table.getOrCreate(id) = *facts;
 }
 
-std::optional<SemanticBinaryOperationFacts> SemanticAnalysis::getPublishedBinaryOperationFacts(const ExpressionNode& node) const {
+std::optional<SemanticBinaryOperationFacts> SemanticAnalysis::getPublishedBinaryOperationFacts(const ExpressionNode& node) {
 	const auto slot = getSlot(static_cast<const void*>(&node));
-	if (!slot.has_value() || !slot->expression_result_id) {
+	if (slot.has_value() && slot->expression_result_id) {
+		const SemanticBinaryOperationFacts* facts = requireFrontendContext().binaryOperationFacts().find(slot->expression_result_id);
+		if (facts != nullptr) {
+			return *facts;
+		}
+	}
+	// A missing fact is re-resolved from the operand types for the forms whose
+	// operation type is a builtin conversion. Re-normalization and codegen-
+	// synthesized expressions can reach lowering after the publication visit, and
+	// the operand types are still the semantic authority.
+	const auto* bin_op = std::get_if<BinaryOperatorNode>(&node);
+	if (bin_op == nullptr) {
 		return std::nullopt;
 	}
-	const SemanticBinaryOperationFacts* facts = requireFrontendContext().binaryOperationFacts().find(slot->expression_result_id);
-	return facts != nullptr ? std::optional<SemanticBinaryOperationFacts>(*facts) : std::nullopt;
+	const std::string_view op = bin_op->op();
+	const bool is_shift = tok::isShiftOp(op) || tok::isShiftAssignmentOp(op);
+	const bool resolves_operand_type = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" ||
+		tok::isArithmeticBinaryOp(op) || tok::isBitwiseBinaryOp(op) || is_shift;
+	if (!resolves_operand_type) {
+		return std::nullopt;
+	}
+	const CanonicalTypeId inferred_lhs_id = inferExpressionType(bin_op->get_lhs());
+	const CanonicalTypeId inferred_rhs_id = inferExpressionType(bin_op->get_rhs());
+	// Slot ids can outlive a speculative rollback, so validate before indexing
+	// the canonical arena. An invalid id means the expression has no authority.
+	const CanonicalTypeDesc* lhs_desc = type_context_.find(inferred_lhs_id);
+	const CanonicalTypeDesc* rhs_desc = type_context_.find(inferred_rhs_id);
+	if (lhs_desc == nullptr || rhs_desc == nullptr) {
+		// An unscoped enumerator can be the one operand sema cannot type on its
+		// own. Its enum sibling supplies the nominal type that [conv.prom] then
+		// promotes, so the comparison still resolves to the integer operation.
+		const CanonicalTypeDesc* known_desc = lhs_desc != nullptr ? lhs_desc : rhs_desc;
+		if (known_desc == nullptr || known_desc->category() != TypeCategory::Enum) {
+			return std::nullopt;
+		}
+		const CanonicalTypeId known_id = lhs_desc != nullptr ? inferred_lhs_id : inferred_rhs_id;
+		return resolveBinaryOperationFacts(*bin_op, known_id, *known_desc, *known_desc);
+	}
+	return resolveBinaryOperationFacts(*bin_op, inferred_lhs_id, *lhs_desc, *rhs_desc);
 }
 
 // --- Binary operand conversion annotation ---
