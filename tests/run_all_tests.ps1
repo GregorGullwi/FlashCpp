@@ -176,6 +176,7 @@ $linuxOnlyMultiTuCases = @(
 	"anonymous_namespace_member_functions_ret42"
 	"anonymous_namespace_vtables_ret42"
 	"anonymous_namespace_secondary_vtables_ret42"
+	"anonymous_namespace_vtable_owners_ret42"
 )
 
 # Sources used as link support are discovered but are not standalone tests.
