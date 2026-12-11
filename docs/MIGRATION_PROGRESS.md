@@ -105,10 +105,20 @@ exception metadata distinguishes named namespace-scope enums.
 
 Itanium class-template special members encode published `TemplateDeclId`s and
 argument `TypeId`s, including assignment definitions and relocations. Free
-function-template instantiations use the selected primary's signature for
-builtin arguments and builtin/direct template-parameter signature types.
-Deferred aliases publish canonical materialized targets, and direct nested and
-member-pointer uses redirect their imported owner to the complete target chain.
+function-template instantiations encode the selected primary's published
+template-id: the flattened arguments are grouped by parameter, including a
+mid-list or trailing pack. Type arguments use the canonical Itanium type
+encoder for builtins, records, enums, arrays, pointers, references,
+cv-qualified forms, callable and member-pointer types, and nested class-template
+specializations. Non-type arguments encode integral,
+bool, character, enum, nullptr, null object/function/member pointer, `auto`,
+`decltype(auto)`, and `T V` literals, with the `<template-param-decl>` prefix
+clang emits for deduced parameters (`TnDa`, `TnDc`, `TnT_`, and `TpTn...J...E`
+for packs, including empty packs). The dependent signature keeps template
+parameter references symbolic (`T_`, `PT_`, `RT_`, `DpT_`) and shares one
+`S_`/`S<n>_` substitution table with the template arguments. Deferred aliases
+publish canonical materialized targets, and direct nested and member-pointer
+uses redirect their imported owner to the complete target chain.
 
 Pinned COFF corpora check byte-for-byte names against Clang/MSVC. Constructor
 and operator-template coverage also checks call relocations; long-name coverage
