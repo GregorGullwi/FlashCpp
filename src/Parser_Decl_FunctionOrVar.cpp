@@ -233,10 +233,14 @@ ParseResult Parser::parse_declaration_or_function_definition() {
 													? first_id
 													: buildQualifiedNameFromHandle(current_namespace_handle, first_id);
 
-		// Try to find the class, first with qualified name, then unqualified
+		// Try to find the class, first with qualified name, then unqualified. An
+		// anonymous namespace has an empty name component, so its qualified
+		// spelling is `::Name`; the unqualified lookup is what resolves it. The
+		// name that resolved is the one the out-of-line definition must use.
+		std::string_view resolved_class_name = qualified_class_name;
 		auto type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(qualified_class_name));
 		if (type_it == getTypesByNameMap().end()) {
-			// Try unqualified name
+			resolved_class_name = first_id;
 			type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(first_id));
 		}
 
@@ -248,7 +252,7 @@ ParseResult Parser::parse_declaration_or_function_definition() {
 						"Constructors and destructors cannot have a cv-qualified return type",
 						peek_info());
 				}
-				return saved_position.propagate(parse_out_of_line_constructor_or_destructor(qualified_class_name, ctor_result.is_destructor, specs));
+				return saved_position.propagate(parse_out_of_line_constructor_or_destructor(resolved_class_name, ctor_result.is_destructor, specs));
 			}
 		}
 	}
