@@ -328,10 +328,10 @@ std::string_view ObjectFileWriter::add_string_literal(std::string_view str_conte
 
 // Add a global variable with raw initialization data
 void ObjectFileWriter::add_global_variable_data(std::string_view var_name, size_t size_in_bytes,
-	bool is_initialized, std::span<const char> init_data, bool is_rodata, bool is_selectany, bool has_absolute_relocation, bool is_translation_unit_local) {
+	bool is_initialized, std::span<const char> init_data, bool is_rodata, GlobalDataSelection selection, bool has_absolute_relocation, GlobalDataBinding binding) {
 	(void)has_absolute_relocation; // COFF permits absolute pointer relocations in .rdata.
-	(void)is_translation_unit_local;
-	if (is_selectany) {
+	(void)binding;
+	if (selection == GlobalDataSelection::SelectAny) {
 		// MSVC __declspec(selectany): each definition lives in its own COMDAT section
 		// (e.g. .data$_Avx2WmemEnabledWeakValue) with IMAGE_COMDAT_SELECT_ANY so the
 		// linker may pick any duplicate from this TU or from the CRT.

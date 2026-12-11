@@ -597,8 +597,8 @@ public:
 		uint8_t prologue_prefix_size, bool realigns_rbp, const CleanupFuncletPrologue& cleanup_prologue, int32_t function_cleanup_state);
 	void finalize_debug_info();
 	std::string_view add_string_literal(std::string_view str_content);
-	void add_global_variable_data(std::string_view var_name, size_t size_in_bytes, bool is_initialized, std::span<const char> init_data, bool is_rodata, bool is_selectany,
-		bool has_absolute_relocation, bool is_translation_unit_local);
+	void add_global_variable_data(std::string_view var_name, size_t size_in_bytes, bool is_initialized, std::span<const char> init_data, bool is_rodata,
+		GlobalDataSelection selection, bool has_absolute_relocation, GlobalDataBinding binding);
 	void add_vtable(std::string_view vtable_symbol, std::span<const std::string_view> function_symbols, const TypeInfo& complete_object_type,
 		std::span<const BaseClassDescriptorInfo> base_class_info, std::span<const int64_t> virtual_base_offsets, TypeIndex subobject_type_index,
 		int64_t offset_to_top);

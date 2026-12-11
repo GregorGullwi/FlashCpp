@@ -355,8 +355,8 @@ public:
 	 */
 
 	// --- Method declarations (ElfFileWriter_GlobalRTTI.cpp) ---
-	void add_global_variable_data(std::string_view var_name, size_t size_in_bytes, bool is_initialized, std::span<const char> init_data, bool is_rodata, bool is_selectany,
-		bool has_absolute_relocation, bool is_translation_unit_local);
+	void add_global_variable_data(std::string_view var_name, size_t size_in_bytes, bool is_initialized, std::span<const char> init_data, bool is_rodata,
+		GlobalDataSelection selection, bool has_absolute_relocation, GlobalDataBinding binding);
 	void add_typeinfo(std::string_view typeinfo_symbol, const void* typeinfo_data, size_t typeinfo_size);
 	std::string get_or_create_builtin_typeinfo(TypeCategory cat);
 	std::string get_or_create_class_typeinfo(const StructTypeInfo* struct_info);

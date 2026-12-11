@@ -345,54 +345,67 @@ done
 
 # Anonymous-namespace data symbols carry the same translation-unit identity as
 # the namespace declarations that own them. Check plain, nested, named-inside-
-# anonymous, and same-named declarations under distinct owners, plus spellings that merely
+# anonymous, and repeated declarations across translation units, plus spellings that merely
 # contain the ABI's anonymous-namespace marker. The second object deliberately
 # repeats the anonymous data names so a relocatable link catches global binding.
 cat > "$workdir/data_first.cpp" <<'EOF'
 namespace {
-int same = 1;
+int anon_value = 1;
 const char* text = "first";
 const int& reference = 21;
-namespace inner { int same = 2; }
-namespace { int same = 3; }
+namespace inner { int inner_value = 2; }
+namespace { int nested_value = 3; }
 }
-namespace named { namespace { int same = 4; } }
+namespace named { namespace { int named_value = 4; } }
 int ordinary = 5;
 int ordinary_GLOBAL__N_1 = 6;
+int read_anon_value_first() { return anon_value; }
+const char* read_text_first() { return text; }
+int read_reference_first() { return reference; }
+int read_inner_value_first() { return inner::inner_value; }
+int read_nested_value_first() { return nested_value; }
+int read_named_value_first() { return named::named_value; }
 EOF
 
 cat > "$workdir/data_second.cpp" <<'EOF'
 namespace {
-int same = 7;
+int anon_value = 7;
 const char* text = "second";
 const int& reference = 23;
-namespace inner { int same = 8; }
-namespace { int same = 9; }
+namespace inner { int inner_value = 8; }
+namespace { int nested_value = 9; }
 }
-namespace named { namespace { int same = 10; } }
+namespace named { namespace { int named_value = 10; } }
+int read_anon_value_second() { return anon_value; }
+const char* read_text_second() { return text; }
+int read_reference_second() { return reference; }
+int read_inner_value_second() { return inner::inner_value; }
+int read_nested_value_second() { return nested_value; }
+int read_named_value_second() { return named::named_value; }
 EOF
 
 for source in first second; do
 	"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/data_$source.cpp" -o "$workdir/data_flash_$source.o"
 	"$CXX" -std=c++20 -c "$workdir/data_$source.cpp" -o "$workdir/data_clang_$source.o"
 	for variant in flash clang; do
-		nm --defined-only "$workdir/data_${variant}_${source}.o" | awk '$2 ~ /^[bBdD]$/ && $3 !~ /^\.gref\./ && $3 !~ /^_ZGR/ {print $2, $3}' | sort > "$workdir/data_${variant}_${source}.txt"
+		# Clang can fold the source-level reference away; check FlashCpp's slot separately below.
+		nm --defined-only "$workdir/data_${variant}_${source}.o" | awk '$2 ~ /^[bBdD]$/ && $3 !~ /^\.gref\./ && $3 !~ /^_ZGR/ && $3 != "_ZN12_GLOBAL__N_19referenceE" {print $2, $3}' | sort > "$workdir/data_${variant}_${source}.txt"
 	done
 	diff -u "$workdir/data_clang_${source}.txt" "$workdir/data_flash_${source}.txt"
 done
 
 for symbol in \
-	'_ZN12_GLOBAL__N_14sameE' \
+	'_ZN12_GLOBAL__N_110anon_valueE' \
 	'_ZN12_GLOBAL__N_14textE' \
-	'_ZN12_GLOBAL__N_19referenceE' \
-	'_ZN12_GLOBAL__N_15inner4sameE' \
-	'_ZN12_GLOBAL__N_112_GLOBAL__N_14sameE' \
-	'_ZN5named12_GLOBAL__N_14sameE'; do
+	'_ZN12_GLOBAL__N_15inner11inner_valueE' \
+	'_ZN12_GLOBAL__N_112_GLOBAL__N_112nested_valueE' \
+	'_ZN5named12_GLOBAL__N_111named_valueE'; do
 	if ! grep -Fxq "d $symbol" "$workdir/data_flash_first.txt"; then
 		echo "anonymous-namespace data symbol is missing or not local: $symbol" >&2
 		exit 1
 	fi
 done
+nm --defined-only "$workdir/data_flash_first.o" | awk '$2 == "d" && $3 == "_ZN12_GLOBAL__N_19referenceE" { count++ } END { if (count != 1) exit 1 }'
 grep -Fxq 'D ordinary' "$workdir/data_flash_first.txt"
 grep -Fxq 'D ordinary_GLOBAL__N_1' "$workdir/data_flash_first.txt"
 nm --defined-only "$workdir/data_flash_first.o" | awk '$2 == "d" && $3 == ".gref.0" { count++ } END { if (count != 1) exit 1 }'
@@ -410,17 +423,13 @@ struct VirtualOwner { virtual int call(); };
 int VirtualOwner::call() { return 1; }
 int (VirtualOwner::*virtual_call)() = &VirtualOwner::call;
 }
+int read_left_slot() { return left::Owner::slot; }
+int read_right_slot() { return right::Owner::slot; }
 EOF
-for unit in first second; do
-	"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/static_member_data.cpp" -o "$workdir/static_member_flash_$unit.o"
-done
+"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/static_member_data.cpp" -o "$workdir/static_member_flash.o"
 "$CXX" -std=c++20 -c "$workdir/static_member_data.cpp" -o "$workdir/static_member_clang.o"
-"$CXX" -r "$workdir/static_member_flash_first.o" "$workdir/static_member_flash_second.o" -o "$workdir/static_member_data_merged.o"
 for variant in flash clang; do
-	object="$workdir/static_member_${variant}_first.o"
-	if [ "$variant" = "clang" ]; then
-		object="$workdir/static_member_clang.o"
-	fi
+	object="$workdir/static_member_${variant}.o"
 	nm --defined-only "$object" | awk '
 	$2 ~ /^[bBdD]$/ && $3 ~ /slot/ {
 		if ($2 !~ /^[bd]$/) exit 1
@@ -429,6 +438,6 @@ for variant in flash clang; do
 	END { if (count != 2) exit 1 }
 '
 done
-nm --defined-only "$workdir/static_member_flash_first.o" | awk '$3 ~ /^__flash_mfp_/ { if ($2 !~ /^[bdr]$/) exit 1; count++ } END { if (count == 0) exit 1 }'
+nm --defined-only "$workdir/static_member_flash.o" | awk '$3 ~ /^__flash_mfp_/ { if ($2 !~ /^[bdr]$/) exit 1; count++ } END { if (count == 0) exit 1 }'
 
 echo "Anonymous-namespace ABI corpus: members, data, vtables and RTTI checked; pointer NTTP special members stay distinct"

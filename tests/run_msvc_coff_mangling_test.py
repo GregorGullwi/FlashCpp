@@ -155,6 +155,37 @@ def check_anonymous_nested_owner_compatibility(command, nm, tmp):
     return True
 
 
+def check_anonymous_data_compatibility(command, nm, tmp):
+    fixture = tmp / 'anonymous-data-compatibility.cpp'
+    fixture.write_text(
+        'namespace { int anon_value = 1; namespace { int nested_value = 2; } }\n'
+        'namespace named { namespace { int named_value = 3; } }\n'
+        'int ordinary = 4;\n'
+        'int ordinary_GLOBAL__N_1 = 5;\n',
+        encoding='ascii',
+    )
+    obj = tmp / 'anonymous-data-compatibility.obj'
+    result = subprocess.run([*command, '-std=c++20', '-c', fixture, '-o', obj], capture_output=True, text=True)
+    if result.returncode:
+        print(result.stdout + result.stderr)
+        return False
+
+    listing = subprocess.check_output([nm, '--defined-only', obj], text=True)
+    symbols = []
+    for line in listing.splitlines():
+        parts = line.split(maxsplit=2)
+        if len(parts) == 3 and parts[1] in {'b', 'B', 'd', 'D'}:
+            symbols.append(parts[2])
+    expected = [
+        '::::nested_value',
+        '::anon_value',
+        'named::::named_value',
+        'ordinary',
+        'ordinary_GLOBAL__N_1',
+    ]
+    return compare(sorted(expected), sorted(symbols), 'anonymous namespace data (FlashCpp COFF control)')
+
+
 def main():
     parser = argparse.ArgumentParser(description='Compare x64 COFF function symbols with pinned Clang/MSVC names.')
     parser.add_argument('corpora', nargs='*', help='Fixture stems from tests/abi_coff (default: all)')
@@ -217,6 +248,7 @@ def main():
             print(f'{stem}: checked {len(expected)} decorated COFF functions against Clang')
         if 'callable' in stems:
             passed &= check_anonymous_nested_owner_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
+        passed &= check_anonymous_data_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
     return 0 if passed else 1
 
 

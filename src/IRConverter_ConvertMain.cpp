@@ -7266,8 +7266,8 @@ void IrToObjConverter<TWriterClass>::handleGlobalVariableDecl(const IrInstructio
 	global_info.data_relocations = op.data_relocations;
 	global_info.is_rodata = op.is_rodata;
 	global_info.is_extern_only = op.is_extern_only;
-	global_info.is_selectany = op.is_selectany;
-	global_info.is_translation_unit_local = op.is_translation_unit_local;
+	global_info.selection = op.selection;
+	global_info.binding = op.binding;
 
 		// Copy raw init data if present
 	if (op.is_initialized) {
@@ -14664,7 +14664,7 @@ void IrToObjConverter<TWriterClass>::handleMemberStore(const IrInstruction& inst
 				table_info.is_initialized = true;
 				table_info.init_data = std::move(table_data);
 				table_info.is_rodata = true;
-				table_info.is_selectany = true;
+				table_info.selection = GlobalDataSelection::SelectAny;
 				global_variables_.push_back(std::move(table_info));
 			} else if (existing_table->init_data != table_data) {
 				throw InternalError("Virtual-base table symbol was assigned conflicting offsets");
@@ -18127,7 +18127,7 @@ void IrToObjConverter<TWriterClass>::finalizeSections() {
 		}
 		const bool has_absolute_relocation = global.reloc_target.isValid() || !global.data_relocations.empty();
 		writer.add_global_variable_data(StringTable::getStringView(global.name), global.size_in_bytes, global.is_initialized, global.init_data, global.is_rodata,
-										global.is_selectany, has_absolute_relocation, global.is_translation_unit_local);
+										global.selection, has_absolute_relocation, global.binding);
 	}
 
 		// Emit data section relocations for pointer/reference globals initialized with &symbol

@@ -245,9 +245,8 @@ inline NamespaceHandle buildNamespaceHandleFromStrings(std::span<const std::stri
 
 	NamespaceHandle current = NamespaceRegistry::GLOBAL_NAMESPACE;
 	for (const auto& namespace_name : namespace_stack) {
-		current = gNamespaceRegistry.lookupNamespace(
-			current,
-			StringTable::getOrInternStringHandle(namespace_name));
+		const StringHandle name_handle = namespace_name.empty() ? StringHandle{} : StringTable::getOrInternStringHandle(namespace_name);
+		current = gNamespaceRegistry.lookupNamespace(current, name_handle);
 		if (!current.isValid()) {
 			return NamespaceHandle();
 		}
