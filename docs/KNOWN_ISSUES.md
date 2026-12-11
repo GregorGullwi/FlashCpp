@@ -1365,16 +1365,20 @@ Gate 1 remains open on these active gaps:
 - Anonymous namespaces now have a namespace identity, so their members' type and
   function names carry the `12_GLOBAL__N_1` component. Free functions,
   member functions, constructors, destructors and assignment operators of a
-  plain class, a nested class and a class-template specialization owned by an
-  anonymous namespace encode that component from the published owner identity,
-  including the specialization's argument list; the function symbols get local
-  binding on ELF. Such a class without virtual bases is translation-unit local,
-  so it publishes only the base-object constructor/destructor variant (`C2`/`D2`)
-  the way clang does, and its complete-object `C1`/`D1` name never reaches the
-  object. The owner spelling on the declaration node is no longer consulted, so
-  an instantiated `$hash` owner cannot leak into a member name. Vtables, RTTI,
-  guard variables and other data symbols still emit their data names from the
-  compatibility encoders (`_ZTV5VBase`), so those remain external. Internal
+  plain class, a nested class and a namespace-scope class-template
+  specialization owned by an anonymous namespace encode that component from the
+  published owner identity, including the specialization's argument list; the
+  function symbols get local binding on ELF. Such a class without virtual bases
+  is translation-unit local, so it publishes only the base-object
+  constructor/destructor variant (`C2`/`D2`) the way clang does, and its
+  complete-object `C1`/`D1` name never reaches the object. Canonical member
+  names never consult the owner spelling, so an instantiated `$hash` owner
+  cannot leak into them. A shape that fails the canonical gate keeps the
+  declaration spelling with its declaration namespace split off, so a nested
+  class keeps its enclosing components and an anonymous namespace keeps
+  `12_GLOBAL__N_1` instead of collapsing to the bare simple name. Vtables,
+  RTTI, guard variables and other data symbols still emit their data names from
+  the compatibility encoders (`_ZTV5VBase`), so those remain external. Internal
   linkage is still modeled only through the anonymous-namespace function path:
   `static` functions and every other `static`-declared entity are emitted with
   global or weak binding and can collide across translation units. COFF has no
@@ -1384,12 +1388,31 @@ Gate 1 remains open on these active gaps:
   constructor split, so it also publishes the base-object `C2` symbol clang
   omits. A class nested inside a class-template specialization still has no
   published owner TypeInfo reachable from the destructor declaration, so its
-  destructor keeps the legacy spelling: in a named namespace it drops the
-  specialization arguments (`_ZN5named5Outer5InnerD1Ev` instead of
-  `_ZN5named5OuterIiE5InnerD1Ev`), and in an anonymous namespace it falls back
-  to the flat enclosing name with local binding (`_ZN5InnerD2Ev`). Its member
-  functions encode canonically and its constructor keeps the complete-object
-  `C1` variant instead of clang's `C2`.
+  destructor keeps the legacy spelling and drops the specialization arguments
+  (`_ZN5named5Outer5InnerD1Ev` instead of `_ZN5named5OuterIiE5InnerD1Ev`, and
+  `_ZN12_GLOBAL__N_15Outer5InnerD2Ev` instead of
+  `_ZN12_GLOBAL__N_15OuterIiE5InnerD2Ev`). That is a collision limitation for
+  same-named nested classes across specializations, not a benign spelling
+  difference. Its member functions encode canonically and its constructor keeps
+  the complete-object `C1` variant instead of clang's `C2`.
+- A member function template of an anonymous-namespace class still encodes the
+  function-template part through the legacy `$hash` path
+  (`_ZNK12_GLOBAL__N_13BoxIiE20mix$00a3...Ei` instead of clang's
+  `_ZNK12_GLOBAL__N_13BoxIiE3mixIiEET_S3_`). The owner is canonical; the
+  function-template id and its dependent parameter types are the remaining
+  gap.
+- A non-integral non-type argument cannot be composed by the shallow
+  specialization identity, so constructors, assignment operators and member
+  functions now all refuse it together and keep distinct legacy owners instead
+  of collapsing two pointer-argument specializations onto an `ILi0E`
+  placeholder. The legacy `$hash` owner spelling for those specializations, and
+  the pointer-NTTP constructor codegen that reads a bad pointer at run time,
+  are pre-existing gaps that also reproduce on `origin/main`.
+- Out-of-line member definitions of a class template are sometimes not emitted
+  (a constructor definition can be missing and the link fails), out-of-line
+  definitions of a nested class fail to parse, and function-local classes still
+  publish `$local$` spellings instead of clang's `_ZZmainE...` names. These
+  reproduce on `origin/main`.
 - A floating non-type template parameter used in an expression aborts with
   `std::get: wrong index for variant` instead of falling back; the instantiating
   symbol itself still mangles through the legacy `$hash` path.

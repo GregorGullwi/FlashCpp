@@ -79,6 +79,25 @@ struct DeepAnon {
 	long long get() const { return value; }
 	DeepAnon& operator=(const DeepAnon& other) { value = other.value; return *this; }
 };
+
+// Two nested classes share the simple name `Inner`. The destructor fallback
+// must keep the enclosing component, otherwise both collapse onto one symbol.
+struct NestA {
+	struct Inner {
+		int value;
+		Inner() : value(0) {}
+		~Inner() {}
+		int get() const { return value; }
+	};
+};
+struct NestB {
+	struct Inner {
+		int value;
+		Inner() : value(0) {}
+		~Inner() {}
+		int get() const { return value; }
+	};
+};
 }
 
 template<class T>
@@ -105,6 +124,8 @@ struct Plain {
 int (AnonMember::*anon_member_get)() const = &AnonMember::get;
 int (inner::NamedInAnon::*named_in_anon_get)() const = &inner::NamedInAnon::get;
 long long (DeepAnon::*deep_anon_get)() const = &DeepAnon::get;
+int (NestA::Inner::*nest_a_get)() const = &NestA::Inner::get;
+int (NestB::Inner::*nest_b_get)() const = &NestB::Inner::get;
 int (Box<int>::*box_get)() const = &Box<int>::get;
 int (control::Plain::*plain_get)() const = &control::Plain::get;
 
@@ -120,13 +141,15 @@ int main() {
 	DeepAnon deep;
 	DeepAnon deep_assigned;
 	deep_assigned = deep;
+	NestA::Inner nest_a;
+	NestB::Inner nest_b;
 	Box<int> box;
 	Box<int> box_copied(box);
 	Box<int> box_assigned;
 	box_assigned = box;
 	control::Plain plain;
 	sink = first.get() + second.wide + assigned.wide + named.get() + named_assigned.value + deep.get() + deep_assigned.value +
-		box.get() + box_copied.value + box_assigned.value + plain.get();
+		nest_a.get() + nest_b.get() + box.get() + box_copied.value + box_assigned.value + plain.get();
 	return 0;
 }
 EOF
@@ -146,10 +169,16 @@ t _ZN12_GLOBAL__N_13BoxIiED2Ev
 t _ZN12_GLOBAL__N_15inner11NamedInAnonaSERKS1_
 t _ZN12_GLOBAL__N_15inner11NamedInAnonC2Ev
 t _ZN12_GLOBAL__N_15inner11NamedInAnonD2Ev
+t _ZN12_GLOBAL__N_112_GLOBAL__N_15NestA5InnerC2Ev
+t _ZN12_GLOBAL__N_112_GLOBAL__N_15NestA5InnerD2Ev
+t _ZN12_GLOBAL__N_112_GLOBAL__N_15NestB5InnerC2Ev
+t _ZN12_GLOBAL__N_112_GLOBAL__N_15NestB5InnerD2Ev
 t _ZNK12_GLOBAL__N_110AnonMember3getEv
 t _ZNK12_GLOBAL__N_112_GLOBAL__N_18DeepAnon3getEv
 t _ZNK12_GLOBAL__N_13BoxIiE3getEv
 t _ZNK12_GLOBAL__N_15inner11NamedInAnon3getEv
+t _ZNK12_GLOBAL__N_112_GLOBAL__N_15NestA5Inner3getEv
+t _ZNK12_GLOBAL__N_112_GLOBAL__N_15NestB5Inner3getEv
 W _ZNK7control5Plain3getEv
 EOF
 
@@ -208,4 +237,46 @@ if [ -s "$workdir/missing_relocs.txt" ]; then
 	exit 1
 fi
 
-echo "Anonymous-namespace member ABI corpus: $(wc -l < "$workdir/expected.sorted.txt") symbols match clang byte-for-byte with no \$hash owner"
+# Non-integral non-type arguments cannot be composed by the shallow
+# specialization identity, which only knows integral values. Every special
+# member must fall back together, so two pointer-argument specializations keep
+# two distinct constructors and assignment operators instead of collapsing onto
+# an `ILi0E` placeholder one. The object-pointer spelling itself remains a
+# documented compatibility gap.
+cat > "$workdir/pointer_nttp.cpp" <<'EOF'
+int first_target = 5;
+int second_target = 7;
+template<int* P>
+struct PointerOwner {
+	int factor;
+	PointerOwner() : factor(*P) {}
+	PointerOwner(const PointerOwner& other) : factor(other.factor) {}
+	PointerOwner& operator=(const PointerOwner& other) {
+		factor = other.factor;
+		return *this;
+	}
+	int get() const { return factor; }
+};
+int main() {
+	PointerOwner<&first_target> first;
+	PointerOwner<&second_target> second;
+	PointerOwner<&first_target> assigned;
+	assigned = first;
+	return first.get() + second.get() + assigned.get();
+}
+EOF
+"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/pointer_nttp.cpp" -o "$workdir/pointer_nttp.o"
+nm --defined-only "$workdir/pointer_nttp.o" | awk '$2 ~ /^[tTuUwW]$/ && $3 ~ /^_Z/ {print $3}' | sort -u > "$workdir/pointer_nttp.txt"
+if grep -q 'ILi0E' "$workdir/pointer_nttp.txt"; then
+	echo "FlashCpp collapsed a pointer non-type specialization onto the integral placeholder" >&2
+	exit 1
+fi
+pointer_ctor_count="$(grep -cE 'C[12]Ev$' "$workdir/pointer_nttp.txt" || true)"
+pointer_assign_count="$(grep -cE 'aSERKS' "$workdir/pointer_nttp.txt" || true)"
+if [ "$pointer_ctor_count" -ne 2 ] || [ "$pointer_assign_count" -ne 1 ]; then
+	echo "FlashCpp pointer NTTP specializations do not own distinct special members:" >&2
+	cat "$workdir/pointer_nttp.txt" >&2
+	exit 1
+fi
+
+echo "Anonymous-namespace member ABI corpus: $(wc -l < "$workdir/expected.sorted.txt") symbols match clang byte-for-byte with no \$hash owner; pointer NTTP special members stay distinct"
