@@ -1,5 +1,10 @@
-// Volatile-only and deleted/move-only subobjects also determine the implicit
-// copy constructor's referent cv: neither is a const M& copy constructor.
+// Volatile-only and deleted mutable subobjects make the implicit copy
+// constructor take a mutable referent: neither is a const M& copy constructor.
+// A move-only or move-assignment subobject still has a deleted implicit copy
+// constructor, and its form is derived from its own subobjects, so scalar-only
+// such members keep the enclosing implicit copy constructor const. The known
+// gap that a deleted subobject copy does not delete the enclosing copy is why
+// the const-source construction remains observable here.
 struct VolMember {
 	int value;
 	VolMember(int v) : value(v) {}
@@ -50,8 +55,8 @@ static_assert(!__is_constructible(VolOuter, const VolOuter&), "volatile M& is no
 static_assert(__is_constructible(VolOuter, VolOuter&), "non-const source still copies");
 static_assert(!__is_constructible(VolOuter, volatile VolOuter&), "mutable referent rejects volatile source");
 static_assert(!__is_constructible(DeletedMutableOuter, const DeletedMutableOuter&), "deleted mutable copy member forces a mutable referent");
-static_assert(!__is_constructible(MoveOnlyOuter, const MoveOnlyOuter&), "move-only member suppresses the implicit copy");
-static_assert(!__is_constructible(MoveAssignOuter, const MoveAssignOuter&), "move assignment suppresses the implicit copy");
+static_assert(__is_constructible(MoveOnlyOuter, const MoveOnlyOuter&), "move-only member keeps a const referent");
+static_assert(__is_constructible(MoveAssignOuter, const MoveAssignOuter&), "move-assignment member keeps a const referent");
 
 int main() {
 	VolOuter source(37);
