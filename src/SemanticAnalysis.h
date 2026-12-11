@@ -988,10 +988,12 @@ private:
 		const TypeSpecifierNode& target_type,
 		const Token& declaration_token);
 	void tryAnnotateParenClassTargetConversion(const InitializerListNode& init_list, const TypeSpecifierNode& target_type);
-	void diagnoseDeletedSameTypeConstructorUsage(
-		const StructTypeInfo& struct_info,
-		const TypeSpecifierNode& source_type,
-		SourceLocation location);
+	// Selects the same-type constructor from the sema-owned fact/class view and
+	// diagnoses a deleted or inaccessible winner. Returns the winner so callers
+	// that ran generic overload resolution can recover it when that resolution
+	// excluded every viable declaration.
+	const ConstructorDeclarationNode* selectAndDiagnoseSameTypeConstructor(const StructTypeInfo& struct_info, const ASTNode& init_expr,
+		const TypeSpecifierNode& source_type, const Token& source_token);
 
 	// Annotate ternary operator branches with common-type conversions
 	// (C++20 [expr.cond]/7: usual arithmetic conversions on the second and third operands).

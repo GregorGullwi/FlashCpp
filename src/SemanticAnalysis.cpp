@@ -15086,13 +15086,25 @@ const ConstructorDeclarationNode* SemanticAnalysis::rankSameTypeConstructorCandi
 			return;
 		}
 		// A deleted special member has a real declaration in deleted_constructors;
-		// the compiler-generated twin must not also enter the overload set.
+		// only a deleted declaration with the same referent shape suppresses its
+		// compiler-generated twin. The class-level deleted flags are spelling
+		// summaries: `S(S&) = delete` must not hide a viable `S(const S&)`.
 		if (!is_deleted && ctor.is_implicit()) {
-			if (parameter.is_rvalue_reference() && struct_info.isMoveConstructorDeleted()) {
-				return;
-			}
-			if (parameter.is_lvalue_reference() && struct_info.isCopyConstructorDeleted()) {
-				return;
+			for (const StructTypeInfo::DeletedConstructor& deleted : struct_info.deleted_constructors) {
+				if (deleted.declaration == nullptr || deleted.declaration->parameter_nodes().empty()) {
+					continue;
+				}
+				const ASTNode& first_param = deleted.declaration->parameter_nodes()[0];
+				if (!first_param.is<DeclarationNode>()) {
+					continue;
+				}
+				const TypeSpecifierNode& deleted_param = first_param.as<DeclarationNode>().type_specifier_node();
+				if ((deleted_param.is_rvalue_reference() || deleted_param.is_lvalue_reference()) &&
+					deleted_param.is_rvalue_reference() == parameter.is_rvalue_reference() &&
+					deleted_param.cv_qualifier() == parameter.cv_qualifier() &&
+					struct_info.isOwnTypeIndex(deleted_param.type_index())) {
+					return;
+				}
 			}
 		}
 		const TypeConversionResult conversion = can_convert_type(argument_type, parameter);
@@ -18741,8 +18753,8 @@ void SemanticAnalysis::tryAnnotateConstructorCallArgConversions(const Constructo
 				SourceLocation::fromToken(call_node.called_from()), message, {});
 		}
 	}
+	ASTNode first_argument;
 	if (num_args == 1) {
-		ASTNode first_argument;
 		arguments.visit([&](ASTNode argument) {
 			if (!first_argument.has_value()) {
 				first_argument = argument;
@@ -18809,11 +18821,10 @@ void SemanticAnalysis::tryAnnotateConstructorCallArgConversions(const Constructo
 		}
 		return;
 	}
-	if (num_args == 1) {
-		diagnoseDeletedSameTypeConstructorUsage(
-			*struct_info,
-			arg_types.front(),
-			SourceLocation::fromToken(call_node.called_from()));
+	const ConstructorDeclarationNode* same_type_ctor = nullptr;
+	if (num_args == 1 && first_argument.is<ExpressionNode>()) {
+		same_type_ctor = selectAndDiagnoseSameTypeConstructor(
+			*struct_info, first_argument, arg_types.front(), call_node.called_from());
 	}
 
 	// skip_implicit=true: avoid false ambiguity between an explicit copy/move
@@ -18837,6 +18848,13 @@ void SemanticAnalysis::tryAnnotateConstructorCallArgConversions(const Constructo
 	if (!resolution.selected_overload && !resolution.is_ambiguous &&
 		hasIncompleteConstructorArgumentTypes(arg_types)) {
 		resolution.selected_overload = resolveUniqueArityConstructor(*struct_info, num_args);
+	}
+	// ExcludeImplicitCopyMove deliberately drops compiler-generated special
+	// members; a first-declaration defaulted copy/move carries the same flag
+	// even though it is a user-declared candidate. The sema-owned same-type
+	// view already ranked those declarations, so recover its winner here.
+	if (!resolution.selected_overload && !resolution.is_ambiguous && same_type_ctor != nullptr) {
+		resolution.selected_overload = same_type_ctor;
 	}
 	resolution.selected_overload = ensureSelectedConstructorMaterialized(*struct_info, resolution.selected_overload);
 	if (resolution.is_ambiguous) {
@@ -19351,26 +19369,14 @@ void SemanticAnalysis::tryAnnotateInitListConstructorArgs(
 		}
 
 		TypeSpecifierNode source_type = arg_types.front();
-		const bool source_is_xvalue = source_type.is_rvalue_reference();
 		source_type.set_reference_qualifier(ReferenceQualifier::None);
 		if (source_type.category() != TypeCategory::Struct ||
 			source_type.type_index() != target_struct_type_index) {
 			return nullptr;
 		}
 
-		diagnoseDeletedSameTypeConstructorUsage(struct_info, arg_types.front(), SourceLocation());
-
-		const bool prefer_move_ctor = source_is_xvalue;
 		const Token source_token = FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(initializers.front()).value_or(Token{});
-		SemanticConstructorSelectionDetails selection_details;
-		const ConstructorDeclarationNode* same_type_ctor = selectSameTypeConstructorForInitializer(
-			initializers.front(), struct_info, prefer_move_ctor ? ValueCategory::XValue : ValueCategory::LValue,
-			source_type.cv_qualifier(), source_token, selection_details);
-		if (same_type_ctor != nullptr) {
-			diagnoseDeletedOrInaccessibleSameTypeConstructor(struct_info, *same_type_ctor, selection_details, source_token);
-		}
-
-		return same_type_ctor;
+		return selectAndDiagnoseSameTypeConstructor(struct_info, initializers.front(), arg_types.front(), source_token);
 	};
 
 	if (const ConstructorDeclarationNode* same_type_ctor = try_select_same_type_ctor()) {
@@ -19542,54 +19548,31 @@ void SemanticAnalysis::tryAnnotateInitListConstructorArgs(
 	}
 }
 
-void SemanticAnalysis::diagnoseDeletedSameTypeConstructorUsage(
-	const StructTypeInfo& struct_info,
-	const TypeSpecifierNode& source_type,
-	SourceLocation location) {
+const ConstructorDeclarationNode* SemanticAnalysis::selectAndDiagnoseSameTypeConstructor(const StructTypeInfo& struct_info, const ASTNode& init_expr,
+	const TypeSpecifierNode& source_type, const Token& source_token) {
 	TypeIndex target_struct_type_index{};
 	if (const TypeInfo* target_type_info = findTypeByName(struct_info.getName())) {
 		target_struct_type_index = target_type_info->registeredTypeIndex();
 	}
 	if (!target_struct_type_index.is_valid()) {
-		return;
+		return nullptr;
 	}
 
-	const bool source_is_lvalue = source_type.is_lvalue_reference();
 	const bool source_is_xvalue = source_type.is_rvalue_reference();
 	TypeSpecifierNode unqualified_source_type = source_type;
 	unqualified_source_type.set_reference_qualifier(ReferenceQualifier::None);
 	if (unqualified_source_type.category() != TypeCategory::Struct ||
 		unqualified_source_type.type_index() != target_struct_type_index) {
-		return;
+		return nullptr;
 	}
 
-	auto throw_deleted_constructor = [&](bool is_move) {
-		const std::string_view error_message = StringBuilder()
-			.append("Call to deleted ")
-			.append(is_move ? "move" : "copy")
-			.append(" constructor of '")
-			.append(StringTable::getStringView(struct_info.getName()))
-			.append("'")
-			.commit();
-		throw makeStructuredCompileError(
-			context_.diagnostics(),
-			is_move ? DiagnosticId::DeletedMoveConstructor : DiagnosticId::DeletedCopyConstructor,
-			DiagnosticSeverity::Error,
-			location,
-			error_message,
-			{});
-	};
-
-	if (source_is_xvalue) {
-		if (struct_info.isMoveConstructorDeleted()) {
-			throw_deleted_constructor(true);
-		}
-		if (struct_info.findMoveConstructor(true) == nullptr && struct_info.isCopyConstructorDeleted()) {
-			throw_deleted_constructor(false);
-		}
-	} else if (source_is_lvalue && struct_info.isCopyConstructorDeleted()) {
-		throw_deleted_constructor(false);
+	SemanticConstructorSelectionDetails details;
+	const ConstructorDeclarationNode* selected = selectSameTypeConstructorForInitializer(init_expr, struct_info,
+		source_is_xvalue ? ValueCategory::XValue : ValueCategory::LValue, unqualified_source_type.cv_qualifier(), source_token, details);
+	if (selected != nullptr) {
+		diagnoseDeletedOrInaccessibleSameTypeConstructor(struct_info, *selected, details, source_token);
 	}
+	return selected;
 }
 
 void SemanticAnalysis::diagnoseDeletedOrInaccessibleSameTypeConstructor(const StructTypeInfo& struct_info,
