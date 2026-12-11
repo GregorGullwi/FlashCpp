@@ -142,14 +142,20 @@ its primary `TemplateDeclId` and argument `TypeId`s, a plain or nested class
 contributes its published record components, and an anonymous-namespace owner
 contributes the empty component the ABI spells `12_GLOBAL__N_1`, so
 `Box<int>::get` no longer uses a `$hash` owner and `VBase::~VBase` no longer
-drops the component. A translation-unit-local class without virtual bases
-publishes only the base-object `C2`/`D2` special-member variant clang emits,
-and those function symbols keep ELF local binding. The anonymous-member corpus
-pins 19 defined `_Z` symbols with their binding letters against clang, covering
-a plain class, a class-template specialization, a nested anonymous namespace, a
-named namespace inside an anonymous one, and a named-namespace control; a
-runtime regression calls those members so the canonical definitions and their
-call relocations must link and produce the expected result.
+drops the component. A shape that fails the canonical gate keeps the
+declaration spelling with its declaration namespace split off, so nested
+classes retain their enclosing component and same-named nested classes in one
+anonymous namespace keep distinct destructors. A translation-unit-local class
+without virtual bases publishes only the base-object `C2`/`D2` special-member
+variant clang emits, and those function symbols keep ELF local binding. The
+anonymous-member corpus pins 25 defined `_Z` symbols with their binding letters
+against clang, covering a plain class, a class-template specialization, a
+nested anonymous namespace, a named namespace inside an anonymous one,
+same-named nested classes, and a named-namespace control; a runtime regression
+calls those members and a two-translation-unit case links two units' members so
+the canonical definitions and their call relocations must produce the expected
+result. Pointer-argument specializations are checked to keep distinct special
+members instead of collapsing onto the integral placeholder.
 
 The pinned corpus is checked against clang 18 spellings. Pinned COFF corpora
 check byte-for-byte names against Clang/MSVC. Constructor

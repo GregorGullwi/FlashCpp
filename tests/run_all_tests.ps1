@@ -168,11 +168,12 @@ $linuxOnlyTests = @(
 	"test_builtin_constant_p_ret42.cpp"  # Uses GCC/Clang __builtin_constant_p (not available in MSVC)
 )
 
-# Linux-specific multi-TU cases. Anonymous-namespace template ids need ELF local
-# symbol binding; the COFF writer has no local-binding path for them, so the two
-# translation units would share one external symbol on Windows.
+# Linux-specific multi-TU cases. Anonymous-namespace members and template ids
+# need ELF local symbol binding; the COFF writer has no local-binding path for
+# them, so the two translation units would share one external symbol on Windows.
 $linuxOnlyMultiTuCases = @(
 	"anonymous_namespace_types_ret28"
+	"anonymous_namespace_member_functions_ret42"
 )
 
 # Sources used as link support are discovered but are not standalone tests.

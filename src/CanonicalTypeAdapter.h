@@ -3183,6 +3183,13 @@ inline std::optional<TypeId> tryImportShallowSpecializationIdentity(CanonicalTyp
 				argument.dependent_expr().has_value()) {
 				return std::nullopt;
 			}
+			// The shallow identity only composes integral non-type arguments from
+			// the flat TypeInfo. A pointer, reference, floating or structural value
+			// is not reconstructible there, and publishing the flat integral
+			// placeholder would make two distinct specializations share one name.
+			if (argument.is_value && argument.nttp_kind != FlashCpp::NonTypeValueIdentityKind::Integral) {
+				return std::nullopt;
+			}
 			if (argument.is_value) {
 				const std::optional<TypeId> value = tryImportCanonicalIntegralValue(table, argument.type_index, argument.intValue());
 				if (!value.has_value()) {
