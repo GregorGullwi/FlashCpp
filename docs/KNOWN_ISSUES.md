@@ -1442,13 +1442,13 @@ deleted case is diagnosed from the selected declaration; modeling implicitly
 deleted special members and empty candidate sets as failures is the remaining
 gap.
 
-## Throw and catch codegen selection is not cv-aware
+## Throw codegen selection is not cv-aware
 
-`throw` and by-value catch selection during code generation still asks the
-class-level view with no source cv, while semantic analysis now diagnoses from
-the cv-qualified operand. When the correct winner is a viable `const` copy and
-the cv-less view picks a deleted non-const copy, the program is accepted at the
-throw or handler and codegen then references the deleted constructor:
+`throw` selection during code generation still asks the class-level view with no
+source cv, while semantic analysis now diagnoses from the cv-qualified operand.
+When the correct winner is a viable `const` copy and the cv-less view picks a
+deleted non-const copy, the program is accepted at the throw and codegen then
+references the deleted constructor:
 
 		struct D {
 			D();
@@ -1458,7 +1458,9 @@ throw or handler and codegen then references the deleted constructor:
 		void f(const D& value) { throw value; }
 
 The same shape fails for a deleted move constructor selected through a
-`const T&&` operand. Propagate the operand cv into
+`const T&&` operand. A by-value handler is initialized from the non-const
+exception-object lvalue, so its cv is already fixed and both paths choose the
+same declaration. Propagate the operand cv into
 `AstToIr::requestSameTypeConstructorBodies` and the late-IR same-type selection
 so both paths choose the same declaration; until then keep those programs
 documented here rather than asserting codegen parity.
