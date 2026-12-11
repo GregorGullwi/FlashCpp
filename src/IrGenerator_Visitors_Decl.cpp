@@ -9,10 +9,10 @@
 namespace {
 
 const ConstructorDeclarationNode* selectImplicitSameTypeConstructor(SemanticAnalysis& sema, const StructTypeInfo& struct_info,
-	bool is_move, const Token& token) {
+	bool is_move, CVQualifier copy_source_cv, const Token& token) {
 	SemanticConstructorSelectionDetails selection_details;
 	return sema.selectSameTypeConstructorForClass(struct_info, is_move ? ValueCategory::XValue : ValueCategory::LValue,
-		is_move ? CVQualifier::None : CVQualifier::Const, token, selection_details);
+		is_move ? CVQualifier::None : copy_source_cv, token, selection_details);
 }
 
 [[noreturn]] void throwNarrowingBuiltinBraceInitCompileError(
@@ -2443,7 +2443,9 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 			}
 		}
 	}
-
+	// The source cv exposed by an implicit copy constructor is exactly its
+	// referent cv; subobject selection must use the same shape.
+	const CVQualifier implicit_copy_source_cv = is_implicit_copy_constructor ? sameTypeConstructorReferentCv(node) : CVQualifier::None;
 
 	const auto selectInitializerConstructor = [&](const StructTypeInfo& target, TypeIndex target_index,
 		std::span<const ASTNode> arguments) {
@@ -2471,7 +2473,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 			if ((is_implicit_copy_constructor || is_implicit_move_constructor) && base_struct_info) {
 				const ConstructorDeclarationNode* base_same_type_ctor = nullptr;
 				if (const ConstructorDeclarationNode* selected =
-						selectImplicitSameTypeConstructor(sema_, *base_struct_info, is_implicit_move_constructor, node.name_token())) {
+						selectImplicitSameTypeConstructor(sema_, *base_struct_info, is_implicit_move_constructor, implicit_copy_source_cv, node.name_token())) {
 					base_same_type_ctor = selected;
 				} else {
 					base_same_type_ctor = ensureSynthesizedBaseConstructor(
@@ -2489,7 +2491,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 				other_arg.size_in_bits = base_struct_info->sizeInBits();
 				other_arg.value = StringTable::getOrInternStringHandle("other");
 				other_arg.ref_qualifier = is_implicit_copy_constructor ? ReferenceQualifier::LValueReference : ReferenceQualifier::RValueReference;
-				other_arg.cv_qualifier = is_implicit_copy_constructor ? CVQualifier::Const : CVQualifier::None;
+				other_arg.cv_qualifier = implicit_copy_source_cv;
 				ctor_op.arguments.push_back(std::move(other_arg));
 				finalizeConstructorCallOp(ctor_op, *base_struct_info, node.name_token());
 				emitTrackedSubobjectConstruction(std::move(ctor_op), *base_type_info, owner_flag, ConstructorSubobject::Base, node.name_token());
@@ -2776,7 +2778,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 						ctor_op.object = StringTable::getOrInternStringHandle("this");
 						const ConstructorDeclarationNode* base_same_type_ctor = nullptr;
 						if (const ConstructorDeclarationNode* selected =
-								selectImplicitSameTypeConstructor(sema_, *base_struct_info, is_implicit_move_constructor, node.name_token())) {
+								selectImplicitSameTypeConstructor(sema_, *base_struct_info, is_implicit_move_constructor, implicit_copy_source_cv, node.name_token())) {
 							base_same_type_ctor = selected;
 						} else {
 							base_same_type_ctor = ensureSynthesizedBaseConstructor(
@@ -2802,7 +2804,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 						other_arg.type_index = base.type_index;	// Use BASE class type index for proper mangling
 						if (is_implicit_copy_constructor) {
 							other_arg.ref_qualifier = ReferenceQualifier::LValueReference;  // Copy ctor takes lvalue reference
-							other_arg.cv_qualifier = CVQualifier::Const;	 // Copy ctor takes const reference
+							other_arg.cv_qualifier = implicit_copy_source_cv;
 						} else if (is_implicit_move_constructor) {
 							other_arg.ref_qualifier = ReferenceQualifier::RValueReference;  // Move ctor takes rvalue reference
 						}
@@ -2823,7 +2825,8 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 							if (member.type_index.category() == TypeCategory::Struct) {
 								const TypeInfo* member_type_info = tryGetTypeInfo(member.type_index);
 								const StructTypeInfo* member_struct_info = member_type_info ? member_type_info->getStructInfo() : nullptr;
-								if (member_struct_info && selectImplicitSameTypeConstructor(sema_, *member_struct_info, is_implicit_move_constructor, node.name_token()) != nullptr) {
+								if (member_struct_info && selectImplicitSameTypeConstructor(sema_, *member_struct_info, is_implicit_move_constructor,
+									implicit_copy_source_cv, node.name_token()) != nullptr) {
 									TempVar member_source_addr = var_counter.next();
 									AddressOfMemberOp addr_member_op;
 									addr_member_op.result = member_source_addr;
@@ -2836,7 +2839,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 									ConstructorCallOp ctor_op;
 									ctor_op.object = StringTable::getOrInternStringHandle("this");
 									if (const ConstructorDeclarationNode* member_same_type_ctor =
-											selectImplicitSameTypeConstructor(sema_, *member_struct_info, is_implicit_move_constructor, node.name_token())) {
+											selectImplicitSameTypeConstructor(sema_, *member_struct_info, is_implicit_move_constructor, implicit_copy_source_cv, node.name_token())) {
 										queueConstructorDefinition(*member_type_info, member_same_type_ctor);
 										ctor_op.resolved_constructor = member_same_type_ctor;
 									}
@@ -2851,7 +2854,7 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 									other_arg.type_index = member.type_index;
 									if (is_implicit_copy_constructor) {
 										other_arg.ref_qualifier = ReferenceQualifier::LValueReference;
-										other_arg.cv_qualifier = CVQualifier::Const;
+										other_arg.cv_qualifier = implicit_copy_source_cv;
 									} else {
 										other_arg.ref_qualifier = ReferenceQualifier::RValueReference;
 									}

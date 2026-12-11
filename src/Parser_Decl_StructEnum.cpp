@@ -4141,19 +4141,19 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 	// - User declared a copy constructor
 	// Skip implicit function generation for template classes (they'll be generated during instantiation)
 	if (!has_user_defined_copy_constructor && !has_user_defined_move_constructor && !parsing_template_class_) {
-		// Create a copy constructor node: Type(const Type& other)
+		// [class.copy.ctor]/8 derives the referent cv from the subobject copy
+		// constructors instead of assuming a const lvalue reference.
 		// Use qualified_struct_name to include namespace for proper mangling
 		auto [copy_ctor_node, copy_ctor_ref] = emplace_node_ref<ConstructorDeclarationNode>(
 			qualified_struct_name,
 			qualified_struct_name);
 
-		// Create parameter: const Type& other
 		TypeIndex struct_type_index = struct_type_info.type_index_;
 		auto param_type_node = emplace_node<TypeSpecifierNode>(
 			struct_type_index.withCategory(TypeCategory::Struct),
 			struct_info->sizeInBits().value, // size in bits
 			name_token,
-			CVQualifier::Const, // const qualifier
+			implicitCopyConstructorReferentCv(*struct_info),
 			ReferenceQualifier::None);
 
 		// Make it a reference type
@@ -6302,7 +6302,7 @@ void Parser::synthesize_implicit_special_members_for_aggregate(
 			struct_type_index.withCategory(TypeCategory::Struct),
 			struct_info.sizeInBits().value,
 			name_token,
-			CVQualifier::Const,
+			implicitCopyConstructorReferentCv(struct_info),
 			ReferenceQualifier::None);
 		param_type_node.as<TypeSpecifierNode>().set_reference_qualifier(ReferenceQualifier::LValueReference);
 		Token param_token(Token::Type::Identifier, "other"sv, 0, 0, 0);

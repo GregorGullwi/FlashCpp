@@ -32,6 +32,14 @@ class LambdaExpressionNode;
 const StructTypeInfo* tryGetStructTypeInfo(TypeIndex type_index);
 struct ImplicitSameTypeConstructors { ASTNode copy_constructor; ASTNode move_constructor; };
 struct ImplicitSameTypeAssignments { ASTNode copy_assignment; ASTNode move_assignment; };
+// [class.copy.ctor]/8: the implicit copy constructor takes X& unless every
+// potentially constructed class subobject has a copy constructor whose first
+// parameter is const M& or const volatile M&. The walk is structural and does
+// not depend on whether those subobject constructors were synthesized yet.
+CVQualifier implicitCopyConstructorReferentCv(const StructTypeInfo& struct_info);
+// Referent cv of a same-type constructor's first parameter. Used by consumers
+// that must stay in sync with a synthesized implicit copy constructor.
+CVQualifier sameTypeConstructorReferentCv(const ConstructorDeclarationNode& constructor);
 ConstructorDeclarationNode* synthesizeImplicitCopyConstructor(StructTypeInfo& struct_info, TypeIndex self_type_index, const TypeInfo& self_type_info, StringHandle instantiated_name);
 ImplicitSameTypeConstructors createUnregisteredImplicitSameTypeConstructors(StructTypeInfo& struct_info, TypeIndex self_type_index, const TypeInfo& self_type_info, StringHandle instantiated_name);
 ImplicitSameTypeAssignments createUnregisteredImplicitSameTypeAssignments(StructTypeInfo& struct_info, TypeIndex self_type_index, const TypeInfo& self_type_info, StringHandle instantiated_name);

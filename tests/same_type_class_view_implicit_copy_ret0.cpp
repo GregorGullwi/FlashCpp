@@ -1,17 +1,19 @@
 // Implicit copy constructors have no initializer expression, so the class-level
-// view must rank the same candidates as the published initializer fact. Each
-// member declares a const-volatile copy constructor before a forwarding template;
-// from a const member lvalue the template is the better conversion and wins.
-// A mutable-reference copy constructor would make the enclosing implicit copy
-// constructor take a non-const reference, which cannot copy a const source.
+// view must rank the same candidates as the published initializer fact. The
+// referent cv of the enclosing implicit copy constructor now comes from its
+// subobjects: const (or const volatile) member copy constructors keep it const,
+// while a mutable-reference copy constructor makes it non-const. Both shapes
+// are covered here, together with a forwarding template that competes with the
+// declared copy constructor inside the implicit copy constructor body.
 int narrow_calls = 0;
 int wide_calls = 0;
+int mutable_calls = 0;
 
 struct NarrowBox {
 	short value;
 	int route;
 	NarrowBox(short v) : value(v), route(0) {}
-	NarrowBox(const volatile NarrowBox& other) : value(other.value), route(1) { narrow_calls += 1; }
+	NarrowBox(const NarrowBox& other) : value(other.value), route(1) { narrow_calls += 1; }
 	template <typename U> NarrowBox(const U& other) noexcept : value(other.value), route(3) { narrow_calls += 10; }
 };
 
@@ -27,8 +29,16 @@ struct CharBox {
 	char value;
 	int route;
 	CharBox(char v) : value(v), route(0) {}
-	CharBox(const volatile CharBox& other) : value(other.value), route(1) { narrow_calls += 1; }
+	CharBox(const CharBox& other) : value(other.value), route(1) { narrow_calls += 1; }
 	template <typename U> CharBox(const U& other) noexcept : value(other.value), route(3) { narrow_calls += 10; }
+};
+
+struct MutableBox {
+	short value;
+	int route;
+	MutableBox(short v) : value(v), route(0) {}
+	MutableBox(MutableBox& other) : value(other.value), route(1) { mutable_calls += 1; }
+	template <typename U> MutableBox(const U& other) noexcept : value(other.value), route(3) { mutable_calls += 10; }
 };
 
 struct MixedWidth {
@@ -43,19 +53,32 @@ struct SmallShape {
 	SmallShape(char c) : tiny(c) {}
 };
 
+struct MutableHolder {
+	MutableBox value;
+	MutableHolder(short v) : value(v) {}
+};
+
+static_assert(!__is_constructible(MutableHolder, const MutableHolder&), "mutable member copy ctor makes the implicit copy ctor non-const");
+
 int main() {
 	MixedWidth source(static_cast<short>(7), 100000000007LL);
 	MixedWidth copy = source;
-	if (copy.narrow.route != 3 || copy.narrow.value != 7 || copy.wide.route != 3 || copy.wide.value != 100000000007LL ||
-		copy.marker != 0 || narrow_calls != 10 || wide_calls != 10) {
+	if (copy.narrow.route != 1 || copy.narrow.value != 7 || copy.wide.route != 3 || copy.wide.value != 100000000007LL ||
+		copy.marker != 0 || narrow_calls != 1 || wide_calls != 10) {
 		return 1;
 	}
 
 	SmallShape small(static_cast<char>(11));
 	const SmallShape const_small(static_cast<char>(13));
 	SmallShape small_copy = const_small;
-	if (small_copy.tiny.route != 3 || small_copy.tiny.value != 13 || narrow_calls != 20) {
+	if (small_copy.tiny.route != 1 || small_copy.tiny.value != 13 || narrow_calls != 2) {
 		return 2;
 	}
-	return small.tiny.value == 11 ? 0 : 3;
+
+	MutableHolder mutable_source(static_cast<short>(21));
+	MutableHolder mutable_copy = mutable_source;
+	if (mutable_copy.value.route != 1 || mutable_copy.value.value != 21 || mutable_calls != 1) {
+		return 3;
+	}
+	return __is_constructible(MutableHolder, const MutableHolder&) || small.tiny.value != 11 ? 4 : 0;
 }
