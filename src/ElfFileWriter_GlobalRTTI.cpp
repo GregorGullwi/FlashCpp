@@ -784,6 +784,7 @@ void ElfFileWriter::add_vtable(std::string_view vtable_symbol, std::span<const s
 	if (this_struct == nullptr) {
 		throw InternalError("RTTI: vtable complete object has no published class layout");
 	}
+
 	// Vtables carry absolute function and RTTI pointers, so they share the
 	// writable-at-link-time, read-only-after-relocation section with RTTI.
 	auto* data_rel_ro = getOrCreateDataRelRoSection();
@@ -902,6 +903,9 @@ void ElfFileWriter::add_vtable(std::string_view vtable_symbol, std::span<const s
 	// Itanium vague linkage: the same inline/template class can emit this vtable
 	// from every TU, so the definition must be STB_WEAK (not STB_GLOBAL).
 	uint32_t symbol_offset = vtable_offset + header_size;
+	if (subobject_type_index.is_valid() && NameMangling::isTranslationUnitLocalClassOwner(complete_object_type)) {
+		NameMangling::registerTranslationUnitLocalMangledName(vtable_symbol);
+	}
 	getOrCreateSymbol(vtable_symbol, ELFIO::STT_OBJECT, ELFIO::STB_WEAK,
 					  data_rel_ro->get_index(), symbol_offset, vtable_data_size - header_size);
 
