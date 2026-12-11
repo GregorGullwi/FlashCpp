@@ -155,13 +155,6 @@ private:
 		{});
 }
 
-const ConstructorDeclarationNode* selectSameTypeConstructorForCodegen(SemanticAnalysis& sema, const StructTypeInfo& struct_info,
-	bool prefer_move, const Token& token, SemanticConstructorSelectionDetails& selection_details) {
-	return sema.selectSameTypeConstructorForClass(struct_info, prefer_move ? ValueCategory::XValue : ValueCategory::LValue,
-		CVQualifier::None, token, selection_details);
-}
-
-
 bool isExprResultXValue(const ExprResult& expr_result) {
 	if (const auto* temp_var = std::get_if<TempVar>(&expr_result.value)) {
 		return getTempVarMetadata(*temp_var).category == ValueCategory::XValue;
@@ -326,10 +319,20 @@ std::string_view describeOverloadArgExprShape(const ASTNode& arg) {
 const ConstructorDeclarationNode* AstToIr::selectPublishedOrClassSameTypeConstructor(const ASTNode& init_expr,
 	const TypeSpecifierNode& target_type, const StructTypeInfo& struct_info, bool prefer_move, const Token& token,
 	SemanticConstructorSelectionDetails& selection_details) {
-	if (const ConstructorDeclarationNode* published = getPublishedSameTypeConstructor(init_expr, target_type)) {
-		return published;
+	if (target_type.category() != TypeCategory::Struct || target_type.is_reference() ||
+		target_type.is_rvalue_reference() || target_type.runtime_pointer_depth() != 0) {
+		return nullptr;
 	}
-	return selectSameTypeConstructorForCodegen(sema_, struct_info, prefer_move, token, selection_details);
+	CVQualifier source_cv = CVQualifier::None;
+	if (std::optional<TypeSpecifierNode> source_type = sema_.getOverloadResolutionArgType(init_expr);
+		source_type.has_value()) {
+		source_cv = source_type->cv_qualifier();
+	}
+	// One selector for both forms: the published fact carries its own details,
+	// and the class-level view ranks the same candidate set with the source's
+	// real cv-qualification instead of assuming a mutable referent.
+	return sema_.selectSameTypeConstructorForInitializer(init_expr, struct_info, prefer_move ? ValueCategory::XValue : ValueCategory::LValue,
+		source_cv, token, selection_details);
 }
 
 std::optional<TypeSpecifierNode> AstToIr::buildCodegenOverloadResolutionArgType(const ASTNode& arg) const {
