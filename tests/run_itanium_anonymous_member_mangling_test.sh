@@ -317,16 +317,19 @@ d _ZTIN12_GLOBAL__N_15Outer5InnerE
 d _ZTIN5named12_GLOBAL__N_15Owner5InnerE
 d _ZTIN9same_left12_GLOBAL__N_15Owner5InnerE
 d _ZTIN10same_right12_GLOBAL__N_15Owner5InnerE
+d _ZTIN12_GLOBAL__N_112_GLOBAL__N_15ShapeIiEE
 d _ZTVN12_GLOBAL__N_13BoxIiEE
 d _ZTVN12_GLOBAL__N_15Outer5InnerE
 d _ZTVN5named12_GLOBAL__N_15Owner5InnerE
 d _ZTVN9same_left12_GLOBAL__N_15Owner5InnerE
 d _ZTVN10same_right12_GLOBAL__N_15Owner5InnerE
+d _ZTVN12_GLOBAL__N_112_GLOBAL__N_15ShapeIiEE
 r _ZTSN12_GLOBAL__N_13BoxIiEE
 r _ZTSN12_GLOBAL__N_15Outer5InnerE
 r _ZTSN5named12_GLOBAL__N_15Owner5InnerE
 r _ZTSN9same_left12_GLOBAL__N_15Owner5InnerE
 r _ZTSN10same_right12_GLOBAL__N_15Owner5InnerE
+r _ZTSN12_GLOBAL__N_112_GLOBAL__N_15ShapeIiEE
 EOF
 sort -o "$workdir/vtable_owners_expected.txt" "$workdir/vtable_owners_expected.txt"
 for source in first second; do

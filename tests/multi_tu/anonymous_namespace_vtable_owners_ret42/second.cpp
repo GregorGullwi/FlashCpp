@@ -45,6 +45,20 @@ struct Owner {
 }
 }
 
+namespace {
+namespace {
+template<class T> struct Shape {
+	T payload;
+	virtual int value() const { return 20; }
+};
+
+int instantiateShape() {
+	Shape<int> shape;
+	return shape.value();
+}
+}
+}
+
 int secondOwnerValues() {
 	Outer::Inner inner;
 	Box<int> box;
