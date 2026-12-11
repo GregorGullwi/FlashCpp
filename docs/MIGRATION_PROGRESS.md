@@ -136,9 +136,23 @@ substitution table with the template arguments. Deferred aliases publish
 canonical materialized targets, and direct nested and member-pointer uses
 redirect their imported owner to the complete target chain.
 
-The pinned corpus is checked against clang 18 spellings.
+Itanium member-function names encode the published owner chain instead of the
+declaration node's owner spelling. A class-template specialization contributes
+its primary `TemplateDeclId` and argument `TypeId`s, a plain or nested class
+contributes its published record components, and an anonymous-namespace owner
+contributes the empty component the ABI spells `12_GLOBAL__N_1`, so
+`Box<int>::get` no longer uses a `$hash` owner and `VBase::~VBase` no longer
+drops the component. A translation-unit-local class without virtual bases
+publishes only the base-object `C2`/`D2` special-member variant clang emits,
+and those function symbols keep ELF local binding. The anonymous-member corpus
+pins 19 defined `_Z` symbols with their binding letters against clang, covering
+a plain class, a class-template specialization, a nested anonymous namespace, a
+named namespace inside an anonymous one, and a named-namespace control; a
+runtime regression calls those members so the canonical definitions and their
+call relocations must link and produce the expected result.
 
-Pinned COFF corpora check byte-for-byte names against Clang/MSVC. Constructor
+The pinned corpus is checked against clang 18 spellings. Pinned COFF corpora
+check byte-for-byte names against Clang/MSVC. Constructor
 and operator-template coverage also checks call relocations; long-name coverage
 checks final-symbol hashing across definitions, references, exports, and RTTI.
 Gate 1 remains open on the

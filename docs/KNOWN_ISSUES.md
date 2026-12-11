@@ -1363,19 +1363,33 @@ Gate 1 remains open on these active gaps:
   indistinguishably from `int* [3]`) all fail the encoder gate instead of
   publishing a synthetic or reversed name.
 - Anonymous namespaces now have a namespace identity, so their members' type and
-  free-function names carry the `12_GLOBAL__N_1` component and their function
-  instantiations get local binding on ELF. Vtables, RTTI, guard variables and
-  other data symbols, non-template class members and the Compatibility encoders
-  still emit the plain enclosing name (`_ZTV5VBase`, `_ZN5VBaseD1Ev`), so those
-  remain external. Internal linkage is still modeled only through the
-  anonymous-namespace function path: `static` functions and every other
-  `static`-declared entity are emitted with global or weak binding and can
-  collide across translation units. COFF has no local-binding path at all, so
-  the two-translation-unit anonymous-namespace regression is Linux-only
-  (`run_all_tests.ps1` excludes it). A member function of a class-template
-  specialization owned by an anonymous namespace keeps the legacy `$hash` owner
-  spelling (`_ZNK12_GLOBAL__N_120Box$00a3...3getEv` instead of
-  `_ZNK12_GLOBAL__N_13BoxIiE3getEv`); its name still gets the TU-local binding.
+  function names carry the `12_GLOBAL__N_1` component. Free functions,
+  member functions, constructors, destructors and assignment operators of a
+  plain class, a nested class and a class-template specialization owned by an
+  anonymous namespace encode that component from the published owner identity,
+  including the specialization's argument list; the function symbols get local
+  binding on ELF. Such a class without virtual bases is translation-unit local,
+  so it publishes only the base-object constructor/destructor variant (`C2`/`D2`)
+  the way clang does, and its complete-object `C1`/`D1` name never reaches the
+  object. The owner spelling on the declaration node is no longer consulted, so
+  an instantiated `$hash` owner cannot leak into a member name. Vtables, RTTI,
+  guard variables and other data symbols still emit their data names from the
+  compatibility encoders (`_ZTV5VBase`), so those remain external. Internal
+  linkage is still modeled only through the anonymous-namespace function path:
+  `static` functions and every other `static`-declared entity are emitted with
+  global or weak binding and can collide across translation units. COFF has no
+  local-binding path at all, so the two-translation-unit anonymous-namespace
+  regression is Linux-only (`run_all_tests.ps1` excludes it). A class with
+  virtual bases in an anonymous namespace keeps the existing complete/base
+  constructor split, so it also publishes the base-object `C2` symbol clang
+  omits. A class nested inside a class-template specialization still has no
+  published owner TypeInfo reachable from the destructor declaration, so its
+  destructor keeps the legacy spelling: in a named namespace it drops the
+  specialization arguments (`_ZN5named5Outer5InnerD1Ev` instead of
+  `_ZN5named5OuterIiE5InnerD1Ev`), and in an anonymous namespace it falls back
+  to the flat enclosing name with local binding (`_ZN5InnerD2Ev`). Its member
+  functions encode canonically and its constructor keeps the complete-object
+  `C1` variant instead of clang's `C2`.
 - A floating non-type template parameter used in an expression aborts with
   `std::get: wrong index for variant` instead of falling back; the instantiating
   symbol itself still mangles through the legacy `$hash` path.
