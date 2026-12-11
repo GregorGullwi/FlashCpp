@@ -2721,7 +2721,7 @@ ExprResult AstToIr::generateBuiltinIncDec(
 									 const char* normalized_not_yet_analyzed_message,
 									 const char* unresolved_message) -> std::optional<TypeSpecifierNode> {
 			TypeSpecifierQueryResult sema_type_query =
-				sema_.parserSemanticServices().getExpressionTypeQueryFromLowering(node);
+				sema_.parserSemanticServices().getExpressionTypeQuery(node);
 			std::optional<TypeSpecifierNode> sema_type =
 				sema_type_query.state == TypeSpecifierQueryResult::State::Available
 					? sema_type_query.type

@@ -520,14 +520,15 @@ equivalent to the corresponding C-style cast, which may perform a const_cast.
 ## Conversion planning consumes published source categories
 
 `tryBuildCanonicalProjectableConversionPlan` takes an explicit `ValueCategory`
-and rejects an lvalue-marked by-value source. Conversion planning now consumes the
-source category published on `SemanticExprInfo` via `FrontendContext::expressionValueCategory`;
-type-level callers without an expression node pass an explicit category after
-peeling the legacy marker. `sourceValueCategory` and `byValueSource` are deleted,
-and no marker stripping remains in the planner body. `getExpressionTypeQuery`
-now reads published expression results for identifiers and literals as well as
-operator expressions; only unpublished or rolled-back slots still fall back to
-the legacy slot category.
+and rejects an lvalue-marked by-value source. Conversion planning consumes the
+source category published on `SemanticExprInfo`; type-level callers without an
+expression node pass an explicit category after peeling the legacy marker.
+`sourceValueCategory` and `byValueSource` are deleted, and no marker stripping
+remains in the planner body. `getExpressionTypeQuery` returns published expression
+types for identifiers and literals without synthesizing reference markers;
+forwarding deduction, constexpr exact types, and overload-argument typing apply
+sema's published category through `getExpressionTypeWithCategory` /
+`getForwardingDeductionType`. `*FromLowering` query bridges are deleted.
 
 ## Named-storage reference returns use published addressability
 
@@ -587,10 +588,14 @@ diagnoses now follow the selected declaration in constructor-call, initializer-l
 and codegen paths; the class-wide deleted pre-check and the mutable-referent
 assumption in codegen selection are removed. A volatile source can still take the older acceptance path,
 and by-value parameter annotation keeps the existing plain-object-copy ABI.
-Return statements still use the marker fallback. Calls nested under member
-access, casts, or subscripts, and ternary arguments, still use the parser-local
-walk. Other `*FromLowering` bridges remain before those query wrappers can be
-deleted. `--dump-sema-facts` prints the winner fact and candidate ranks
+Return statements read the published same-type constructor/selection result and
+the published source category; `AstToIr::getSameTypeConstructorPreference` no
+longer recovers a category from a `TypeSpecifierNode` reference marker. Calls
+nested under member access, casts, or subscripts and ternary arguments read the
+shared expression-type query, with casts using the published source category.
+`*FromLowering` bridges are deleted. Remaining parser-local type walks are
+genuinely unpublished constexpr operand shapes and the parser's own template
+deduction; they are explicit paths, not silent fallbacks. `--dump-sema-facts` prints the winner fact and candidate ranks
 recomputed from the current AST for a limited set (own-type reference
 constructors currently in `member_functions` and `deleted_constructors`); the
 ranks are not stored in the fact, and inherited/base candidates and template

@@ -171,15 +171,16 @@ public:
 	size_t normalizePendingSemanticRoots();
 
 	TypeSpecifierQueryResult getExpressionTypeQuery(const ASTNode& node) const;
+	// Consumers that still encode value category as a reference qualifier apply
+	// it explicitly to the unmarked published expression type instead of
+	// decoding a parser-facing marker from the query result.
+	std::optional<TypeSpecifierNode> getExpressionTypeWithCategory(const ASTNode& node, ValueCategory category) const;
+	// Forwarding deduction and constexpr exact types use the expression's own
+	// source category; overload-argument typing uses the published result category.
+	std::optional<TypeSpecifierNode> getForwardingDeductionType(const ASTNode& node) const;
 	std::optional<TypeSpecifierNode> getExpressionType(const ASTNode& node) const;
 	SemanticExprInfo getExpressionSemantics(const ASTNode& node) const;
 	ValueCategory getExpressionValueCategory(const ASTNode& node) const;
-	TypeSpecifierQueryResult getExpressionTypeQueryFromLowering(const ASTNode& node) const;
-	std::optional<TypeSpecifierNode> getExpressionTypeFromLowering(const ASTNode& node) const;
-	TypeSpecifierQueryResult getOverloadResolutionArgTypeQueryFromLowering(const ASTNode& arg) const;
-	ResolvedFunctionQueryResult getResolvedOpSubscriptQueryFromLowering(const ArraySubscriptNode* key) const;
-	ResolvedFunctionQueryResult getResolvedDirectCallQueryFromLowering(const CallExprNode* key) const;
-	ResolvedFunctionQueryResult getResolvedDirectCallQueryFromLowering(const void* key) const;
 	TypeSpecifierNode applyDecltypeAutoReturnValueCategory(
 		const ASTNode& expression,
 		TypeSpecifierNode type);

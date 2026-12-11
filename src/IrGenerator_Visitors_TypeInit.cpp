@@ -124,7 +124,7 @@ static std::string_view describeTypeSpecifierQueryState(TypeSpecifierQueryResult
 
 std::optional<TypeSpecifierNode> AstToIr::getCallExpressionReturnType(const ASTNode& callNode) const {
 	auto sema_services = sema_.parserSemanticServices();
-	TypeSpecifierQueryResult sema_type_query = sema_services.getExpressionTypeQueryFromLowering(callNode);
+	TypeSpecifierQueryResult sema_type_query = sema_services.getExpressionTypeQuery(callNode);
 	if (sema_type_query.state == TypeSpecifierQueryResult::State::Available &&
 		sema_type_query.type.has_value() &&
 		sema_type_query.type->type() != TypeCategory::Invalid &&

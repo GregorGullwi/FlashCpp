@@ -27,7 +27,7 @@ uint64_t nextMemberPointerLabelId() {
 std::optional<ExprResult> AstToIr::tryGenerateMemberPointerCallIr(const CallExprNode& callExprNode, const PointerToMemberAccessNode& access,
 	const std::optional<ResultDestination>& destination) {
 	auto sema_services = sema_.parserSemanticServices();
-	const TypeSpecifierQueryResult member_pointer_query = sema_services.getExpressionTypeQueryFromLowering(access.member_pointer());
+	const TypeSpecifierQueryResult member_pointer_query = sema_services.getExpressionTypeQuery(access.member_pointer());
 	if (member_pointer_query.state != TypeSpecifierQueryResult::State::Available || !member_pointer_query.type.has_value()) {
 		return std::nullopt;
 	}
@@ -41,7 +41,7 @@ std::optional<ExprResult> AstToIr::tryGenerateMemberPointerCallIr(const CallExpr
 	if (object_expr == nullptr || member_pointer_expr == nullptr) {
 		return std::nullopt;
 	}
-	const TypeSpecifierQueryResult object_query = sema_services.getExpressionTypeQueryFromLowering(object_node);
+	const TypeSpecifierQueryResult object_query = sema_services.getExpressionTypeQuery(object_node);
 	const TypeSpecifierNode* object_type =
 		object_query.state == TypeSpecifierQueryResult::State::Available && object_query.type.has_value()
 			? &*object_query.type
@@ -398,7 +398,7 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 	ResolvedFunctionQueryResult sema_resolved_direct_query;
 	if (sema_call_key != nullptr) {
 		sema_resolved_direct_query =
-			sema_services.getResolvedDirectCallQueryFromLowering(sema_call_key);
+			sema_services.getResolvedDirectCallQuery(sema_call_key);
 	}
 	const FunctionDeclarationNode* sema_resolved_member_func =
 		sema_resolved_direct_query.state == ResolvedFunctionQueryResult::State::Available
@@ -700,7 +700,7 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 					!candidate->is_function_pointer() &&
 					!candidate->has_function_signature());
 		};
-		TypeSpecifierQueryResult callee_type_query = sema_services.getExpressionTypeQueryFromLowering(object_node);
+		TypeSpecifierQueryResult callee_type_query = sema_services.getExpressionTypeQuery(object_node);
 		if (callee_type_query.state == TypeSpecifierQueryResult::State::Available) {
 			callee_type = callee_type_query.type;
 		}
@@ -851,7 +851,7 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 	auto resolveStructTypeFromReceiverNode = [&](const ASTNode& receiver_node) -> std::optional<TypeSpecifierNode> {
 		if (receiver_node.is<ExpressionNode>()) {
 			TypeSpecifierQueryResult receiver_type_query =
-				sema_services.getExpressionTypeQueryFromLowering(receiver_node);
+				sema_services.getExpressionTypeQuery(receiver_node);
 			const bool sema_query_not_yet_analyzed =
 				receiver_type_query.state == TypeSpecifierQueryResult::State::NotYetAnalyzed;
 			if (sema_normalized_current_function_ && sema_query_not_yet_analyzed) {
@@ -1125,7 +1125,7 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 		const DeclarationNode& decl = *call_info->declaration;
 		{
 			TypeSpecifierNode ret_type = decl.type_specifier_node();
-			TypeSpecifierQueryResult return_receiver_type_query = sema_services.getExpressionTypeQueryFromLowering(object_node);
+			TypeSpecifierQueryResult return_receiver_type_query = sema_services.getExpressionTypeQuery(object_node);
 			if (return_receiver_type_query.state == TypeSpecifierQueryResult::State::Available &&
 				return_receiver_type_query.type.has_value()) {
 				ret_type = *return_receiver_type_query.type;
@@ -2070,14 +2070,17 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 						if (!argument.is<ExpressionNode>()) {
 							return std::nullopt;
 						}
-						TypeSpecifierQueryResult sema_arg_type_query =
-							sema_.parserSemanticServices().getExpressionTypeQueryFromLowering(argument);
-						if (sema_arg_type_query.state == TypeSpecifierQueryResult::State::Available &&
-							!isPlaceholderAutoType(sema_arg_type_query.type->type())) {
-							return sema_arg_type_query.type;
+						// Generic-lambda forwarding deduction consumes the source value
+						// category as a reference qualifier. Use sema's published category
+						// rather than decoding a parser-facing marker from the query type.
+						if (std::optional<TypeSpecifierNode> sema_arg_type =
+								sema_.parserSemanticServices().getForwardingDeductionType(argument);
+							sema_arg_type.has_value() && !isPlaceholderAutoType(sema_arg_type->type())) {
+							return sema_arg_type;
 						}
 						if (sema_normalized_current_function_ &&
-							sema_arg_type_query.state == TypeSpecifierQueryResult::State::NotYetAnalyzed) {
+							sema_.parserSemanticServices().getExpressionTypeQuery(argument).state ==
+								TypeSpecifierQueryResult::State::NotYetAnalyzed) {
 							throw InternalError("Normalized generic lambda argument type query remained NotYetAnalyzed");
 						}
 
