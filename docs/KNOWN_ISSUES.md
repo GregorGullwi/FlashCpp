@@ -1385,7 +1385,10 @@ Gate 1 remains open on these active gaps:
   also need local binding. Private secondary-vtable names are locally bound for
   anonymous-namespace owners, but still derive from raw owner and base spellings;
   distinct owners with the same spellings in one translation unit can collide
-  before object emission. Internal
+  before object emission. Separately emitted RTTI for same-spelled anonymous
+  types can compare equal with libstdc++ because the emitted type-name bytes
+  lack its non-unique-name marker; local binding alone does not provide runtime
+  type identity. Internal
   linkage is otherwise still modeled only through the anonymous-namespace path:
   `static` functions and every other `static`-declared entity are emitted with
   global or weak binding and can collide across translation units. COFF has no
