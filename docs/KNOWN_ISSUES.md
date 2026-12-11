@@ -558,11 +558,16 @@ sema-owned class-level view over the same candidate set, so
 `findPreferredSameTypeConstructor` has been retired. Deleted and access
 diagnoses now follow the selected declaration in constructor-call, initializer-list,
 and codegen paths; the class-wide deleted pre-check and the mutable-referent
-assumption in codegen selection are removed. A volatile source can still take the older acceptance path,
-and by-value parameter annotation keeps the existing plain-object-copy ABI.
+assumption in codegen selection are removed. Volatile sources are rejected when no
+same-type constructor can bind volatile, including local copy-initialization,
+member initializers, return statements, and by-value parameters; by-value parameter
+annotation still keeps the existing plain-object-copy ABI.
 Return statements read the published same-type constructor/selection result and
 the published source category; `AstToIr::getSameTypeConstructorPreference` no
-longer recovers a category from a `TypeSpecifierNode` reference marker. Calls
+longer recovers a category from a `TypeSpecifierNode` reference marker. A return
+that does use a user-declared `T(volatile T&)` currently byte-copies the source
+instead of running the constructor body, so observable side effects in that
+constructor are lost on the return path. Calls
 nested under member access, casts, or subscripts and ternary arguments read the
 shared expression-type query, with casts using the published source category.
 `*FromLowering` bridges are deleted. Remaining parser-local type walks are
