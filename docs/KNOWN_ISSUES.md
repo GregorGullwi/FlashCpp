@@ -786,6 +786,16 @@ member-aggregate forms. Small aggregates returned in registers still initialize
 through the ABI result temporary, so copy-initialization from such a call is not
 elided yet and still requires an accessible copy or move constructor.
 
+## New-expression array test has flaky heap corruption
+
+`tests/test_new_pointer_array_identity_ret0.cpp` intermittently crashes its
+compiled executable with `0xC0000374` (heap corruption) even though it usually
+returns 0. The crash reproduces on unmodified main (3 of 30 runs measured), so it
+is a latent codegen or new/delete pairing bug in the array new-expression paths
+the test exercises, not a test-runner problem. It needs a deterministic
+reproduction (for example under Application Verifier or a debug heap) before the
+mismatched allocation or store can be fixed.
+
 ## Remaining namespace-scope initializer lowering gaps
 
 Remaining gaps:
