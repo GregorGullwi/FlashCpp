@@ -8,7 +8,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 BASELINE = ROOT / "tests/migration_counters/canonical_adapter_baseline.tsv"
 
 TRACE_PATTERN = re.compile(
-    r"(?:(?:\d+,\d+,[0-3],\d+,\d+)/)*(?:0,\d+,0,0,0|8,0,0,0,\d+|11,0,0,0,\d+)"
+    r"(?:(?:\d+,\d+,[0-3],\d+,\d+)/)*(?:0,\d+,0,0,0|8,0,0,0,\d+|11,0,0,0,\d+|12,0,0,0,\d+)"
 )
 STRUCTURAL_VALUE_TRACE_PATTERN = re.compile(r"2[567],")
 
