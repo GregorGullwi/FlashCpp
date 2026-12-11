@@ -5824,13 +5824,25 @@ void SemanticAnalysis::normalizeStatement(const ASTNode& node, const SemanticCon
 			// exception object, which ODR-uses its copy or move constructor.
 			const ASTNode& thrown = *throw_stmt.expression();
 			if (thrown.is<ExpressionNode>()) {
-				if (std::optional<TypeSpecifierNode> thrown_type = getExpressionType(thrown);
-					thrown_type.has_value() &&
-					!thrown_type->is_reference() && !thrown_type->is_rvalue_reference() &&
-					thrown_type->runtime_pointer_depth() == 0 &&
-					thrown_type->category() == TypeCategory::Struct) {
+				std::optional<TypeSpecifierNode> thrown_type = getExpressionType(thrown);
+				const bool thrown_publishes_object_type = thrown_type.has_value() && !thrown_type->is_reference() && !thrown_type->is_rvalue_reference();
+				// A glvalue operand publishes its type as `T&`; the exception object
+				// is still copy-initialized from that operand as a `T`.
+				if (thrown_type.has_value()) {
+					thrown_type->set_reference_qualifier(ReferenceQualifier::None);
+				}
+				if (thrown_type.has_value() && thrown_type->runtime_pointer_depth() == 0 && thrown_type->category() == TypeCategory::Struct) {
 					if (const TypeInfo* thrown_type_info = tryGetTypeInfo(thrown_type->type_index()); thrown_type_info && thrown_type_info->getStructInfo()) {
-						markOdrUsedSameTypeConstructor(*thrown_type_info->getStructInfo(), inferExpressionValueCategory(thrown) != ValueCategory::LValue);
+						const ValueCategory thrown_category = inferExpressionValueCategory(thrown);
+						// A prvalue operand initializes the exception object directly,
+						// so only a glvalue copy is diagnosed here.
+						if (thrown_category != ValueCategory::PRValue) {
+							diagnoseDeletedExceptionCopySameTypeConstructor(
+								*thrown_type_info->getStructInfo(), thrown_category, thrown_type->cv_qualifier(), throw_stmt.throw_token());
+						}
+						if (thrown_publishes_object_type) {
+							markOdrUsedSameTypeConstructor(*thrown_type_info->getStructInfo(), thrown_category != ValueCategory::LValue);
+						}
 					}
 				}
 			}
@@ -5952,6 +5964,9 @@ void SemanticAnalysis::normalizeStatement(const ASTNode& node, const SemanticCon
 					if (!catch_type.is_reference() && !catch_type.is_rvalue_reference() &&
 						catch_type.runtime_pointer_depth() == 0 && catch_type.category() == TypeCategory::Struct) {
 						if (const TypeInfo* catch_type_info = tryGetTypeInfo(catch_type.type_index()); catch_type_info && catch_type_info->getStructInfo()) {
+							// The exception object is an lvalue, so a by-value
+							// handler parameter is copy-initialized from it.
+							diagnoseDeletedExceptionCopySameTypeConstructor(*catch_type_info->getStructInfo(), ValueCategory::LValue, CVQualifier::None, catch_type.token());
 							markOdrUsedSameTypeConstructor(*catch_type_info->getStructInfo(), false);
 						}
 					}
@@ -19595,6 +19610,17 @@ void SemanticAnalysis::diagnoseDeletedOrInaccessibleSameTypeConstructor(const St
 			DiagnosticSeverity::Error, SourceLocation::fromToken(source_token), message, {});
 	}
 	checkMemberAccess(details.access, struct_info, source_token, ctor.name(), false, TypeIndex{}, TypeIndex{});
+}
+
+void SemanticAnalysis::diagnoseDeletedExceptionCopySameTypeConstructor(
+	const StructTypeInfo& struct_info, ValueCategory source_category, CVQualifier source_cv, const Token& source_token) {
+	SemanticConstructorSelectionDetails selection_details;
+	const ConstructorDeclarationNode* selected = selectSameTypeConstructorForClass(
+		struct_info, source_category, source_cv, source_token, selection_details);
+	if (selected == nullptr) {
+		return;
+	}
+	diagnoseDeletedOrInaccessibleSameTypeConstructor(struct_info, *selected, selection_details, source_token);
 }
 
 void SemanticAnalysis::tryAnnotateTernaryBranchConversions(const TernaryOperatorNode& ternary_node) {
