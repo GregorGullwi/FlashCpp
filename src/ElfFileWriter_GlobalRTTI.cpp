@@ -64,10 +64,15 @@ std::string encodeCanonicalTypeCode(CanonicalTypeTable& table, TypeId type) {
 	StringBuilder builder;
 	NameMangling::ItaniumManglingCtx context(builder);
 	NameMangling::appendCanonicalItaniumTypeCode(context, table, type);
-	const std::string type_code(builder.commit());
+	const std::string type_code(builder.preview());
+	builder.reset();
 	if (context.hasAnonymousNamespaceComponent()) {
-		NameMangling::registerTranslationUnitLocalMangledName(StringBuilder().append("_ZTI").append(type_code).commit());
-		NameMangling::registerTranslationUnitLocalMangledName(StringBuilder().append("_ZTS").append(type_code).commit());
+		builder.append("_ZTI").append(type_code);
+		NameMangling::registerTranslationUnitLocalMangledName(builder.preview());
+		builder.reset();
+		builder.append("_ZTS").append(type_code);
+		NameMangling::registerTranslationUnitLocalMangledName(builder.preview());
+		builder.reset();
 	}
 	return type_code;
 }
