@@ -1382,7 +1382,10 @@ Gate 1 remains open on these active gaps:
   local binding. Vtables for nested and template owners still use compatibility
   names, and RTTI for owner shapes whose canonical spelling omits the anonymous
   namespace still needs that identity. Guard variables and other data symbols
-  also need local binding. Internal
+  also need local binding. Private secondary-vtable names are locally bound for
+  anonymous-namespace owners, but still derive from raw owner and base spellings;
+  distinct owners with the same spellings in one translation unit can collide
+  before object emission. Internal
   linkage is otherwise still modeled only through the anonymous-namespace path:
   `static` functions and every other `static`-declared entity are emitted with
   global or weak binding and can collide across translation units. COFF has no

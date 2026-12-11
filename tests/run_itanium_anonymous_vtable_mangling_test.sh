@@ -26,3 +26,14 @@ EOF
 	diff -u "$workdir/expected.txt" "$workdir/clang.txt"
 	diff -u "$workdir/expected.txt" "$workdir/flash.txt"
 done
+
+# FlashCpp uses private secondary-vtable symbols for multiple inheritance.
+# Each must be local even when a relocation precedes its definition.
+for source in first second; do
+	fixture="$SCRIPT_DIR/multi_tu/anonymous_namespace_secondary_vtables_ret42/$source.cpp"
+	"$FLASHCPP" --log-level=1 -std=c++20 -c "$fixture" -o "$workdir/secondary.o"
+	nm --defined-only "$workdir/secondary.o" | awk '
+		$3 ~ /^\$flash\$vtable\$/ { if ($2 != "d") exit 1; count++ }
+		END { if (count == 0) exit 1 }
+	'
+done

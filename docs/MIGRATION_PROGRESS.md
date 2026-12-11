@@ -160,7 +160,8 @@ members instead of collapsing onto the integral placeholder.
 On ELF, vtables for plain classes directly in a global anonymous namespace use
 the namespace component and local binding. Canonical RTTI names that encode an
 anonymous namespace also use local binding, so separate translation units keep
-their own type information.
+their own type information. Private secondary vtables for anonymous-namespace
+owners also have local binding.
 
 The pinned corpus is checked against clang 18 spellings. Pinned COFF corpora
 check byte-for-byte names against Clang/MSVC. Constructor
