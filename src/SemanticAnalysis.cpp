@@ -5825,13 +5825,18 @@ void SemanticAnalysis::normalizeStatement(const ASTNode& node, const SemanticCon
 			const ASTNode& thrown = *throw_stmt.expression();
 			if (thrown.is<ExpressionNode>()) {
 				std::optional<TypeSpecifierNode> thrown_type = getExpressionType(thrown);
-				const bool thrown_publishes_object_type = thrown_type.has_value() && !thrown_type->is_reference() && !thrown_type->is_rvalue_reference();
-				// A glvalue operand publishes its type as `T&`; the exception object
-				// is still copy-initialized from that operand as a `T`.
+				// [expr.throw]/2 adjusts an array operand to a pointer to its first
+				// element, so an array operand selects no constructor. A glvalue
+				// operand publishes its type as `T&`; the exception object is still
+				// copy-initialized from that operand as a `T`.
+				const bool thrown_is_array = thrown_type.has_value() && thrown_type->is_array();
+				const bool thrown_publishes_object_type = thrown_type.has_value() && !thrown_type->is_reference() &&
+					!thrown_type->is_rvalue_reference() && !thrown_is_array;
 				if (thrown_type.has_value()) {
 					thrown_type->set_reference_qualifier(ReferenceQualifier::None);
 				}
-				if (thrown_type.has_value() && thrown_type->runtime_pointer_depth() == 0 && thrown_type->category() == TypeCategory::Struct) {
+				if (thrown_type.has_value() && !thrown_type->is_array() && thrown_type->runtime_pointer_depth() == 0 &&
+					thrown_type->category() == TypeCategory::Struct) {
 					if (const TypeInfo* thrown_type_info = tryGetTypeInfo(thrown_type->type_index()); thrown_type_info && thrown_type_info->getStructInfo()) {
 						const ValueCategory thrown_category = inferExpressionValueCategory(thrown);
 						// A prvalue operand initializes the exception object directly,
@@ -5961,7 +5966,9 @@ void SemanticAnalysis::normalizeStatement(const ASTNode& node, const SemanticCon
 					}
 					// [except.handle]/15: a by-value handler parameter is copy-initialized
 					// from the exception object, which ODR-uses that class's copy ctor.
-					if (!catch_type.is_reference() && !catch_type.is_rvalue_reference() &&
+					// [except.handle]/2 adjusts an array handler to a pointer, so it
+					// selects no constructor.
+					if (!catch_type.is_reference() && !catch_type.is_rvalue_reference() && !catch_type.is_array() &&
 						catch_type.runtime_pointer_depth() == 0 && catch_type.category() == TypeCategory::Struct) {
 						if (const TypeInfo* catch_type_info = tryGetTypeInfo(catch_type.type_index()); catch_type_info && catch_type_info->getStructInfo()) {
 							// The exception object is an lvalue, so a by-value

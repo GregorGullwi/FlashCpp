@@ -54,10 +54,10 @@ object definition requires its complete-object vftable. Throw operands and
 catch-by-value parameters request the same-type constructor the backend copies
 with, and semantic analysis diagnoses a deleted or inaccessible winner of that
 selection at the throw expression or handler parameter. Backend lowering starts
-from an empty `TempVar` metadata map instead of
-inheriting the last lowered function's entries, which previously made earlier
-functions' identically numbered temporaries order-dependent. Remaining gaps are
-tracked in [known issues](KNOWN_ISSUES.md).
+from an empty `TempVar` metadata map instead of inheriting the last lowered
+function's entries, which previously made earlier functions' identically
+numbered temporaries order-dependent. Remaining gaps are tracked in
+[known issues](KNOWN_ISSUES.md).
 
 ## Boundary 3B implemented coverage
 

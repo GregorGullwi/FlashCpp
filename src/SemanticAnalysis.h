@@ -536,9 +536,13 @@ public:
 	void diagnoseDeletedOrInaccessibleSameTypeConstructor(const StructTypeInfo& struct_info, const ConstructorDeclarationNode& ctor,
 		const SemanticConstructorSelectionDetails& selection_details, const Token& source_token) const;
 	// [except.throw]/3 and [except.handle]/15 copy-initialize the exception object
-	// or a by-value handler parameter through a same-type constructor. The
-	// selection is the class-level view codegen copies through, so a deleted or
-	// inaccessible winner makes the program ill-formed at that token.
+	// or a by-value handler parameter through a same-type constructor, so a deleted
+	// or inaccessible winner makes the program ill-formed at that token. This
+	// selection is cv-aware, unlike the cv-less class-level view codegen still
+	// uses for these two paths (tracked under the codegen cv gap in KNOWN_ISSUES).
+	// It stays separate from selectAndDiagnoseSameTypeConstructor because a
+	// prvalue throw operand is exempt and a function-local or anonymous class must
+	// be resolved from the declaration rather than by its spelled name.
 	void diagnoseDeletedExceptionCopySameTypeConstructor(const StructTypeInfo& struct_info, ValueCategory source_category,
 		CVQualifier source_cv, const Token& source_token);
 
