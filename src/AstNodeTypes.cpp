@@ -2980,6 +2980,95 @@ const StructMemberFunction* StructTypeInfo::findMoveConstructor(bool include_imp
 	return findSameTypeConstructorCore(/*want_move=*/true, include_implicit);
 }
 
+CVQualifier sameTypeConstructorReferentCv(const ConstructorDeclarationNode& constructor) {
+	const auto& parameters = constructor.parameter_nodes();
+	if (parameters.empty() || !parameters.front().is<DeclarationNode>()) {
+		throw InternalError("Same-type constructor has no declaration parameter");
+	}
+	return parameters.front().as<DeclarationNode>().type_specifier_node().cv_qualifier();
+}
+
+namespace {
+bool referentIncludesConst(CVQualifier cv) {
+	return (static_cast<uint8_t>(cv) & static_cast<uint8_t>(CVQualifier::Const)) != 0;
+}
+
+bool isDeclaredCopyConstructor(const StructTypeInfo& struct_info, const ConstructorDeclarationNode& ctor) {
+	if (ctor.has_template_parameters()) {
+		return false;
+	}
+	const auto& parameters = ctor.parameter_nodes();
+	if (parameters.empty() || !parameters.front().is<DeclarationNode>() || computeMinRequiredArgs(parameters) > 1) {
+		return false;
+	}
+	const auto& parameter = parameters.front().as<DeclarationNode>().type_specifier_node();
+	return parameter.category() == TypeCategory::Struct && parameter.is_lvalue_reference() &&
+		struct_info.isOwnTypeIndex(parameter.type_index());
+}
+
+// [class.copy.ctor]/8 only needs one copy constructor with a const referent,
+// even when other non-const copy constructors are declared or deleted.
+bool hasDeclaredCopyConstructor(const StructTypeInfo& struct_info, bool require_const_referent) {
+	for (const StructMemberFunction& function : struct_info.member_functions) {
+		if (!function.is_constructor || !function.function_decl.is<ConstructorDeclarationNode>()) {
+			continue;
+		}
+		const auto& ctor = function.function_decl.as<ConstructorDeclarationNode>();
+		if (isDeclaredCopyConstructor(struct_info, ctor) &&
+			(!require_const_referent || referentIncludesConst(sameTypeConstructorReferentCv(ctor)))) {
+			return true;
+		}
+	}
+	for (const StructTypeInfo::DeletedConstructor& deleted : struct_info.deleted_constructors) {
+		if (deleted.declaration == nullptr || !hasDeletedConstructorFlag(deleted.kind, DeletedConstructorFlags::Copy) ||
+			!isDeclaredCopyConstructor(struct_info, *deleted.declaration)) {
+			continue;
+		}
+		if (!require_const_referent || referentIncludesConst(sameTypeConstructorReferentCv(*deleted.declaration))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool suppressesImplicitCopyConstructor(const StructTypeInfo& struct_info) {
+	if (struct_info.findMoveConstructor(false) != nullptr || struct_info.isMoveConstructorDeleted() ||
+		struct_info.findMoveAssignmentOperator(false) != nullptr || struct_info.isMoveAssignmentDeleted()) {
+		return true;
+	}
+	for (const StructTypeInfo::DeletedConstructor& deleted : struct_info.deleted_constructors) {
+		if (hasDeletedConstructorFlag(deleted.kind, DeletedConstructorFlags::Move)) {
+			return true;
+		}
+	}
+	return false;
+}
+}
+
+CVQualifier implicitCopyConstructorReferentCv(const StructTypeInfo& struct_info) {
+	bool needs_mutable_referent = false;
+	const StructWalkOptions options{StructWalkFlags::FollowMembers | StructWalkFlags::SkipInvalidChildren, StructWalkOrder::MembersFirst};
+	walkStructSubobjects(&struct_info, options, [&](const StructTypeInfo& current, StructWalkQueue&) {
+		// An explicitly declared copy constructor, including a deleted one,
+		// fixes this subobject's signature. Its own subobjects cannot change it.
+		if (hasDeclaredCopyConstructor(current, true)) {
+			return StructWalkAction::SkipSubtree;
+		}
+		if (hasDeclaredCopyConstructor(current, false)) {
+			needs_mutable_referent = true;
+			return StructWalkAction::Stop;
+		}
+		// A user-declared move special member suppresses the implicit copy
+		// constructor, so this subobject has no const-reference copy ctor.
+		if (suppressesImplicitCopyConstructor(current)) {
+			needs_mutable_referent = true;
+			return StructWalkAction::Stop;
+		}
+		return StructWalkAction::Continue;
+	});
+	return needs_mutable_referent ? CVQualifier::None : CVQualifier::Const;
+}
+
 namespace {
 ConstructorDeclarationNode* createImplicitSameTypeConstructor(
 	StructTypeInfo& struct_info,
@@ -3032,7 +3121,7 @@ ConstructorDeclarationNode* synthesizeImplicitCopyConstructor(
 		return nullptr;
 	}
 	return createImplicitSameTypeConstructor(struct_info, self_type_index, self_type_info, instantiated_name,
-		CVQualifier::Const, ReferenceQualifier::LValueReference, true);
+		implicitCopyConstructorReferentCv(struct_info), ReferenceQualifier::LValueReference, true);
 }
 
 ImplicitSameTypeConstructors createUnregisteredImplicitSameTypeConstructors(
@@ -3049,7 +3138,7 @@ ImplicitSameTypeConstructors createUnregisteredImplicitSameTypeConstructors(
 	}
 	constructors.copy_constructor = ASTNode(createImplicitSameTypeConstructor(
 		struct_info, self_type_index, self_type_info, instantiated_name,
-		CVQualifier::Const, ReferenceQualifier::LValueReference, false));
+		implicitCopyConstructorReferentCv(struct_info), ReferenceQualifier::LValueReference, false));
 	const bool declare_move = !struct_info.hasUserDefinedDestructor() &&
 		!struct_info.hasCopyAssignmentOperator() && !struct_info.hasMoveAssignmentOperator();
 	if (declare_move) {
