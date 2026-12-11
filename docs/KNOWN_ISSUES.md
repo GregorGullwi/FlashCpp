@@ -627,6 +627,25 @@ constructor's referent cv now follows [class.copy.ctor]/8, but the deleted state
 is not propagated from subobjects. Regressions must avoid asserting the deleted
 state until that propagation is implemented.
 
+## Copying a union with a move-only variant member hits an internal error
+
+Copying a union whose variant member has a deleted copy and a usable move, such
+as `union U { MoveOnly value; };`, fails with
+`Fatal error: ConstructorCallOp missing resolved constructor for 'MoveOnly'`.
+This reproduces on the pre-cv-derivation baseline and is unrelated to
+`[class.copy.ctor]/8` cv derivation. Union copy lowering needs to select and
+emit the variant member's constructor explicitly before this can be supported.
+
+## Abstract virtual bases keep a mutable referent in implicit copies
+
+The subobject walk follows every base regardless of virtualness, so an abstract
+class with a virtual base whose copy constructor is `M(M&)` makes a derived
+class's implicit copy ctor take `Concrete&`. clang 18 accepts
+`Concrete(const Concrete&) : Abstract(other)` in this case, while g++ 13 and
+FlashCpp emit `Abstract(Abstract&)`. There is no stable cross-compiler oracle,
+so no regression pins either behavior. Aligning the walk with
+[class.copy.ctor]/8's treatment of virtual bases of abstract classes is pending.
+
 ## Non-scalar aggregate members in a constructor initializer list still fail
 
 A non-empty aggregate member larger than 64 bits that is value-initialized from
