@@ -1331,7 +1331,9 @@ Gate 1 remains open on these active gaps:
   indistinguishably from `int* [3]`) all fail the encoder gate instead of
   publishing a synthetic or reversed name.
 - Anonymous-namespace vtables for owners without an encodable canonical
-  specialization still use compatibility names, and RTTI for other owner shapes
+  specialization still use compatibility names. A non-template class nested in
+  a class-template specialization can also retain the enclosing `$hash` name.
+  RTTI for other owner shapes
   whose canonical spelling omits the anonymous namespace still needs that identity.
   Guard variables and other data symbols
   also need local binding. Private secondary-vtable names are locally bound for

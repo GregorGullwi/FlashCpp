@@ -1656,9 +1656,20 @@ inline void setItaniumEnclosingOwnerFlag(OutputType& output, StringHandle struct
 	}
 }
 
+inline std::string_view getQualifiedTypeInfoName(const TypeInfo& type_info) {
+	const std::string_view type_name = StringTable::getStringView(type_info.name());
+	if (type_name.find("::") != std::string_view::npos ||
+		!type_info.namespaceHandle().isValid() ||
+		type_info.namespaceHandle().isGlobal()) {
+		return type_name;
+	}
+	return gNamespaceRegistry.buildQualifiedIdentifier(
+		type_info.namespaceHandle(), type_info.name()).view();
+}
+
 inline bool hasAnonymousNamespaceComponent(NamespaceHandle namespace_handle);
 
-inline std::string_view getQualifiedTypeInfoName(const TypeInfo& type_info) {
+inline std::string_view getItaniumQualifiedTypeInfoName(const TypeInfo& type_info) {
 	const std::string_view type_name = StringTable::getStringView(type_info.name());
 	const NamespaceHandle ns = type_info.namespaceHandle();
 	if (hasAnonymousNamespaceComponent(ns)) {
@@ -1669,13 +1680,7 @@ inline std::string_view getQualifiedTypeInfoName(const TypeInfo& type_info) {
 		}
 		return gNamespaceRegistry.buildQualifiedIdentifier(ns, type_info.name()).view();
 	}
-	if (type_name.find("::") != std::string_view::npos ||
-		!type_info.namespaceHandle().isValid() ||
-		type_info.namespaceHandle().isGlobal()) {
-		return type_name;
-	}
-	return gNamespaceRegistry.buildQualifiedIdentifier(
-		type_info.namespaceHandle(), type_info.name()).view();
+	return getQualifiedTypeInfoName(type_info);
 }
 
 // Recover the declaration namespace from a spelling path. An unresolved or
@@ -1758,10 +1763,10 @@ inline std::string_view resolveItaniumMemberPointerClassName(StringHandle class_
 		const ResolvedAliasTypeInfo resolved = resolveAliasTypeInfo(
 			type_info.registeredTypeIndex().withCategory(type_info.typeEnum()));
 		if (resolved.terminal_type_info != nullptr) {
-			return getQualifiedTypeInfoName(*resolved.terminal_type_info);
+			return getItaniumQualifiedTypeInfoName(*resolved.terminal_type_info);
 		}
 	}
-	return getQualifiedTypeInfoName(type_info);
+	return getItaniumQualifiedTypeInfoName(type_info);
 }
 
 inline StringHandle tryResolveItaniumMemberPointerClassInNamespace(
@@ -1815,7 +1820,7 @@ inline std::string_view getItaniumMemberPointerClassName(
 		}
 		if (const TypeInfo* type_info =
 				tryFindTypeInfoByEntityId(type_node.member_class_entity())) {
-			return getQualifiedTypeInfoName(*type_info);
+			return getItaniumQualifiedTypeInfoName(*type_info);
 		}
 	}
 	if (type_node.has_member_class()) {
@@ -1847,7 +1852,7 @@ inline std::string_view getItaniumOrderedMemberPointerClassName(
 				component.memberOwnerEntity(),
 				component.memberOwnerType(),
 				type_node)) {
-			return getQualifiedTypeInfoName(*owner_info);
+			return getItaniumQualifiedTypeInfoName(*owner_info);
 		}
 	}
 	return getItaniumMemberPointerClassName(output, type_node);
@@ -2228,7 +2233,7 @@ inline void appendCanonicalItaniumTypeName(OutputType& output, CanonicalTypeTabl
 	if (type_info == nullptr) {
 		throw InternalError("Itanium name mangling: canonical type has no published nominal name");
 	}
-	appendItaniumTypeNameWithSubstitution(output, getQualifiedTypeInfoName(*type_info));
+	appendItaniumTypeNameWithSubstitution(output, getItaniumQualifiedTypeInfoName(*type_info));
 }
 
 template <typename OutputType>
@@ -2515,7 +2520,7 @@ inline bool isItaniumEncodableCanonicalType(CanonicalTypeTable& table, TypeId ty
 			const TypeInfo* record_info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, current);
 			const EntityId entity = node.kind == CanonicalTypeKind::Record ? table.recordEntity(current) : table.nestedRecordEntity(current);
 			if (record_info == nullptr || isItaniumLocalNominalEntity(entity) ||
-				!isItaniumEncodableNominalName(getQualifiedTypeInfoName(*record_info))) {
+				!isItaniumEncodableNominalName(getItaniumQualifiedTypeInfoName(*record_info))) {
 				return false;
 			}
 			break;
@@ -2524,7 +2529,7 @@ inline bool isItaniumEncodableCanonicalType(CanonicalTypeTable& table, TypeId ty
 			const EntityId entity = table.enumEntity(current);
 			const TypeInfo* enum_info = tryFindTypeInfoByEntityId(entity);
 			if (enum_info == nullptr || !table.hasEnumLayout(entity) || isItaniumLocalNominalEntity(entity) ||
-				!isItaniumEncodableNominalName(getQualifiedTypeInfoName(*enum_info))) {
+				!isItaniumEncodableNominalName(getItaniumQualifiedTypeInfoName(*enum_info))) {
 				return false;
 			}
 			break;
@@ -3796,7 +3801,7 @@ inline void appendItaniumTypeCode(OutputType& output, const TypeSpecifierNode& t
 				}
 			}
 		}
-		const std::string_view struct_name_sv = getQualifiedTypeInfoName(type_info);
+		const std::string_view struct_name_sv = getItaniumQualifiedTypeInfoName(type_info);
 
 		appendItaniumTypeNameWithSubstitution(output, struct_name_sv);
 		break;

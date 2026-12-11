@@ -157,9 +157,9 @@ the canonical definitions and their call relocations must produce the expected
 result. Pointer-argument specializations are checked to keep distinct special
 members instead of collapsing onto the integral placeholder.
 
-On ELF, vtables for plain and nested classes in an anonymous namespace use the
-namespace component and local binding. Encodable class-template specializations
-use their canonical primary and arguments for the vtable owner. Canonical RTTI
+On ELF, vtables for plain classes and their nested classes in an anonymous
+namespace use the namespace component and local binding. Encodable class-template
+specializations use their canonical primary and arguments for the vtable owner. Canonical RTTI
 names that encode an anonymous namespace also use local binding, so separate
 translation units keep their own type information. Private secondary vtables for
 anonymous-namespace owners also have local binding.
