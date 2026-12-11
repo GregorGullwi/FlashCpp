@@ -1,6 +1,8 @@
-// The conforming counterpart: const M& and const volatile M& subobjects make
-// the implicit copy constructor take const Outer&, so a const source works.
-// Arrays, aliases, a base, and a class-template instantiation are covered.
+// Control case, not a regression for the move-subobject bug: const M& and
+// const volatile M& subobjects have always made the implicit copy constructor
+// take const Outer&, so this file already passed before the fix. It pins that
+// the fix does not disturb the const path. Arrays, aliases, a base, and a
+// class-template instantiation are covered.
 struct ConstWide {
 	long long value;
 	ConstWide(long long v) : value(v) {}

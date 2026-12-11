@@ -3031,18 +3031,6 @@ bool hasDeclaredCopyConstructor(const StructTypeInfo& struct_info, bool require_
 	return false;
 }
 
-bool suppressesImplicitCopyConstructor(const StructTypeInfo& struct_info) {
-	if (struct_info.findMoveConstructor(false) != nullptr || struct_info.isMoveConstructorDeleted() ||
-		struct_info.findMoveAssignmentOperator(false) != nullptr || struct_info.isMoveAssignmentDeleted()) {
-		return true;
-	}
-	for (const StructTypeInfo::DeletedConstructor& deleted : struct_info.deleted_constructors) {
-		if (hasDeletedConstructorFlag(deleted.kind, DeletedConstructorFlags::Move)) {
-			return true;
-		}
-	}
-	return false;
-}
 }
 
 CVQualifier implicitCopyConstructorReferentCv(const StructTypeInfo& struct_info) {
@@ -3059,11 +3047,8 @@ CVQualifier implicitCopyConstructorReferentCv(const StructTypeInfo& struct_info)
 			return StructWalkAction::Stop;
 		}
 		// A user-declared move special member suppresses the implicit copy
-		// constructor, so this subobject has no const-reference copy ctor.
-		if (suppressesImplicitCopyConstructor(current)) {
-			needs_mutable_referent = true;
-			return StructWalkAction::Stop;
-		}
+		// constructor, but the deleted copy constructor still has the form
+		// derived from this subobject's own subobjects, so keep walking.
 		return StructWalkAction::Continue;
 	});
 	return needs_mutable_referent ? CVQualifier::None : CVQualifier::Const;
