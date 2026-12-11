@@ -429,8 +429,12 @@ These seed adjacent slices; the authoritative inventory is
   or base candidates and template provenance are not shown. Canonical record
   constructor schemas now publish deleted copy/move/default declarations from
   their real signatures, carrying reference kind, cv, and the canonical referent
-  as parameter TypeIds; the class-level deleted-special-member mask also still
-  governs implicit constructor synthesis and sema's implicit-twin suppression. See the
+  as parameter TypeIds; the class-level deleted-special-member mask still governs
+  implicit constructor synthesis but no longer gates same-type selection or
+  deletion diagnosis. Sema suppresses an implicit twin only when a deleted
+  declaration has the same referent shape, and constructor-call, initializer-list,
+  and codegen selections consume the selected declaration's published facts with
+  the initializer's real cv-qualification. See the
   [rearchitecture plan](2026-08-24-front-end-rearchitecture-plan.md#same-type-constructor-selection-within-boundary-4).
   Remaining behavior gaps are in
   [known issues](KNOWN_ISSUES.md#assignmentinit-still-has-unresolved-ownership-paths).
@@ -439,6 +443,12 @@ These seed adjacent slices; the authoritative inventory is
   (`tests/test_deep_nested_member_type_base_chain_ret0.cpp`); member-template
   segments and indirect alias targets remain open, and boundary 8A's AST-based
   instantiation and old-path deletion criteria are unfinished.
+- **Modular build and stack instrumentation:** the modular target is warning-clean
+  again under `-std=c++20 -Wall -Wextra -Wshadow -Werror -Wno-missing-braces`.
+  Missing direct includes were added where headers had been consumed transitively,
+  unity-only helpers are now shared inline helpers, and `-fstack-usage` can be
+  collected from the modular build. The changed recursive-path frames are constant
+  size and stay bounded with logical template depth.
 - **Callable ABI mangling:** Itanium and x64 MSVC function signatures use
   canonical `TypeId`s for migrated callables, member pointers, and namespace-scope
   and member-owned class-template specializations. Plain-class owners and
