@@ -493,51 +493,23 @@ published. `TypeTraitEvaluator.cpp` keeps flat reads only for unimportable opera
 
 ## static_cast qualification covers references and composite components, not general conversion validity
 
-`static_cast` now validates qualification at one cast site for every
-qualification-decomposition shape. A reference target compares the bound
-referent with [conv.qual]/3 through [dcl.init.ref]/4 reference-compatibility,
-applies reference collapsing, and additionally enforces the [dcl.init.ref]/5.2
-rule that only a const, non-volatile lvalue reference binds an rvalue. Array
-components carry their element cv and bound, including the [conv.qual]/1 rule
-that an array's cv is its element's cv and the [conv.qual]/3.2 unknown-bound
-result. Pointer-to-member components carry their class owner and member-type cv;
-[conv.qual]/1 and /4 put pointer-to-member in the same qualification rule as an
-object pointer, so no separate member-pointer rule applies. The identity shape
-remains the fallback for `UnmigratedNominal`.
-
 The check classifies only casts whose source and target terminals are the same
 type and whose components are similar. A `static_cast` that changes an array
 bound between two known bounds, binds a reference to a non-similar referent
 (for example `int**` to `const int* const* const* const&`), or converts between
 unrelated pointer-like types is still accepted because no pass validates the
 remaining conversions ([conv.ptr], [conv.mem], array-bound similarity, or a
-user-defined conversion sequence).
+user-defined conversion sequence). `UnmigratedNominal` still uses the identity
+shape as a fallback.
 
 Functional-cast spelling is still classified as a static_cast conversion even
 though [expr.type.conv]/1.1 makes a single-expression functional cast
 equivalent to the corresponding C-style cast, which may perform a const_cast.
 
-## Conversion planning consumes published source categories
+## Some named-storage lowering still uses names
 
-`tryBuildCanonicalProjectableConversionPlan` takes an explicit `ValueCategory`
-and rejects an lvalue-marked by-value source. Conversion planning consumes the
-source category published on `SemanticExprInfo`; type-level callers without an
-expression node pass an explicit category after peeling the legacy marker.
-`sourceValueCategory` and `byValueSource` are deleted, and no marker stripping
-remains in the planner body. `getExpressionTypeQuery` returns published expression
-types for identifiers and literals without synthesizing reference markers;
-forwarding deduction, constexpr exact types, and overload-argument typing apply
-sema's published category through `getExpressionTypeWithCategory` /
-`getForwardingDeductionType`. `*FromLowering` query bridges are deleted.
-
-## Named-storage reference returns use published addressability
-
-Named-storage reference returns now require published semantic addressability and
-lower to explicit address temps. The backend no longer resolves name-based global
-lvalue metadata; stale name metadata on an address-holding temp uses the common
-frame-slot return path. The direct `StringHandle` global-return path and other
-name-based load/assignment LEA sites remain outside this slice. Aggregate and
-array globals keep their designator lowering.
+The direct `StringHandle` global-return path and other name-based load and
+assignment LEA sites still require migration to published declaration identity.
 
 ## Binary lowering still has a local common-type bridge
 
@@ -1351,35 +1323,14 @@ Gate 1 remains open on these active gaps:
   with a dependent bound (`template<int N> f(int (*)[N])`) keeps the legacy
   `$hash` symbol because the pattern's signature cannot encode the bound
   symbolically; the instantiated signature resolves the concrete extent.
-  Integral, nullptr, typed null pointer/member pointer, enum, `auto`/`decltype(auto)`,
-  dependent `T`/`T*`/`const T*`/`T* const*` declarations, type, array, pointer,
-  reference, cv-qualified, callable/member-pointer, namespace-scope or directly
-  member-owned class-template specializations, and pack arguments now encode
-  canonically. A nested specialization of a specialization
+  A nested specialization of a specialization
   (`Box<int>::Nested`) still keeps the legacy symbol. Nominal arguments with no
   ABI-publishable name stay on the legacy symbol: a function-local class or
   enum, a typedef'd anonymous struct/enum, and a flat pointer-to-array type-id
   (`int (*)[3]`, which the abstract-declarator projection stores
   indistinguishably from `int* [3]`) all fail the encoder gate instead of
   publishing a synthetic or reversed name.
-- Anonymous namespaces now have a namespace identity, so their members' type and
-  function names carry the `12_GLOBAL__N_1` component. Free functions,
-  member functions, constructors, destructors and assignment operators of a
-  plain class, a nested class and a namespace-scope class-template
-  specialization owned by an anonymous namespace encode that component from the
-  published owner identity, including the specialization's argument list; the
-  function symbols get local binding on ELF. Such a class without virtual bases
-  is translation-unit local, so it publishes only the base-object
-  constructor/destructor variant (`C2`/`D2`) the way clang does, and its
-  complete-object `C1`/`D1` name never reaches the object. Canonical member
-  names never consult the owner spelling, so an instantiated `$hash` owner
-  cannot leak into them. A shape that fails the canonical gate keeps the
-  declaration spelling with its declaration namespace split off, so a nested
-  class keeps its enclosing components and an anonymous namespace keeps
-  `12_GLOBAL__N_1` instead of collapsing to the bare simple name. The vtable of
-  a plain class directly in a global anonymous namespace carries that component
-  and has local ELF binding; canonical RTTI encodings that carry it also have
-  local binding. Vtables for nested and template owners still use compatibility
+- Anonymous-namespace vtables for nested and template owners still use compatibility
   names, and RTTI for owner shapes whose canonical spelling omits the anonymous
   namespace still needs that identity. Guard variables and other data symbols
   also need local binding. Private secondary-vtable names are locally bound for
@@ -1388,8 +1339,8 @@ Gate 1 remains open on these active gaps:
   before object emission. Separately emitted RTTI for same-spelled anonymous
   types can compare equal with libstdc++ because the emitted type-name bytes
   lack its non-unique-name marker; local binding alone does not provide runtime
-  type identity. Internal
-  linkage is otherwise still modeled only through the anonymous-namespace path:
+  type identity. Internal linkage is otherwise still modeled only through the
+  anonymous-namespace path:
   `static` functions and every other `static`-declared entity are emitted with
   global or weak binding and can collide across translation units. COFF has no
   local-binding path at all, so the two-translation-unit anonymous-namespace
@@ -1411,13 +1362,9 @@ Gate 1 remains open on these active gaps:
   `_ZNK12_GLOBAL__N_13BoxIiE3mixIiEET_S3_`). The owner is canonical; the
   function-template id and its dependent parameter types are the remaining
   gap.
-- A non-integral non-type argument cannot be composed by the shallow
-  specialization identity, so constructors, assignment operators and member
-  functions now all refuse it together and keep distinct legacy owners instead
-  of collapsing two pointer-argument specializations onto an `ILi0E`
-  placeholder. The legacy `$hash` owner spelling for those specializations, and
-  the pointer-NTTP constructor codegen that reads a bad pointer at run time,
-  are pre-existing gaps that also reproduce on `origin/main`.
+- Non-integral non-type arguments cannot be composed by the shallow specialization
+  identity, leaving their owners with legacy `$hash` spellings. Pointer-NTTP
+  constructor codegen can also read a bad pointer at run time.
 - Out-of-line member definitions of a class template are sometimes not emitted
   (a constructor definition can be missing and the link fails), out-of-line
   definitions of a nested class fail to parse, and function-local classes still
@@ -1462,26 +1409,19 @@ Gate 1 remains open on these active gaps:
 - General Windows code generation can clobber nonvolatile registers across
   calls, including calls from native code.
 
-## Deferred aliases publish canonical targets
+## Some deferred alias targets still fail closed
 
-Deferred aliases to member-owned specializations now publish their canonical
-target at materialization, and both ELF and MSVC mangling consume that fact.
-Later direct nested and member-pointer uses redirect their imported owner
-`TypeId` to the published target, so both encode the complete owner chain.
-Unresolved, non-type, template-template, and dependent shapes still fail closed.
+Unresolved, non-type, template-template, and dependent alias target shapes still
+need canonical publication before their owners can be encoded.
 
-## Migration-era semantic tables still keyed by raw pointers
+## Legacy semantic tables still use raw pointers
 
-No migration-era semantic table is keyed by a raw pointer. Same-type initializer
-constructor selection is published on the initializer expression's `ExprId`
-result as the sole authority for published initializer expressions; other
-consumers still use their own selection helpers. Template-pattern access checks
-use a journaled bit on the function declaration: pattern bodies publish no
-`TemplateDeclId` or `EntityId`, so they cannot be keyed canonically. Legacy
-pointer-keyed sema, parser, and codegen state predates the plan and is tracked
-separately.
-`tests/architecture/check_const_void_key_tables.py` inventories every site and
-fails on growth or uncategorized tables.
+Legacy sema, parser, and codegen tables still have pointer-keyed state.
+Template-pattern access checks use a journaled bit on the function declaration
+because pattern bodies do not publish a `TemplateDeclId` or `EntityId`.
+Same-type constructor selection consumers without published initializer results
+still use separate selection helpers. The architecture inventory
+`tests/architecture/check_const_void_key_tables.py` tracks pointer-keyed sites.
 
 ## Global return constructor selection still probes local types by name
 
