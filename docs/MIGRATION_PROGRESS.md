@@ -157,12 +157,20 @@ the canonical definitions and their call relocations must produce the expected
 result. Pointer-argument specializations are checked to keep distinct special
 members instead of collapsing onto the integral placeholder.
 
+For Itanium RTTI and vtable type names, namespace-owned plain classes and nested
+class or enum chains are reconstructed from the published namespace handle and
+declaration `EntityId` owner chain. This covers global and named anonymous
+namespaces without inspecting a `TypeInfo` spelling. Class-template
+specializations continue through the existing canonical `TemplateDeclId` and
+`TypeId` owner encoder.
+
 On ELF, vtables for plain classes and their nested classes in an anonymous
-namespace use the namespace component and local binding. Encodable class-template
-specializations use their canonical primary and arguments for the vtable owner. Canonical RTTI
-names that encode an anonymous namespace also use local binding, so separate
-translation units keep their own type information. Private secondary vtables for
-anonymous-namespace owners also have local binding.
+namespace use the namespace component and local binding, including classes in
+named anonymous namespaces and same-named owner chains. Encodable class-template
+specializations use their canonical primary and arguments for the vtable owner.
+Canonical RTTI names that encode an anonymous namespace also use local binding,
+so separate translation units keep their own type information. Private
+secondary vtables for anonymous-namespace owners also have local binding.
 
 The pinned corpus is checked against clang 18 spellings. Pinned COFF corpora
 check byte-for-byte names against Clang/MSVC. Constructor
