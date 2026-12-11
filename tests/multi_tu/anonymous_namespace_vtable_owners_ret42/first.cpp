@@ -20,6 +20,11 @@ struct Owner {
 		virtual int value() const { return 13; }
 	};
 };
+
+int instantiateOwner() {
+	Owner::Inner value;
+	return value.value();
+}
 }
 }
 
@@ -31,6 +36,11 @@ struct Owner {
 		virtual int value() const { return 14; }
 	};
 };
+
+int instantiateOwner() {
+	Owner::Inner value;
+	return value.value();
+}
 }
 }
 
@@ -42,6 +52,11 @@ struct Owner {
 		virtual int value() const { return 15; }
 	};
 };
+
+int instantiateOwner() {
+	Owner::Inner value;
+	return value.value();
+}
 }
 }
 
@@ -62,13 +77,8 @@ int instantiateShape() {
 int firstOwnerValues() {
 	Outer::Inner inner;
 	Box<int> box;
-	named::Owner::Inner named_inner;
-	same_left::Owner::Inner left_inner;
-	same_right::Owner::Inner right_inner;
 	Outer::Inner* inner_ptr = &inner;
 	Box<int>* box_ptr = &box;
-	(void)named_inner;
-	(void)left_inner;
-	(void)right_inner;
-	return inner_ptr->value() + box_ptr->value();
+	return inner_ptr->value() + box_ptr->value() + named::instantiateOwner() - 13 + same_left::instantiateOwner() - 14 +
+		same_right::instantiateOwner() - 15 + instantiateShape() - 19;
 }

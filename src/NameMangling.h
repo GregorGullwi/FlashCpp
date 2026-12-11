@@ -1669,6 +1669,12 @@ inline std::string_view getQualifiedTypeInfoName(const TypeInfo& type_info) {
 
 inline bool hasAnonymousNamespaceComponent(NamespaceHandle namespace_handle);
 
+inline void appendItaniumNameComponentReversed(StringBuilder& output, std::string_view component) {
+	for (size_t index = component.size(); index > 0; --index) {
+		output.append(component[index - 1]);
+	}
+}
+
 // Rebuild a nominal name from its published namespace owner and declaration
 // owner chain. Entity names are read only after their EntityId selects them;
 // StringHandle spellings never decide which owner is part of the name.
@@ -1715,20 +1721,7 @@ inline std::optional<StringHandle> tryBuildItaniumQualifiedTypeInfoNameFromPubli
 		return std::nullopt;
 	}
 
-	struct OwnerFrame {
-		EntityId entity;
-		OwnerFrame* next;
-	};
-	MonotonicScratchArena& scratch = frontend.scratchArena();
-	const ScratchArenaState scratch_mark = scratch.mark();
-	struct ScratchRollback {
-		MonotonicScratchArena& arena;
-		ScratchArenaState mark;
-		~ScratchRollback() {
-			arena.rollbackTo(mark);
-		}
-	} scratch_rollback{scratch, scratch_mark};
-	OwnerFrame* owner_frames = nullptr;
+	const EntityId first_owner_entity = entity;
 	const size_t entity_count = declarations.entityCount();
 	size_t remaining_entities = entity_count;
 	bool is_leaf = true;
@@ -1748,7 +1741,6 @@ inline std::optional<StringHandle> tryBuildItaniumQualifiedTypeInfoNameFromPubli
 		if (component.empty() || component.find("::") != std::string_view::npos) {
 			return std::nullopt;
 		}
-		owner_frames = scratch.allocateObject<OwnerFrame>(OwnerFrame{entity, owner_frames});
 		owner_id = record.owner_id;
 		if (!isClassOwnedOwnerId(owner_id)) {
 			break;
@@ -1769,23 +1761,43 @@ inline std::optional<StringHandle> tryBuildItaniumQualifiedTypeInfoNameFromPubli
 		return std::nullopt;
 	}
 
+	// Emit leaf-to-root components in reverse so owner ordering needs no worklist.
 	StringBuilder qualified_name;
-	qualified_name.append(gNamespaceRegistry.getQualifiedName(namespace_handle));
-	qualified_name.append("::");
-	bool first_owner = true;
-	for (OwnerFrame* owner = owner_frames; owner != nullptr; owner = owner->next) {
-		if (!first_owner) {
-			qualified_name.append("::");
-		}
-		qualified_name.append(StringTable::getStringView(declarations.entity(owner->entity).name));
-		first_owner = false;
-	}
+	bool has_component = false;
 	if (!trailing_template_name.empty()) {
-		if (!first_owner) {
+		appendItaniumNameComponentReversed(qualified_name, trailing_template_name);
+		has_component = true;
+	}
+	EntityId owner_entity = first_owner_entity;
+	remaining_entities = entity_count;
+	while (owner_entity) {
+		if (owner_entity.value > entity_count) {
+			qualified_name.reset();
+			return std::nullopt;
+		}
+		if (remaining_entities == 0) {
+			throw InternalError("Itanium TypeInfo owner chain contains a declaration cycle");
+		}
+		--remaining_entities;
+		const EntityRecord& record = declarations.entity(owner_entity);
+		if (has_component) {
 			qualified_name.append("::");
 		}
-		qualified_name.append(trailing_template_name);
+		appendItaniumNameComponentReversed(qualified_name, StringTable::getStringView(record.name));
+		has_component = true;
+		const OwnerId current_owner = record.owner_id;
+		if (!isClassOwnedOwnerId(current_owner)) {
+			break;
+		}
+		owner_entity = classEntityFromOwnerId(current_owner);
 	}
+	if (!has_component) {
+		qualified_name.reset();
+		return std::nullopt;
+	}
+	qualified_name.append("::");
+	appendItaniumNameComponentReversed(qualified_name, gNamespaceRegistry.getQualifiedName(namespace_handle));
+	qualified_name.reverseCharactersInPlace();
 	const StringHandle interned_name = StringTable::getOrInternStringHandle(qualified_name.preview());
 	qualified_name.reset();
 	return interned_name;

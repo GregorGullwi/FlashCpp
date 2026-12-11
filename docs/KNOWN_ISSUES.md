@@ -1342,6 +1342,9 @@ Gate 1 remains open on these active gaps:
   chains and nested chains through a class-template owner when canonical owner
   import cannot encode them. A nested class whose concrete class-template owner
   is unavailable can therefore still omit that specialization's arguments.
+  Nested enums are not yet published with declaration `EntityId`s, so their
+  anonymous-namespace RTTI names stay on the compatibility path until enum
+  declaration identity is available.
   Guard variables and other data symbols
   also need local binding. Private secondary-vtable names are locally bound for
   anonymous-namespace owners, but still derive from raw owner and base spellings;

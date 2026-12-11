@@ -11650,6 +11650,38 @@ TEST_CASE("Mangling reports invalid type state and encoding limitations as inter
 	CHECK_THROWS_AS(NameMangling::appendItaniumTypeTemplateArgs(output, unsupported_value_argument), InternalError);
 }
 
+TEST_CASE("Repeated Itanium anonymous owner naming does not spend scratch budget") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear();
+	gConceptRegistry.clear();
+	gSymbolTable.clear();
+	initialize_native_types();
+	FrontendContext context;
+	CompileContext compile_context;
+	compile_context.setInputFile("repeated_itanium_owner_naming.cpp");
+	Lexer lexer("namespace { struct A { struct B { struct C { struct D { struct E { struct F { struct G { virtual int value(); }; }; }; }; }; }; }; }");
+	SemanticAnalysis semantic_analysis(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, semantic_analysis);
+	REQUIRE(!parser.parse().is_error());
+	const TypeInfo* type_info = findTypeByName(StringTable::getOrInternStringHandle("G"));
+	REQUIRE(type_info != nullptr);
+	const std::string_view expected_name = NameMangling::getItaniumQualifiedTypeInfoName(*type_info);
+	REQUIRE(!expected_name.empty());
+	const uint64_t scratch_bytes_before_queries = context.scratchArena().currentBytes();
+	const uint64_t discarded_bytes_before_queries = context.scratchArena().discardedBytes();
+	bool names_match = true;
+	// This many seven-owner queries exceeds the scratch budget under per-owner temporary frames.
+	for (size_t query = 0; query < 650000U; ++query) {
+		if (NameMangling::getItaniumQualifiedTypeInfoName(*type_info) != expected_name) {
+			names_match = false;
+			break;
+		}
+	}
+	CHECK(names_match);
+	CHECK(context.scratchArena().currentBytes() == scratch_bytes_before_queries);
+	CHECK(context.scratchArena().discardedBytes() == discarded_bytes_before_queries);
+}
+
 TEST_CASE("Qualified name construction accepts namespace views and an interned leaf") {
 	const StringHandle owner = StringTable::getOrInternStringHandle("Owner");
 	const std::array<std::string_view, 0> global{};

@@ -163,6 +163,19 @@ public:
 		return std::string_view(temp_start_, len);
 	}
 
+	void reverseCharactersInPlace() {
+		if (temp_start_ == nullptr || temp_start_ == temp_write_ptr_) {
+			return;
+		}
+		char* first = temp_start_;
+		char* last = temp_write_ptr_ - 1;
+		while (first < last) {
+			const char value = *first;
+			*first++ = *last;
+			*last-- = value;
+		}
+	}
+
 	void reset() {
 		SB_DEBUG_LOG("reset() id=" << builder_id_ << " start=" << (void*)temp_start_ << " cap=" << temp_capacity_);
 		gTemporaryChunkedStringAllocator.tryFree(temp_start_, temp_capacity_);
