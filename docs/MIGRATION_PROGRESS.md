@@ -109,28 +109,30 @@ function-template instantiations encode the selected primary's published
 template-id: the flattened arguments are grouped by parameter, including a
 mid-list or trailing pack. Type arguments use the canonical Itanium type
 encoder for builtins, records, enums, arrays, pointers, references,
-callable and member-pointer types, and nested class-template specializations;
-multi-component names reuse the longest substitution prefix they share with the
-enclosing symbol (`abi::nested::Owner` inside `abi::nested::f` back-references
-`abi::nested` once). Non-type arguments encode integral, bool, character
-(including `char8_t`, `char16_t`, `char32_t`, and `wchar_t`), enum, nullptr,
-null object/function/member pointer, `auto`, `decltype(auto)`, and dependent
-declaration literals. The literal type follows [temp.param]/6: top-level cv on
-the parameter type is ignored, so `template<const int N>` encodes `Li4E` and
-`template<int* const P>` encodes `LPi0E`. A parameter declared on a type
-parameter keeps its pointer wrapper and substitutes the concrete argument, so
-`template<class T, T* P>` spells `TnPT_LPi0E` while a bare `template<class T, T V>`
-spells `TnT_`. Deduced parameters carry the `<template-param-decl>` prefix clang
-emits (`TnDa`, `TnDc`, `TpTn...J...E`, including empty packs). The dependent
-signature keeps template parameter references symbolic (`T_`, `PT_`, `RT_`,
-`DpT_`) and shares one `S_`/`S<n>_` substitution table with the template
-arguments. Deferred aliases publish canonical materialized targets, and direct
-nested and member-pointer uses redirect their imported owner to the complete
-target chain.
+callable and member-pointer types, and namespace-scope or directly member-owned
+class-template specializations. Multi-component names reuse the longest
+substitution prefix they share with the enclosing symbol (`abi::nested::Owner`
+inside `abi::nested::f` back-references `abi::nested` once), and an anonymous
+namespace contributes the empty component the ABI spells `12_GLOBAL__N_1`; a
+function whose name carries that component is emitted with local binding so two
+translation units never share it. Non-type arguments encode integral, bool,
+character (including `char8_t`, `char16_t`, `char32_t`, and `wchar_t`), enum,
+nullptr, null object/function/member pointer, `auto`, `decltype(auto)`, and
+dependent declaration literals. The literal type follows [temp.param]/6:
+top-level cv on the parameter type is ignored while pointee cv is kept, so
+`template<const int N>` encodes `Li4E`, `template<int* const P>` encodes
+`LPi0E`, and `template<int* const* P>` encodes `LPKPi0E`. A parameter declared
+on a type parameter keeps its pointer wrapper and substitutes the concrete
+argument, so `template<class T, T* const* P>` spells `TnPKPT_LPKPi0E` while a
+bare `template<class T, T V>` spells `TnT_`. Deduced parameters carry the
+`<template-param-decl>` prefix clang emits (`TnDa`, `TnDc`, `TpTn...J...E`,
+including empty packs). The dependent signature keeps template parameter
+references symbolic (`T_`, `PT_`, `RT_`, `DpT_`) and shares one `S_`/`S<n>_`
+substitution table with the template arguments. Deferred aliases publish
+canonical materialized targets, and direct nested and member-pointer uses
+redirect their imported owner to the complete target chain.
 
-The pinned corpus is checked against clang 18 spellings; the reference-compiler
-and remaining-shape gaps are tracked in
-[the active ABI gaps](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).
+The pinned corpus is checked against clang 18 spellings.
 
 Pinned COFF corpora check byte-for-byte names against Clang/MSVC. Constructor
 and operator-template coverage also checks call relocations; long-name coverage

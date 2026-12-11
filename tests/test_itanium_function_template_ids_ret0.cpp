@@ -164,6 +164,38 @@ int dependent_const_pointer_nttp(int value) {
 	return P == nullptr ? value : -1;
 }
 
+// Multi-level pointer parameter types keep every pointee and inner-pointer cv;
+// only the outermost pointer's top-level cv is dropped.
+template<int* const* P>
+int multi_const_pointer_nttp(int value) {
+	return P == nullptr ? value : -1;
+}
+
+template<const int** P>
+int multi_pointee_const_nttp(int value) {
+	return P == nullptr ? value : -1;
+}
+
+template<volatile int* const* P>
+int multi_volatile_pointer_nttp(int value) {
+	return P == nullptr ? value : -1;
+}
+
+template<int* const* const P>
+int multi_outer_const_pointer_nttp(int value) {
+	return P == nullptr ? value : -1;
+}
+
+template<class T, T* const* P>
+int dependent_multi_const_pointer_nttp(int value) {
+	return P == nullptr ? value : -1;
+}
+
+template<class T, const T** P>
+int dependent_multi_pointee_const_nttp(int value) {
+	return P == nullptr ? value : -1;
+}
+
 template<char16_t C>
 int char16_nttp() {
 	return static_cast<int>(C);
@@ -243,6 +275,24 @@ int nested_sink(T value) {
 }
 }
 
+// Anonymous-namespace entities are translation-unit local: their template ids
+// carry the `12_GLOBAL__N_1` component and local binding, both as an argument to
+// a namespace-scope template and as the owner of the instantiated template.
+namespace {
+struct AnonymousOwner {
+	int value;
+};
+struct AnonymousWideOwner {
+	long long first;
+	long long second;
+	long long third;
+};
+template<class T>
+int anonymous_nested_type_argument() {
+	return static_cast<int>(sizeof(T));
+}
+}
+
 int main() {
 	using namespace test_itanium_function_template_ids;
 	int failures = 0;
@@ -282,6 +332,12 @@ int main() {
 	failures += top_const_pointer_nttp<nullptr>() != 1;
 	failures += dependent_pointer_nttp<int, nullptr>(8) != 8;
 	failures += dependent_const_pointer_nttp<int, nullptr>(9) != 9;
+	failures += multi_const_pointer_nttp<nullptr>(10) != 10;
+	failures += multi_pointee_const_nttp<nullptr>(11) != 11;
+	failures += multi_volatile_pointer_nttp<nullptr>(12) != 12;
+	failures += multi_outer_const_pointer_nttp<nullptr>(13) != 13;
+	failures += dependent_multi_const_pointer_nttp<int, nullptr>(14) != 14;
+	failures += dependent_multi_pointee_const_nttp<int, nullptr>(15) != 15;
 	failures += char16_nttp<u'a'>() != 97;
 	failures += char32_nttp<U'b'>() != 98;
 	failures += wchar_nttp<L'c'>() != 99;
@@ -305,5 +361,8 @@ int main() {
 	enum LocalEnum { LocalA = 3 };
 	failures += nested_type_argument<Local>() != static_cast<int>(sizeof(Local));
 	failures += nested_type_argument<LocalEnum>() != static_cast<int>(sizeof(LocalEnum));
+	failures += nested_type_argument<AnonymousOwner>() != static_cast<int>(sizeof(AnonymousOwner));
+	failures += nested_type_argument<AnonymousWideOwner>() != static_cast<int>(sizeof(AnonymousWideOwner));
+	failures += anonymous_nested_type_argument<AnonymousOwner>() != static_cast<int>(sizeof(AnonymousOwner));
 	return failures;
 }

@@ -1316,18 +1316,26 @@ Gate 1 remains open on these active gaps:
   `$hash` symbol because the pattern's signature cannot encode the bound
   symbolically; the instantiated signature resolves the concrete extent.
   Integral, nullptr, typed null pointer/member pointer, enum, `auto`/`decltype(auto)`,
-  dependent `T`/`T*`/`const T*` declarations, type, array, pointer, reference,
-  cv-qualified, callable/member-pointer, nested-specialization, and pack
-  arguments now encode canonically. Nominal arguments with no ABI-publishable
-  name stay on the legacy symbol: a function-local class or enum, a typedef'd
-  anonymous struct/enum, and a flat pointer-to-array type-id (`int (*)[3]`,
-  which the abstract-declarator projection stores indistinguishably from
-  `int* [3]`) all fail the encoder gate instead of publishing a synthetic or
-  reversed name.
-- Clang 18 and GCC 13 disagree on dependent and `nullptr` template-parameter
-  spellings (`TnPT_`/`Tp...J...E`/`Dn0` versus the pre-issue-47 `Tn`/`Tp`/
-  `LDn0E` forms). FlashCpp follows clang 18, so its objects do not link against
-  GCC 13 instantiations of those shapes.
+  dependent `T`/`T*`/`const T*`/`T* const*` declarations, type, array, pointer,
+  reference, cv-qualified, callable/member-pointer, namespace-scope or directly
+  member-owned class-template specializations, and pack arguments now encode
+  canonically. A nested specialization of a specialization
+  (`Box<int>::Nested`) still keeps the legacy symbol. Nominal arguments with no
+  ABI-publishable name stay on the legacy symbol: a function-local class or
+  enum, a typedef'd anonymous struct/enum, and a flat pointer-to-array type-id
+  (`int (*)[3]`, which the abstract-declarator projection stores
+  indistinguishably from `int* [3]`) all fail the encoder gate instead of
+  publishing a synthetic or reversed name.
+- Anonymous namespaces now have a namespace identity, so their members encode
+  the `12_GLOBAL__N_1` component and their function instantiations get local
+  binding. Internal linkage is still modeled only this way: `static` functions
+  and data symbols (vtables, RTTI, guard variables) owned by an anonymous
+  namespace or a `static` declaration are still emitted with global or weak
+  binding and can collide across translation units. COFF has no equivalent
+  local-binding path. A member function of a class-template specialization
+  owned by an anonymous namespace keeps the legacy `$hash` owner spelling
+  (`_ZNK12_GLOBAL__N_120Box$00a3...3getEv` instead of
+  `_ZNK12_GLOBAL__N_13BoxIiE3getEv`) and is therefore still external.
 - A floating non-type template parameter used in an expression aborts with
   `std::get: wrong index for variant` instead of falling back; the instantiating
   symbol itself still mangles through the legacy `$hash` path.

@@ -13,9 +13,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 FLASHCPP="${1:-$REPO_ROOT/x64/Debug/FlashCpp}"
 CXX="${CXX:-clang++}"
 
-# The pinned spellings are clang's; a different major version changes them (for
-# example GCC 13 spells `Tn`/`Tp`/`LDn0E` differently), so fail with an explicit
-# message instead of a mystifying name diff when the toolchain drifts.
+# The pinned spellings are clang 18's. A different clang major version can change
+# them, so fail with an explicit message instead of a mystifying name diff when
+# the reference toolchain drifts.
 if ! CXX_VERSION="$("$CXX" --version 2>&1 | head -n 1)"; then
 	echo "cannot run the reference compiler '$CXX'" >&2
 	exit 1
@@ -151,6 +151,18 @@ template<class T, const T* P>
 int dep_const_ptr(int) { return 0; }
 template<class T, T* const P>
 int dep_top_const_ptr(int) { return 0; }
+template<int* const* P>
+int nt_multi_const_ptr() { return 0; }
+template<const int** P>
+int nt_multi_pointee_const() { return 0; }
+template<volatile int* const* P>
+int nt_multi_volatile() { return 0; }
+template<int* const* const P>
+int nt_multi_outer_const() { return 0; }
+template<class T, T* const* P>
+int dep_multi_const_ptr(int) { return 0; }
+template<class T, const T** P>
+int dep_multi_pointee_const(int) { return 0; }
 
 template<char16_t C>
 int nt_char16() { return 0; }
@@ -172,6 +184,28 @@ struct Owner {
 template<class T>
 int nested_sink() { return 0; }
 int nested_use(Owner* value) { return value->member; }
+}
+}
+
+// Anonymous-namespace entities encode the empty name component as
+// `12_GLOBAL__N_1` and their instantiations stay translation-unit local.
+namespace {
+struct AnonOwner {
+	int value;
+};
+template<class T>
+int anon_sink(T) { return 0; }
+namespace inner {
+struct AnonNested {
+	long long first;
+	long long second;
+	long long third;
+};
+template<class T>
+int anon_nested_sink(T) { return 0; }
+}
+int anon_use() {
+	return anon_sink(AnonOwner{1}) + inner::anon_nested_sink(inner::AnonNested{1, 2, 3});
 }
 }
 
@@ -254,12 +288,19 @@ int main() {
 	failures += dep_ptr_ptr<int, nullptr>(1);
 	failures += dep_const_ptr<int, nullptr>(1);
 	failures += dep_top_const_ptr<int, nullptr>(1);
+	failures += nt_multi_const_ptr<nullptr>();
+	failures += nt_multi_pointee_const<nullptr>();
+	failures += nt_multi_volatile<nullptr>();
+	failures += nt_multi_outer_const<nullptr>();
+	failures += dep_multi_const_ptr<int, nullptr>(1);
+	failures += dep_multi_pointee_const<int, nullptr>(1);
 	failures += nt_char16<u'a'>();
 	failures += nt_char32<U'b'>();
 	failures += nt_wchar<L'c'>();
 	failures += nt_char8<u8'd'>();
 	failures += abi::nested::nested_sink<abi::nested::Owner>();
 	failures += abi::nested::nested_use(nullptr);
+	failures += anon_use();
 	(void)box_int;
 	(void)box_widget;
 	return failures;
@@ -296,8 +337,14 @@ _ZN3abi16nt_member_objectILMNS_5OwnerEi0EEEiv
 _ZN3abi16nt_top_const_ptrILPi0EEEiv
 _ZN3abi16pack_empty_typesIJEEEiv
 _ZN3abi17dep_top_const_ptrIiTnPT_LPi0EEEii
+_ZN3abi17nt_multi_volatileILPKPVi0EEEiv
 _ZN3abi17pack_empty_valuesITpTniJEEEiv
 _ZN3abi18nt_member_functionILMNS_5OwnerEFisE0EEEiv
+_ZN3abi18nt_multi_const_ptrILPKPi0EEEiv
+_ZN3abi19dep_multi_const_ptrIiTnPKPT_LPKPi0EEEii
+_ZN3abi20nt_multi_outer_constILPKPi0EEEiv
+_ZN3abi22nt_multi_pointee_constILPPKi0EEEiv
+_ZN3abi23dep_multi_pointee_constIiTnPPKT_LPPKi0EEEii
 _ZN3abi4sinkIA3_iEEiv
 _ZN3abi4sinkIKNS_6WidgetEEEiv
 _ZN3abi4sinkIMNS_5OwnerEFisEEEiv
@@ -383,6 +430,26 @@ for variant in flash clang; do
 		exit 1
 	fi
 done
+
+# Anonymous-namespace instantiations have no external name: each translation
+# unit owns one entity, so the symbol must be local and carry the
+# `12_GLOBAL__N_1` component. Compare those local names against clang and reject
+# any global symbol that claims to be translation-unit local.
+for variant in flash clang; do
+	nm --defined-only "$workdir/$variant.o" | awk '$2 ~ /^[tTwW]$/ && $3 ~ /^_Z/ && $3 ~ /12_GLOBAL__N_1/ {print $3}' | sort -u > "$workdir/$variant.anon.txt"
+done
+if ! diff -u "$workdir/flash.anon.txt" "$workdir/clang.anon.txt"; then
+	echo "FlashCpp anonymous-namespace template ids differ from clang" >&2
+	exit 1
+fi
+if [ ! -s "$workdir/flash.anon.txt" ]; then
+	echo "the anonymous-namespace instantiations are missing" >&2
+	exit 1
+fi
+if nm -g --defined-only "$workdir/flash.o" | grep -q '12_GLOBAL__N_1'; then
+	echo "FlashCpp emitted a translation-unit-local name with global binding" >&2
+	exit 1
+fi
 
 # Shapes with no ABI-publishable spelling must keep the legacy $hash symbol.
 # A canonical `_ZN2fc...` name for any of them means a synthetic local or
