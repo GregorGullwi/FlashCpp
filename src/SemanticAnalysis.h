@@ -268,7 +268,7 @@ public:
 	std::optional<SemanticAddressability> expressionAddressability(const QualifiedIdentifierNode* node) const;
 	ValueCategory expressionSourceValueCategory(const ASTNode& node);
 	ValueCategory expressionValueCategory(const ASTNode& node) { return expressionSourceValueCategory(node); }
-	std::optional<SemanticBinaryOperationFacts> getPublishedBinaryOperationFacts(const ExpressionNode& node) const;
+	std::optional<SemanticBinaryOperationFacts> getPublishedBinaryOperationFacts(const ExpressionNode& node);
 	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultType(const ExpressionNode& expression_node,
 		const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
 	std::optional<TypeSpecifierNode> resolveBuiltinAssignmentOrCommaResultType(const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type,
@@ -837,6 +837,12 @@ private:
 	// cleared when a later slot refresh changes the operand's semantic type.
 	void publishThrowOperandType(const ASTNode& operand);
 	void publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
+	// One policy for the operation types of a binary expression: the
+	// [expr.arith.conv] type, the independent [expr.shift] RHS promotion, the
+	// [expr.ass]/7 compound back-conversion, and the composite pointer type of
+	// pointer comparisons. Returns nullopt when no operation type is defined.
+	std::optional<SemanticBinaryOperationFacts> resolveBinaryOperationFacts(
+		const BinaryOperatorNode& bin_op, CanonicalTypeId lhs_id, const CanonicalTypeDesc& lhs_desc, const CanonicalTypeDesc& rhs_desc);
 	void publishResolvedBinaryOperatorResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
 	// A slot can carry an ExprId minted by a different semantic arena (template
 	// replay or speculative parsing). Validate both the arena record and its

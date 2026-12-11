@@ -219,39 +219,6 @@ bool matchesPatternQualifiedName(StringHandle instantiated_name, StringHandle pa
 	}
 }
 
-struct BinaryCommonTypeInfo {
-	TypeCategory lhsCategory = TypeCategory::Invalid;
-	TypeCategory rhsCategory = TypeCategory::Invalid;
-	TypeCategory commonType = TypeCategory::Invalid;
-};
-
-BinaryCommonTypeInfo computeBinaryCommonTypeInfo(TypeIndex lhs_type_index, TypeCategory lhs_category,
-												 TypeIndex rhs_type_index, TypeCategory rhs_category,
-												 bool is_shift_op) {
-	// C++20 [conv.prom]: unscoped enum values undergo integral promotion before
-	// binary operations.  Resolve every enum operand to its underlying type and
-	// then apply integer promotion so that get_common_type() sees concrete integer
-	// categories.  This also correctly handles small-underlying-type enums
-	// (e.g. enum Tiny : unsigned char) which must promote to int, not stay as
-	// unsigned char, per the C++20 usual arithmetic conversions.
-	auto resolveAndPromote = [](TypeIndex type_index) -> TypeCategory {
-		const TypeCategory underlying = resolveEnumUnderlyingTypeCategory(type_index);
-		return promote_integer_type(underlying);
-	};
-
-	BinaryCommonTypeInfo info;
-	info.lhsCategory = (lhs_category == TypeCategory::Enum)
-		? resolveAndPromote(lhs_type_index)
-		: lhs_category;
-	info.rhsCategory = (rhs_category == TypeCategory::Enum)
-		? resolveAndPromote(rhs_type_index)
-		: rhs_category;
-	info.commonType = is_shift_op
-		? promote_integer_type(info.lhsCategory)
-		: get_common_type(info.lhsCategory, info.rhsCategory);
-	return info;
-}
-
 std::optional<bool> getSameTypeAssignmentKind(const StructTypeInfo& struct_info, const FunctionDeclarationNode& func_decl) {
 	if (func_decl.parameter_nodes().empty() || !func_decl.parameter_nodes()[0].is<DeclarationNode>()) {
 		return std::nullopt;
@@ -2014,9 +1981,7 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 	}
 
 	// Operand conversion facts published by sema for this expression. Lowering
-	// consumes them instead of re-deriving [expr.arith.conv]/[expr.shift]; the
-	// local computation remains only as a named fallback for forms sema cannot
-	// publish (pointers, structs, overloaded or synthesized operators).
+	// consumes them instead of re-deriving [expr.arith.conv]/[expr.shift].
 	const std::optional<SemanticBinaryOperationFacts> published_binary_facts =
 		sema_.getPublishedBinaryOperationFacts(expression_node);
 	auto publishedFactCategory = [&](CanonicalTypeId type_id) {
@@ -2362,39 +2327,32 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 				// NOT usual arithmetic conversions. The result type is the promoted LHS type.
 				// All other operators use usual arithmetic conversions per [expr.ass]/7.
 				const bool is_shift_op = (op == "<<=" || op == ">>=");
-				// Boundary 4: sema publishes the operation's operand types. Lowering
-				// reads them; the local computation is only the fallback for forms sema
-				// cannot publish (pointers, structs, overloads, synthesized expressions).
-				std::optional<BinaryCommonTypeInfo> local_common_type_info;
-				auto localCommonTypeInfo = [&]() -> const BinaryCommonTypeInfo& {
-					if (!local_common_type_info.has_value()) {
-						local_common_type_info = computeBinaryCommonTypeInfo(
-							gsi.type_index, gsi.type_index.category(), rhs_result.type_index, rhs_result.category(), is_shift_op);
-					}
-					return *local_common_type_info;
-				};
-				const TypeCategory commonType = published_binary_facts.has_value()
-					? publishedFactCategory(published_binary_facts->operand_common_type)
-					: localCommonTypeInfo().commonType;
-				const bool has_published_rhs_conversion =
-					published_binary_facts.has_value() && published_binary_facts->rhs_conversion_type;
-				const TypeCategory promoted_rhs = is_shift_op
-					? (has_published_rhs_conversion
-						? publishedFactCategory(published_binary_facts->rhs_conversion_type)
-						: promote_integer_type(localCommonTypeInfo().rhsCategory))
-					: TypeCategory::Invalid;
-
-				bool floating_shift_operands = false;
-				if (is_shift_op) {
-					floating_shift_operands = published_binary_facts.has_value()
-						? (is_floating_point_type(commonType) || is_floating_point_type(promoted_rhs))
-						: (is_standard_arithmetic_type(localCommonTypeInfo().lhsCategory) &&
-						   is_standard_arithmetic_type(localCommonTypeInfo().rhsCategory) &&
-						   (is_floating_point_type(localCommonTypeInfo().lhsCategory) ||
-							is_floating_point_type(localCommonTypeInfo().rhsCategory)));
-				}
-				if (is_shift_op && !binaryOperatorNode.has_resolved_operator_overload() && floating_shift_operands)
+				// C++20 [expr.shift]: the operands undergo independent integral
+				// promotions, which sema publishes separately from the operation type.
+				if (is_shift_op &&
+					!binaryOperatorNode.has_resolved_operator_overload() &&
+					is_standard_arithmetic_type(gsi.type_index.category()) &&
+					is_standard_arithmetic_type(rhs_result.category()) &&
+					(is_floating_point_type(gsi.type_index.category()) ||
+					 is_floating_point_type(rhs_result.category()))) {
 					throwFloatingPointShiftDiagnostic(*context_, binaryOperatorNode.get_token(), op);
+				}
+				if (!published_binary_facts.has_value() || !published_binary_facts->operand_common_type) {
+					throw InternalError(std::string(StringBuilder()
+						.append("sema did not publish the global compound assignment operand type for "sv)
+						.append(op)
+						.commit()));
+				}
+				const TypeCategory commonType = publishedFactCategory(published_binary_facts->operand_common_type);
+				if (is_shift_op && !published_binary_facts->rhs_conversion_type) {
+					throw InternalError(std::string(StringBuilder()
+						.append("sema did not publish the global compound shift RHS promotion for "sv)
+						.append(op)
+						.commit()));
+				}
+				const TypeCategory promoted_rhs = is_shift_op
+					? publishedFactCategory(published_binary_facts->rhs_conversion_type)
+					: TypeCategory::Invalid;
 
 				ExprResult lhs_operand = makeExprResult(nativeTypeIndex(gsi.type_index.category()), gsi.size_in_bits, IrOperand{loaded}, PointerDepth{}, ValueStorage::ContainsData);
 				if (gsi.type_index.category() != commonType) {
@@ -4433,33 +4391,11 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 	// conversions.
 	const std::optional<TypeSpecifierNode> published_result_type =
 		sema_.getExpressionType(ASTNode(&expression_node));
-	// Boundary 4: the operand conversion type published by sema is authoritative.
-	// It is distinct from the expression result type (bool for comparisons,
-	// promoted LHS for shifts, LHS for assignment), so the result must not drive
-	// this. The local computation is the named fallback for forms sema cannot
-	// publish (pointers, structs, overloaded or synthesized operators).
-	std::optional<BinaryCommonTypeInfo> local_common_type_info;
-	auto localCommonTypeInfo = [&]() -> const BinaryCommonTypeInfo& {
-		if (!local_common_type_info.has_value()) {
-			// A form whose result is not the operand common type reads its
-			// published result instead of re-deriving an operation type here.
-			const bool result_owned_by_semantics =
-				op == "=" || op == "," || op == "&&" || op == "||" || op == "<=>" ||
-				binaryOperatorNode.has_resolved_operator_overload();
-			if (result_owned_by_semantics) {
-				throw InternalError(std::string(StringBuilder()
-					.append("binary result-type consumer reached operand common-type computation: "sv)
-					.append(op)
-					.commit()));
-			}
-			local_common_type_info = computeBinaryCommonTypeInfo(
-				lhsExprResult.type_index, lhsCat, rhsExprResult.type_index, rhsCat, is_shift_op);
-		}
-		return *local_common_type_info;
-	};
-	TypeCategory commonType = published_binary_facts.has_value()
-		? publishedFactCategory(published_binary_facts->operand_common_type)
-		: localCommonTypeInfo().commonType;
+	// Boundary 4: the operand conversion type is a semantic fact. It is distinct
+	// from the expression result type (bool for comparisons, promoted LHS for
+	// shifts, LHS for assignment), so the result never substitutes for it.
+	// Opcode selection stays here because floating-point versus signed/unsigned
+	// variants are machine-level decisions.
 	const bool either_operand_is_floating_point =
 		is_floating_point_type(lhsCat) || is_floating_point_type(rhsCat);
 	if (is_shift_op &&
@@ -4472,6 +4408,40 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 		either_operand_is_floating_point &&
 		!binaryOperatorNode.has_resolved_operator_overload()) {
 		throwFloatingPointBitwiseDiagnostic(*context_, binaryOperatorNode.get_token(), op);
+	}
+	TypeCategory commonType = TypeCategory::Invalid;
+	if (published_binary_facts.has_value() && published_binary_facts->operand_common_type) {
+		commonType = publishedFactCategory(published_binary_facts->operand_common_type);
+	} else if (published_result_type.has_value() &&
+		(tok::isArithmeticBinaryOp(op) || tok::isBitwiseBinaryOp(op) || is_shift_op)) {
+		// A builtin arithmetic, bitwise, or shift result is its operation type:
+		// [expr.arith.conv] for arithmetic and bitwise, the promoted LHS for
+		// [expr.shift]. Codegen-synthesized expressions have no normalization
+		// slot, so the published result is the only semantic authority left.
+		commonType = published_result_type->category();
+	} else if (lhsCat == rhsCat) {
+		// Both operands already have the same type, so no conversion is applied
+		// and that type is the operation type. This is the identity conversion,
+		// not a re-derived usual arithmetic conversion.
+		commonType = lhsCat;
+	} else {
+		throw InternalError(std::string(StringBuilder()
+			.append("sema did not publish the operand common type for binary operator "sv)
+			.append(op)
+			.append(" (lhs="sv)
+			.append(getTypeName(lhsCat))
+			.append("["sv)
+			.append(static_cast<int64_t>(static_cast<uint8_t>(lhsCat)))
+			.append("]#"sv)
+			.append(static_cast<int64_t>(lhsExprResult.type_index.index()))
+			.append(", rhs="sv)
+			.append(getTypeName(rhsCat))
+			.append("["sv)
+			.append(static_cast<int64_t>(static_cast<uint8_t>(rhsCat)))
+			.append("]#"sv)
+			.append(static_cast<int64_t>(rhsExprResult.type_index.index()))
+			.append(")"sv)
+			.commit()));
 	}
 	if (isBitwiseCompoundAssignment(op) &&
 		is_floating_point_type(commonType) &&
@@ -4529,11 +4499,13 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 	// (e.g. short→int) — never widen to commonType (which is the promoted LHS type).
 	// Phase 15: if sema missed the promotion and it's needed, assert.
 	if (is_shift_op) {
-		const bool has_published_rhs_conversion =
-			published_binary_facts.has_value() && published_binary_facts->rhs_conversion_type;
-		const TypeCategory promoted_rhs = has_published_rhs_conversion
-			? publishedFactCategory(published_binary_facts->rhs_conversion_type)
-			: promote_integer_type(localCommonTypeInfo().rhsCategory);
+		if (!published_binary_facts.has_value() || !published_binary_facts->rhs_conversion_type) {
+			throw InternalError(std::string(StringBuilder()
+				.append("sema did not publish the shift RHS promotion for binary operator "sv)
+				.append(op)
+				.commit()));
+		}
+		const TypeCategory promoted_rhs = publishedFactCategory(published_binary_facts->rhs_conversion_type);
 		if (rhsCat != promoted_rhs) {
 			if (!tryGlobalSemaConv(rhsExprResult, binaryOperatorNode.get_rhs())) {
 				if (sema_normalized_current_function_ &&
@@ -6726,16 +6698,18 @@ bool AstToIr::handleLValueCompoundAssignment(const ExprResult& lhs_operands,
 		FLASH_LOG(Codegen, Debug, "     Unsupported compound assignment operator: ", op);
 		return false;
 	}
-	// Boundary 4: prefer the operation common type published by sema. The local
-	// computation stays as the fallback for forms sema cannot publish.
+	// Boundary 4: the operation common type is a semantic fact. It is read,
+	// never re-derived here.
 	const std::optional<SemanticBinaryOperationFacts> published_facts =
 		sema_.getPublishedBinaryOperationFacts(expression_node);
 	auto operationCommonType = [&]() -> TypeCategory {
-		if (published_facts.has_value()) {
+		if (published_facts.has_value() && published_facts->operand_common_type) {
 			return sema_.typeContext().get(published_facts->operand_common_type).category();
 		}
-		return computeBinaryCommonTypeInfo(
-			lhs_operands.type_index, lhs_operands.category(), rhs_operands.type_index, rhs_operands.category(), false).commonType;
+		throw InternalError(std::string(StringBuilder()
+			.append("sema did not publish the lvalue compound assignment operand type for "sv)
+			.append(op)
+			.commit()));
 	};
 	if (op == "%=") {
 		if (is_floating_point_type(operationCommonType()))
