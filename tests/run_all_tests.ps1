@@ -174,6 +174,7 @@ $linuxOnlyTests = @(
 $linuxOnlyMultiTuCases = @(
 	"anonymous_namespace_types_ret28"
 	"anonymous_namespace_member_functions_ret42"
+	"anonymous_namespace_vtables_ret42"
 )
 
 # Sources used as link support are discovered but are not standalone tests.

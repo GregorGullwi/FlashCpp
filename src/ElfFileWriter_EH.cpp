@@ -1129,6 +1129,9 @@ ELFIO::relocation_section_accessor* ElfFileWriter::getRelocationAccessor(const s
 ELFIO::Elf_Word ElfFileWriter::getOrCreateSymbol(std::string_view name, unsigned char type, unsigned char bind,
 												 ELFIO::Elf_Half section_index,
 												 ELFIO::Elf64_Addr value, ELFIO::Elf_Xword size) {
+	if (NameMangling::isTranslationUnitLocalMangledName(name)) {
+		bind = ELFIO::STB_LOCAL;
+	}
 	// Check cache first (O(1)).
 	// Invariant: every symbol added to ELFIO is also added to symbol_index_cache_,
 	// so a cache miss means the symbol truly does not yet exist.

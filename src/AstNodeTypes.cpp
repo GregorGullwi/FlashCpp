@@ -3926,11 +3926,21 @@ bool StructTypeInfo::buildVTable() {
 	// Generate vtable symbol name if this struct has a vtable
 	if (has_vtable) {
 		StringBuilder vtable_sb;
+		bool local_vtable_name = false;
 
 		// Use platform-appropriate vtable mangling
 		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::Itanium) {
-			std::string_view name_sv = StringTable::getStringView(getName());
-			vtable_sb.append(NameMangling::generateItaniumSpecialName("_ZTV", name_sv));
+			const TypeInfo* owner = own_type_index_.has_value() ? tryGetTypeInfo(*own_type_index_) : nullptr;
+			if (owner != nullptr && !owner->isTemplateInstantiation() && NameMangling::isTranslationUnitLocalClassOwner(*owner) &&
+				StringTable::getStringView(getName()).find("::") == std::string_view::npos) {
+				vtable_sb.append("_ZTV");
+				NameMangling::ItaniumManglingCtx context(vtable_sb);
+				const NamespaceHandle ns = owner->sourceNamespace().isValid() ? owner->sourceNamespace() : owner->namespaceHandle();
+				NameMangling::appendItaniumTypeNameWithSubstitution(context, buildQualifiedNameFromHandle(ns, getName().view()));
+				local_vtable_name = true;
+			} else {
+				vtable_sb.append(NameMangling::generateItaniumSpecialName("_ZTV", StringTable::getStringView(getName())));
+			}
 		} else {
 			// MSVC: ??_7 + name + @@6B@
 			// e.g., class "Base" -> "??_7Base@@6B@"
@@ -3940,6 +3950,9 @@ bool StructTypeInfo::buildVTable() {
 		}
 
 		vtable_symbol = vtable_sb.commit();
+		if (local_vtable_name) {
+			NameMangling::registerTranslationUnitLocalMangledName(vtable_symbol);
+		}
 	}
 
 	return success;

@@ -64,7 +64,12 @@ std::string encodeCanonicalTypeCode(CanonicalTypeTable& table, TypeId type) {
 	StringBuilder builder;
 	NameMangling::ItaniumManglingCtx context(builder);
 	NameMangling::appendCanonicalItaniumTypeCode(context, table, type);
-	return std::string(builder.commit());
+	const std::string type_code(builder.commit());
+	if (context.hasAnonymousNamespaceComponent()) {
+		NameMangling::registerTranslationUnitLocalMangledName(StringBuilder().append("_ZTI").append(type_code).commit());
+		NameMangling::registerTranslationUnitLocalMangledName(StringBuilder().append("_ZTS").append(type_code).commit());
+	}
+	return type_code;
 }
 
 TypeId canonicalClassTypeIdForStructInfo(CanonicalTypeTable& table, const StructTypeInfo* struct_info) {
@@ -779,7 +784,6 @@ void ElfFileWriter::add_vtable(std::string_view vtable_symbol, std::span<const s
 	if (this_struct == nullptr) {
 		throw InternalError("RTTI: vtable complete object has no published class layout");
 	}
-
 	// Vtables carry absolute function and RTTI pointers, so they share the
 	// writable-at-link-time, read-only-after-relocation section with RTTI.
 	auto* data_rel_ro = getOrCreateDataRelRoSection();
