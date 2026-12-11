@@ -617,12 +617,14 @@ signature work is recorded in [migration progress](MIGRATION_PROGRESS.md).
 
 ## Non-scalar aggregate members in a constructor initializer list still fail
 
-A member declared with a struct type and value-initialized from a constructor
-initializer list, such as `struct Inner {}; struct Outer { Inner value;
-Outer() : value(0) {} };` including through a class template, fails with
-`Non-scalar aggregate member value must have object storage`. Use scalar
-members in value-initializing regressions for now; constructor member-initializer
-lowering needs to allocate and copy a complete aggregate object.
+A non-empty aggregate member larger than 64 bits that is value-initialized from
+a constructor initializer list, such as `struct Inner { unsigned long long a;
+unsigned long long b; }; struct Outer { Inner value; Outer() : value(0) {} };`,
+including through a class template, fails with the
+`Non-scalar aggregate member value must have object storage` diagnostic. An
+empty `Inner {}` is accepted, so regressions must use a non-empty aggregate
+wider than 64 bits; constructor member-initializer lowering needs to allocate
+and copy a complete aggregate object.
 
 ## Long comma chains still misbehave
 

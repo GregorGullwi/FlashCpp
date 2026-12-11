@@ -15085,13 +15085,17 @@ const ConstructorDeclarationNode* SemanticAnalysis::rankSameTypeConstructorCandi
 			parameter.is_array() || !struct_info.isOwnTypeIndex(parameter.type_index())) {
 			return;
 		}
-		// A deleted special member has a real declaration in deleted_constructors;
-		// only a deleted declaration with the same referent shape suppresses its
-		// compiler-generated twin. The class-level deleted flags are spelling
-		// summaries: `S(S&) = delete` must not hide a viable `S(const S&)`.
+		// Only a deleted copy/move special member suppresses its compiler-generated
+		// twin. A deleted `S(S*&)`, `S(S (&)[2])` or `S(S&, int)` is an ordinary
+		// constructor: it stays in the overload set but must not hide a viable
+		// defaulted copy. The classifier's `kind` is a spelling summary that an
+		// alias can leave unset, so match the declaration's actual special-member
+		// shape here: one required argument, no pack, no pointer or array, and a
+		// reference to the class itself with the same cv and reference kind.
 		if (!is_deleted && ctor.is_implicit()) {
 			for (const StructTypeInfo::DeletedConstructor& deleted : struct_info.deleted_constructors) {
-				if (deleted.declaration == nullptr || deleted.declaration->parameter_nodes().empty()) {
+				if (deleted.declaration == nullptr || deleted.declaration->parameter_nodes().empty() ||
+					deleted.declaration->is_variadic() || countMinRequiredArgs(*deleted.declaration) != 1) {
 					continue;
 				}
 				const ASTNode& first_param = deleted.declaration->parameter_nodes()[0];
@@ -15099,12 +15103,13 @@ const ConstructorDeclarationNode* SemanticAnalysis::rankSameTypeConstructorCandi
 					continue;
 				}
 				const TypeSpecifierNode& deleted_param = first_param.as<DeclarationNode>().type_specifier_node();
-				if ((deleted_param.is_rvalue_reference() || deleted_param.is_lvalue_reference()) &&
-					deleted_param.is_rvalue_reference() == parameter.is_rvalue_reference() &&
-					deleted_param.cv_qualifier() == parameter.cv_qualifier() &&
-					struct_info.isOwnTypeIndex(deleted_param.type_index())) {
-					return;
+				if (deleted_param.runtime_pointer_depth() != 0 || deleted_param.is_array() ||
+					deleted_param.is_rvalue_reference() != parameter.is_rvalue_reference() ||
+					deleted_param.cv_qualifier() != parameter.cv_qualifier() ||
+					!struct_info.isOwnTypeIndex(deleted_param.type_index())) {
+					continue;
 				}
+				return;
 			}
 		}
 		const TypeConversionResult conversion = can_convert_type(argument_type, parameter);
