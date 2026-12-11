@@ -673,16 +673,19 @@ ParseResult Parser::parse_namespace() {
 
 	// Enter namespace scope(s) and handle inline namespaces. For anonymous
 	// namespaces the entered namespace has an empty name component: it encodes
-	// as `12_GLOBAL__N_1` and stays distinct from the enclosing namespace, while
-	// a using-directive in that enclosing scope keeps its members visible
-	// unqualified. Without the identity a member aliases a same-named entity in
-	// the enclosing namespace and two translation units share one symbol.
+	// as `12_GLOBAL__N_1` and stays distinct from the enclosing namespace. Its
+	// members are visible in that enclosing namespace, which is what
+	// [namespace.udir]/2's implicit using-directive gives; registering it as an
+	// inline child of the parent expresses that visibility through the existing
+	// inline-namespace lookup, ADL and alias registration. The ABI name still
+	// comes from the handle's parent chain, so nothing is elided.
 	// For nested namespaces (A::B::C), enter each scope in order.
 	bool entered_anonymous_namespace = false;
 	if (is_anonymous) {
 		const NamespaceHandle parent_handle = gSymbolTable.get_current_namespace_handle();
 		const NamespaceHandle anonymous_handle = gNamespaceRegistry.getOrCreateNamespace(parent_handle, StringHandle{});
 		if (anonymous_handle.isValid()) {
+			gNamespaceRegistry.markInline(anonymous_handle);
 			gSymbolTable.add_using_directive(anonymous_handle);
 			gSymbolTable.enter_namespace(anonymous_handle);
 			entered_anonymous_namespace = true;

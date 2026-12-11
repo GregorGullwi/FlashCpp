@@ -1326,15 +1326,19 @@ Gate 1 remains open on these active gaps:
   (`int (*)[3]`, which the abstract-declarator projection stores
   indistinguishably from `int* [3]`) all fail the encoder gate instead of
   publishing a synthetic or reversed name.
-- Anonymous namespaces now have a namespace identity, so their members encode
-  the `12_GLOBAL__N_1` component and their function instantiations get local
-  binding. Internal linkage is still modeled only this way: `static` functions
-  and data symbols (vtables, RTTI, guard variables) owned by an anonymous
-  namespace or a `static` declaration are still emitted with global or weak
-  binding and can collide across translation units. COFF has no equivalent
-  local-binding path. A member function of a class-template specialization
-  owned by an anonymous namespace keeps the legacy `$hash` owner spelling
-  (`_ZNK12_GLOBAL__N_120Box$00a3...3getEv` instead of
+- Anonymous namespaces now have a namespace identity, so their members' type and
+  free-function names carry the `12_GLOBAL__N_1` component and their function
+  instantiations get local binding on ELF. Vtables, RTTI, guard variables and
+  other data symbols, non-template class members and the Compatibility encoders
+  still emit the plain enclosing name (`_ZTV5VBase`, `_ZN5VBaseD1Ev`), so those
+  remain external. Internal linkage is still modeled only through the
+  anonymous-namespace function path: `static` functions and every other
+  `static`-declared entity are emitted with global or weak binding and can
+  collide across translation units. COFF has no local-binding path at all, so
+  the two-translation-unit anonymous-namespace regression is Linux-only
+  (`run_all_tests.ps1` excludes it). A member function of a class-template
+  specialization owned by an anonymous namespace keeps the legacy `$hash` owner
+  spelling (`_ZNK12_GLOBAL__N_120Box$00a3...3getEv` instead of
   `_ZNK12_GLOBAL__N_13BoxIiE3getEv`) and is therefore still external.
 - A floating non-type template parameter used in an expression aborts with
   `std::get: wrong index for variant` instead of falling back; the instantiating
@@ -1342,6 +1346,14 @@ Gate 1 remains open on these active gaps:
 - A qualified free-function call through a using-directive into a nested
   namespace (`using namespace a; nested::use_owner(...)`) reports
   `UndeclaredQualifiedIdentifier`; the fully qualified spelling works.
+- Using-directive lookup is not transitive for a *named* inner namespace:
+  `namespace A { namespace C { struct T; } } namespace B { using namespace A; T t; }`
+  does not resolve `T`, while the anonymous-namespace equivalent works because
+  the anonymous namespace is registered as an inline child of its parent.
+- A namespace-scope struct-typed variable referenced unqualified inside its own
+  namespace fails in IR conversion (`object 'v' not found`), for example
+  `namespace B { Struct s; int f() { return s.member; } }`; qualifying the
+  reference (`B::s.member`) works.
 - COFF constructor templates retain compatibility mangling for unsupported
   argument kinds, unrepresented pack boundaries, and unresolved canonical types.
   A caller with only out-of-line class-template constructor declarations can

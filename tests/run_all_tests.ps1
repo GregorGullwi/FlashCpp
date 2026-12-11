@@ -168,6 +168,13 @@ $linuxOnlyTests = @(
 	"test_builtin_constant_p_ret42.cpp"  # Uses GCC/Clang __builtin_constant_p (not available in MSVC)
 )
 
+# Linux-specific multi-TU cases. Anonymous-namespace template ids need ELF local
+# symbol binding; the COFF writer has no local-binding path for them, so the two
+# translation units would share one external symbol on Windows.
+$linuxOnlyMultiTuCases = @(
+	"anonymous_namespace_types_ret28"
+)
+
 # Sources used as link support are discovered but are not standalone tests.
 $supportSources = @(
 	"linux_exception_stubs.cpp"
@@ -232,6 +239,16 @@ if ($invalidMultiTuCases.Count -gt 0) {
 	exit 1
 }
 
+# Drop platform-specific multi-TU cases before request filtering, so a requested
+# case follows the same reporting as an excluded single-file test.
+$excludedMultiTuCases = @($multiTuCases | Where-Object { $linuxOnlyMultiTuCases -ccontains $_.Name })
+if ($excludedMultiTuCases.Count -gt 0) {
+	$multiTuCases = @($multiTuCases | Where-Object { $linuxOnlyMultiTuCases -cnotcontains $_.Name })
+	foreach ($case in $excludedMultiTuCases) {
+		$excludedFiles += [pscustomobject]@{ File = $case; Reason = "Linux-only" }
+	}
+}
+
 # Filter to specific test files if provided
 if ($requestedTestNames.Count -gt 0) {
 	$referenceFiles = $referenceFiles | Where-Object { $requestedTestNames -ccontains $_.Name }
@@ -253,7 +270,7 @@ Write-Host "Found $totalFiles runnable or compile-only test files in tests/ ($Jo
 Write-Host "Found $totalFailFiles negative compile tests"
 Write-Host "Found $($multiTuCases.Count) multi-TU test cases"
 if ($excludedFiles.Count -gt 0) {
-	Write-Host "Explicitly excluded $($excludedFiles.Count) platform/support sources"
+	Write-Host "Explicitly excluded $($excludedFiles.Count) platform/support sources and multi-TU cases"
 	foreach ($excluded in $excludedFiles) { Write-Host "  $($excluded.File.Name): $($excluded.Reason)" }
 }
 Write-Host ""

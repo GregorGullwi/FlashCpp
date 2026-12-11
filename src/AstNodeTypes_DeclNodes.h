@@ -3907,7 +3907,14 @@ inline TypeSpecifierNode TypeSpecifierNode::without_top_level_cv() const {
 		return adjusted;
 	}
 
-	adjusted.cv_qualifier_ = adjusted.pointee_cv_for_pointer_conversion();
+	// The top-level cv of a pointer object is the outermost pointer's own cv;
+	// every pointee cv stays on its type. Only at depth one is the pointee cv the
+	// base cv, which the alias path resolves through the base's spelling. At
+	// depth two or more folding the "pointee cv" onto the base would move an inner
+	// pointer's cv onto the pointee and drop the pointee's own cv.
+	if (adjusted.pointer_levels_.size() == 1) {
+		adjusted.cv_qualifier_ = adjusted.pointee_cv_for_pointer_conversion();
+	}
 	adjusted.pointer_levels_.back().cv_qualifier = CVQualifier::None;
 	if (adjusted.has_ordered_declarator() &&
 		adjusted.declarator_components_.front().kind == DeclaratorComponentKind::Pointer) {

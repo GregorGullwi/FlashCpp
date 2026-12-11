@@ -163,6 +163,12 @@ template<class T, T* const* P>
 int dep_multi_const_ptr(int) { return 0; }
 template<class T, const T** P>
 int dep_multi_pointee_const(int) { return 0; }
+template<class T>
+int sig_multi_const(T* const* value) { return value != nullptr; }
+template<class T>
+int sig_multi_pointee_const(const T** value) { return value != nullptr; }
+template<class T>
+int sig_multi_volatile(volatile T* const* value) { return value != nullptr; }
 
 template<char16_t C>
 int nt_char16() { return 0; }
@@ -207,6 +213,28 @@ int anon_nested_sink(T) { return 0; }
 int anon_use() {
 	return anon_sink(AnonOwner{1}) + inner::anon_nested_sink(inner::AnonNested{1, 2, 3});
 }
+}
+
+// A source namespace whose name merely contains the anonymous-namespace
+// encoding must keep external binding.
+namespace My12_GLOBAL__N_1 {
+int lookalike_marker() { return 0; }
+}
+
+// Anonymous-namespace members are visible through the enclosing namespace, so a
+// using-directive that names it reaches them.
+namespace using_anon {
+namespace {
+struct UsesHidden {
+	int value;
+};
+int uses_hidden_value = 3;
+}
+}
+using namespace using_anon;
+namespace using_outer {
+using namespace using_anon;
+UsesHidden uses_hidden;
 }
 
 int main() {
@@ -294,6 +322,9 @@ int main() {
 	failures += nt_multi_outer_const<nullptr>();
 	failures += dep_multi_const_ptr<int, nullptr>(1);
 	failures += dep_multi_pointee_const<int, nullptr>(1);
+	failures += sig_multi_const<int>(nullptr);
+	failures += sig_multi_pointee_const<int>(nullptr);
+	failures += sig_multi_volatile<int>(nullptr);
 	failures += nt_char16<u'a'>();
 	failures += nt_char32<U'b'>();
 	failures += nt_wchar<L'c'>();
@@ -301,6 +332,10 @@ int main() {
 	failures += abi::nested::nested_sink<abi::nested::Owner>();
 	failures += abi::nested::nested_use(nullptr);
 	failures += anon_use();
+	failures += My12_GLOBAL__N_1::lookalike_marker();
+	failures += UsesHidden{2}.value != 2;
+	failures += uses_hidden_value != 3;
+	failures += using_outer::uses_hidden.value;
 	(void)box_int;
 	(void)box_widget;
 	return failures;
@@ -333,6 +368,7 @@ _ZN3abi13dep_const_ptrIiTnPKT_LPKi0EEEii
 _ZN3abi14nt_scoped_enumILNS_10ScopedEnumE5EEEiv
 _ZN3abi15dependent_valueIiTnT_Li9EEEiS1_
 _ZN3abi15nt_volatile_intILi5EEEiv
+_ZN3abi15sig_multi_constIiEEiPKPT_
 _ZN3abi16nt_member_objectILMNS_5OwnerEi0EEEiv
 _ZN3abi16nt_top_const_ptrILPi0EEEiv
 _ZN3abi16pack_empty_typesIJEEEiv
@@ -341,10 +377,12 @@ _ZN3abi17nt_multi_volatileILPKPVi0EEEiv
 _ZN3abi17pack_empty_valuesITpTniJEEEiv
 _ZN3abi18nt_member_functionILMNS_5OwnerEFisE0EEEiv
 _ZN3abi18nt_multi_const_ptrILPKPi0EEEiv
+_ZN3abi18sig_multi_volatileIiEEiPKPVT_
 _ZN3abi19dep_multi_const_ptrIiTnPKPT_LPKPi0EEEii
 _ZN3abi20nt_multi_outer_constILPKPi0EEEiv
 _ZN3abi22nt_multi_pointee_constILPPKi0EEEiv
 _ZN3abi23dep_multi_pointee_constIiTnPPKT_LPPKi0EEEii
+_ZN3abi23sig_multi_pointee_constIiEEiPPKT_
 _ZN3abi4sinkIA3_iEEiv
 _ZN3abi4sinkIKNS_6WidgetEEEiv
 _ZN3abi4sinkIMNS_5OwnerEFisEEEiv
@@ -393,6 +431,12 @@ _ZN3abi9pack_boolITpTnbJEEEiv
 _ZN3abi9type_sameINS_6WidgetEEET_S2_S2_
 EOF
 
+# Pinned names outside the `abi` filter: a source namespace whose spelling
+# contains the anonymous-namespace encoding keeps external binding.
+cat > "$workdir/expected_extra.txt" <<'EOF'
+_ZN16My12_GLOBAL__N_116lookalike_markerEv
+EOF
+
 cat > "$workdir/null_expected.txt" <<'EOF'
 _ZN31test_msvc_function_template_ids15mixed_null_packITpTnDaJEEEiv
 _ZN31test_msvc_function_template_ids15mixed_null_packITpTnDaJLDn0ELs2ELx3ELDn0EEEEiv
@@ -422,11 +466,18 @@ fi
 # Every expected id is a defined _Z symbol, so the filtered comparison above can
 # only miss one if a malformed name escaped the pattern; the total count keeps a
 # vanished symbol from passing silently.
-expected_count="$(wc -l < "$workdir/expected.sorted.txt")"
+sort -u "$workdir/expected_extra.txt" > "$workdir/expected_extra.sorted.txt"
+cat "$workdir/expected.sorted.txt" "$workdir/expected_extra.sorted.txt" | sort -u > "$workdir/expected_all.sorted.txt"
+expected_count="$(wc -l < "$workdir/expected_all.sorted.txt")"
 for variant in flash clang; do
-	total_count="$(nm -g --defined-only "$workdir/$variant.o" | awk '$2 ~ /^[TW]$/ && $3 ~ /^_Z/ {print $3}' | sort -u | wc -l)"
+	nm -g --defined-only "$workdir/$variant.o" | awk '$2 ~ /^[TW]$/ && $3 ~ /^_Z/ {print $3}' | sort -u > "$workdir/$variant.all.txt"
+	total_count="$(wc -l < "$workdir/$variant.all.txt")"
 	if [ "$total_count" -ne "$expected_count" ]; then
 		echo "$variant defined $total_count mangled symbols, expected $expected_count" >&2
+		exit 1
+	fi
+	if ! diff -u "$workdir/expected_all.sorted.txt" "$workdir/$variant.all.txt"; then
+		echo "$variant defined mangled symbols outside the pinned corpus" >&2
 		exit 1
 	fi
 done
@@ -436,7 +487,7 @@ done
 # `12_GLOBAL__N_1` component. Compare those local names against clang and reject
 # any global symbol that claims to be translation-unit local.
 for variant in flash clang; do
-	nm --defined-only "$workdir/$variant.o" | awk '$2 ~ /^[tTwW]$/ && $3 ~ /^_Z/ && $3 ~ /12_GLOBAL__N_1/ {print $3}' | sort -u > "$workdir/$variant.anon.txt"
+	nm --defined-only "$workdir/$variant.o" | awk '$2 ~ /^[tw]$/ && $3 ~ /^_Z/ && $3 ~ /12_GLOBAL__N_1/ {print $3}' | sort -u > "$workdir/$variant.anon.txt"
 done
 if ! diff -u "$workdir/flash.anon.txt" "$workdir/clang.anon.txt"; then
 	echo "FlashCpp anonymous-namespace template ids differ from clang" >&2
@@ -446,8 +497,16 @@ if [ ! -s "$workdir/flash.anon.txt" ]; then
 	echo "the anonymous-namespace instantiations are missing" >&2
 	exit 1
 fi
-if nm -g --defined-only "$workdir/flash.o" | grep -q '12_GLOBAL__N_1'; then
+# Every name clang keeps translation-unit local must not be externally bound.
+comm -12 "$workdir/flash.anon.txt" "$workdir/flash.all.txt" > "$workdir/flash.anon_global.txt"
+if [ -s "$workdir/flash.anon_global.txt" ]; then
 	echo "FlashCpp emitted a translation-unit-local name with global binding" >&2
+	exit 1
+fi
+# The lookalike namespace name contains the anonymous-namespace encoding but is
+# an ordinary source namespace, so its function must stay externally visible.
+if ! grep -q '_ZN16My12_GLOBAL__N_116lookalike_markerEv' "$workdir/flash.all.txt"; then
+	echo "a namespace whose name contains the anonymous-namespace encoding became local" >&2
 	exit 1
 fi
 
