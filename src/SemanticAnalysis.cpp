@@ -11109,6 +11109,59 @@ SemanticConstructorSelectionDetails makeConstructorSelectionDetails(const Constr
 	return details;
 }
 
+// A volatile glvalue cannot bind to a non-volatile reference parameter. The
+// ranked set is authoritative for that decision only when no member template or
+// base constructor could provide another viable candidate; otherwise stay quiet
+// and let the broader constructor paths resolve it.
+bool declaresVolatileAcceptingSameTypeConstructor(const StructTypeInfo& struct_info, ValueCategory source_category) {
+	for (const StructMemberFunction& member : struct_info.member_functions) {
+		if (!member.is_constructor || !member.function_decl.is<ConstructorDeclarationNode>()) {
+			continue;
+		}
+		const ConstructorDeclarationNode& ctor = member.function_decl.as<ConstructorDeclarationNode>();
+		if (ctor.parameter_nodes().empty() || !ctor.parameter_nodes()[0].is<DeclarationNode>()) {
+			continue;
+		}
+		const TypeSpecifierNode& parameter = ctor.parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
+		// An lvalue cannot bind to `volatile T&&`; keep that candidate out of the
+		// bail-out set so the missing-constructor diagnostic still fires.
+		const bool binding_matches_source = source_category == ValueCategory::LValue ? parameter.is_lvalue_reference() : parameter.is_reference();
+		if ((parameter.is_reference() || parameter.is_rvalue_reference()) && binding_matches_source &&
+			parameter.runtime_pointer_depth() == 0 && !parameter.is_array() && struct_info.isOwnTypeIndex(parameter.type_index()) &&
+			hasCVQualifier(parameter.cv_qualifier(), CVQualifier::Volatile)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool sameTypeVolatileSourceHasNoViableCandidate(const StructTypeInfo& struct_info, CVQualifier source_cv, ValueCategory source_category) {
+	if (!hasCVQualifier(source_cv, CVQualifier::Volatile) || !struct_info.base_classes.empty() ||
+		declaresVolatileAcceptingSameTypeConstructor(struct_info, source_category)) {
+		return false;
+	}
+	for (const StructMemberFunction& member : struct_info.member_functions) {
+		if (member.is_conversion_operator() || member.function_decl.is<TemplateFunctionDeclarationNode>()) {
+			return false;
+		}
+		if (member.is_constructor && member.function_decl.is<ConstructorDeclarationNode>() &&
+			member.function_decl.as<ConstructorDeclarationNode>().has_template_parameters()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void throwNoMatchingSameTypeConstructor(CompileContext& context, const StructTypeInfo& struct_info, const Token& source_token) {
+	const std::string_view message = StringBuilder()
+		.append("No matching constructor for initialization of '")
+		.append(StringTable::getStringView(struct_info.getName()))
+		.append("'")
+		.commit();
+	throw makeStructuredCompileError(context.diagnostics(), DiagnosticId::NoMatchingConstructor, DiagnosticSeverity::Error,
+		SourceLocation::fromToken(source_token), message, {});
+}
+
 SemanticConstructorSelectionFact makeConstructorSelectionFact(const SemanticConstructorSelectionDetails& details, ExprId expression_id,
 	CanonicalTypeId source_type_id, CanonicalTypeId target_type_id, ValueCategory source_category, TypeId owner_type_id, SourceLocation use_location) {
 	if (!expression_id || details.winner == nullptr) {
@@ -15262,6 +15315,9 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 		// constructor templates. Explicit constructors and inherited/base
 		// constructors are outside this selector, so this diagnostic is scoped
 		// to the published path.
+		if (sameTypeVolatileSourceHasNoViableCandidate(*struct_info, arg_type.cv_qualifier(), source_category)) {
+			throwNoMatchingSameTypeConstructor(context_, *struct_info, source_token);
+		}
 		bool has_declared_same_type_constructor = struct_info->isCopyConstructorDeleted() || struct_info->isMoveConstructorDeleted();
 		for (const StructMemberFunction& member : struct_info->member_functions) {
 			if (!member.is_constructor || !member.function_decl.is<ConstructorDeclarationNode>()) {
@@ -15279,17 +15335,7 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 			}
 		}
 		if (allow_implicit_special_member && has_declared_same_type_constructor) {
-			throw makeStructuredCompileError(
-				context_.diagnostics(),
-				DiagnosticId::NoMatchingConstructor,
-				DiagnosticSeverity::Error,
-				SourceLocation::fromToken(source_token),
-				std::string(StringBuilder()
-					.append("No matching constructor for initialization of '")
-					.append(StringTable::getStringView(struct_info->getName()))
-					.append("'")
-					.commit()),
-				{});
+			throwNoMatchingSameTypeConstructor(context_, *struct_info, source_token);
 		}
 		return false;
 	}
@@ -15806,6 +15852,24 @@ void SemanticAnalysis::tryAnnotateReturnConversion(const ASTNode& expr_node, con
 			if (!names_local && source_type_id &&
 				tryAnnotateLocalInitSameTypeConstructor(expr_node, source_type_id, *ctx.current_function_return_type_id, false)) {
 				return;
+			}
+		}
+	}
+	const CanonicalTypeId return_source_type_id = inferExpressionType(expr_node);
+	if (return_source_type_id) {
+		const CanonicalTypeDesc& return_source_desc = type_context_.get(return_source_type_id);
+		const CanonicalTypeDesc& return_target_desc = type_context_.get(*ctx.current_function_return_type_id);
+		if (return_target_desc.ref_qualifier == ReferenceQualifier::None &&
+			inferExpressionValueCategory(expr_node) != ValueCategory::PRValue &&
+			is_struct_type(return_source_desc.category()) && is_struct_type(return_target_desc.category()) &&
+			return_source_desc.type_index.is_valid() && return_target_desc.type_index.is_valid() &&
+			isLogicallySameStructType(return_source_desc.type_index, return_target_desc.type_index)) {
+			const TypeInfo* return_target_info = tryGetTypeInfo(return_target_desc.type_index);
+			if (return_target_info != nullptr && return_target_info->getStructInfo() != nullptr &&
+				sameTypeVolatileSourceHasNoViableCandidate(*return_target_info->getStructInfo(), return_source_desc.base_cv,
+					inferExpressionValueCategory(expr_node))) {
+				throwNoMatchingSameTypeConstructor(context_, *return_target_info->getStructInfo(),
+					FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(expr_node).value_or(Token{}));
 			}
 		}
 	}
@@ -19037,6 +19101,13 @@ const ConstructorDeclarationNode* SemanticAnalysis::tryAnnotateConstructorArgRef
 	} else if (resolution.selected_overload) {
 		resolution.is_ambiguous = false;
 	}
+	if (!resolution.is_ambiguous && !resolution.selected_overload && arg_types.size() == 1 &&
+		struct_info.own_type_index_.has_value() && arg_types.front().category() == TypeCategory::Struct &&
+		(arg_types.front().type_index() == *struct_info.own_type_index_ ||
+			isLogicallySameStructType(arg_types.front().type_index(), *struct_info.own_type_index_)) &&
+		sameTypeVolatileSourceHasNoViableCandidate(struct_info, arg_types.front().cv_qualifier(), inferExpressionValueCategory(arguments.front()))) {
+		throwNoMatchingSameTypeConstructor(context_, struct_info, FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(arguments.front()).value_or(Token{}));
+	}
 	if (resolution.is_ambiguous || !resolution.selected_overload) {
 		return nullptr;
 	}
@@ -19584,10 +19655,13 @@ const ConstructorDeclarationNode* SemanticAnalysis::selectAndDiagnoseSameTypeCon
 	}
 
 	SemanticConstructorSelectionDetails details;
+	const ValueCategory source_category = source_is_xvalue ? ValueCategory::XValue : ValueCategory::LValue;
 	const ConstructorDeclarationNode* selected = selectSameTypeConstructorForInitializer(init_expr, struct_info,
-		source_is_xvalue ? ValueCategory::XValue : ValueCategory::LValue, unqualified_source_type.cv_qualifier(), source_token, details);
+		source_category, unqualified_source_type.cv_qualifier(), source_token, details);
 	if (selected != nullptr) {
 		diagnoseDeletedOrInaccessibleSameTypeConstructor(struct_info, *selected, details, source_token);
+	} else if (sameTypeVolatileSourceHasNoViableCandidate(struct_info, unqualified_source_type.cv_qualifier(), source_category)) {
+		throwNoMatchingSameTypeConstructor(context_, struct_info, source_token);
 	}
 	return selected;
 }
