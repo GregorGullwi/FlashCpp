@@ -343,4 +343,92 @@ for source in first second; do
 	diff -u "$workdir/vtable_owners_expected.txt" "$workdir/owners_flash.txt"
 done
 
-echo "Anonymous-namespace ABI corpus: members, vtables and RTTI checked; pointer NTTP special members stay distinct"
+# Anonymous-namespace data symbols carry the same translation-unit identity as
+# the namespace declarations that own them. Check plain, nested, named-inside-
+# anonymous, and same-named declarations under distinct owners, plus spellings that merely
+# contain the ABI's anonymous-namespace marker. The second object deliberately
+# repeats the anonymous data names so a relocatable link catches global binding.
+cat > "$workdir/data_first.cpp" <<'EOF'
+namespace {
+int same = 1;
+const char* text = "first";
+const int& reference = 21;
+namespace inner { int same = 2; }
+namespace { int same = 3; }
+}
+namespace named { namespace { int same = 4; } }
+int ordinary = 5;
+int ordinary_GLOBAL__N_1 = 6;
+EOF
+
+cat > "$workdir/data_second.cpp" <<'EOF'
+namespace {
+int same = 7;
+const char* text = "second";
+const int& reference = 23;
+namespace inner { int same = 8; }
+namespace { int same = 9; }
+}
+namespace named { namespace { int same = 10; } }
+EOF
+
+for source in first second; do
+	"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/data_$source.cpp" -o "$workdir/data_flash_$source.o"
+	"$CXX" -std=c++20 -c "$workdir/data_$source.cpp" -o "$workdir/data_clang_$source.o"
+	for variant in flash clang; do
+		nm --defined-only "$workdir/data_${variant}_${source}.o" | awk '$2 ~ /^[bBdD]$/ && $3 !~ /^\.gref\./ && $3 !~ /^_ZGR/ {print $2, $3}' | sort > "$workdir/data_${variant}_${source}.txt"
+	done
+	diff -u "$workdir/data_clang_${source}.txt" "$workdir/data_flash_${source}.txt"
+done
+
+for symbol in \
+	'_ZN12_GLOBAL__N_14sameE' \
+	'_ZN12_GLOBAL__N_14textE' \
+	'_ZN12_GLOBAL__N_19referenceE' \
+	'_ZN12_GLOBAL__N_15inner4sameE' \
+	'_ZN12_GLOBAL__N_112_GLOBAL__N_14sameE' \
+	'_ZN5named12_GLOBAL__N_14sameE'; do
+	if ! grep -Fxq "d $symbol" "$workdir/data_flash_first.txt"; then
+		echo "anonymous-namespace data symbol is missing or not local: $symbol" >&2
+		exit 1
+	fi
+done
+grep -Fxq 'D ordinary' "$workdir/data_flash_first.txt"
+grep -Fxq 'D ordinary_GLOBAL__N_1' "$workdir/data_flash_first.txt"
+nm --defined-only "$workdir/data_flash_first.o" | awk '$2 == "d" && $3 == ".gref.0" { count++ } END { if (count != 1) exit 1 }'
+nm --defined-only "$workdir/data_flash_first.o" | awk '$2 == "r" && $3 == ".gstr.0" { count++ } END { if (count != 1) exit 1 }'
+"$CXX" -r "$workdir/data_flash_first.o" "$workdir/data_flash_second.o" -o "$workdir/data_merged.o"
+
+# Static data members inherit the internal linkage of their anonymous-namespace
+# class owner. Their compatibility spellings remain outside this check; assert
+# that same-named Owner members under distinct published owners are local.
+cat > "$workdir/static_member_data.cpp" <<'EOF'
+namespace {
+namespace left { struct Owner { static int slot; }; int Owner::slot = 11; }
+namespace right { struct Owner { static int slot; }; int Owner::slot = 13; }
+struct VirtualOwner { virtual int call(); };
+int VirtualOwner::call() { return 1; }
+int (VirtualOwner::*virtual_call)() = &VirtualOwner::call;
+}
+EOF
+for unit in first second; do
+	"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/static_member_data.cpp" -o "$workdir/static_member_flash_$unit.o"
+done
+"$CXX" -std=c++20 -c "$workdir/static_member_data.cpp" -o "$workdir/static_member_clang.o"
+"$CXX" -r "$workdir/static_member_flash_first.o" "$workdir/static_member_flash_second.o" -o "$workdir/static_member_data_merged.o"
+for variant in flash clang; do
+	object="$workdir/static_member_${variant}_first.o"
+	if [ "$variant" = "clang" ]; then
+		object="$workdir/static_member_clang.o"
+	fi
+	nm --defined-only "$object" | awk '
+	$2 ~ /^[bBdD]$/ && $3 ~ /slot/ {
+		if ($2 !~ /^[bd]$/) exit 1
+		count++
+	}
+	END { if (count != 2) exit 1 }
+'
+done
+nm --defined-only "$workdir/static_member_flash_first.o" | awk '$3 ~ /^__flash_mfp_/ { if ($2 !~ /^[bdr]$/) exit 1; count++ } END { if (count == 0) exit 1 }'
+
+echo "Anonymous-namespace ABI corpus: members, data, vtables and RTTI checked; pointer NTTP special members stay distinct"

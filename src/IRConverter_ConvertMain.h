@@ -1120,6 +1120,7 @@ private:
 		bool is_rodata = false;		// If true, emit init_data to .rodata instead of .data
 		bool is_extern_only = false;	// If true, this is an extern declaration (no local storage)
 		bool is_selectany = false;	// __declspec(selectany): COMDAT SELECT_ANY
+		bool is_translation_unit_local = false;	// Preserved from the GlobalVariableDeclOp declaration identity
 		TypeCategory varType() const { return type_index.category(); }
 	};
 	std::vector<GlobalVariableInfo> global_variables_;

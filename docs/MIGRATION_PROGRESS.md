@@ -173,6 +173,19 @@ Canonical RTTI names that encode an anonymous namespace also use local binding,
 so separate translation units keep their own type information. Private
 secondary vtables for anonymous-namespace owners also have local binding.
 
+ELF data definitions in anonymous namespaces use local binding from the
+published namespace registry identity; static data members use their published
+class owner's namespace identity. This covers nested anonymous namespaces,
+named namespaces nested inside anonymous namespaces, and same-named static data
+members under distinct owners. The ABI script checks matching anonymous data
+names and binding against Clang 18, verifies that source spellings containing
+`_GLOBAL__N_1` stay external, and relocatably links repeated anonymous data
+definitions. It checks class static-member binding while leaving their
+compatibility spellings unchanged. Synthetic reference temporaries, string
+contents, and member-function-pointer descriptors use local binding when their
+per-translation-unit identity requires it. The COFF writer ignores the locality
+metadata, so this ELF change does not alter COFF names or symbol storage classes.
+
 The pinned corpus is checked against clang 18 spellings. Pinned COFF corpora
 check byte-for-byte names against Clang/MSVC. Constructor
 and operator-template coverage also checks call relocations; long-name coverage
