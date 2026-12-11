@@ -1369,8 +1369,8 @@ Gate 1 remains open on these active gaps:
   lack its non-unique-name marker; local binding alone does not provide runtime
   type identity. Internal linkage outside anonymous namespaces remains
   incomplete: `static` functions and namespace-scope `static` data definitions
-  are emitted with global or weak binding and can collide across translation
-  units. COFF has no
+  (including block-scope statics in those functions) are emitted with global or
+  weak binding and can collide across translation units. COFF has no
   local-binding path at all, so the two-translation-unit anonymous-namespace
   regression is Linux-only (`run_all_tests.ps1` excludes it). A class with
   virtual bases in an anonymous namespace keeps the existing complete/base
