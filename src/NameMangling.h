@@ -2343,12 +2343,13 @@ inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, Type
 // signature type may only be encoded when every canonical node it reaches has
 // a published ABI spelling; otherwise the caller keeps the legacy symbol.
 inline bool isItaniumEncodableCanonicalType(CanonicalTypeTable& table, TypeId type) {
-	std::vector<TypeId> pending{type};
-	std::unordered_set<TypeId> visited;
+	TemplateVector<TypeId, 8> pending;
+	pending.push_back(type);
+	TypeIdSet visited;
 	while (!pending.empty()) {
 		const TypeId current = pending.back();
 		pending.pop_back();
-		if (!visited.insert(current).second) {
+		if (!visited.insert(current)) {
 			continue;
 		}
 		const CanonicalTypeNode node = table.node(current);
@@ -5512,9 +5513,12 @@ struct ItaniumFreeTemplateArgumentGroup {
 	size_t argument_count = 0;
 };
 
-inline bool planItaniumFreeTemplateArgumentGroups(std::span<const TemplateParameterNode> parameters, std::span<const TemplateTypeArg> args,
-	std::vector<ItaniumFreeTemplateArgumentGroup>& groups) {
-	size_t pack_index = parameters.size();
+// Validate the flattened argument list against the parameter list and locate the
+// single pack boundary. Each parameter's slice is derived on demand, so the
+// mangling path allocates no group vector.
+inline bool resolveItaniumFreeTemplateArgumentLayout(std::span<const TemplateParameterNode> parameters, std::span<const TemplateTypeArg> args,
+	size_t& pack_index, size_t& fixed_count) {
+	pack_index = parameters.size();
 	for (size_t i = 0; i < parameters.size(); ++i) {
 		if (!parameters[i].is_variadic()) {
 			continue;
@@ -5525,26 +5529,25 @@ inline bool planItaniumFreeTemplateArgumentGroups(std::span<const TemplateParame
 		}
 		pack_index = i;
 	}
-	const size_t fixed_count = parameters.size() - (pack_index < parameters.size() ? 1 : 0);
-	if (args.size() < fixed_count || (pack_index == parameters.size() && args.size() != fixed_count)) {
-		return false;
+	fixed_count = parameters.size() - (pack_index < parameters.size() ? 1 : 0);
+	return args.size() >= fixed_count && (pack_index < parameters.size() || args.size() == fixed_count);
+}
+
+inline ItaniumFreeTemplateArgumentGroup itaniumFreeTemplateArgumentGroup(size_t parameter_index,
+	std::span<const TemplateParameterNode> parameters, std::span<const TemplateTypeArg> args, size_t pack_index, size_t fixed_count) {
+	ItaniumFreeTemplateArgumentGroup group;
+	group.parameter_index = parameter_index;
+	if (parameter_index < pack_index) {
+		group.first_argument = parameter_index;
+		group.argument_count = 1;
+	} else if (parameter_index == pack_index) {
+		group.first_argument = pack_index;
+		group.argument_count = args.size() - fixed_count;
+	} else {
+		group.first_argument = args.size() - (parameters.size() - parameter_index);
+		group.argument_count = 1;
 	}
-	for (size_t i = 0; i < parameters.size(); ++i) {
-		ItaniumFreeTemplateArgumentGroup group;
-		group.parameter_index = i;
-		if (i < pack_index) {
-			group.first_argument = i;
-			group.argument_count = 1;
-		} else if (i == pack_index) {
-			group.first_argument = pack_index;
-			group.argument_count = args.size() - fixed_count;
-		} else {
-			group.first_argument = args.size() - (parameters.size() - i);
-			group.argument_count = 1;
-		}
-		groups.push_back(group);
-	}
-	return true;
+	return group;
 }
 
 inline bool doesItaniumFreeTemplateArgumentMatchParameter(const TemplateParameterNode& parameter, const TemplateTypeArg& argument) {
@@ -5579,8 +5582,12 @@ inline std::optional<std::string> itaniumTemplateParameterReferenceKey(const Typ
 	return itaniumTemplateParameterKeyForIndex(*index);
 }
 
-// A dependent non-type parameter declared as `T V` carries a bare placeholder
-// TypeIndex, so recover its ordinal from the published type-parameter names.
+// tryGetUnqualifiedCanonicalTemplateParameterIndex already resolves a specifier
+// that publishes its TemplateDeclId/index, and its callers use it first. A
+// dependent non-type parameter declared as `T V` can still carry a bare
+// placeholder TypeIndex with no published parameter identity, so recover its
+// ordinal from the published type-parameter names here. Publishing that
+// identity at parse time would retire this fallback.
 inline std::optional<uint32_t> tryResolveItaniumTemplateParameterIndexForType(const TypeSpecifierNode& type,
 	std::span<const TemplateParameterNode> parameters) {
 	if (!type.type_index().is_valid() || type.has_template_parameter_decl()) {
@@ -5895,8 +5902,9 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 			return {};
 		}
 	}
-	std::vector<ItaniumFreeTemplateArgumentGroup> groups;
-	if (!planItaniumFreeTemplateArgumentGroups(parameters, args, groups)) {
+	size_t pack_index = parameters.size();
+	size_t fixed_count = 0;
+	if (!resolveItaniumFreeTemplateArgumentLayout(parameters, args, pack_index, fixed_count)) {
 		return {};
 	}
 	FrontendContext& frontend = requireFrontendContext();
@@ -5920,7 +5928,9 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 	bool supported_arguments = false;
 	appendItaniumTemplateIdName(context, qualified_name.view(), std::nullopt, [&](ItaniumManglingCtx& output) {
 		output += 'I';
-		for (const ItaniumFreeTemplateArgumentGroup& group : groups) {
+		for (size_t parameter_index = 0; parameter_index < parameters.size(); ++parameter_index) {
+			const ItaniumFreeTemplateArgumentGroup group =
+				itaniumFreeTemplateArgumentGroup(parameter_index, parameters, args, pack_index, fixed_count);
 			const TemplateParameterNode& parameter = parameters[group.parameter_index];
 			const std::span<const TemplateTypeArg> group_arguments = args.subspan(group.first_argument, group.argument_count);
 			for (const TemplateTypeArg& argument : group_arguments) {
