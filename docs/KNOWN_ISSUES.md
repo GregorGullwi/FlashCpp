@@ -605,15 +605,27 @@ deleted declaration's real referent shape with the implicit candidate, and the
 canonical schema follows declarations and canonical parameter shapes. Canonical constructibility still defers to the
 compatibility resolver when an argument is a reference to a class-template
 specialization because strict canonical import does not recover its published
-entity. The implicit copy constructor still hardcodes a `const` parameter
-instead of deriving its cv from subobject copy constructors
-([class.copy.ctor]/8); the class-view regressions use `const volatile`
-subobject copy constructors so they do not depend on that unresolved bug. A
+entity. A
 pre-existing `__is_constructible(D, const D&)` case with a deleted noexcept
 copy and a viable template still reports true. The modular `-fstack-usage`
 build now succeeds warning-clean after adding the missing direct includes and
 sharing the previously unity-only helpers. Remaining identity and
 signature work is recorded in [migration progress](MIGRATION_PROGRESS.md).
+
+## Implicit copy of array data members does not copy every element
+
+FlashCpp's synthesized copy constructor does not copy all elements of an array
+data member. For example, copying a class whose only member is `long long a[2]`
+leaves the destination's `a[1]` at its old value. Regressions must not assert
+later array elements until memberwise copy lowering iterates every element.
+
+## Deleted subobject copy constructors do not delete the enclosing copy
+
+A class whose member declares `M(const M&) = delete` still reports
+`__is_constructible(Outer, const Outer&)` as true. The implicit copy
+constructor's referent cv now follows [class.copy.ctor]/8, but the deleted state
+is not propagated from subobjects. Regressions must avoid asserting the deleted
+state until that propagation is implemented.
 
 ## Non-scalar aggregate members in a constructor initializer list still fail
 
