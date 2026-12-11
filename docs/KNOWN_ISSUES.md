@@ -1428,16 +1428,19 @@ vftables and the base and hierarchy descriptors. Long symbols hash those
 existing spellings. Class exception metadata still uses FlashCpp-private
 labels. Native symbol parity for these cases requires updating the producers.
 
-## Throw and catch do not diagnose a deleted same-type constructor
+## Implicitly deleted copy and move constructors are not diagnosed
 
-Copy-initializing the exception object for `throw` and binding a catch-by-value
-parameter select the class's preferred same-type constructor during code
-generation. Semantic analysis does not check that selection, so a class whose
-copy constructor is deleted is copied through a synthesized same-type
-constructor instead of producing the required diagnostic.
-`AstToIr::requestSameTypeConstructorBodies` excludes deleted members (the
-selection helper never returns one), so the fix belongs in semantic analysis,
-not codegen.
+`StructTypeInfo::deleted_constructors` records only explicit `= delete`
+declarations, so the same-type selection cannot see a copy or move constructor
+that is deleted implicitly by a member, a base, or a user-declared move
+constructor. Copy-initialization such as `Outer copy = source;` and the
+exception object initialization for `throw source` and `catch (Outer by_value)`
+are then accepted instead of reporting the required ill-formed diagnostic; a
+copy-initialization with no viable same-type candidate at all, such as a
+volatile-qualified throw operand, is not diagnosed either. The explicitly
+deleted case is diagnosed from the selected declaration; modeling implicitly
+deleted special members and empty candidate sets as failures is the remaining
+gap.
 
 ## Non-template preference only covers identical ABI parameter lists
 

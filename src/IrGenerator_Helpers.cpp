@@ -919,9 +919,8 @@ void AstToIr::requestSameTypeConstructorBodies(const StructTypeInfo& struct_info
 	// The backend selects through sema's class-level view for both the throw
 	// operand and catch-by-value copies, so request the same choice for each
 	// preference. Duplicate requests collapse on the queue's node identity.
-	// A deleted winner has no body to emit, so it is skipped here. A throw or
-	// catch that copies a class with a deleted same-type constructor is
-	// currently accepted rather than diagnosed; see KNOWN_ISSUES.
+	// Semantic analysis already diagnosed a deleted or inaccessible winner at
+	// the throw or handler, so a deleted selection has no body to emit here.
 	for (const bool prefer_move : {false, true}) {
 		SemanticConstructorSelectionDetails selection_details;
 		const ConstructorDeclarationNode* selected = sema_.selectSameTypeConstructorForClass(struct_info,
