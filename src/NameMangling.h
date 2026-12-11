@@ -1656,8 +1656,19 @@ inline void setItaniumEnclosingOwnerFlag(OutputType& output, StringHandle struct
 	}
 }
 
+inline bool hasAnonymousNamespaceComponent(NamespaceHandle namespace_handle);
+
 inline std::string_view getQualifiedTypeInfoName(const TypeInfo& type_info) {
 	const std::string_view type_name = StringTable::getStringView(type_info.name());
+	const NamespaceHandle ns = type_info.namespaceHandle();
+	if (hasAnonymousNamespaceComponent(ns)) {
+		const std::string_view prefix = gNamespaceRegistry.getQualifiedName(ns);
+		if ((prefix.empty() && type_name.starts_with("::")) ||
+			(!prefix.empty() && type_name.starts_with(prefix) && type_name.substr(prefix.size()).starts_with("::"))) {
+			return type_name;
+		}
+		return gNamespaceRegistry.buildQualifiedIdentifier(ns, type_info.name()).view();
+	}
 	if (type_name.find("::") != std::string_view::npos ||
 		!type_info.namespaceHandle().isValid() ||
 		type_info.namespaceHandle().isGlobal()) {

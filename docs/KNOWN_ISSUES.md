@@ -1330,9 +1330,10 @@ Gate 1 remains open on these active gaps:
   (`int (*)[3]`, which the abstract-declarator projection stores
   indistinguishably from `int* [3]`) all fail the encoder gate instead of
   publishing a synthetic or reversed name.
-- Anonymous-namespace vtables for nested and template owners still use compatibility
-  names, and RTTI for owner shapes whose canonical spelling omits the anonymous
-  namespace still needs that identity. Guard variables and other data symbols
+- Anonymous-namespace vtables for owners without an encodable canonical
+  specialization still use compatibility names, and RTTI for other owner shapes
+  whose canonical spelling omits the anonymous namespace still needs that identity.
+  Guard variables and other data symbols
   also need local binding. Private secondary-vtable names are locally bound for
   anonymous-namespace owners, but still derive from raw owner and base spellings;
   distinct owners with the same spellings in one translation unit can collide

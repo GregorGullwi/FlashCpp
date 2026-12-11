@@ -309,4 +309,26 @@ for source in first second; do
 	'
 done
 
+# Nested and class-template owners must use their complete canonical names for
+# vtables and RTTI in both translation units.
+cat > "$workdir/vtable_owners_expected.txt" <<'EOF'
+d _ZTIN12_GLOBAL__N_13BoxIiEE
+d _ZTIN12_GLOBAL__N_15Outer5InnerE
+d _ZTVN12_GLOBAL__N_13BoxIiEE
+d _ZTVN12_GLOBAL__N_15Outer5InnerE
+r _ZTSN12_GLOBAL__N_13BoxIiEE
+r _ZTSN12_GLOBAL__N_15Outer5InnerE
+EOF
+sort -o "$workdir/vtable_owners_expected.txt" "$workdir/vtable_owners_expected.txt"
+for source in first second; do
+	fixture="$SCRIPT_DIR/multi_tu/anonymous_namespace_vtable_owners_ret42/$source.cpp"
+	"$FLASHCPP" --log-level=1 -std=c++20 -c "$fixture" -o "$workdir/owners_flash.o"
+	"$CXX" -std=c++20 -c "$fixture" -o "$workdir/owners_clang.o"
+	for variant in flash clang; do
+		nm --defined-only "$workdir/owners_$variant.o" | awk '$3 ~ /^_ZT[VIS]/ {print $2, $3}' | sort > "$workdir/owners_$variant.txt"
+	done
+	diff -u "$workdir/vtable_owners_expected.txt" "$workdir/owners_clang.txt"
+	diff -u "$workdir/vtable_owners_expected.txt" "$workdir/owners_flash.txt"
+done
+
 echo "Anonymous-namespace ABI corpus: members, vtables and RTTI checked; pointer NTTP special members stay distinct"

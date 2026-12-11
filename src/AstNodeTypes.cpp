@@ -3931,14 +3931,25 @@ bool StructTypeInfo::buildVTable() {
 		// Use platform-appropriate vtable mangling
 		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::Itanium) {
 			const TypeInfo* owner = own_type_index_.has_value() ? tryGetTypeInfo(*own_type_index_) : nullptr;
-			if (owner != nullptr && !owner->isTemplateInstantiation() && NameMangling::isTranslationUnitLocalClassOwner(*owner) &&
-				StringTable::getStringView(getName()).find("::") == std::string_view::npos) {
-				vtable_sb.append("_ZTV");
+			if (owner != nullptr && NameMangling::isTranslationUnitLocalClassOwner(*owner)) {
 				NameMangling::ItaniumManglingCtx context(vtable_sb);
-				const NamespaceHandle ns = owner->sourceNamespace().isValid() ? owner->sourceNamespace() : owner->namespaceHandle();
-				NameMangling::appendItaniumTypeNameWithSubstitution(context, buildQualifiedNameFromHandle(ns, getName().view()));
-				local_vtable_name = true;
-			} else {
+				if (owner->isTemplateInstantiation()) {
+					CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+					const std::optional<TypeId> type = NameMangling::tryImportCanonicalItaniumMemberOwner(table, *owner);
+					if (type.has_value()) {
+						vtable_sb.append("_ZTV");
+						local_vtable_name = NameMangling::tryAppendCanonicalItaniumSpecialMemberOwner(context, table, *type, {});
+						if (!local_vtable_name) {
+							vtable_sb.reset();
+						}
+					}
+				} else {
+					vtable_sb.append("_ZTV");
+					NameMangling::appendItaniumTypeNameWithSubstitution(context, NameMangling::getQualifiedTypeInfoName(*owner));
+					local_vtable_name = true;
+				}
+			}
+			if (!local_vtable_name) {
 				vtable_sb.append(NameMangling::generateItaniumSpecialName("_ZTV", StringTable::getStringView(getName())));
 			}
 		} else {
