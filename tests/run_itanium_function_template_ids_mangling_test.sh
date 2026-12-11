@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 FLASHCPP="${1:-$REPO_ROOT/x64/Debug/FlashCpp}"
 CXX="${CXX:-clang++}"
 
-workdir="$(mktemp -d /tmp/opencode/flashcpp_itanium_function_template_ids_XXXXXX)"
+workdir="$(mktemp -d "${TMPDIR:-/tmp}/flashcpp_itanium_function_template_ids_XXXXXX")"
 trap 'rm -rf "$workdir"' EXIT
 
 cat > "$workdir/corpus.cpp" <<'EOF'
