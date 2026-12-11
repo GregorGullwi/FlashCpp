@@ -129,6 +129,118 @@ template<class T>
 int nested_type_argument() {
 	return static_cast<int>(sizeof(T));
 }
+
+// [temp.param]/6 ignores top-level cv on a non-type parameter; the literal type
+// is the cv-unqualified declared type, not the cv-qualified spelling.
+template<const int N>
+int const_int_nttp(int value) {
+	return N + value;
+}
+
+template<volatile int N>
+int volatile_int_nttp() {
+	return N;
+}
+
+template<const long long N>
+int const_wide_nttp() {
+	return static_cast<int>(N);
+}
+
+template<int* const P>
+int top_const_pointer_nttp() {
+	return P == nullptr ? 1 : 0;
+}
+
+// A dependent non-type parameter declared on a type parameter keeps its pointer
+// wrapper; the literal type is the substituted concrete pointee.
+template<class T, T* P>
+int dependent_pointer_nttp(int value) {
+	return P == nullptr ? value : -1;
+}
+
+template<class T, const T* P>
+int dependent_const_pointer_nttp(int value) {
+	return P == nullptr ? value : -1;
+}
+
+template<char16_t C>
+int char16_nttp() {
+	return static_cast<int>(C);
+}
+
+template<char32_t C>
+int char32_nttp() {
+	return static_cast<int>(C);
+}
+
+template<wchar_t C>
+int wchar_nttp() {
+	return static_cast<int>(C);
+}
+
+template<char8_t C>
+int char8_nttp() {
+	return static_cast<int>(C);
+}
+
+// 64-bit unsigned enumeration: the literal keeps the full unsigned bit pattern
+// of the underlying type instead of a negative spelling.
+enum BigEnum : unsigned long long {
+	BigA = 0xFFFFFFFFFFFFFFFFull
+};
+
+template<BigEnum E>
+int big_enum_nttp() {
+	return 0;
+}
+
+template<auto V>
+int big_auto_nttp(short value) {
+	return static_cast<int>(V == BigA) + value;
+}
+
+// A dependent array bound on a pointer-to-array parameter resolves for the
+// instantiated signature; the pattern's symbolic bound keeps the $hash symbol.
+template<int N>
+int dependent_array_bound(int (*value)[N]) {
+	return value != nullptr ? N : 0;
+}
+
+// Shapes whose template-id has no ABI-publishable spelling: they must keep the
+// legacy $hash symbol and still compile, link, and run.
+template<double D>
+int floating_nttp() {
+	// The value is not read here: a floating non-type parameter used in an
+	// expression trips a separate documented substitution gap, and this
+	// regression only needs the instantiation symbol.
+	return 0;
+}
+
+template<class... A, class... B>
+int two_packs(A..., B...) {
+	return static_cast<int>(sizeof...(A) + sizeof...(B));
+}
+
+template<class... Ts>
+int pack_pointer(Ts*...) {
+	return static_cast<int>(sizeof...(Ts));
+}
+}
+
+namespace test_itanium_function_template_ids {
+namespace nested {
+struct Owner {
+	int member;
+};
+int use_owner(Owner* value) {
+	return value->member;
+}
+template<class T>
+int nested_sink(T value) {
+	return static_cast<int>(sizeof(T)) + value.member;
+}
+}
 }
 
 int main() {
@@ -164,5 +276,34 @@ int main() {
 	failures += bool_pack<>() != 0;
 	failures += nested_type_argument<Box<Box<Widget>>>() != static_cast<int>(sizeof(Box<Box<Widget>>));
 	failures += nested_type_argument<const Widget*>() != static_cast<int>(sizeof(const Widget*));
+	failures += const_int_nttp<4>(5) != 9;
+	failures += volatile_int_nttp<6>() != 6;
+	failures += const_wide_nttp<7LL>() != 7;
+	failures += top_const_pointer_nttp<nullptr>() != 1;
+	failures += dependent_pointer_nttp<int, nullptr>(8) != 8;
+	failures += dependent_const_pointer_nttp<int, nullptr>(9) != 9;
+	failures += char16_nttp<u'a'>() != 97;
+	failures += char32_nttp<U'b'>() != 98;
+	failures += wchar_nttp<L'c'>() != 99;
+	failures += char8_nttp<u8'd'>() != 100;
+	failures += big_enum_nttp<BigA>() != 0;
+	failures += big_auto_nttp<BigA>(static_cast<short>(10)) != 11;
+	nested::Owner owner{11};
+	failures += nested::nested_sink<nested::Owner>(owner) != static_cast<int>(sizeof(nested::Owner)) + 11;
+	failures += test_itanium_function_template_ids::nested::use_owner(&owner) != 11;
+	int array[3] = {1, 2, 3};
+	int (*array_pointer)[3] = &array;
+	failures += dependent_array_bound<3>(array_pointer) != 3;
+	failures += dependent_array_bound<3>(nullptr) != 0;
+	failures += floating_nttp<1.5>() != 0;
+	failures += two_packs<int, char, long, short>(1, 'c', 2L, short{3}) != 4;
+	failures += pack_pointer<int, long>(nullptr, nullptr) != 2;
+	failures += nested_type_argument<int (*)[3]>() <= 0;
+	struct Local {
+		int value;
+	};
+	enum LocalEnum { LocalA = 3 };
+	failures += nested_type_argument<Local>() != static_cast<int>(sizeof(Local));
+	failures += nested_type_argument<LocalEnum>() != static_cast<int>(sizeof(LocalEnum));
 	return failures;
 }

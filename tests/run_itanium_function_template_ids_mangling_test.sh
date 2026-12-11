@@ -3,13 +3,27 @@
 # FlashCpp and clang++ must emit the same defined _Z symbols for this source,
 # the names are pinned against fixed clang spellings, and no proprietary $hash
 # template symbol may reach the object file. The second half checks that the
-# nullptr/typed-identity regression's free-function shapes are canonical.
+# nullptr/typed-identity regression's free-function shapes are canonical, and
+# that shapes with no ABI-publishable name still fall back to $hash instead of
+# publishing a wrong or non-demanglable name.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 FLASHCPP="${1:-$REPO_ROOT/x64/Debug/FlashCpp}"
 CXX="${CXX:-clang++}"
+
+# The pinned spellings are clang's; a different major version changes them (for
+# example GCC 13 spells `Tn`/`Tp`/`LDn0E` differently), so fail with an explicit
+# message instead of a mystifying name diff when the toolchain drifts.
+if ! CXX_VERSION="$("$CXX" --version 2>&1 | head -n 1)"; then
+	echo "cannot run the reference compiler '$CXX'" >&2
+	exit 1
+fi
+if [ "$("$CXX" -dumpversion | cut -d. -f1)" != "18" ]; then
+	echo "the Itanium template-id corpus is pinned to clang 18, found: $CXX_VERSION" >&2
+	exit 1
+fi
 
 workdir="$(mktemp -d "${TMPDIR:-/tmp}/flashcpp_itanium_function_template_ids_XXXXXX")"
 trap 'rm -rf "$workdir"' EXIT
@@ -110,6 +124,55 @@ template<class T>
 int sink() { return 0; }
 template<class T, class U>
 int sink_two() { return 0; }
+
+// Top-level cv on a non-type parameter type is ignored by [temp.param]/6, so
+// the <expr-primary> literal type keeps only pointee cv.
+enum BigEnum : unsigned long long {
+	BigA = 0xFFFFFFFFFFFFFFFFull
+};
+template<BigEnum E>
+int nt_big_enum() { return 0; }
+template<const int N>
+int nt_const_int(int) { return 0; }
+template<volatile int N>
+int nt_volatile_int() { return 0; }
+template<const long long N>
+int nt_const_ll() { return 0; }
+template<int* const P>
+int nt_top_const_ptr() { return 0; }
+
+// A dependent non-type parameter declared on a type parameter keeps the pointer
+// wrapper in its <template-param-decl> and substitutes the concrete pointee.
+template<class T, T* P>
+int dep_ptr(int) { return 0; }
+template<class T, T** P>
+int dep_ptr_ptr(int) { return 0; }
+template<class T, const T* P>
+int dep_const_ptr(int) { return 0; }
+template<class T, T* const P>
+int dep_top_const_ptr(int) { return 0; }
+
+template<char16_t C>
+int nt_char16() { return 0; }
+template<char32_t C>
+int nt_char32() { return 0; }
+template<wchar_t C>
+int nt_wchar() { return 0; }
+template<char8_t C>
+int nt_char8() { return 0; }
+}
+
+// Nested-namespace types exercise longest-prefix substitution: the symbol's own
+// name already registered `abi::nested`, so the type back-references it once.
+namespace abi {
+namespace nested {
+struct Owner {
+	int member;
+};
+template<class T>
+int nested_sink() { return 0; }
+int nested_use(Owner* value) { return value->member; }
+}
 }
 
 int main() {
@@ -181,6 +244,22 @@ int main() {
 	failures += sink<const int* const*>();
 	failures += sink_two<int (*)(long), int (*)(long)>();
 	failures += sink_two<int Owner::*, int Owner::*>();
+	failures += nt_big_enum<BigA>();
+	failures += auto_value<BigA>(1);
+	failures += nt_const_int<4>(1);
+	failures += nt_volatile_int<5>();
+	failures += nt_const_ll<6LL>();
+	failures += nt_top_const_ptr<nullptr>();
+	failures += dep_ptr<int, nullptr>(1);
+	failures += dep_ptr_ptr<int, nullptr>(1);
+	failures += dep_const_ptr<int, nullptr>(1);
+	failures += dep_top_const_ptr<int, nullptr>(1);
+	failures += nt_char16<u'a'>();
+	failures += nt_char32<U'b'>();
+	failures += nt_wchar<L'c'>();
+	failures += nt_char8<u8'd'>();
+	failures += abi::nested::nested_sink<abi::nested::Owner>();
+	failures += abi::nested::nested_use(nullptr);
 	(void)box_int;
 	(void)box_widget;
 	return failures;
@@ -191,36 +270,56 @@ cat > "$workdir/expected.txt" <<'EOF'
 _ZN3abi10auto_valueITnDaLb1EEEis
 _ZN3abi10auto_valueITnDaLDn0EEEis
 _ZN3abi10auto_valueITnDaLi42EEEis
+_ZN3abi10auto_valueITnDaLNS_7BigEnumE18446744073709551615EEEis
 _ZN3abi10auto_valueITnDaLNS_9PlainEnumEn3EEEis
 _ZN3abi10auto_valueITnDaLsn3EEEis
 _ZN3abi10nt_nullptrILDn0EEEis
 _ZN3abi10pack_afterIiJlcEEEiT_DpT0_
 _ZN3abi10pack_typesIJEEEiDpT_
 _ZN3abi10pack_typesIJilcEEEiDpT_
+_ZN3abi11dep_ptr_ptrIiTnPPT_LPPi0EEEii
+_ZN3abi11nt_big_enumILNS_7BigEnumE18446744073709551615EEEiv
+_ZN3abi11nt_const_llILx6EEEiv
 _ZN3abi11pack_valuesIJLi1ELi2ELi3EEEEiv
 _ZN3abi11pack_valuesITpTniJEEEiv
 _ZN3abi11repeat_pairIiNS_6WidgetEEEiT_T0_PS2_PS3_
 _ZN3abi11repeat_sameIiEEiT_S1_PS1_
 _ZN3abi11repeat_sameINS_6WidgetEEEiT_S2_PS2_
+_ZN3abi12nt_const_intILi4EEEii
 _ZN3abi12nt_const_ptrILPKi0EEEiv
 _ZN3abi13const_ptr_argINS_6WidgetEEEiPKT_PS2_
+_ZN3abi13dep_const_ptrIiTnPKT_LPKi0EEEii
 _ZN3abi14nt_scoped_enumILNS_10ScopedEnumE5EEEiv
 _ZN3abi15dependent_valueIiTnT_Li9EEEiS1_
+_ZN3abi15nt_volatile_intILi5EEEiv
 _ZN3abi16nt_member_objectILMNS_5OwnerEi0EEEiv
+_ZN3abi16nt_top_const_ptrILPi0EEEiv
 _ZN3abi16pack_empty_typesIJEEEiv
+_ZN3abi17dep_top_const_ptrIiTnPT_LPi0EEEii
 _ZN3abi17pack_empty_valuesITpTniJEEEiv
 _ZN3abi18nt_member_functionILMNS_5OwnerEFisE0EEEiv
+_ZN3abi4sinkIA3_iEEiv
 _ZN3abi4sinkIKNS_6WidgetEEEiv
+_ZN3abi4sinkIMNS_5OwnerEFisEEEiv
+_ZN3abi4sinkIMNS_5OwnerEiEEiv
 _ZN3abi4sinkINS_3BoxIiEEEEiv
 _ZN3abi4sinkINS_3BoxINS1_INS_6WidgetEEEEEEEiv
 _ZN3abi4sinkINS_3BoxINS_6WidgetEEEEEiv
 _ZN3abi4sinkINS_6WidgetEEEiv
+_ZN3abi4sinkINS_9PlainEnumEEEiv
+_ZN3abi4sinkIPFilEEEiv
+_ZN3abi4sinkIPKPKiEEiv
 _ZN3abi4sinkIPNS_6WidgetEEEiv
+_ZN3abi4sinkIPVKNS_3BoxIiEEEEiv
+_ZN3abi4sinkIRA4_iEEiv
 _ZN3abi4sinkIRNS_6WidgetEEEiv
 _ZN3abi5nt_llILx5EEEiv
+_ZN3abi6nested10nested_useEPNS0_5OwnerE
+_ZN3abi6nested11nested_sinkINS0_5OwnerEEEiv
 _ZN3abi6nt_intILi4EEEii
 _ZN3abi6nt_intILin4EEEii
 _ZN3abi6nt_ullILy18446744073709551615EEEiv
+_ZN3abi7dep_ptrIiTnPT_LPi0EEEii
 _ZN3abi7nt_boolILb1EEEiv
 _ZN3abi7nt_charILc97EEEiv
 _ZN3abi7nt_enumILNS_9PlainEnumE3EEEiv
@@ -229,26 +328,22 @@ _ZN3abi7nt_uintILj2EEEiv
 _ZN3abi8by_valueINS_5SmallEEEiT_S2_
 _ZN3abi8mixed_tvIsLi8EEEiT_
 _ZN3abi8mixed_vtILi13ElEEiT0_
+_ZN3abi8nt_char8ILDu100EEEiv
+_ZN3abi8nt_wcharILw99EEEiv
+_ZN3abi8sink_twoIMNS_5OwnerEiS2_EEiv
 _ZN3abi8sink_twoINS_3BoxIiEENS1_INS_6WidgetEEEEEiv
+_ZN3abi8sink_twoIPFilES2_EEiv
 _ZN3abi8type_oneIiEEiT_
 _ZN3abi8type_ptrIiEEiPT_S2_
 _ZN3abi8type_refIiEEiRT_RKS1_
 _ZN3abi8type_twoIilEEiT_T0_
+_ZN3abi9nt_char16ILDs97EEEiv
+_ZN3abi9nt_char32ILDi98EEEiv
 _ZN3abi9pack_autoITpTnDaJEEEiv
 _ZN3abi9pack_autoITpTnDaJLi1ELl2ELDn0ELb1EEEEiv
 _ZN3abi9pack_boolIJLb1ELb0EEEEiv
 _ZN3abi9pack_boolITpTnbJEEEiv
 _ZN3abi9type_sameINS_6WidgetEEET_S2_S2_
-_ZN3abi4sinkIA3_iEEiv
-_ZN3abi4sinkIMNS_5OwnerEFisEEEiv
-_ZN3abi4sinkIMNS_5OwnerEiEEiv
-_ZN3abi4sinkINS_9PlainEnumEEEiv
-_ZN3abi4sinkIPFilEEEiv
-_ZN3abi4sinkIPKPKiEEiv
-_ZN3abi4sinkIPVKNS_3BoxIiEEEEiv
-_ZN3abi4sinkIRA4_iEEiv
-_ZN3abi8sink_twoIMNS_5OwnerEiS2_EEiv
-_ZN3abi8sink_twoIPFilES2_EEiv
 EOF
 
 cat > "$workdir/null_expected.txt" <<'EOF'
@@ -277,6 +372,74 @@ if grep -q '\$' "$workdir/flash.txt"; then
 	echo "FlashCpp emitted a proprietary \$hash function-template symbol" >&2
 	exit 1
 fi
+# Every expected id is a defined _Z symbol, so the filtered comparison above can
+# only miss one if a malformed name escaped the pattern; the total count keeps a
+# vanished symbol from passing silently.
+expected_count="$(wc -l < "$workdir/expected.sorted.txt")"
+for variant in flash clang; do
+	total_count="$(nm -g --defined-only "$workdir/$variant.o" | awk '$2 ~ /^[TW]$/ && $3 ~ /^_Z/ {print $3}' | sort -u | wc -l)"
+	if [ "$total_count" -ne "$expected_count" ]; then
+		echo "$variant defined $total_count mangled symbols, expected $expected_count" >&2
+		exit 1
+	fi
+done
+
+# Shapes with no ABI-publishable spelling must keep the legacy $hash symbol.
+# A canonical `_ZN2fc...` name for any of them means a synthetic local or
+# anonymous type, an ambiguous pointer-to-array type-id, or an unrepresentable
+# dependent bound reached the encoder and published a wrong name.
+cat > "$workdir/fallback.cpp" <<'EOF'
+namespace fc {
+template<class T>
+int sink() { return 0; }
+typedef struct {
+	int x;
+} AnonStruct;
+template<int N>
+int dep_array(int (*)[N]) { return 0; }
+template<double D>
+int floating() { return 0; }
+template<class... A, class... B>
+int two_packs(A..., B...) { return 0; }
+template<class... Ts>
+int pack_ptr(Ts*...) { return 0; }
+}
+
+int main() {
+	struct Local {
+		int x;
+	};
+	enum LocalEnum { LocalA = 1 };
+	int array[2] = {1, 2};
+	int (*pointer)[2] = &array;
+	int failures = 0;
+	failures += fc::sink<fc::AnonStruct>();
+	failures += fc::sink<Local>();
+	failures += fc::sink<LocalEnum>();
+	failures += fc::sink<int (*)[3]>();
+	failures += fc::dep_array<2>(pointer);
+	failures += fc::floating<1.5>();
+	failures += fc::two_packs<int, char, long, short>(1, 'c', 2L, short{3});
+	failures += fc::pack_ptr<int, long>(nullptr, nullptr);
+	return failures;
+}
+EOF
+"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/fallback.cpp" -o "$workdir/fallback.o"
+nm -g --defined-only "$workdir/fallback.o" | awk '$2 ~ /^[TW]$/ && $3 ~ /^_Z/ {print $3}' | sort -u > "$workdir/fallback.txt"
+if grep -qE '__anonymous_|\$local\$' "$workdir/fallback.txt"; then
+	echo "FlashCpp published a synthetic or local nominal name in a template id" >&2
+	exit 1
+fi
+for shape in sink dep_array floating two_packs pack_ptr; do
+	if ! grep -qE "_ZN2fc[0-9]+$shape" "$workdir/fallback.txt"; then
+		echo "missing the $shape fallback instantiation" >&2
+		exit 1
+	fi
+	if grep -E "_ZN2fc[0-9]+$shape" "$workdir/fallback.txt" | grep -vq '\$'; then
+		echo "FlashCpp published an ABI name for unsupported shape $shape" >&2
+		exit 1
+	fi
+done
 
 # The nullptr/typed-identity regression mixes instantiation syntaxes; only its
 # free-function shapes are in this slice, so compare those names directly.
@@ -296,4 +459,4 @@ if ! diff -u "$workdir/null_expected.sorted.txt" "$workdir/null_flash.txt"; then
 	exit 1
 fi
 
-echo "Itanium function-template ABI corpus: $(wc -l < "$workdir/expected.sorted.txt") symbols and 4 nullptr/typed-identity names match clang"
+echo "Itanium function-template ABI corpus: $(wc -l < "$workdir/expected.sorted.txt") symbols and 4 nullptr/typed-identity names match clang; unsupported shapes keep \$hash"

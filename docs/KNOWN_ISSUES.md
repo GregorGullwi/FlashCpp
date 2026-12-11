@@ -1306,11 +1306,34 @@ Gate 1 remains open on these active gaps:
 - Itanium free-function templates still fall back to `$hash` spellings for
   constrained and template-template parameters, member/static/trailing-return
   shapes, dependent `Box<T>`-style parameter or return types, non-null object,
-  function, and member pointer template arguments, and `auto` member-pointer
-  values whose deduced type the front end currently discards. Integral,
-  nullptr, typed null pointer/member pointer, enum, `auto`/`decltype(auto)`,
-  `T V`, type, array, pointer, reference, cv-qualified, callable/member-pointer,
-  nested-specialization, and pack arguments now encode canonically.
+  function, and member pointer template arguments, `auto` member-pointer values
+  whose deduced type the front end currently discards, floating and
+  class/structural non-type arguments, multiple parameter packs in one
+  parameter list, wrapped pack expansions (`Ts*...`, `const Ts&...`), and
+  reference non-type parameters (which the parser still rejects with
+  `ReferenceNonTypeTemplateParameterUnsupported`). A pointer-to-array parameter
+  with a dependent bound (`template<int N> f(int (*)[N])`) keeps the legacy
+  `$hash` symbol because the pattern's signature cannot encode the bound
+  symbolically; the instantiated signature resolves the concrete extent.
+  Integral, nullptr, typed null pointer/member pointer, enum, `auto`/`decltype(auto)`,
+  dependent `T`/`T*`/`const T*` declarations, type, array, pointer, reference,
+  cv-qualified, callable/member-pointer, nested-specialization, and pack
+  arguments now encode canonically. Nominal arguments with no ABI-publishable
+  name stay on the legacy symbol: a function-local class or enum, a typedef'd
+  anonymous struct/enum, and a flat pointer-to-array type-id (`int (*)[3]`,
+  which the abstract-declarator projection stores indistinguishably from
+  `int* [3]`) all fail the encoder gate instead of publishing a synthetic or
+  reversed name.
+- Clang 18 and GCC 13 disagree on dependent and `nullptr` template-parameter
+  spellings (`TnPT_`/`Tp...J...E`/`Dn0` versus the pre-issue-47 `Tn`/`Tp`/
+  `LDn0E` forms). FlashCpp follows clang 18, so its objects do not link against
+  GCC 13 instantiations of those shapes.
+- A floating non-type template parameter used in an expression aborts with
+  `std::get: wrong index for variant` instead of falling back; the instantiating
+  symbol itself still mangles through the legacy `$hash` path.
+- A qualified free-function call through a using-directive into a nested
+  namespace (`using namespace a; nested::use_owner(...)`) reports
+  `UndeclaredQualifiedIdentifier`; the fully qualified spelling works.
 - COFF constructor templates retain compatibility mangling for unsupported
   argument kinds, unrepresented pack boundaries, and unresolved canonical types.
   A caller with only out-of-line class-template constructor declarations can

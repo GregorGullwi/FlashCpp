@@ -2513,26 +2513,49 @@ void Parser::applySubstitutedFunctionParameterArrayBounds(
 		}
 		return {};
 	};
-	auto resolve_dimension = [&](const ASTNode& dimension_expr) -> size_t {
+	auto try_resolve_dimension = [&](const ASTNode& dimension_expr) -> std::optional<size_t> {
 		const StringHandle dimension_parameter_name = bound_parameter_name(dimension_expr);
 		if (dimension_parameter_name.isValid()) {
 			if (const TemplateTypeArg* arg = findTemplateArgByName(
 					StringTable::getStringView(dimension_parameter_name),
 					template_params,
 					template_args);
-				arg != nullptr && arg->is_value) {
-				if (arg->value <= 0) {
-					report_unresolved_bound();
-				}
+				arg != nullptr && arg->is_value && arg->value > 0) {
 				return static_cast<size_t>(arg->value);
 			}
 		}
-		auto bound = evaluateDependentNTTPExpression(dimension_expr, template_params, template_args);
+		const std::optional<TemplateTypeArg> bound = evaluateDependentNTTPExpression(dimension_expr, template_params, template_args);
 		if (!bound.has_value() || !bound->is_value || bound->value <= 0) {
-			report_unresolved_bound();
+			return std::nullopt;
 		}
 		return static_cast<size_t>(bound->value);
 	};
+	auto resolve_dimension = [&](const ASTNode& dimension_expr) -> size_t {
+		const std::optional<size_t> resolved = try_resolve_dimension(dimension_expr);
+		if (!resolved.has_value()) {
+			report_unresolved_bound();
+		}
+		return *resolved;
+	};
+
+	// C++20 [dcl.ptr]/1: a pointer-to-array parameter (`T (*p)[N]`) keeps its
+	// bounds on the pointee as an ordered declarator. A dependent bound is stored
+	// as an unevaluated array component plus the declaration's bound expression,
+	// so resolve it for the instantiated signature. A bound that stays dependent
+	// keeps the component unevaluated and the canonical encoder fails closed.
+	if (type_spec.has_pointee_array_declarator() && type_spec.has_ordered_declarator() && !param_decl.array_dimensions().empty()) {
+		size_t array_components = 0;
+		for (const DeclaratorComponent& component : type_spec.declarator_components()) {
+			if (component.kind == DeclaratorComponentKind::Array || component.kind == DeclaratorComponentKind::UnknownBoundArray) {
+				++array_components;
+			}
+		}
+		if (array_components == param_decl.array_dimensions().size() &&
+			resolveOrderedDeclaratorArrayBounds(type_spec, param_decl.array_dimensions(), try_resolve_dimension)) {
+			param_decl.set_array_dimensions({});
+		}
+		return;
+	}
 
 	if (type_spec.is_reference() || type_spec.is_rvalue_reference()) {
 		// A reference-to-array parameter keeps its bound outside the reference,

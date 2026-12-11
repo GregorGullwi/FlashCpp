@@ -20,7 +20,7 @@ jobs:
       - name: Install Clang
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang
+          sudo apt-get install -y clang clang-18
 
       - name: Run Runner Self-Tests
         run: bash tests/runner/run_runner_self_tests.sh
@@ -59,4 +59,6 @@ jobs:
         run: bash tests/run_unused_polymorphic_vftable_test.sh x64/Sharded/FlashCpp
 
       - name: Itanium free-function-template ABI corpus
+        env:
+          CXX: clang++-18
         run: bash tests/run_itanium_function_template_ids_mangling_test.sh x64/Sharded/FlashCpp
