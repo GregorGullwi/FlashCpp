@@ -158,11 +158,12 @@ ELFIO::relocation_section_accessor* ElfFileWriter::getOrCreateDataRelRoRelocatio
 }
 
 void ElfFileWriter::add_global_variable_data(std::string_view var_name, size_t size_in_bytes,
-											 bool is_initialized, std::span<const char> init_data, bool is_rodata,
-											 bool is_selectany, bool has_absolute_relocation) {
+	bool is_initialized, std::span<const char> init_data, bool is_rodata, bool is_selectany, bool has_absolute_relocation, bool is_translation_unit_local) {
 	// C++ vague linkage maps to weak storage on ELF: duplicate definitions of a
 	// compiler-generated descriptor (or of a selectany object) merge at link time.
-	const unsigned char symbol_binding = is_selectany ? ELFIO::STB_WEAK : ELFIO::STB_GLOBAL;
+	const unsigned char symbol_binding = is_translation_unit_local
+		? ELFIO::STB_LOCAL
+		: (is_selectany ? ELFIO::STB_WEAK : ELFIO::STB_GLOBAL);
 	if (g_enable_debug_output) {
 		std::cerr << "Adding global variable: " << var_name
 				  << " size=" << size_in_bytes

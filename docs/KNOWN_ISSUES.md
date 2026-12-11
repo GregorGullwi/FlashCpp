@@ -1355,17 +1355,22 @@ Gate 1 remains open on these active gaps:
   Nested enums are not yet published with declaration `EntityId`s, so their
   anonymous-namespace RTTI names stay on the compatibility path until enum
   declaration identity is available.
-  Guard variables and other data symbols
-  also need local binding. Private secondary-vtable names are locally bound for
+  Namespace-owned data definitions in anonymous namespaces now receive local
+  ELF binding, including static data members of published anonymous-namespace
+  class owners; their data-name spellings remain on compatibility encoders.
+  Function-local Itanium guard variables are not emitted yet. The separate ELF
+  string-literal path still publishes `.L.str.N` as global symbols, so equal
+  counter values can collide across translation units. Private
+  secondary-vtable names are locally bound for
   anonymous-namespace owners, but still derive from raw owner and base spellings;
   distinct owners with the same spellings in one translation unit can collide
   before object emission. Separately emitted RTTI for same-spelled anonymous
   types can compare equal with libstdc++ because the emitted type-name bytes
   lack its non-unique-name marker; local binding alone does not provide runtime
-  type identity. Internal linkage is otherwise still modeled only through the
-  anonymous-namespace path:
-  `static` functions and every other `static`-declared entity are emitted with
-  global or weak binding and can collide across translation units. COFF has no
+  type identity. Internal linkage outside anonymous namespaces remains
+  incomplete: `static` functions and namespace-scope `static` data definitions
+  are emitted with global or weak binding and can collide across translation
+  units. COFF has no
   local-binding path at all, so the two-translation-unit anonymous-namespace
   regression is Linux-only (`run_all_tests.ps1` excludes it). A class with
   virtual bases in an anonymous namespace keeps the existing complete/base

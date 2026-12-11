@@ -1891,6 +1891,7 @@ void AstToIr::endStructDeclarationCodegen(const StructDeclarationNode& node) {
 
 					GlobalVariableDeclOp op;
 					op.type_index = static_member.type_index;
+					op.is_translation_unit_local = NameMangling::isTranslationUnitLocalClassOwner(*type_info);
 					op.size_in_bits = SizeInBits{static_cast<int>(static_member.size * 8)};
 					op.var_name = name_handle;  // Phase 3: Now using StringHandle instead of string_view
 

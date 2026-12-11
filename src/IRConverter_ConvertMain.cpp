@@ -7267,6 +7267,7 @@ void IrToObjConverter<TWriterClass>::handleGlobalVariableDecl(const IrInstructio
 	global_info.is_rodata = op.is_rodata;
 	global_info.is_extern_only = op.is_extern_only;
 	global_info.is_selectany = op.is_selectany;
+	global_info.is_translation_unit_local = op.is_translation_unit_local;
 
 		// Copy raw init data if present
 	if (op.is_initialized) {
@@ -18126,7 +18127,7 @@ void IrToObjConverter<TWriterClass>::finalizeSections() {
 		}
 		const bool has_absolute_relocation = global.reloc_target.isValid() || !global.data_relocations.empty();
 		writer.add_global_variable_data(StringTable::getStringView(global.name), global.size_in_bytes, global.is_initialized, global.init_data, global.is_rodata,
-										global.is_selectany, has_absolute_relocation);
+										global.is_selectany, has_absolute_relocation, global.is_translation_unit_local);
 	}
 
 		// Emit data section relocations for pointer/reference globals initialized with &symbol
