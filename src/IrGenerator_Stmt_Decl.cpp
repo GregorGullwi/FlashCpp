@@ -407,60 +407,37 @@ std::optional<bool> AstToIr::getSameTypeConstructorPreference(const ASTNode& ini
 	if (target_type.category() != TypeCategory::Struct || !target_type.type_index().is_valid()) {
 		return std::nullopt;
 	}
-	if (const ConstructorDeclarationNode* selected = sema_.getPublishedInitializerConstructor(init_node);
-		selected != nullptr && !selected->parameter_nodes().empty() && selected->parameter_nodes()[0].is<DeclarationNode>()) {
+	const auto sameTypePreference = [&](const ConstructorDeclarationNode* selected) -> std::optional<bool> {
+		if (selected == nullptr || selected->parameter_nodes().empty() ||
+			!selected->parameter_nodes()[0].is<DeclarationNode>()) {
+			return std::nullopt;
+		}
 		const TypeSpecifierNode& param_type = selected->parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
-		if ((param_type.is_lvalue_reference() || param_type.is_rvalue_reference()) &&
-			isSameStructTypeForInitialization(param_type.type_index(), target_type.type_index())) {
-			return param_type.is_rvalue_reference();
+		if ((!param_type.is_reference() && !param_type.is_rvalue_reference()) ||
+			!isSameStructTypeForInitialization(param_type.type_index(), target_type.type_index())) {
+			return std::nullopt;
 		}
+		return param_type.is_rvalue_reference();
+	};
+	// Sema's ExprId-keyed selection fact is the authority when published. The
+	// remaining decision only needs the published source category; callers rank
+	// the same candidate set once through selectPublishedOrClassSameTypeConstructor.
+	if (auto published = sameTypePreference(sema_.getPublishedInitializerConstructor(init_node));
+		published.has_value()) {
+		return published;
 	}
-
-	std::optional<TypeIndex> init_type_index{};
-	std::optional<ValueCategory> source_category{};
-
-	// Sema's published slot category is the authority for copy-vs-move selection.
-	// The overload-argument reference qualifier is only a compatibility fallback
-	// for shapes that never received a semantic slot, such as codegen-synthesized
-	// expressions in non-normalized bodies.
-	if (init_node.is<ExpressionNode>()) {
-		const ExpressionNode& expression = init_node.as<ExpressionNode>();
-		const void* key = &expression;
-		if (const auto slot = sema_.getSlot(key); slot.has_value() && slot->has_type()) {
-			// A stale slot can survive template replay or speculative parsing, so
-			// validate the id before materializing its descriptor.
-			const CanonicalTypeDesc* descriptor = sema_.typeContext().find(slot->type_id);
-			if (descriptor != nullptr) {
-				init_type_index = descriptor->type_index;
-				source_category = sema_.expressionSourceValueCategory(ASTNode(&expression));
-			}
-		}
-	}
-	if (!init_type_index.has_value()) {
-		if (std::optional<TypeSpecifierNode> init_type_opt = tryBuildCodegenOverloadResolutionArgType(init_node);
-			init_type_opt.has_value()) {
-			init_type_index = init_type_opt->type_index();
-			source_category = init_type_opt->is_rvalue_reference() ? ValueCategory::XValue
-																: (init_type_opt->is_lvalue_reference() ? ValueCategory::LValue
-																									   : ValueCategory::PRValue);
-		} else if (init_node.is<ExpressionNode>()) {
-			TypeSpecifierQueryResult init_type_query = sema_.parserSemanticServices().getExpressionTypeQueryFromLowering(init_node);
-			if (init_type_query.state == TypeSpecifierQueryResult::State::Available &&
-				init_type_query.type.has_value()) {
-				init_type_index = init_type_query.type->type_index();
-				source_category = init_type_query.type->is_rvalue_reference() ? ValueCategory::XValue
-																		  : (init_type_query.type->is_lvalue_reference() ? ValueCategory::LValue
-																														  : ValueCategory::PRValue);
-			}
-		}
-	}
-
-	if (!init_type_index.has_value() ||
-		!isSameStructTypeForInitialization(*init_type_index, target_type.type_index())) {
+	if (!init_node.is<ExpressionNode>()) {
 		return std::nullopt;
 	}
-
-	return source_category.value_or(ValueCategory::PRValue) == ValueCategory::XValue;
+	const TypeSpecifierQueryResult init_query = sema_.parserSemanticServices().getExpressionTypeQuery(init_node);
+	if (!init_query.hasValue() || init_query.type->category() != TypeCategory::Struct ||
+		!isSameStructTypeForInitialization(init_query.type->type_index(), target_type.type_index())) {
+		return std::nullopt;
+	}
+	// Sema's published source category is the authority for copy-vs-move. Do not
+	// recover it from a TypeSpecifierNode reference marker; the caller ranks the
+	// same candidate set once through selectPublishedOrClassSameTypeConstructor.
+	return sema_.expressionSourceValueCategory(init_node) == ValueCategory::XValue;
 }
 
 const ConstructorDeclarationNode* AstToIr::getPublishedSameTypeConstructor(const ASTNode& init_node, const TypeSpecifierNode& target_type) const {
@@ -3629,16 +3606,12 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 						bool is_same_type_rvalue_init =
 							isSameTypeXValueSource(init_node, init_operands, type_node);
 						if (!is_same_type_rvalue_init && init_node.is<ExpressionNode>()) {
-							TypeSpecifierQueryResult init_type_query =
-								sema_.parserSemanticServices().getExpressionTypeQueryFromLowering(init_node);
-							if (init_type_query.state == TypeSpecifierQueryResult::State::Available &&
-								init_type_query.type.has_value()) {
-								const TypeSpecifierNode& init_type = *init_type_query.type;
-								if (init_type.category() == TypeCategory::Struct &&
-									isSameStructTypeForInitialization(init_type.type_index(), type_node.type_index()) &&
-									!init_type.is_lvalue_reference()) {
-									is_same_type_rvalue_init = true;
-								}
+							const TypeSpecifierQueryResult init_type_query =
+								sema_.parserSemanticServices().getExpressionTypeQuery(init_node);
+							if (init_type_query.hasValue() && init_type_query.type->category() == TypeCategory::Struct &&
+								isSameStructTypeForInitialization(init_type_query.type->type_index(), type_node.type_index()) &&
+								sema_.expressionSourceValueCategory(init_node) != ValueCategory::LValue) {
+								is_same_type_rvalue_init = true;
 							}
 						}
 						if (is_same_type_rvalue_init) {

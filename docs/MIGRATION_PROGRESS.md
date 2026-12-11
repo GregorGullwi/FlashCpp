@@ -23,9 +23,12 @@ byte-for-byte clang/MSVC on the pinned corpora and parse-order independent.
 Conversion planning now consumes the source value category published on
 `SemanticExprInfo`; type-level callers without an expression node pass an explicit
 category after peeling the legacy marker, and no marker stripping remains in the
-planner body. `getExpressionTypeQuery` still synthesizes parser-facing markers for
-identifiers and literals — see
-[known issues](KNOWN_ISSUES.md#conversion-planning-consumes-published-source-categories).
+planner body. `getExpressionTypeQuery` returns the published expression type for
+identifiers and literals without synthesizing a value-category reference marker;
+value-category consumers apply sema's published category explicitly through
+`ParserSemanticServices::getExpressionTypeWithCategory` and
+`getForwardingDeductionType`. All `*FromLowering` query bridges are deleted;
+AST-to-IR, parser, constexpr, and templates use the same semantic queries.
 
 Boundary 4 publishes semantic expression results through a pinned `ExprId`-keyed
 arena in `FrontendContext`; the legacy pointer-keyed slot carries the ID as a
@@ -33,8 +36,7 @@ syntax-handle bridge. The arena is journaled in `FrontendScratchTransaction`, wi
 count-based rollback for records and binary-operation facts. Speculative
 normalization outside that transaction is tracked in
 [known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
-Throw operands publish their canonical type before lowering; remaining
-`*FromLowering` query bridges are tracked in known issues.
+Throw operands publish their canonical type before lowering.
 
 IR lowering no longer resolves name-based global lvalue metadata for reference
 returns. Semantic results publish addressability for namespace globals, static

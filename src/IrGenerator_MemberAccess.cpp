@@ -581,7 +581,7 @@ ExprResult AstToIr::generateArraySubscriptIr(const ArraySubscriptNode& arraySubs
 											 ExpressionContext context) {
 	// If sema resolved this subscript to operator[], dispatch to member function call IR.
 	ResolvedFunctionQueryResult op_subscript_query =
-		sema_.parserSemanticServices().getResolvedOpSubscriptQueryFromLowering(&arraySubscriptNode);
+		sema_.parserSemanticServices().getResolvedOpSubscriptQuery(&arraySubscriptNode);
 	if (op_subscript_query.state == ResolvedFunctionQueryResult::State::Available) {
 		const FunctionDeclarationNode* op_subscript = op_subscript_query.function;
 		ChunkedVector<ASTNode> args;

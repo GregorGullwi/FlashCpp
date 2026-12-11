@@ -3840,12 +3840,12 @@ std::optional<TypeSpecifierNode> Evaluator::tryGetExpressionType(
 std::optional<TypeSpecifierNode> Evaluator::tryQueryExpressionType(
 	const ASTNode& expr,
 	EvaluationContext& context) {
-	TypeSpecifierQueryResult sema_type_query = context.semanticAnalysis().parserSemanticServices().getExpressionTypeQuery(expr);
-	if (sema_type_query.state == TypeSpecifierQueryResult::State::Available &&
-		sema_type_query.type.has_value() && sema_type_query.type->type() != TypeCategory::Invalid && !isPlaceholderAutoType(sema_type_query.type->type())) {
-		return sema_type_query.type;
+	if (std::optional<TypeSpecifierNode> published = context.semanticAnalysis().parserSemanticServices().getForwardingDeductionType(expr);
+		published.has_value() && published->type() != TypeCategory::Invalid && !isPlaceholderAutoType(published->type())) {
+		return published;
 	}
-
+	// Genuinely parser-only constexpr operands (unpublished AST shapes) keep the
+	// parser's existing type walk; sema has no published result to consume here.
 	return context.parser.get_expression_type(expr);
 }
 

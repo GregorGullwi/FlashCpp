@@ -2974,37 +2974,31 @@ TypeSpecifierQueryResult ParserSemanticServices::getExpressionTypeQuery(const AS
 	return owner_->getExpressionTypeQuery(node);
 }
 
-TypeSpecifierQueryResult ParserSemanticServices::getExpressionTypeQueryFromLowering(const ASTNode& node) const {
-	recordAstToIrSemanticQuery();
-	return owner_->getExpressionTypeQuery(node);
+std::optional<TypeSpecifierNode> ParserSemanticServices::getExpressionTypeWithCategory(const ASTNode& node,
+	ValueCategory category) const {
+	TypeSpecifierQueryResult query = owner_->getExpressionTypeQuery(node);
+	if (!query.hasValue()) {
+		return std::nullopt;
+	}
+	TypeSpecifierNode type = *query.type;
+	switch (category) {
+		case ValueCategory::LValue:
+			type.set_reference_qualifier(ReferenceQualifier::LValueReference);
+			break;
+		case ValueCategory::XValue:
+			type.set_reference_qualifier(ReferenceQualifier::RValueReference);
+			break;
+		case ValueCategory::PRValue:
+			type.set_reference_qualifier(ReferenceQualifier::None);
+			break;
+		default:
+			throw InternalError("Unexpected semantic value category for published expression type");
+	}
+	return type;
 }
 
-std::optional<TypeSpecifierNode> ParserSemanticServices::getExpressionTypeFromLowering(const ASTNode& node) const {
-	recordAstToIrSemanticQuery();
-	return owner_->getExpressionType(node);
-}
-
-TypeSpecifierQueryResult ParserSemanticServices::getOverloadResolutionArgTypeQueryFromLowering(const ASTNode& arg) const {
-	recordAstToIrSemanticQuery();
-	return owner_->getOverloadResolutionArgTypeQuery(arg);
-}
-
-ResolvedFunctionQueryResult ParserSemanticServices::getResolvedOpSubscriptQueryFromLowering(
-	const ArraySubscriptNode* key) const {
-	recordAstToIrSemanticQuery();
-	return owner_->getResolvedOpSubscriptQuery(key);
-}
-
-ResolvedFunctionQueryResult ParserSemanticServices::getResolvedDirectCallQueryFromLowering(
-	const CallExprNode* key) const {
-	recordAstToIrSemanticQuery();
-	return owner_->getResolvedDirectCallQuery(key);
-}
-
-ResolvedFunctionQueryResult ParserSemanticServices::getResolvedDirectCallQueryFromLowering(
-	const void* key) const {
-	recordAstToIrSemanticQuery();
-	return owner_->getResolvedDirectCallQuery(key);
+std::optional<TypeSpecifierNode> ParserSemanticServices::getForwardingDeductionType(const ASTNode& node) const {
+	return getExpressionTypeWithCategory(node, owner_->expressionSourceValueCategory(node));
 }
 
 TypeSpecifierQueryResult ParserSemanticServices::getOverloadResolutionArgTypeQuery(const ASTNode& arg) const {
@@ -7765,11 +7759,13 @@ std::optional<TypeSpecifierNode> tryBuildDirectLiteralQueryType(const ASTNode& n
 			CVQualifier::None);
 	}
 	if (node.is<StringLiteralNode>()) {
+		// Parser-only spelling for raw literal nodes that never received a
+		// semantic result. Do not fabricate a value-category reference marker;
+		// forwarding consumers apply sema's published category explicitly.
 		const TypeCategory element_type = FlashCpp::getLiteralElementType(node.as<StringLiteralNode>().value());
 		const int element_size_bits = static_cast<int>(get_type_size_bits(element_type));
 		TypeSpecifierNode type(element_type, TypeQualifier::None, element_size_bits, Token{}, CVQualifier::Const);
 		type.add_pointer_level();
-		type.set_reference_qualifier(ReferenceQualifier::LValueReference);
 		return type;
 	}
 	return std::nullopt;
@@ -8198,7 +8194,11 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 	TypeSpecifierNode type;
 	bool has_resolved_static_member_type = false;
 	const ExpressionNode& expr = node.as<ExpressionNode>();
-	ValueCategory result_category = slot->value_category;
+	// Identifiers and literals read the published ExprId-keyed result directly.
+	// findUsablePublishedResult validates the record, authority flag, and
+	// TypeContext range before the type_id is materialized. The result's source
+	// category and addressability are consumed through expressionSourceValueCategory
+	// and expressionAddressability; no value-category reference marker is synthesized here.
 	const bool uses_published_result =
 		std::holds_alternative<IdentifierNode>(expr) ||
 		std::holds_alternative<QualifiedIdentifierNode>(expr) ||
@@ -8212,7 +8212,6 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsResultPublished);
 		if (published != nullptr && published->type_id) {
 			type = materializeTypeSpecifier(type_context_.get(published->type_id));
-			result_category = published->value_category;
 			has_resolved_static_member_type = true;
 		}
 	}
@@ -8231,19 +8230,10 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 		}
 	}
 	if (!has_resolved_static_member_type) {
+		// Unpublished or rolled-back slots have no authoritative semantic result.
+		// Return the slot's declared type; category-aware callers read the published
+		// category or fail closed instead of decoding a TypeSpecifierNode marker.
 		type = materializeTypeSpecifier(type_context_.get(slot->type_id));
-	}
-	switch (result_category) {
-		case ValueCategory::LValue:
-			type.set_reference_qualifier(ReferenceQualifier::LValueReference);
-			break;
-		case ValueCategory::XValue:
-			type.set_reference_qualifier(ReferenceQualifier::RValueReference);
-			break;
-		case ValueCategory::PRValue:
-			break;
-		default:
-			throw InternalError("Unexpected semantic value category");
 	}
 	return {TypeSpecifierQueryResult::State::Available, type};
 }
@@ -8267,9 +8257,11 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::getOverloadResolutionArgType(
 		return cached.type;
 	}
 	if (arg.is<ExpressionNode>()) {
-		if (auto slot_backed_type = getExpressionType(arg); slot_backed_type.has_value()) {
-			cacheOverloadResolutionArgType(arg, *slot_backed_type);
-			return slot_backed_type;
+		if (std::optional<TypeSpecifierNode> overload_arg_type =
+				parserSemanticServices().getExpressionTypeWithCategory(arg, expressionSemantics(arg).value_category);
+			overload_arg_type.has_value()) {
+			cacheOverloadResolutionArgType(arg, *overload_arg_type);
+			return overload_arg_type;
 		}
 	}
 	auto result = buildOverloadResolutionArgType(arg, nullptr);
@@ -13193,10 +13185,9 @@ void SemanticAnalysis::checkStaticCastQualificationConversion(const StaticCastNo
 	if (is_dependent_or_unresolved(target_type) || is_dependent_or_unresolved(source_type)) {
 		return;
 	}
-	// getExpressionTypeQuery encodes the operand's value category in the
-	// reference qualifier of the query result.
-	const ValueCategory source_category = source_type.is_lvalue_reference() ? ValueCategory::LValue
-		: source_type.is_rvalue_reference() ? ValueCategory::XValue : ValueCategory::PRValue;
+	// Sema's published source category is the authority; the query result carries
+	// the operand's declared type, never a value-category reference marker.
+	const ValueCategory source_category = expressionSourceValueCategory(cast_node.expr());
 	const CastQualificationKind cast_kind = reference_target ? CastQualificationKind::Reference : CastQualificationKind::Value;
 	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
 	CanonicalTypeTransaction transaction(table);
