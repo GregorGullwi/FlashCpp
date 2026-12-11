@@ -57,3 +57,6 @@ jobs:
 
       - name: Unused polymorphic vftable ODR-use gating
         run: bash tests/run_unused_polymorphic_vftable_test.sh x64/Sharded/FlashCpp
+
+      - name: Itanium free-function-template ABI corpus
+        run: bash tests/run_itanium_function_template_ids_mangling_test.sh x64/Sharded/FlashCpp
