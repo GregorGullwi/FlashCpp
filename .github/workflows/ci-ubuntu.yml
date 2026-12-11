@@ -63,12 +63,7 @@ jobs:
           CXX: clang++-18
         run: bash tests/run_itanium_function_template_ids_mangling_test.sh x64/Sharded/FlashCpp
 
-      - name: Itanium anonymous-namespace member ABI corpus
+      - name: Itanium anonymous-namespace ABI corpus
         env:
           CXX: clang++-18
         run: bash tests/run_itanium_anonymous_member_mangling_test.sh x64/Sharded/FlashCpp
-
-      - name: Itanium anonymous-namespace vtable and RTTI ABI corpus
-        env:
-          CXX: clang++-18
-        run: bash tests/run_itanium_anonymous_vtable_mangling_test.sh x64/Sharded/FlashCpp
