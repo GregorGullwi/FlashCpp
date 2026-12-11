@@ -1669,16 +1669,100 @@ inline std::string_view getQualifiedTypeInfoName(const TypeInfo& type_info) {
 
 inline bool hasAnonymousNamespaceComponent(NamespaceHandle namespace_handle);
 
+// Rebuild a nominal name from its published namespace owner and declaration
+// owner chain. Entity names are read only after their EntityId selects them;
+// StringHandle spellings never decide which owner is part of the name.
+inline std::optional<StringHandle> tryBuildItaniumQualifiedTypeInfoNameFromPublishedOwner(const TypeInfo& type_info) {
+	if (type_info.isTemplateInstantiation()) {
+		return std::nullopt;
+	}
+	EntityId entity{};
+	uint8_t expected_leaf_kind = static_cast<uint8_t>(DeclKind::Count);
+	if (const StructTypeInfo* struct_info = type_info.getStructInfo();
+		struct_info != nullptr && struct_info->declaration_node != nullptr) {
+		const StructDeclarationNode& declaration = *struct_info->declaration_node;
+		if (declaration.has_template_decl_id() || declaration.has_canonical_specialization_owner() || !declaration.has_entity_id()) {
+			return std::nullopt;
+		}
+		entity = declaration.entity_id();
+		expected_leaf_kind = static_cast<uint8_t>(DeclKind::Class);
+	} else if (const EnumTypeInfo* enum_info = type_info.getEnumInfo();
+		enum_info != nullptr && enum_info->declaration_node != nullptr && enum_info->declaration_node->has_entity_id()) {
+		entity = enum_info->declaration_node->entity_id();
+		expected_leaf_kind = static_cast<uint8_t>(DeclKind::Enum);
+	} else {
+		return std::nullopt;
+	}
+
+	DeclarationBuilder& declarations = requireFrontendContext().declarationBuilder();
+	std::vector<StringHandle> owner_names;
+	std::unordered_set<uint32_t> visited_entities;
+	OwnerId owner_id{};
+	bool is_leaf = true;
+	while (entity) {
+		if (!visited_entities.insert(entity.value).second) {
+			return std::nullopt;
+		}
+		const EntityRecord& record = declarations.entity(entity);
+		if (record.kind != (is_leaf ? expected_leaf_kind : static_cast<uint8_t>(DeclKind::Class))) {
+			return std::nullopt;
+		}
+		const std::string_view component = StringTable::getStringView(record.name);
+		if (component.empty() || component.find("::") != std::string_view::npos) {
+			return std::nullopt;
+		}
+		owner_names.push_back(record.name);
+		owner_id = record.owner_id;
+		if (!isClassOwnedOwnerId(owner_id)) {
+			break;
+		}
+		entity = classEntityFromOwnerId(owner_id);
+		is_leaf = false;
+	}
+	if (!owner_id || isClassOrTemplateOwnedOwnerId(owner_id) || isLocalScopeOwnedOwnerId(owner_id)) {
+		return std::nullopt;
+	}
+	const NamespaceHandle namespace_handle = namespaceHandleFromOwnerId(owner_id);
+	const NamespaceHandle type_namespace = type_info.namespaceHandle();
+	if (!namespace_handle.isValid() || (type_namespace.isValid() && type_namespace != namespace_handle) ||
+		!hasAnonymousNamespaceComponent(namespace_handle)) {
+		return std::nullopt;
+	}
+
+	StringBuilder qualified_name;
+	bool first_component = true;
+	const auto append_component = [&](std::string_view component) {
+		if (!first_component) {
+			qualified_name.append("::");
+		}
+		qualified_name.append(component);
+		first_component = false;
+	};
+	for (const std::string_view component : buildNamespacePathFromHandle(namespace_handle)) {
+		append_component(component);
+	}
+	for (auto owner_name = owner_names.rbegin(); owner_name != owner_names.rend(); ++owner_name) {
+		append_component(StringTable::getStringView(*owner_name));
+	}
+	return StringTable::getOrInternStringHandle(qualified_name.commit());
+}
+
 inline std::string_view getItaniumQualifiedTypeInfoName(const TypeInfo& type_info) {
-	const std::string_view type_name = StringTable::getStringView(type_info.name());
 	const NamespaceHandle ns = type_info.namespaceHandle();
 	if (hasAnonymousNamespaceComponent(ns)) {
-		const std::string_view prefix = gNamespaceRegistry.getQualifiedName(ns);
-		if ((prefix.empty() && type_name.starts_with("::")) ||
-			(!prefix.empty() && type_name.starts_with(prefix) && type_name.substr(prefix.size()).starts_with("::"))) {
-			return type_name;
+		if (const std::optional<StringHandle> qualified_name =
+				tryBuildItaniumQualifiedTypeInfoNameFromPublishedOwner(type_info);
+			qualified_name.has_value()) {
+			return StringTable::getStringView(*qualified_name);
 		}
-		return gNamespaceRegistry.buildQualifiedIdentifier(ns, type_info.name()).view();
+		const std::vector<std::string_view> namespace_path = buildNamespacePathFromHandle(ns);
+		const bool has_named_namespace_component = std::any_of(
+			namespace_path.begin(), namespace_path.end(), [](std::string_view component) { return !component.empty(); });
+		if (!has_named_namespace_component) {
+			// These legacy TypeInfo names omit an anonymous-only namespace path.
+			// Keep that compatibility spelling when no declaration owner chain is published.
+			return gNamespaceRegistry.buildQualifiedIdentifier(ns, type_info.name()).view();
+		}
 	}
 	return getQualifiedTypeInfoName(type_info);
 }
