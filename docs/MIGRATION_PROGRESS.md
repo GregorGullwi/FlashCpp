@@ -159,7 +159,8 @@ members instead of collapsing onto the integral placeholder.
 
 For Itanium RTTI and vtable type names, namespace-owned plain classes and nested
 class or enum chains are reconstructed from the published namespace handle and
-declaration `EntityId` owner chain. This covers global and named anonymous
+declaration `EntityId` owner chain; namespace-owned class-template primaries use
+their `TemplateDeclId`. This covers global, named, and nested anonymous
 namespaces without inspecting a `TypeInfo` spelling. Class-template
 specializations continue through the existing canonical `TemplateDeclId` and
 `TypeId` owner encoder.

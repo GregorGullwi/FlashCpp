@@ -1338,11 +1338,10 @@ Gate 1 remains open on these active gaps:
 - Anonymous-namespace vtables for owners without an encodable canonical
   specialization still use compatibility names. A non-template class nested in
   a class-template specialization can also retain the enclosing `$hash` name.
-  Structured RTTI name recovery requires a declaration `EntityId` owner chain
-  that reaches a namespace owner; local-scope owners and chains through a
-  `TemplateDeclId` still use compatibility names when canonical owner import
-  cannot encode them. A nested class whose concrete class-template owner is
-  unavailable can therefore still omit that specialization's arguments.
+  RTTI name recovery still uses compatibility spellings for local-scope owner
+  chains and nested chains through a class-template owner when canonical owner
+  import cannot encode them. A nested class whose concrete class-template owner
+  is unavailable can therefore still omit that specialization's arguments.
   Guard variables and other data symbols
   also need local binding. Private secondary-vtable names are locally bound for
   anonymous-namespace owners, but still derive from raw owner and base spellings;
