@@ -412,6 +412,38 @@ nm --defined-only "$workdir/data_flash_first.o" | awk '$2 == "d" && $3 == ".gref
 nm --defined-only "$workdir/data_flash_first.o" | awk '$2 == "r" && $3 == ".gstr.0" { count++ } END { if (count != 1) exit 1 }'
 "$CXX" -r "$workdir/data_flash_first.o" "$workdir/data_flash_second.o" -o "$workdir/data_merged.o"
 
+# Virtual-base dispatch tables use per-TU owner indices in their names. The
+# source offset stays zero in both objects, but the padding size changes the
+# virtual-base offset stored in each table. Keep both local definitions at link.
+cat > "$workdir/vbase_first.cpp" <<'EOF'
+namespace {
+struct Root { int value; };
+struct Base : virtual Root { Base() { value = 5; } };
+struct Padding { char bytes[8]; };
+struct Derived : Base, Padding { Derived() = default; };
+}
+extern "C" int read_vbase_first() { Derived value; return value.value; }
+EOF
+
+cat > "$workdir/vbase_second.cpp" <<'EOF'
+namespace {
+struct Root { int value; };
+struct Base : virtual Root { Base() { value = 7; } };
+struct Padding { char bytes[64]; };
+struct Derived : Base, Padding { Derived() = default; };
+}
+extern "C" int read_vbase_second() { Derived value; return value.value; }
+EOF
+
+for source in first second; do
+	"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/vbase_$source.cpp" -o "$workdir/vbase_flash_$source.o"
+	nm --defined-only "$workdir/vbase_flash_$source.o" | awk '$3 ~ /^__flashcpp_vbase_table_/ { print $3 }' | sort > "$workdir/vbase_names_$source.txt"
+	nm --defined-only "$workdir/vbase_flash_$source.o" | awk '$3 ~ /^__flashcpp_vbase_table_/ { if ($2 != "r") exit 1; count++ } END { if (count != 2) exit 1 }'
+done
+diff -u "$workdir/vbase_names_first.txt" "$workdir/vbase_names_second.txt"
+"$CXX" -r "$workdir/vbase_flash_first.o" "$workdir/vbase_flash_second.o" -o "$workdir/vbase_merged.o"
+nm --defined-only "$workdir/vbase_merged.o" | awk '$3 ~ /^__flashcpp_vbase_table_/ { if ($2 != "r") exit 1; count++ } END { if (count != 4) exit 1 }'
+
 # Static data members inherit the internal linkage of their anonymous-namespace
 # class owner. Their compatibility spellings remain outside this check; assert
 # that same-named Owner members under distinct published owners are local.

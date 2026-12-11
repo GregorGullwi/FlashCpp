@@ -14665,6 +14665,10 @@ void IrToObjConverter<TWriterClass>::handleMemberStore(const IrInstruction& inst
 				table_info.init_data = std::move(table_data);
 				table_info.is_rodata = true;
 				table_info.selection = GlobalDataSelection::SelectAny;
+				if (op.struct_type_info != nullptr && op.struct_type_info->getStructInfo() != nullptr &&
+					NameMangling::isTranslationUnitLocalClassOwner(*op.struct_type_info)) {
+					table_info.binding = GlobalDataBinding::TranslationUnitLocal;
+				}
 				global_variables_.push_back(std::move(table_info));
 			} else if (existing_table->init_data != table_data) {
 				throw InternalError("Virtual-base table symbol was assigned conflicting offsets");
