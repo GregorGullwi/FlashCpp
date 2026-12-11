@@ -3,9 +3,10 @@
 // way. Neither path copy-initializes a class object, so a deleted copy
 // constructor on the element type must not be diagnosed.
 //
-// This is a compile-only regression: sema must accept these forms. Array throw
-// codegen still references the element copy constructor (a separate gap), so it
-// is not linked here.
+// This is a compile-only regression: sema must accept these forms. Both array
+// throw and array handler codegen are still wrong (a separate, pre-existing
+// gap: the thrown pointer or handler value is mishandled and the element copy
+// constructor can be referenced), so nothing here is linked or run.
 struct NoCopy {
 	NoCopy() {}
 	NoCopy(const NoCopy&) = delete;
