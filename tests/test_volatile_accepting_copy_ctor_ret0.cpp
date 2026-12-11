@@ -30,11 +30,11 @@ int main() {
 	if (local.value != 9LL || local.marker != 1 || holder.member.marker != 1) {
 		return 1;
 	}
+	// A parameter is never an NRVO candidate, so the return must run the
+	// selected constructor body rather than byte-copying the source.
 	volatile VolatileCopy<short> short_source(static_cast<short>(4));
 	VolatileCopy<short> returned = make(short_source);
-	// The return path currently byte-copies volatile sources instead of running
-	// the selected constructor body; assert only that the value survives here.
-	if (returned.value != 4) {
+	if (returned.value != 4 || returned.marker != 1) {
 		return 2;
 	}
 	volatile VolatileCopy<unsigned short> narrow_source(5);

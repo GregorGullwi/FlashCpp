@@ -824,7 +824,7 @@ private:
 		ValueCategory source_category, bool include_implicit, const Token& source_token, SemanticConstructorSelectionDetails& selection_details);
 	const SemanticConstructorSelectionFact* findPublishedConstructorSelectionFact(const ASTNode& init_expr) const;
 	bool tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
-		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type, bool allow_implicit_special_member);
+		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type, bool allow_implicit_special_member, ValueCategory source_category);
 	void publishInitializerConstructor(const ASTNode& init_expr, const SemanticConstructorSelectionDetails& details, CanonicalTypeId source_type_id,
 		CanonicalTypeId target_type_id, ValueCategory source_category, TypeId owner_type_id, SourceLocation use_location);
 	// Publish a named-storage fact at resolution time so it survives expressions
@@ -845,7 +845,7 @@ private:
 	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultTypeFromDeclaration(const BinaryOperatorNode& binary,
 		const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
 	bool tryAnnotateLocalInitSameTypeConstructor(const ASTNode& expr_node, CanonicalTypeId init_type_id, CanonicalTypeId target_type_id,
-		bool allow_implicit_special_member);
+		bool allow_implicit_special_member, ValueCategory source_category);
 	bool isSameTypeConstructorCallInitialization(const ASTNode& expr_node,
 												 CanonicalTypeId target_type_id);
 	void tryAnnotateVariableInitializationConversion(const ASTNode& init_expr,
@@ -1034,6 +1034,12 @@ private:
 	void popScope();
 	void addLocalType(StringHandle name, CanonicalTypeId type_id);
 	CanonicalTypeId lookupLocalType(StringHandle name) const;
+	// True when the name resolves to a body local that can be elided on return.
+	// Parameters and captures resolve outside the body scopes and cannot.
+	bool namesNrvoCandidate(const IdentifierNode& identifier) const;
+	// True when the identifier names a by-value parameter of the innermost
+	// function, which takes the rvalue-first phase of [class.copy.elision]/3.
+	bool currentFunctionParameterIsByValue(const IdentifierNode& identifier) const;
 	// A member declared with a template parameter type can keep the dependent
 	// placeholder as its legacy TypeIndex after class-template instantiation.
 	// Resolve it through the enclosing function's outer template bindings so
@@ -1139,6 +1145,10 @@ private:
 	};
 	std::vector<PendingReceiverCallAnnotation> pending_receiver_call_annotations_;
 	std::vector<const FunctionDeclarationNode*> current_function_stack_;
+	// Index of the scope holding the innermost function's parameters. A returned
+	// name bound there is a parameter, and parameters are never NRVO candidates
+	// ([class.copy.elision]), so return conversion must still select a constructor.
+	std::vector<size_t> function_parameter_scope_stack_;
 	std::vector<TypeIndex> private_access_context_stack_;
 
 	// Track which function body ASTNode pointers sema has normalized.

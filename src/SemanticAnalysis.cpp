@@ -4763,6 +4763,8 @@ void SemanticAnalysis::checkAccessControlInTemplatePattern(
 	}
 	SemanticContext context;
 	pushScope();
+	const size_t parameter_scope_index = scope_stack_.size() - 1;
+	function_parameter_scope_stack_.push_back(parameter_scope_index);
 	registerOuterTemplateBindingsInScope(function);
 	setupNormalizedParameterScope(function, context);
 	if (access_type_index.is_valid()) {
@@ -4780,6 +4782,7 @@ void SemanticAnalysis::checkAccessControlInTemplatePattern(
 		if (access_type_index.is_valid()) {
 			member_context_stack_.pop_back();
 		}
+		function_parameter_scope_stack_.pop_back();
 		popScope();
 	});
 
@@ -4965,10 +4968,12 @@ void SemanticAnalysis::normalizeFunctionDeclaration(const FunctionDeclarationNod
 
 	// Push a scope for this function's parameters
 	pushScope();
+	function_parameter_scope_stack_.push_back(scope_stack_.size() - 1);
 	setupNormalizedParameterScope(func, ctx);
 	current_function_stack_.push_back(&func);
 	auto current_function_cleanup = ScopeGuard([this]() {
 		current_function_stack_.pop_back();
+		function_parameter_scope_stack_.pop_back();
 	});
 
 	normalizeStatement(*def, ctx);
@@ -5010,6 +5015,7 @@ void SemanticAnalysis::normalizeConstructorDeclaration(const ConstructorDeclarat
 
 	// Push a scope for this constructor's parameters.
 	pushScope();
+	function_parameter_scope_stack_.push_back(scope_stack_.size() - 1);
 	setupNormalizedParameterScope(ctor, ctx);
 	const TypeInfo* owner_type_info = member_context.has_value() ? tryGetTypeInfo(member_context->type_index) : nullptr;
 	const StructTypeInfo* owner_struct_info = owner_type_info ? owner_type_info->getStructInfo() : nullptr;
@@ -5149,6 +5155,7 @@ void SemanticAnalysis::normalizeConstructorDeclaration(const ConstructorDeclarat
 
 	normalizeStatement(*def, ctx);
 	ctor.markSemaNormalized();
+	function_parameter_scope_stack_.pop_back();
 	popScope();
 }
 
@@ -7029,6 +7036,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				// Push a scope for lambda parameters so they are visible inside
 				// the body but do not leak into the enclosing scope.
 				pushScope();
+				function_parameter_scope_stack_.push_back(scope_stack_.size() - 1);
 				registerOuterTemplateBindingsInScope(e);
 				for (const auto& param : e.parameters()) {
 					if (param.template is<DeclarationNode>()) {
@@ -7053,6 +7061,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 					}
 				}
 				normalizeStatement(e.body(), lambda_ctx);
+				function_parameter_scope_stack_.pop_back();
 				popScope();
 			} else if constexpr (std::is_same_v<T, FoldExpressionNode>) {
 				// Phase 4: unreachable after pre-sema boundary check.
@@ -11540,6 +11549,39 @@ CanonicalTypeId SemanticAnalysis::lookupLocalType(StringHandle name) const {
 	return {};
 }
 
+bool SemanticAnalysis::currentFunctionParameterIsByValue(const IdentifierNode& identifier) const {
+	if (current_function_stack_.empty()) {
+		return false;
+	}
+	for (const ASTNode& parameter_node : current_function_stack_.back()->parameter_nodes()) {
+		if (!parameter_node.is<DeclarationNode>()) {
+			continue;
+		}
+		const DeclarationNode& parameter = parameter_node.as<DeclarationNode>();
+		if (parameter.identifier_token().value() != identifier.name()) {
+			continue;
+		}
+		const TypeSpecifierNode& parameter_type = parameter.type_specifier_node();
+		return !parameter_type.is_reference() && !parameter_type.is_rvalue_reference();
+	}
+	return false;
+}
+
+bool SemanticAnalysis::namesNrvoCandidate(const IdentifierNode& identifier) const {
+	if (function_parameter_scope_stack_.empty()) {
+		return lookupLocalType(identifier.getOrInternNameHandle()).value != 0;
+	}
+	const StringHandle name = identifier.getOrInternNameHandle();
+	// Find the innermost binding, then check whether it is a parameter binding.
+	for (size_t scope_index = scope_stack_.size(); scope_index-- > 0;) {
+		if (scope_stack_[scope_index].find(name) == scope_stack_[scope_index].end()) {
+			continue;
+		}
+		return scope_index != function_parameter_scope_stack_.back();
+	}
+	return false;
+}
+
 std::optional<CanonicalTypeDesc> SemanticAnalysis::resolveDependentMemberTypeBinding(const StructMember& member) const {
 	const TypeInfo* member_type_info = tryGetTypeInfo(member.type_index);
 	if (member_type_info == nullptr || !member_type_info->isDependentPlaceholder() || !member_type_info->name().isValid()) {
@@ -15276,7 +15318,7 @@ const ConstructorDeclarationNode* SemanticAnalysis::rankSameTypeConstructorCandi
 }
 
 bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
-	const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type, bool allow_implicit_special_member) {
+	const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type, bool allow_implicit_special_member, ValueCategory source_category) {
 	if (!expr_node.is<ExpressionNode>() || !arg_type_id || !param_type_id) {
 		return false;
 	}
@@ -15296,7 +15338,6 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 		!isLogicallySameStructType(source_desc.type_index, target_desc.type_index)) {
 		return false;
 	}
-	const ValueCategory source_category = inferExpressionValueCategory(expr_node);
 	if (source_category == ValueCategory::PRValue) {
 		return false;
 	}
@@ -15384,7 +15425,7 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 }
 
 bool SemanticAnalysis::tryAnnotateLocalInitSameTypeConstructor(const ASTNode& expr_node, CanonicalTypeId init_type_id, CanonicalTypeId target_type_id,
-	bool allow_implicit_special_member) {
+	bool allow_implicit_special_member, ValueCategory source_category) {
 	if (type_context_.get(target_type_id).ref_qualifier != ReferenceQualifier::None) {
 		return false;
 	}
@@ -15395,7 +15436,8 @@ bool SemanticAnalysis::tryAnnotateLocalInitSameTypeConstructor(const ASTNode& ex
 	source_type.set_reference_qualifier(ReferenceQualifier::None);
 	TypeSpecifierNode target_type = materializeTypeSpecifier(type_context_.get(target_type_id));
 	target_type.set_reference_qualifier(ReferenceQualifier::None);
-	return tryAnnotateSameTypeCopyInitConstructor(expr_node, init_type_id, target_type_id, source_type, target_type, allow_implicit_special_member);
+	return tryAnnotateSameTypeCopyInitConstructor(expr_node, init_type_id, target_type_id, source_type, target_type, allow_implicit_special_member,
+		source_category);
 }
 
 bool SemanticAnalysis::tryAnnotateCopyInitConvertingConstructor(const ASTNode& expr_node,
@@ -15738,8 +15780,9 @@ void SemanticAnalysis::tryAnnotateVariableInitializationConversion(
 	// Both lvalues and xvalues select a same-type copy/move constructor. Publish
 	// that selection so lowering never has to reconstruct it from an initializer's
 	// overload-argument reference marker. Prvalues keep guaranteed copy elision.
-	if (init_type_id && inferExpressionValueCategory(init_expr) != ValueCategory::PRValue &&
-		tryAnnotateLocalInitSameTypeConstructor(init_expr, init_type_id, target_type_id, true)) {
+	const ValueCategory init_category = inferExpressionValueCategory(init_expr);
+	if (init_type_id && init_category != ValueCategory::PRValue &&
+		tryAnnotateLocalInitSameTypeConstructor(init_expr, init_type_id, target_type_id, true, init_category)) {
 		return;
 	}
 	if (tryAnnotateCopyInitConvertingConstructor(init_expr, target_type_id, context_description, init_type_id)) {
@@ -15841,17 +15884,27 @@ void SemanticAnalysis::tryAnnotateReturnConversion(const ASTNode& expr_node, con
 	if (isSameTypeConstructorCallInitialization(expr_node, *ctx.current_function_return_type_id)) {
 		return;
 	}
-	// A named object that is not a function local cannot be the NRVO candidate;
-	// returning it must run its same-type copy/move constructor. Publish the
-	// selected constructor so lowering consumes a semantic fact instead of
-	// deciding from an unqualified symbol lookup.
+	// A named object that is not an elidable local cannot skip constructor
+	// selection; returning it must run its same-type copy/move constructor.
+	// Publish the selected constructor so lowering consumes a semantic fact
+	// instead of deciding from an unqualified symbol lookup.
 	if (expr_node.is<ExpressionNode>()) {
 		if (const auto* identifier = std::get_if<IdentifierNode>(&expr_node.as<ExpressionNode>())) {
 			const CanonicalTypeId source_type_id = inferExpressionType(expr_node);
-			const bool names_local = lookupLocalType(identifier->getOrInternNameHandle()).value != 0;
-			if (!names_local && source_type_id &&
-				tryAnnotateLocalInitSameTypeConstructor(expr_node, source_type_id, *ctx.current_function_return_type_id, false)) {
-				return;
+			if (!namesNrvoCandidate(*identifier) && source_type_id) {
+				// [class.copy.elision]/3: for a by-value parameter, overload
+				// resolution is first performed as if the object were an rvalue,
+				// then as an lvalue. Reference parameters declare no object and
+				// only take the lvalue phase.
+				if (currentFunctionParameterIsByValue(*identifier) &&
+					tryAnnotateLocalInitSameTypeConstructor(expr_node, source_type_id, *ctx.current_function_return_type_id, false,
+						ValueCategory::XValue)) {
+					return;
+				}
+				if (tryAnnotateLocalInitSameTypeConstructor(expr_node, source_type_id, *ctx.current_function_return_type_id, false,
+						ValueCategory::LValue)) {
+					return;
+				}
 			}
 		}
 	}
@@ -17121,7 +17174,8 @@ void SemanticAnalysis::tryAnnotateSingleArgConversion(const ASTNode& arg,
 	// by inferResolvedSymbolType for identifier-based arrays.
 	const bool arg_is_array = arg_type_id && !type_context_.get(arg_type_id).array_dimensions.empty();
 	if (arg_binding_type.has_value() &&
-		tryAnnotateSameTypeCopyInitConstructor(arg, arg_type_id, param_type_id, *arg_binding_type, param_type, false)) {
+		tryAnnotateSameTypeCopyInitConstructor(arg, arg_type_id, param_type_id, *arg_binding_type, param_type, false,
+			inferExpressionValueCategory(arg))) {
 		return;
 	}
 	if (arg_type_id && !arg_is_array && canonical_types_match(arg_type_id, param_type_id)) {
