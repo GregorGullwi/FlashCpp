@@ -524,6 +524,15 @@ lowering because it is a machine-level decision.
 The `SemanticExprInfo` result arena is not yet the sole authority for
 expression results; the pointer-keyed `semantic_slots_` side table remains.
 
+## sizeof of some binary expressions folds to the wrong type
+
+The constant evaluator's `sizeof(expression)` query reports the left operand's
+size for a comma expression and the operation common type for a compound
+assignment, even though `auto` deduction of the same expressions reports the
+comma's right operand type and the assignment's left operand type. Binary
+lowering itself produces the correct result type; the disagreement is in the
+unevaluated-operand type query.
+
 ## Native doctest target is not covered by the primary CI
 
 The host-native unit tests in `tests/FlashCppTest/FlashCppTest.vcxproj` call

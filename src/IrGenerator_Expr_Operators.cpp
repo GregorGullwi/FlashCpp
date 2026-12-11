@@ -4428,6 +4428,11 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 	// C++20 [expr.shift]: shift operands undergo independent integral promotions,
 	// NOT usual arithmetic conversions.  The result type is the promoted LHS type.
 	const bool is_shift_op = (op == "<<" || op == ">>" || op == "<<=" || op == ">>=");
+	// The expression result type is a separate semantic fact from the operand
+	// conversion type. Result-type consumers read it; it never drives operand
+	// conversions.
+	const std::optional<TypeSpecifierNode> published_result_type =
+		sema_.getExpressionType(ASTNode(&expression_node));
 	// Boundary 4: the operand conversion type published by sema is authoritative.
 	// It is distinct from the expression result type (bool for comparisons,
 	// promoted LHS for shifts, LHS for assignment), so the result must not drive
@@ -4436,6 +4441,17 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 	std::optional<BinaryCommonTypeInfo> local_common_type_info;
 	auto localCommonTypeInfo = [&]() -> const BinaryCommonTypeInfo& {
 		if (!local_common_type_info.has_value()) {
+			// A form whose result is not the operand common type reads its
+			// published result instead of re-deriving an operation type here.
+			const bool result_owned_by_semantics =
+				op == "=" || op == "," || op == "&&" || op == "||" || op == "<=>" ||
+				binaryOperatorNode.has_resolved_operator_overload();
+			if (result_owned_by_semantics) {
+				throw InternalError(std::string(StringBuilder()
+					.append("binary result-type consumer reached operand common-type computation: "sv)
+					.append(op)
+					.commit()));
+			}
 			local_common_type_info = computeBinaryCommonTypeInfo(
 				lhsExprResult.type_index, lhsCat, rhsExprResult.type_index, rhsCat, is_shift_op);
 		}
@@ -4628,6 +4644,36 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 			return makeExprResult(nativeTypeIndex(lhsCat), SizeInBits{lhsSize}, original_lhs_value, PointerDepth{}, ValueStorage::ContainsData);
 		}
 	}
+
+	// The ExprResult of a builtin binary operation carries sema's result type,
+	// not the operand common type. Opcode selection above stays machine-level.
+	auto makeBinaryResult = [&](IrOperand value) -> ExprResult {
+		const bool operation_result_is_expression_result =
+			tok::isArithmeticBinaryOp(op) || tok::isBitwiseBinaryOp(op) || is_shift_op;
+		if (!operation_result_is_expression_result && published_result_type.has_value()) {
+			const int result_size_bits = getTypeSpecSizeBits(*published_result_type);
+			if (result_size_bits <= 0) {
+				throw InternalError(std::string(StringBuilder()
+					.append("sema published an incomplete result type for binary operator "sv)
+					.append(op)
+					.commit()));
+			}
+			return makeExprResult(
+				published_result_type->type_index(),
+				SizeInBits{result_size_bits},
+				std::move(value),
+				PointerDepth{},
+				ValueStorage::ContainsData);
+		}
+		// A builtin arithmetic, bitwise, or shift result is its operation type
+		// ([expr.arith.conv], promoted LHS for [expr.shift]).
+		return makeExprResult(
+			nativeTypeIndex(commonType),
+			SizeInBits{get_type_size_bits(commonType)},
+			std::move(value),
+			PointerDepth{},
+			ValueStorage::ContainsData);
+	};
 
 	// Check if we're dealing with floating-point operations
 	bool is_floating_point_op = !is_pointer_comparison && is_floating_point_type(commonType);
@@ -4939,7 +4985,7 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 			};
 
 			ir_.addInstruction(IrInstruction(float_opcode, std::move(bin_op), binaryOperatorNode.get_token())); // Return the result variable with float type and size
-			return makeExprResult(nativeTypeIndex(commonType), SizeInBits{get_type_size_bits(commonType)}, IrOperand{result_var}, PointerDepth{}, ValueStorage::ContainsData);
+			return makeBinaryResult(IrOperand{result_var});
 		}
 
 		// Float comparison operations use typed BinaryOp
@@ -4988,7 +5034,7 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 	} else {
 		// Return the result variable with its type and size
 		// Note: Assignment is handled earlier and returns before reaching this point
-		return makeExprResult(nativeTypeIndex(commonType), SizeInBits{get_type_size_bits(commonType)}, IrOperand{result_var}, PointerDepth{}, ValueStorage::ContainsData);
+		return makeBinaryResult(IrOperand{result_var});
 	}
 }
 
