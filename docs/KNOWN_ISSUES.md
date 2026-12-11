@@ -569,8 +569,8 @@ same-type copy/move selection for published glvalue initializers, and throw
 operand canonical types now come from semantic analysis, as do top-level
 direct-call arguments in forwarding deduction. Local copy-initialization from an
 lvalue or xvalue publishes the selected special member on the initializer
-expression, so lowering prefers that semantic fact, then the published source
-value category, before any `TypeSpecifierNode` marker fallback. The demonstrated
+expression, so lowering prefers that semantic fact and the published source
+value category. The demonstrated
 behavior change is xvalue selection of an implicit move constructor. For the
 published-initializer path, sema selects the same-type constructor by real
 reference binding: non-explicit own-type reference constructors in

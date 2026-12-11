@@ -408,8 +408,7 @@ std::optional<bool> AstToIr::getSameTypeConstructorPreference(const ASTNode& ini
 		return std::nullopt;
 	}
 	const auto sameTypePreference = [&](const ConstructorDeclarationNode* selected) -> std::optional<bool> {
-		if (selected == nullptr || selected->parameter_nodes().empty() ||
-			!selected->parameter_nodes()[0].is<DeclarationNode>()) {
+		if (selected == nullptr || selected->parameter_nodes().empty() || !selected->parameter_nodes()[0].is<DeclarationNode>()) {
 			return std::nullopt;
 		}
 		const TypeSpecifierNode& param_type = selected->parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
@@ -422,8 +421,7 @@ std::optional<bool> AstToIr::getSameTypeConstructorPreference(const ASTNode& ini
 	// Sema's ExprId-keyed selection fact is the authority when published. The
 	// remaining decision only needs the published source category; callers rank
 	// the same candidate set once through selectPublishedOrClassSameTypeConstructor.
-	if (auto published = sameTypePreference(sema_.getPublishedInitializerConstructor(init_node));
-		published.has_value()) {
+	if (auto published = sameTypePreference(sema_.getPublishedInitializerConstructor(init_node)); published.has_value()) {
 		return published;
 	}
 	if (!init_node.is<ExpressionNode>()) {
@@ -3606,8 +3604,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 						bool is_same_type_rvalue_init =
 							isSameTypeXValueSource(init_node, init_operands, type_node);
 						if (!is_same_type_rvalue_init && init_node.is<ExpressionNode>()) {
-							const TypeSpecifierQueryResult init_type_query =
-								sema_.parserSemanticServices().getExpressionTypeQuery(init_node);
+							const TypeSpecifierQueryResult init_type_query = sema_.parserSemanticServices().getExpressionTypeQuery(init_node);
 							if (init_type_query.hasValue() && init_type_query.type->category() == TypeCategory::Struct &&
 								isSameStructTypeForInitialization(init_type_query.type->type_index(), type_node.type_index()) &&
 								sema_.expressionSourceValueCategory(init_node) != ValueCategory::LValue) {

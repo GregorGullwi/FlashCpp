@@ -28,7 +28,9 @@ identifiers and literals without synthesizing a value-category reference marker;
 value-category consumers apply sema's published category explicitly through
 `ParserSemanticServices::getExpressionTypeWithCategory` and
 `getForwardingDeductionType`. All `*FromLowering` query bridges are deleted;
-AST-to-IR, parser, constexpr, and templates use the same semantic queries.
+AST-to-IR, parser, constexpr, and templates use the same semantic queries except
+for explicitly documented parser-local paths for unpublished constexpr operands
+and template deduction.
 
 Boundary 4 publishes semantic expression results through a pinned `ExprId`-keyed
 arena in `FrontendContext`; the legacy pointer-keyed slot carries the ID as a
