@@ -2974,8 +2974,7 @@ TypeSpecifierQueryResult ParserSemanticServices::getExpressionTypeQuery(const AS
 	return owner_->getExpressionTypeQuery(node);
 }
 
-std::optional<TypeSpecifierNode> ParserSemanticServices::getExpressionTypeWithCategory(const ASTNode& node,
-	ValueCategory category) const {
+std::optional<TypeSpecifierNode> ParserSemanticServices::getExpressionTypeWithCategory(const ASTNode& node, ValueCategory category) const {
 	TypeSpecifierQueryResult query = owner_->getExpressionTypeQuery(node);
 	if (!query.hasValue()) {
 		return std::nullopt;

@@ -850,8 +850,7 @@ ExprResult AstToIr::generateMemberFunctionCallIrBody(const CallExprNode& callExp
 
 	auto resolveStructTypeFromReceiverNode = [&](const ASTNode& receiver_node) -> std::optional<TypeSpecifierNode> {
 		if (receiver_node.is<ExpressionNode>()) {
-			TypeSpecifierQueryResult receiver_type_query =
-				sema_services.getExpressionTypeQuery(receiver_node);
+			TypeSpecifierQueryResult receiver_type_query = sema_services.getExpressionTypeQuery(receiver_node);
 			const bool sema_query_not_yet_analyzed =
 				receiver_type_query.state == TypeSpecifierQueryResult::State::NotYetAnalyzed;
 			if (sema_normalized_current_function_ && sema_query_not_yet_analyzed) {
