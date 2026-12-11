@@ -1303,8 +1303,14 @@ Gate 1 remains open on these active gaps:
   arguments still depend on legacy spellings and `$hash` recovery. These
   consumers need published declaration, owner, and argument identities before
   the legacy paths can be removed.
-- Itanium free-function templates still need canonical encodings for compound
-  dependent signatures, packs, constraints, and non-type arguments.
+- Itanium free-function templates still fall back to `$hash` spellings for
+  constrained and template-template parameters, member/static/trailing-return
+  shapes, dependent `Box<T>`-style parameter or return types, non-null object,
+  function, and member pointer template arguments, and `auto` member-pointer
+  values whose deduced type the front end currently discards. Integral,
+  nullptr, typed null pointer/member pointer, enum, `auto`/`decltype(auto)`,
+  `T V`, type, array, pointer, reference, cv-qualified, callable/member-pointer,
+  nested-specialization, and pack arguments now encode canonically.
 - COFF constructor templates retain compatibility mangling for unsupported
   argument kinds, unrepresented pack boundaries, and unresolved canonical types.
   A caller with only out-of-line class-template constructor declarations can
@@ -1475,3 +1481,22 @@ identical (`msvcFunctionParameterListIdentity` in
 Boundary 5's shared overload engine should carry ordinary-versus-template
 candidate metadata and apply the tie-break during ranking, after which the
 parser comparison can be deleted.
+
+## Enum non-type template arguments break canonical identity when read
+
+Instantiating a function template body that reads an enum non-type argument
+still fails before code generation:
+
+		enum PlainEnum : int { PlainA = 3 };
+		template<PlainEnum E>
+		int enum_nttp() { return static_cast<int>(E); }
+		int main() { return enum_nttp<PlainA>(); }
+
+FlashCpp reports `type identity has no canonical terminal and no opaque
+discriminator` from `computeCanonicalTypeIdentityShape`. The mangled
+specialization name itself is canonical; the failure is in the expression
+identity used when substituting the enum value inside the body. The pinned
+Itanium function-template corpus still instantiates the symbol, and
+`tests/test_itanium_function_template_ids_ret0.cpp` keeps the enum body from
+reading `E`, so this regression is unavoidable only in the body-substitution
+path until the enum terminal publishes a canonical entity there.

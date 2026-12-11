@@ -2339,6 +2339,77 @@ inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, Type
 	return true;
 }
 
+// Fail-closed gate for the Itanium type encoder. A template argument or
+// signature type may only be encoded when every canonical node it reaches has
+// a published ABI spelling; otherwise the caller keeps the legacy symbol.
+inline bool isItaniumEncodableCanonicalType(CanonicalTypeTable& table, TypeId type) {
+	std::vector<TypeId> pending{type};
+	std::unordered_set<TypeId> visited;
+	while (!pending.empty()) {
+		const TypeId current = pending.back();
+		pending.pop_back();
+		if (!visited.insert(current).second) {
+			continue;
+		}
+		const CanonicalTypeNode node = table.node(current);
+		switch (node.kind) {
+		case CanonicalTypeKind::Builtin:
+		case CanonicalTypeKind::TemplateParameter:
+			break;
+		case CanonicalTypeKind::Qualified:
+		case CanonicalTypeKind::Pointer:
+		case CanonicalTypeKind::LValueReference:
+		case CanonicalTypeKind::RValueReference:
+		case CanonicalTypeKind::Array:
+			pending.push_back(node.child);
+			break;
+		case CanonicalTypeKind::Function:
+			if (hasCanonicalTypeNodeFlag(node.flags, CanonicalTypeNodeFlags::DependentNoexceptFunction)) {
+				return false;
+			}
+			pending.push_back(node.child);
+			for (TypeId link = table.functionParameters(current); link; link = table.functionParameterNext(link)) {
+				pending.push_back(table.functionParameterType(link));
+			}
+			break;
+		case CanonicalTypeKind::MemberObjectPointer:
+		case CanonicalTypeKind::MemberFunctionPointer: {
+			const TypeId owner = resolvePublishedCanonicalOwner(table, table.memberPointerOwner(current));
+			if (!owner) {
+				return false;
+			}
+			pending.push_back(owner);
+			pending.push_back(node.child);
+			break;
+		}
+		case CanonicalTypeKind::Record:
+		case CanonicalTypeKind::NestedRecord:
+			if (tryFindPublishedClassTypeInfoForCanonicalOwner(table, current) == nullptr) {
+				return false;
+			}
+			break;
+		case CanonicalTypeKind::Enum:
+			if (tryFindTypeInfoByEntityId(table.enumEntity(current)) == nullptr) {
+				return false;
+			}
+			break;
+		case CanonicalTypeKind::TemplateSpecialization:
+			if (!isEncodableItaniumSpecializationNode(table, current)) {
+				return false;
+			}
+			for (TypeId link = table.templateSpecializationArguments(current); link; link = table.templateArgumentNext(link)) {
+				if (table.templateArgumentKind(link) == CanonicalTemplateArgKind::Type) {
+					pending.push_back(table.templateArgumentType(link));
+				}
+			}
+			break;
+		default:
+			return false;
+		}
+	}
+	return true;
+}
+
 // Recompose a deferred member-owned alias target from published declaration
 // identity and concrete arguments. The enclosing template and every member
 // segment name its primary TemplateDeclId; the owner and member argument lists
@@ -2911,6 +2982,17 @@ inline void appendCanonicalItaniumTypeCodeImpl(OutputType& output, CanonicalType
 	case CanonicalTypeKind::Builtin:
 		output += canonicalBuiltinItaniumTypeCode(node.builtin);
 		return;
+	case CanonicalTypeKind::TemplateParameter: {
+		// A function template's own parameter list is at depth zero, so the
+		// published ordinal is the complete Itanium template-parameter number.
+		const uint32_t index = unpackTemplateParameterIndex(node.array_extent);
+		output += 'T';
+		if (index != 0) {
+			output += static_cast<uint64_t>(index - 1);
+		}
+		output += '_';
+		return;
+	}
 	case CanonicalTypeKind::Qualified:
 		appendItaniumCVQualifier(output, node.qualifiers);
 		append_child(node.child);
@@ -5421,6 +5503,378 @@ inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const Templa
 	return MangledName(builder.commit());
 }
 
+// One template parameter's slice of the flattened instantiation argument list.
+// A non-pack parameter owns exactly one argument; a parameter pack owns the
+// arguments that remain after the fixed arity is accounted for.
+struct ItaniumFreeTemplateArgumentGroup {
+	size_t parameter_index = 0;
+	size_t first_argument = 0;
+	size_t argument_count = 0;
+};
+
+inline bool planItaniumFreeTemplateArgumentGroups(std::span<const TemplateParameterNode> parameters, std::span<const TemplateTypeArg> args,
+	std::vector<ItaniumFreeTemplateArgumentGroup>& groups) {
+	size_t pack_index = parameters.size();
+	for (size_t i = 0; i < parameters.size(); ++i) {
+		if (!parameters[i].is_variadic()) {
+			continue;
+		}
+		// Assigning concrete arguments across more than one pack is ambiguous.
+		if (pack_index != parameters.size()) {
+			return false;
+		}
+		pack_index = i;
+	}
+	const size_t fixed_count = parameters.size() - (pack_index < parameters.size() ? 1 : 0);
+	if (args.size() < fixed_count || (pack_index == parameters.size() && args.size() != fixed_count)) {
+		return false;
+	}
+	for (size_t i = 0; i < parameters.size(); ++i) {
+		ItaniumFreeTemplateArgumentGroup group;
+		group.parameter_index = i;
+		if (i < pack_index) {
+			group.first_argument = i;
+			group.argument_count = 1;
+		} else if (i == pack_index) {
+			group.first_argument = pack_index;
+			group.argument_count = args.size() - fixed_count;
+		} else {
+			group.first_argument = args.size() - (parameters.size() - i);
+			group.argument_count = 1;
+		}
+		groups.push_back(group);
+	}
+	return true;
+}
+
+inline bool doesItaniumFreeTemplateArgumentMatchParameter(const TemplateParameterNode& parameter, const TemplateTypeArg& argument) {
+	if (argument.is_template_template_arg) {
+		return false;
+	}
+	if (parameter.kind() == TemplateParameterKind::Type) {
+		return argument.isTypeArgument();
+	}
+	if (parameter.kind() == TemplateParameterKind::NonType) {
+		return argument.is_value;
+	}
+	return false;
+}
+
+inline std::string itaniumTemplateParameterKeyForIndex(uint32_t index) {
+	char code[sizeof("T4294967295_") - 1];
+	char* end = code;
+	*end++ = 'T';
+	if (index != 0) {
+		end = std::to_chars(end, code + sizeof(code) - 1, index - 1).ptr;
+	}
+	*end++ = '_';
+	return std::string(code, static_cast<size_t>(end - code));
+}
+
+inline std::optional<std::string> itaniumTemplateParameterReferenceKey(const TypeSpecifierNode& type, TemplateDeclId primary_id, size_t parameter_count) {
+	const auto index = tryGetUnqualifiedCanonicalTemplateParameterIndex(type, primary_id);
+	if (!index || *index >= parameter_count) {
+		return std::nullopt;
+	}
+	return itaniumTemplateParameterKeyForIndex(*index);
+}
+
+// A dependent non-type parameter declared as `T V` carries a bare placeholder
+// TypeIndex, so recover its ordinal from the published type-parameter names.
+inline std::optional<uint32_t> tryResolveItaniumTemplateParameterIndexForType(const TypeSpecifierNode& type,
+	std::span<const TemplateParameterNode> parameters) {
+	if (!type.type_index().is_valid() || type.has_template_parameter_decl()) {
+		return std::nullopt;
+	}
+	const TypeInfo* type_info = tryGetTypeInfo(type.type_index());
+	if (type_info == nullptr) {
+		return std::nullopt;
+	}
+	const StringHandle name = type_info->name();
+	for (size_t i = 0; i < parameters.size(); ++i) {
+		if (parameters[i].kind() == TemplateParameterKind::Type && parameters[i].nameHandle() == name) {
+			return static_cast<uint32_t>(i);
+		}
+	}
+	return std::nullopt;
+}
+
+inline bool tryAppendItaniumTemplateParameterReference(ItaniumManglingCtx& output, const TypeSpecifierNode& type, TemplateDeclId primary_id,
+	size_t parameter_count) {
+	const std::optional<std::string> key = itaniumTemplateParameterReferenceKey(type, primary_id, parameter_count);
+	if (!key) {
+		return false;
+	}
+	if (!output.tryEmitSubstitution(*key)) {
+		output += *key;
+		output.addSubstitution(*key);
+	}
+	return true;
+}
+
+// Recover a published nominal identity from a bare TypeIndex. The shared
+// nominal-component helper covers classes; enum parameters carry their
+// declaration entity on the TypeInfo and are recovered here.
+inline CanonicalTypeImport importItaniumNominalType(CanonicalTypeTable& table, const TypeSpecifierNode& syntax) {
+	const CanonicalTypeImport imported = importCanonicalNominalComponent(table, syntax, CanonicalTypeImportContext::Exact);
+	if (imported.status != CanonicalTypeImportStatus::UnmigratedNominal || !syntax.type_index().is_valid()) {
+		return imported;
+	}
+	const TypeInfo* type_info = tryGetTypeInfo(syntax.type_index());
+	if (type_info == nullptr || type_info->typeEnum() != TypeCategory::Enum) {
+		return imported;
+	}
+	const EnumTypeInfo* enum_info = type_info->getEnumInfo();
+	if (enum_info == nullptr || enum_info->declaration_node == nullptr || !enum_info->declaration_node->has_entity_id()) {
+		return imported;
+	}
+	TypeSpecifierNode recovered = syntax;
+	recovered.set_type_entity(enum_info->declaration_node->entity_id());
+	return importCanonicalTypeImpl(table, recovered, CanonicalTypeImportContext::Exact);
+}
+
+// A deduced or instantiation-dependent non-type parameter is preceded by its
+// <template-param-decl> so the symbol distinguishes e.g. `auto V` from a
+// concrete `int V`; see itanium-cxx-abi issue 47. `auto`/`decltype(auto)` have
+// builtin placeholder codes, and a `T V` parameter reuses the template
+// parameter reference encoding.
+inline bool tryAppendItaniumTemplateParameterDeclType(ItaniumManglingCtx& output, CanonicalTypeTable& table, const TypeSpecifierNode& type,
+	TemplateDeclId primary_id, std::span<const TemplateParameterNode> parameters) {
+	if (type.has_template_parameter_decl()) {
+		return tryAppendItaniumTemplateParameterReference(output, type, primary_id, parameters.size());
+	}
+	const std::optional<uint32_t> parameter_index = tryResolveItaniumTemplateParameterIndexForType(type, parameters);
+	if (parameter_index.has_value()) {
+		const std::string key = itaniumTemplateParameterKeyForIndex(*parameter_index);
+		if (!output.tryEmitSubstitution(key)) {
+			output += key;
+			output.addSubstitution(key);
+		}
+		return true;
+	}
+	if (type.category() == TypeCategory::Auto) {
+		output += "Da";
+		return true;
+	}
+	if (type.category() == TypeCategory::DeclTypeAuto) {
+		output += "Dc";
+		return true;
+	}
+	if (type.has_dependent_name_type()) {
+		return false;
+	}
+	const CanonicalTypeImport imported = importItaniumNominalType(table, type);
+	if (imported.status != CanonicalTypeImportStatus::Supported || !isItaniumEncodableCanonicalType(table, imported.type)) {
+		return false;
+	}
+	appendCanonicalItaniumTypeCodeWithSubstitution(output, table, imported.type);
+	return true;
+}
+
+inline bool isItaniumDeducedNonTypeParameter(const TypeSpecifierNode& type, std::span<const TemplateParameterNode> parameters) {
+	return type.has_template_parameter_decl() || isPlaceholderAutoType(type.category()) || type.has_dependent_name_type() ||
+		tryResolveItaniumTemplateParameterIndexForType(type, parameters).has_value();
+}
+
+// Encode the value part of a non-type template argument. The type code is the
+// declared parameter type for concrete parameters and the deduced argument
+// type for auto/`T V` parameters, matching how clang selects the literal type.
+inline bool tryAppendItaniumNonTypeLiteral(ItaniumManglingCtx& output, CanonicalTypeTable& table, const TypeSpecifierNode& declared_type,
+	const TemplateTypeArg& argument, std::span<const TemplateParameterNode> parameters) {
+	const FlashCpp::NonTypeValueIdentity identity = argument.valueIdentity();
+	if (identity.is_dependent) {
+		return false;
+	}
+	const bool deduced = isItaniumDeducedNonTypeParameter(declared_type, parameters);
+	TypeSpecifierNode literal_type = declared_type;
+	if (deduced) {
+		literal_type = makeTypeSpecifierFromTemplateTypeArg(argument, Token{});
+	}
+	TypeId literal_type_id{};
+	const auto resolve_literal_type = [&]() -> bool {
+		if (literal_type_id) {
+			return true;
+		}
+		const CanonicalTypeImport imported = importItaniumNominalType(table, literal_type);
+		if (imported.status != CanonicalTypeImportStatus::Supported || !isItaniumEncodableCanonicalType(table, imported.type)) {
+			return false;
+		}
+		literal_type_id = imported.type;
+		return true;
+	};
+	const auto append_null_literal = [&]() -> bool {
+		if (!resolve_literal_type()) {
+			return false;
+		}
+		output += 'L';
+		appendCanonicalItaniumTypeCodeWithSubstitution(output, table, literal_type_id);
+		output += '0';
+		output += 'E';
+		return true;
+	};
+	if (identity.kind == FlashCpp::NonTypeValueIdentityKind::Nullptr) {
+		// A concrete pointer-like parameter uses its declared type, and an `auto`
+		// parameter keeps the deduced member/object pointer type. Only
+		// nullptr_t itself spells `Dn`.
+		const bool pointer_like_literal = literal_type.category() == TypeCategory::MemberObjectPointer ||
+			literal_type.category() == TypeCategory::MemberFunctionPointer || literal_type.category() == TypeCategory::FunctionPointer ||
+			literal_type.runtime_pointer_depth() > 0;
+		if ((!deduced && literal_type.category() != TypeCategory::Nullptr) || pointer_like_literal) {
+			return append_null_literal();
+		}
+		output += "LDn0E";
+		return true;
+	}
+	if (identity.kind == FlashCpp::NonTypeValueIdentityKind::Integral) {
+		// A null pointer or null member pointer reaches this path as an integral
+		// zero retargeted to the declared pointer-like parameter type.
+		if (identity.value == 0 && !literal_type.is_reference() &&
+			(literal_type.category() == TypeCategory::MemberObjectPointer || literal_type.category() == TypeCategory::MemberFunctionPointer ||
+				literal_type.category() == TypeCategory::FunctionPointer || literal_type.runtime_pointer_depth() > 0)) {
+			return append_null_literal();
+		}
+		if (!resolve_literal_type()) {
+			return false;
+		}
+		output += 'L';
+		appendCanonicalItaniumTypeCodeWithSubstitution(output, table, literal_type_id);
+		// The literal's signedness comes from its type: an unsigned parameter
+		// keeps the full unsigned bit pattern instead of a negative spelling.
+		const CanonicalTypeNode literal_node = table.node(literal_type_id);
+		const bool signed_literal = literal_node.kind != CanonicalTypeKind::Builtin || canonicalBuiltinIsSigned(literal_node.builtin);
+		if (signed_literal && identity.value < 0) {
+			output += 'n';
+			output += static_cast<uint64_t>(0) - static_cast<uint64_t>(identity.value);
+		} else {
+			output += static_cast<uint64_t>(identity.value);
+		}
+		output += 'E';
+		return true;
+	}
+	if (identity.kind == FlashCpp::NonTypeValueIdentityKind::MemberPointer) {
+		if (!identity.isNullMemberPointer()) {
+			return false;
+		}
+		return append_null_literal();
+	}
+	if (identity.kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer ||
+		identity.kind == FlashCpp::NonTypeValueIdentityKind::FunctionPointer) {
+		// Non-null symbol identities need a complete external-name encoding; the
+		// instantiation keeps the legacy spelling until that payload is proven.
+		if (identity.entity_name.isValid() || identity.object_target) {
+			return false;
+		}
+		return append_null_literal();
+	}
+	return false;
+}
+
+inline bool tryAppendItaniumFreeTemplateNonTypeArgument(ItaniumManglingCtx& output, CanonicalTypeTable& table, const TypeSpecifierNode& declared_type,
+	const TemplateTypeArg& argument, TemplateDeclId primary_id, std::span<const TemplateParameterNode> parameters) {
+	if (isItaniumDeducedNonTypeParameter(declared_type, parameters)) {
+		output += "Tn";
+		if (!tryAppendItaniumTemplateParameterDeclType(output, table, declared_type, primary_id, parameters)) {
+			return false;
+		}
+	}
+	return tryAppendItaniumNonTypeLiteral(output, table, declared_type, argument, parameters);
+}
+
+inline bool tryAppendItaniumFreeTemplateTypeArgument(ItaniumManglingCtx& output, CanonicalTypeTable& table, const TemplateTypeArg& argument) {
+	if (!argument.isTypeArgument() || argument.is_pack || argument.is_dependent || argument.dependent_name.isValid()) {
+		return false;
+	}
+	TypeSpecifierNode syntax = makeTypeSpecifierFromTemplateTypeArg(argument, Token{});
+	if (syntax.has_member_class() && !syntax.has_member_class_entity() && !syntax.has_member_class_type_id()) {
+		// A deduced member-pointer argument carries only the declaring class
+		// spelling; recover its published entity before importing the callable.
+		const TypeInfo* owner_info = tryResolvePublishedMemberPointerOwnerTypeInfo(EntityId{}, TypeId{}, syntax);
+		const StructTypeInfo* owner_layout = owner_info != nullptr ? owner_info->getStructInfo() : nullptr;
+		if (owner_layout != nullptr && owner_layout->declaration_node != nullptr && owner_layout->declaration_node->has_entity_id()) {
+			syntax.set_member_class_entity(owner_layout->declaration_node->entity_id());
+		}
+	}
+	const CanonicalTypeImport imported = importItaniumNominalType(table, syntax);
+	if (imported.status != CanonicalTypeImportStatus::Supported || !isItaniumEncodableCanonicalType(table, imported.type)) {
+		return false;
+	}
+	appendCanonicalItaniumTypeCodeWithSubstitution(output, table, imported.type);
+	return true;
+}
+
+inline bool tryAppendItaniumFreeTemplateArgumentPack(ItaniumManglingCtx& output, CanonicalTypeTable& table,
+	const TemplateParameterNode& parameter, std::span<const TemplateTypeArg> arguments, TemplateDeclId primary_id,
+	std::span<const TemplateParameterNode> parameters) {
+	if (parameter.kind() == TemplateParameterKind::Template || parameter.has_type() != (parameter.kind() == TemplateParameterKind::NonType)) {
+		return false;
+	}
+	const bool is_type_pack = parameter.kind() == TemplateParameterKind::Type;
+	if (!is_type_pack) {
+		const TypeSpecifierNode& declared_type = parameter.type_specifier_node();
+		// The natural parameter for an argument pack is `typename...`; every other
+		// pack declaration (and every empty deduced pack) is spelled explicitly.
+		if (isItaniumDeducedNonTypeParameter(declared_type, parameters) || arguments.empty()) {
+			output += "Tp";
+			output += "Tn";
+			if (!tryAppendItaniumTemplateParameterDeclType(output, table, declared_type, primary_id, parameters)) {
+				return false;
+			}
+		}
+	}
+	output += 'J';
+	for (const TemplateTypeArg& argument : arguments) {
+		if (!doesItaniumFreeTemplateArgumentMatchParameter(parameter, argument)) {
+			return false;
+		}
+		if (is_type_pack) {
+			if (!tryAppendItaniumFreeTemplateTypeArgument(output, table, argument)) {
+				return false;
+			}
+		} else if (!tryAppendItaniumNonTypeLiteral(output, table, parameter.type_specifier_node(), argument, parameters)) {
+			// The pack's parameter declaration was encoded once before `J`; its
+			// elements carry only the literal, exactly like clang's nested call.
+			return false;
+		}
+	}
+	output += 'E';
+	return true;
+}
+
+// Encode one return or parameter type of the primary's dependent signature.
+// Template parameter references stay symbolic, pack expansions re-add `Dp`,
+// and concrete types go through the canonical Itanium type encoder.
+inline bool tryAppendItaniumFreeTemplateSignatureType(ItaniumManglingCtx& output, CanonicalTypeTable& table, const TypeSpecifierNode& type,
+	bool is_pack_expansion, TemplateDeclId primary_id, size_t parameter_count) {
+	if (is_pack_expansion) {
+		if (!type.has_template_parameter_decl()) {
+			return false;
+		}
+		const std::optional<std::string> inner = itaniumTemplateParameterReferenceKey(type, primary_id, parameter_count);
+		if (!inner) {
+			return false;
+		}
+		const std::string key = "Dp" + *inner;
+		if (output.tryEmitSubstitution(key)) {
+			return true;
+		}
+		output += "Dp";
+		if (!tryAppendItaniumTemplateParameterReference(output, type, primary_id, parameter_count)) {
+			return false;
+		}
+		output.addSubstitution(key);
+		return true;
+	}
+	// Unqualified and wrapped template-parameter references (`T`, `T*`, `T&`,
+	// `const T&`) import canonically; the encoder emits their cv/pointer/
+	// reference constructors around the depth-zero parameter reference.
+	const CanonicalTypeImport imported = importItaniumNominalType(table, type);
+	if (imported.status != CanonicalTypeImportStatus::Supported || !isItaniumEncodableCanonicalType(table, imported.type)) {
+		return false;
+	}
+	appendCanonicalItaniumTypeCodeWithSubstitution(output, table, imported.type);
+	return true;
+}
+
 // For a function template, the return and parameter types come from the selected
 // primary. For example, f<int>(int) from int f(T) ends in IiEiT_.
 inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const TemplateFunctionDeclarationNode& primary,
@@ -5428,7 +5882,21 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 	const FunctionDeclarationNode& pattern = primary.function_decl_node();
 	const auto& parameters = primary.template_parameters();
 	if (!primary.has_template_decl_id() || primary.has_requires_clause() || pattern.has_trailing_return_type_position() ||
-		pattern.is_member_function() || pattern.is_static() || args.empty() || args.size() != parameters.size()) {
+		pattern.is_member_function() || pattern.is_static()) {
+		return {};
+	}
+	if (args.empty() && std::ranges::none_of(parameters, [](const TemplateParameterNode& parameter) { return parameter.is_variadic(); })) {
+		return {};
+	}
+	for (const TemplateParameterNode& parameter : parameters) {
+		// Constrained and template-template parameters need ABI forms this slice
+		// does not publish yet.
+		if (parameter.has_concept_constraint() || parameter.kind() == TemplateParameterKind::Template) {
+			return {};
+		}
+	}
+	std::vector<ItaniumFreeTemplateArgumentGroup> groups;
+	if (!planItaniumFreeTemplateArgumentGroups(parameters, args, groups)) {
 		return {};
 	}
 	FrontendContext& frontend = requireFrontendContext();
@@ -5447,31 +5915,36 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 	CanonicalTypeTransaction transaction(table);
 	StringBuilder builder;
 	ItaniumManglingCtx context(builder);
-	const auto append_builtin = [&](const TypeSpecifierNode& type) -> bool {
-		if (!isFundamentalType(type.category()) || type.has_template_parameter_decl() || type.has_template_parameter_identity() ||
-			type.has_dependent_name_type() || type.has_template_specialization() || type.has_member_class() || type.has_function_signature()) {
-			return false;
-		}
-		const CanonicalTypeImport imported = importCanonicalType(table, type);
-		if (imported.status != CanonicalTypeImportStatus::Supported || table.node(imported.type).kind != CanonicalTypeKind::Builtin) {
-			return false;
-		}
-		context += canonicalBuiltinItaniumTypeCode(table.node(imported.type).builtin);
-		return true;
-	};
 	context += "_Z";
 	const StringHandle qualified_name = gNamespaceRegistry.buildQualifiedIdentifier(ns, *name);
 	bool supported_arguments = false;
 	appendItaniumTemplateIdName(context, qualified_name.view(), std::nullopt, [&](ItaniumManglingCtx& output) {
 		output += 'I';
-		for (size_t i = 0; i < args.size(); ++i) {
-			const TemplateParameterNode& parameter = parameters[i];
-			const TemplateTypeArg& argument = args[i];
-			if (parameter.kind() != TemplateParameterKind::Type || parameter.is_variadic() || parameter.has_concept_constraint() ||
-				!argument.isTypeArgument() || argument.is_pack || argument.is_dependent) {
+		for (const ItaniumFreeTemplateArgumentGroup& group : groups) {
+			const TemplateParameterNode& parameter = parameters[group.parameter_index];
+			const std::span<const TemplateTypeArg> group_arguments = args.subspan(group.first_argument, group.argument_count);
+			for (const TemplateTypeArg& argument : group_arguments) {
+				if (!doesItaniumFreeTemplateArgumentMatchParameter(parameter, argument)) {
+					return;
+				}
+			}
+			if (parameter.is_variadic()) {
+				if (!tryAppendItaniumFreeTemplateArgumentPack(output, table, parameter, group_arguments, primary_id, parameters)) {
+					return;
+				}
+				continue;
+			}
+			if (group_arguments.size() != 1) {
 				return;
 			}
-			if (!append_builtin(makeTypeSpecifierFromTemplateTypeArg(argument, Token{}))) {
+			if (parameter.kind() == TemplateParameterKind::Type) {
+				if (!tryAppendItaniumFreeTemplateTypeArgument(output, table, group_arguments.front())) {
+					return;
+				}
+				continue;
+			}
+			if (!parameter.has_type() || !tryAppendItaniumFreeTemplateNonTypeArgument(output, table, parameter.type_specifier_node(),
+					group_arguments.front(), primary_id, parameters)) {
 				return;
 			}
 		}
@@ -5482,35 +5955,20 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 		builder.reset();
 		return {};
 	}
-	const auto append_type = [&](const TypeSpecifierNode& type) -> bool {
-		if (!type.has_template_parameter_decl()) {
-			return append_builtin(type);
-		}
-		// The primary signature already publishes the identity used by the ABI.
-		const auto index = tryGetUnqualifiedCanonicalTemplateParameterIndex(type, primary_id);
-		if (!index || *index >= parameters.size()) {
-			return false;
-		}
-		char code[sizeof("T4294967295_") - 1];
-		code[0] = 'T';
-		char* end = code + 1;
-		if (*index != 0) {
-			end = std::to_chars(end, std::end(code) - 1, *index - 1).ptr;
-		}
-		*end++ = '_';
-		const std::string_view key(code, static_cast<size_t>(end - code));
-		if (!context.tryEmitSubstitution(key)) {
-			context += key;
-			context.addSubstitution(std::string(key));
-		}
-		return true;
-	};
-	if (!append_type(pattern.decl_node().type_specifier_node())) {
+	if (!tryAppendItaniumFreeTemplateSignatureType(context, table, pattern.decl_node().type_specifier_node().without_top_level_cv(), false, primary_id,
+			parameters.size())) {
 		builder.reset();
 		return {};
 	}
-	for (const ASTNode& parameter : pattern.parameter_nodes()) {
-		if (!parameter.is<DeclarationNode>() || !append_type(parameter.as<DeclarationNode>().type_specifier_node())) {
+	for (const ASTNode& parameter_node : pattern.parameter_nodes()) {
+		if (!parameter_node.is<DeclarationNode>()) {
+			builder.reset();
+			return {};
+		}
+		const DeclarationNode& declaration = parameter_node.as<DeclarationNode>();
+		const TypeSpecifierNode adjusted = declaration.type_specifier_node().adjusted_function_parameter_type();
+		const bool is_pack_expansion = declaration.is_parameter_pack() || declaration.type_specifier_node().is_pack_expansion();
+		if (!tryAppendItaniumFreeTemplateSignatureType(context, table, adjusted, is_pack_expansion, primary_id, parameters.size())) {
 			builder.reset();
 			return {};
 		}
