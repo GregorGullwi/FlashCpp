@@ -2833,8 +2833,8 @@ struct ItaniumCanonicalNameSegment {
 // directly after N, and `suffix` is part of the unqualified name and stays
 // outside those prefixes, immediately before the closing E.
 template <typename OutputType, bool UseSubstitutions>
-inline void appendCanonicalItaniumNameChain(OutputType& output, CanonicalTypeTable& table, std::span<const TypeId> chain, std::string_view function_qualifier_prefix,
-	std::string_view suffix) {
+inline void appendCanonicalItaniumNameChain(OutputType& output, CanonicalTypeTable& table, std::span<const TypeId> chain,
+	std::string_view function_qualifier_prefix, std::string_view suffix) {
 	NamespaceHandle ns;
 	if (table.node(chain.front()).kind == CanonicalTypeKind::TemplateSpecialization) {
 		ns = tryGetCanonicalTemplatePrimaryComponents(table.templateSpecializationDecl(chain.front())).ns;
