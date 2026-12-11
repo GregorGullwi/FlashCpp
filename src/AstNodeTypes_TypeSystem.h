@@ -944,6 +944,16 @@ enum class Linkage : uint8_t {
 	DllExport,	   // __declspec(dllexport) - symbol exported from DLL
 };
 
+enum class GlobalDataBinding : uint8_t {
+	External,
+	TranslationUnitLocal
+};
+
+enum class GlobalDataSelection : uint8_t {
+	None,
+	SelectAny
+};
+
 // Calling conventions (primarily for x86, but tracked for compatibility and diagnostics)
 enum class CallingConvention : uint8_t {
 	Default,		 // Platform default (x64: Microsoft x64, x86: __cdecl)

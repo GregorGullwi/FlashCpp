@@ -959,7 +959,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 			// Create GlobalVariableDeclOp
 		GlobalVariableDeclOp op;
 		op.type_index = type_node.type_index();
-		op.is_translation_unit_local = is_anonymous_namespace;
+		op.binding = is_anonymous_namespace ? GlobalDataBinding::TranslationUnitLocal : GlobalDataBinding::External;
 		// For pointers and references, size is sizeof(void*) regardless of base type.
 		// An array object whose flat projection carries non-empty pointer levels
 		// has a pointer/callable element (for example `int (*a[2])(int)`), so its
@@ -1946,7 +1946,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 						referent_symbol = StringTable::getOrInternStringHandle(temporary_name_builder.commit());
 						GlobalVariableDeclOp temporary_op;
 						temporary_op.type_index = type_node.type_index();
-						temporary_op.is_translation_unit_local = true;
+						temporary_op.binding = GlobalDataBinding::TranslationUnitLocal;
 						temporary_op.size_in_bits = SizeInBits{referent_size_bits};
 						temporary_op.var_name = referent_symbol;
 						temporary_op.element_count = 1;
@@ -2005,7 +2005,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					StringHandle str_sym = StringTable::getOrInternStringHandle(str_name_builder.commit());
 					GlobalVariableDeclOp str_op;
 					str_op.type_index = nativeTypeIndex(TypeCategory::Char);
-					str_op.is_translation_unit_local = true;
+					str_op.binding = GlobalDataBinding::TranslationUnitLocal;
 					str_op.size_in_bits = SizeInBits{8};
 					str_op.var_name = str_sym;
 					str_op.element_count = str_bytes.size();
@@ -2215,7 +2215,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 		if (node.is_constexpr() && op.is_initialized) {
 			op.is_rodata = true;
 		}
-		op.is_selectany = node.is_selectany();
+		op.selection = node.is_selectany() ? GlobalDataSelection::SelectAny : GlobalDataSelection::None;
 			// A declaration with an __asm__ rename and no initializer is purely an
 			// alias — it redirects references through the name mapping recorded above but
 			// must not emit a second GlobalVariableDeclOp that would clash with the real

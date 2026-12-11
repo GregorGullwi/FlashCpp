@@ -1315,6 +1315,15 @@ slice; until then a constrained-overload regression must stay within the
 prose-verified probe count and pair each constrained overload with an
 unconstrained fallback rather than with a second constrained overload.
 
+## Same-named definitions in anonymous namespaces can be misreported as ambiguous
+
+FlashCpp reports `AmbiguousQualifiedLookup` for valid same-spelled namespace-scope
+definitions in nested anonymous namespace paths even when the fixture performs no
+lookup of that name; Clang accepts the reduced case. Separate declaration handling
+from ambiguity checks that traverse implicit anonymous-namespace using-directives.
+The ABI fixture uses distinct names within a translation unit until this lookup
+bug is fixed.
+
 ## Remaining Boundary 3B mangling paths
 
 Supported coverage is recorded in

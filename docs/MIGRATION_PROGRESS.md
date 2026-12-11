@@ -184,7 +184,8 @@ definitions. It checks class static-member binding while leaving their
 compatibility spellings unchanged. Synthetic reference temporaries, string
 contents, and member-function-pointer descriptors use local binding when their
 per-translation-unit identity requires it. The COFF writer ignores the locality
-metadata, so this ELF change does not alter COFF names or symbol storage classes.
+metadata, so this ELF change does not alter COFF names or symbol storage classes;
+the existing COFF ABI script pins the anonymous-data compatibility spellings.
 
 The pinned corpus is checked against clang 18 spellings. Pinned COFF corpora
 check byte-for-byte names against Clang/MSVC. Constructor

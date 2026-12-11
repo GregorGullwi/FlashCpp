@@ -1365,7 +1365,9 @@ void AstToIr::generateStaticMemberDeclarations() {
 				const std::span<const size_t> dimensions = staticMemberArrayExtents(static_member, storage);
 				bool allowNormalizedWriteBack = true;
 				op.type_index = static_member.type_index;
-				op.is_translation_unit_local = NameMangling::isTranslationUnitLocalClassOwner(*type_info);
+				op.binding = NameMangling::isTranslationUnitLocalClassOwner(*type_info)
+					? GlobalDataBinding::TranslationUnitLocal
+					: GlobalDataBinding::External;
 				op.size_in_bits = SizeInBits{static_cast<int>(static_member.size * 8)};
 				// A non-projectable ordered pointer object is pointer-sized; the
 				// flat member size only reflects the base type.
@@ -2323,8 +2325,10 @@ void AstToIr::generateStaticMemberDeclarations() {
 						const TypeInfo* static_member_owner = owner_struct->own_type_index_.has_value()
 							? tryGetTypeInfo(*owner_struct->own_type_index_)
 							: nullptr;
-						alias_op.is_translation_unit_local = NameMangling::isTranslationUnitLocalClassOwner(*type_info) ||
-							(static_member_owner != nullptr && NameMangling::isTranslationUnitLocalClassOwner(*static_member_owner));
+						alias_op.binding = NameMangling::isTranslationUnitLocalClassOwner(*type_info) ||
+							(static_member_owner != nullptr && NameMangling::isTranslationUnitLocalClassOwner(*static_member_owner))
+							? GlobalDataBinding::TranslationUnitLocal
+							: GlobalDataBinding::External;
 						alias_op.size_in_bits = SizeInBits{static_cast<int>(static_member_ptr->size * 8)};
 						if (std::optional<TypeSpecifierNode> ordered_type =
 								orderedTypeFromStaticMemberDeclaration(*static_member_ptr);

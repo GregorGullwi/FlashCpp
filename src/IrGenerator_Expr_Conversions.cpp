@@ -1127,12 +1127,15 @@ StringHandle AstToIr::ensureMemberFunctionPointerDescriptor(
 	descriptor.var_name = symbol;
 	descriptor.is_initialized = true;
 	descriptor.is_rodata = true;
-	descriptor.is_selectany = true;
-	descriptor.is_translation_unit_local = NameMangling::hasAnonymousNamespaceComponent(function.namespace_handle());
+	descriptor.selection = GlobalDataSelection::SelectAny;
+	descriptor.binding = NameMangling::hasAnonymousNamespaceComponent(function.namespace_handle())
+		? GlobalDataBinding::TranslationUnitLocal
+		: GlobalDataBinding::External;
 	if (function.access_owner_type_index().is_valid()) {
 		const TypeInfo* const owner = tryGetTypeInfo(function.access_owner_type_index());
-		descriptor.is_translation_unit_local = descriptor.is_translation_unit_local ||
-			(owner != nullptr && owner->isStruct() && NameMangling::isTranslationUnitLocalClassOwner(*owner));
+		if (owner != nullptr && owner->isStruct() && NameMangling::isTranslationUnitLocalClassOwner(*owner)) {
+			descriptor.binding = GlobalDataBinding::TranslationUnitLocal;
+		}
 	}
 	descriptor.init_data.assign(kDescriptorBytes, 0);
 	writeWord(descriptor.init_data, kAdjustmentOffset, static_cast<uint64_t>(this_adjustment));
