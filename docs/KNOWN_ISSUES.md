@@ -1370,7 +1370,7 @@ Gate 1 remains open on these active gaps:
   (`run_all_tests.ps1` excludes it). A member function of a class-template
   specialization owned by an anonymous namespace keeps the legacy `$hash` owner
   spelling (`_ZNK12_GLOBAL__N_120Box$00a3...3getEv` instead of
-  `_ZNK12_GLOBAL__N_13BoxIiE3getEv`) and is therefore still external.
+  `_ZNK12_GLOBAL__N_13BoxIiE3getEv`); its name still gets the TU-local binding.
 - A floating non-type template parameter used in an expression aborts with
   `std::get: wrong index for variant` instead of falling back; the instantiating
   symbol itself still mangles through the legacy `$hash` path.
