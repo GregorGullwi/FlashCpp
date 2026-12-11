@@ -1787,10 +1787,12 @@ enum class ItaniumTemplateIdNesting : uint8_t { Inferred, Nested };
 // match in turn repeats the shared components and produces a name that does not
 // demangle (`a::b::Owner` would become `NS_S0_5OwnerE` rather than `NS0_5OwnerE`).
 // Every appended prefix is registered per §5.1.8; the complete name stays the
-// caller's own key so it is never registered twice.
+// caller's own key so it is never registered twice. Components and their prefix
+// lengths live on the mangling stack; the longest-prefix search is a linear scan
+// per prefix, which is negligible for the handful of components a source name has.
 template <typename OutputType>
 inline void appendItaniumNestedNameComponents(OutputType& output, std::string_view qualified_name) {
-	std::vector<std::string_view> components;
+	TemplateVector<std::string_view, 4> components;
 	size_t start = 0;
 	while (start < qualified_name.size()) {
 		size_t end = qualified_name.find("::", start);
@@ -1804,9 +1806,11 @@ inline void appendItaniumNestedNameComponents(OutputType& output, std::string_vi
 		appendItaniumQualifiedTypeName(output, qualified_name);
 		return;
 	}
-	std::vector<std::string> prefixes;
-	prefixes.reserve(components.size());
+	// One buffer holds every prefix; prefix_lengths[i] is the length of the
+	// encoding of components[0..i], so each component's encoding is the suffix
+	// added since the previous prefix.
 	std::string accumulated;
+	TemplateVector<size_t, 4> prefix_lengths;
 	for (const std::string_view component : components) {
 		if (component == "std") {
 			accumulated += "St";
@@ -1820,23 +1824,26 @@ inline void appendItaniumNestedNameComponents(OutputType& output, std::string_vi
 			accumulated += component_builder.preview();
 			component_builder.reset();
 		}
-		prefixes.push_back(accumulated);
+		prefix_lengths.push_back(accumulated.size());
 	}
+	const auto prefix = [&](size_t index) -> std::string_view {
+		return std::string_view(accumulated).substr(0, prefix_lengths[index]);
+	};
 	size_t first_literal = 0;
 	for (size_t length = components.size() - 1; length > 0; --length) {
-		if (output.hasSubstitution(prefixes[length - 1])) {
+		if (output.hasSubstitution(prefix(length - 1))) {
 			first_literal = length;
 			break;
 		}
 	}
 	if (first_literal > 0) {
-		output.tryEmitSubstitution(prefixes[first_literal - 1]);
+		output.tryEmitSubstitution(prefix(first_literal - 1));
 	}
 	for (size_t index = first_literal; index < components.size(); ++index) {
-		const size_t prefix_size = index == 0 ? 0 : prefixes[index - 1].size();
-		output += std::string_view(prefixes[index]).substr(prefix_size);
+		const size_t prefix_size = index == 0 ? 0 : prefix_lengths[index - 1];
+		output += std::string_view(accumulated).substr(prefix_size, prefix_lengths[index] - prefix_size);
 		if (!(index == 0 && components.front() == "std")) {
-			output.addSubstitution(prefixes[index]);
+			output.addSubstitution(std::string(prefix(index)));
 		}
 	}
 }
@@ -2345,9 +2352,11 @@ inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, Type
 }
 
 // A published nominal name is ABI-encodable only when every component is one
-// source identifier. Local classes publish a `$local$N::Name` lookup key and
-// anonymous declarations publish a `__anonymous_*` synthetic name; neither is
-// the source name the ABI requires, so both stay on the legacy symbol.
+// source identifier or an anonymous namespace. Local classes publish a
+// `$local$N::Name` lookup key and anonymous declarations publish a
+// `__anonymous_*` synthetic name; neither is the source name the ABI requires,
+// so both stay on the legacy symbol. An empty component is an anonymous
+// namespace and encodes as `12_GLOBAL__N_1`.
 inline bool isItaniumEncodableNominalName(std::string_view qualified_name) {
 	if (qualified_name.empty()) {
 		return false;
@@ -2359,7 +2368,7 @@ inline bool isItaniumEncodableNominalName(std::string_view qualified_name) {
 			end = qualified_name.size();
 		}
 		const std::string_view component = qualified_name.substr(start, end - start);
-		if (!isSimplePublishedName(component) || component.starts_with("__anonymous_")) {
+		if (!component.empty() && (!isSimplePublishedName(component) || component.starts_with("__anonymous_"))) {
 			return false;
 		}
 		start = (end == qualified_name.size()) ? end : end + 2;
@@ -5774,6 +5783,30 @@ inline std::optional<TypeId> tryResolveItaniumTypeParameterArgumentType(Canonica
 	return imported.type;
 }
 
+// [temp.param]/6 ignores the top-level cv of a non-type parameter's declared
+// type, while every pointee, wrapper and member cv stays part of the type.
+// Canonical import keeps them all, so strip only the outermost qualifier node:
+// rebuilding the declarator from the flat syntax instead moves an inner pointer
+// const onto the base for multi-level pointers (`int* const*` would become
+// `const int**`). The caller owns any surrounding transaction.
+inline std::optional<TypeId> tryImportItaniumTypeWithoutTopLevelCv(CanonicalTypeTable& table, const TypeSpecifierNode& syntax) {
+	const CanonicalTypeImport imported = importItaniumNominalType(table, syntax);
+	if (imported.status != CanonicalTypeImportStatus::Supported) {
+		return std::nullopt;
+	}
+	return table.withoutTopLevelQualifiers(imported.type);
+}
+
+// The same strip for a declared type shaped around a substituted base (`T* const*`
+// with `T = int` imports as pointer-to-const-pointer-to-int).
+inline std::optional<TypeId> tryImportItaniumShapedTypeWithoutTopLevelCv(CanonicalTypeTable& table, const TypeSpecifierNode& syntax, TypeId base) {
+	const CanonicalTypeImport imported = importCanonicalShapedBase(table, syntax, CanonicalTypeImportContext::Exact, base);
+	if (imported.status != CanonicalTypeImportStatus::Supported) {
+		return std::nullopt;
+	}
+	return table.withoutTopLevelQualifiers(imported.type);
+}
+
 // A dependent non-type parameter is preceded by its <template-param-decl> so
 // the symbol distinguishes e.g. `auto V` from a concrete `int V`; see
 // itanium-cxx-abi issue 47. `auto`/`decltype(auto)` have builtin placeholder
@@ -5803,15 +5836,11 @@ inline bool tryAppendItaniumTemplateParameterDeclType(ItaniumManglingCtx& output
 	} else if (declared_type.template_decl_id() != primary_id) {
 		return false;
 	}
-	// [temp.param]/6: top-level cv on the declared parameter type is ignored, so
-	// the <template-param-decl> of `T* const P` spells `PT_`, while a pointee cv
-	// (`const T* P`) stays part of the type.
-	const TypeSpecifierNode stripped = encoded->without_top_level_cv();
-	const CanonicalTypeImport imported = importItaniumNominalType(table, stripped);
-	if (imported.status != CanonicalTypeImportStatus::Supported || !isItaniumEncodableCanonicalType(table, imported.type)) {
+	const std::optional<TypeId> encoded_type = tryImportItaniumTypeWithoutTopLevelCv(table, *encoded);
+	if (!encoded_type.has_value() || !isItaniumEncodableCanonicalType(table, *encoded_type)) {
 		return false;
 	}
-	appendCanonicalItaniumTypeCodeWithSubstitution(output, table, imported.type);
+	appendCanonicalItaniumTypeCodeWithSubstitution(output, table, *encoded_type);
 	return true;
 }
 
@@ -5843,24 +5872,15 @@ inline std::optional<TypeId> tryResolveItaniumNonTypeLiteralType(CanonicalTypeTa
 		if (!substituted.has_value()) {
 			return std::nullopt;
 		}
-		const CanonicalTypeImport imported =
-			importCanonicalShapedBase(table, declared_type.without_top_level_cv(), CanonicalTypeImportContext::Exact, *substituted);
-		if (imported.status != CanonicalTypeImportStatus::Supported) {
-			return std::nullopt;
-		}
-		return imported.type;
+		return tryImportItaniumShapedTypeWithoutTopLevelCv(table, declared_type, *substituted);
 	}
 	const TypeSpecifierNode literal_type = isPlaceholderAutoType(declared_type.category())
 		? makeTypeSpecifierFromTemplateTypeArg(argument, Token{})
-		: declared_type.without_top_level_cv();
+		: declared_type;
 	if (isAmbiguousItaniumArrayPointerSyntax(literal_type)) {
 		return std::nullopt;
 	}
-	const CanonicalTypeImport imported = importItaniumNominalType(table, literal_type);
-	if (imported.status != CanonicalTypeImportStatus::Supported) {
-		return std::nullopt;
-	}
-	return imported.type;
+	return tryImportItaniumTypeWithoutTopLevelCv(table, literal_type);
 }
 
 // The literal's signedness follows its type. An enumeration uses its published

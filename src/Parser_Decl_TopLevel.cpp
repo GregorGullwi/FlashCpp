@@ -671,13 +671,23 @@ ParseResult Parser::parse_namespace() {
 	std::string_view innermost_name = nested_names.empty() ? namespace_name : nested_names.back();
 	auto [namespace_node, namespace_ref] = emplace_node_ref<NamespaceDeclarationNode>(is_anonymous ? "" : innermost_name);
 
-	// Enter namespace scope(s) and handle inline namespaces
-	// For anonymous namespaces, we DON'T enter a new scope in the symbol table
-	// Instead, symbols are added to the current scope but tracked separately for mangling
-	// This allows them to be accessed without qualification (per C++ standard)
-	// while still getting unique linkage names
-	// For nested namespaces (A::B::C), enter each scope in order
-	if (!is_anonymous) {
+	// Enter namespace scope(s) and handle inline namespaces. For anonymous
+	// namespaces the entered namespace has an empty name component: it encodes
+	// as `12_GLOBAL__N_1` and stays distinct from the enclosing namespace, while
+	// a using-directive in that enclosing scope keeps its members visible
+	// unqualified. Without the identity a member aliases a same-named entity in
+	// the enclosing namespace and two translation units share one symbol.
+	// For nested namespaces (A::B::C), enter each scope in order.
+	bool entered_anonymous_namespace = false;
+	if (is_anonymous) {
+		const NamespaceHandle parent_handle = gSymbolTable.get_current_namespace_handle();
+		const NamespaceHandle anonymous_handle = gNamespaceRegistry.getOrCreateNamespace(parent_handle, StringHandle{});
+		if (anonymous_handle.isValid()) {
+			gSymbolTable.add_using_directive(anonymous_handle);
+			gSymbolTable.enter_namespace(anonymous_handle);
+			entered_anonymous_namespace = true;
+		}
+	} else {
 		NamespaceHandle current_handle = gSymbolTable.get_current_namespace_handle();
 		size_t entered_namespace_count = 0;
 
@@ -721,8 +731,21 @@ ParseResult Parser::parse_namespace() {
 			++entered_namespace_count;
 		}
 	}
-	// For anonymous namespaces, track the namespace in the AST but not in symbol lookup
-	// Symbols will be added to current scope during declaration parsing
+	// Exit the scope(s) opened above: one anonymous scope, or one per nested
+	// named namespace.
+	const auto exit_namespace_scopes = [&]() {
+		if (entered_anonymous_namespace) {
+			gSymbolTable.exit_scope();
+			return;
+		}
+		if (is_anonymous) {
+			return;
+		}
+		const size_t nesting_depth = nested_names.empty() ? 1 : nested_names.size();
+		for (size_t i = 0; i < nesting_depth; ++i) {
+			gSymbolTable.exit_scope();
+		}
+	};
 
 	// Parse declarations within the namespace
 	while (!peek().is_eof() && peek() != "}"_tok) {
@@ -794,9 +817,7 @@ ParseResult Parser::parse_namespace() {
 				} else if (linkage_str == "C++") {
 					linkage = Linkage::CPlusPlus;
 				} else {
-					if (!is_anonymous) {
-						gSymbolTable.exit_scope();
-					}
+					exit_namespace_scopes();
 					return ParseResult::error("Unknown linkage specification: " + std::string(linkage_str), current_token_);
 				}
 
@@ -833,13 +854,8 @@ ParseResult Parser::parse_namespace() {
 		}
 
 		if (decl_result.is_error()) {
-			// Exit all nested namespace scopes on error
-			if (!is_anonymous) {
-				size_t nesting_depth = nested_names.empty() ? 1 : nested_names.size();
-				for (size_t i = 0; i < nesting_depth; ++i) {
-					gSymbolTable.exit_scope();
-				}
-			}
+			// Exit all namespace scopes on error
+			exit_namespace_scopes();
 			return decl_result;
 		}
 
@@ -857,24 +873,14 @@ ParseResult Parser::parse_namespace() {
 
 	// Expect closing brace
 	if (!consume("}"_tok)) {
-		// Exit all nested namespace scopes on error
-		if (!is_anonymous) {
-			size_t nesting_depth = nested_names.empty() ? 1 : nested_names.size();
-			for (size_t i = 0; i < nesting_depth; ++i) {
-				gSymbolTable.exit_scope();
-			}
-		}
+		// Exit all namespace scopes on error
+		exit_namespace_scopes();
 		return ParseResult::error("Expected '}' after namespace body", peek_info());
 	}
 
 	// Exit namespace scope(s) (only for named namespaces, not anonymous)
 	// For nested namespaces (A::B::C), exit each scope in reverse order
-	if (!is_anonymous) {
-		size_t nesting_depth = nested_names.empty() ? 1 : nested_names.size();
-		for (size_t i = 0; i < nesting_depth; ++i) {
-			gSymbolTable.exit_scope();
-		}
-	}
+	exit_namespace_scopes();
 
 	return saved_position.success(namespace_node);
 }

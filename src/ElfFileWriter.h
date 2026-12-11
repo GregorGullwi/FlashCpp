@@ -127,7 +127,15 @@ public:
 		if (it != function_signatures_.end()) {
 			is_inline = is_inline || it->second.is_inline;
 		}
-		const unsigned char bind = is_inline ? ELFIO::STB_WEAK : ELFIO::STB_GLOBAL;
+		// A name that carries an anonymous-namespace component is translation-unit
+		// local by construction: every object names its own entity
+		// `12_GLOBAL__N_1`, and the ABI expects local binding so two objects that
+		// spell the same name never merge into one symbol. `12_GLOBAL__N_1` is a
+		// reserved identifier, so it cannot collide with a source name.
+		const bool is_anonymous_namespace_local = mangled_name.find("12_GLOBAL__N_1") != std::string_view::npos;
+		const unsigned char bind = is_anonymous_namespace_local
+			? ELFIO::STB_LOCAL
+			: (is_inline ? ELFIO::STB_WEAK : ELFIO::STB_GLOBAL);
 
 		// Add function symbol. A call emitted before the definition (deferred
 		// inline bodies, ODR-used implicit constructors) already created an

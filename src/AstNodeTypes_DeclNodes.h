@@ -3292,8 +3292,7 @@ inline bool resolveOrderedDeclaratorArrayBounds(
 	std::span<const ASTNode> array_bound_expressions,
 	BoundEvaluator&& evaluate_bound) {
 	if (!type.has_ordered_declarator()) {
-		throw InternalError(
-			"ordered array bound resolution requires an ordered declarator");
+		return false;
 	}
 	std::vector<DeclaratorComponent> components(
 		type.declarator_components().begin(),
@@ -3308,7 +3307,7 @@ inline bool resolveOrderedDeclaratorArrayBounds(
 		if (array_component_index == array_bound_expressions.size()) {
 			// A composed alias can have concrete inner bounds from its element type.
 			if (needs_bound) {
-				throw InternalError("dependent ordered alias array component has no bound record");
+				return false;
 			}
 			continue;
 		}
@@ -3317,8 +3316,9 @@ inline bool resolveOrderedDeclaratorArrayBounds(
 			continue;
 		}
 		if (!bound_expression.has_value()) {
-			throw InternalError(
-				"dependent ordered alias array component has no bound expression");
+			// A missing bound record leaves the extent unresolved; the caller keeps
+			// its unencodable fallback instead of aborting the compiler.
+			return false;
 		}
 		const std::optional<size_t> bound = evaluate_bound(bound_expression);
 		if (!bound.has_value() || *bound == 0) {
@@ -3327,8 +3327,7 @@ inline bool resolveOrderedDeclaratorArrayBounds(
 		component.payload = static_cast<uint64_t>(*bound);
 	}
 	if (array_component_index != array_bound_expressions.size()) {
-		throw InternalError(
-			"ordered alias array bound records do not match its components");
+		return false;
 	}
 	type.set_ordered_declarator(std::move(components));
 	return true;
