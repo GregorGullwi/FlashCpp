@@ -2447,6 +2447,41 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 	// referent cv; subobject selection must use the same shape.
 	const CVQualifier implicit_copy_source_cv = is_implicit_copy_constructor ? sameTypeConstructorReferentCv(node) : CVQualifier::None;
 
+	// Every same-type subobject propagates the enclosing 'other' source with the
+	// same struct representation, cv and reference category; only the type index
+	// (base vs member), size, and value handle differ.
+	auto makeSameTypeOtherArgument = [](TypeIndex type_index, SizeInBits size_in_bits, const IrValue& value, bool is_move, CVQualifier source_cv) {
+		TypedValue other_arg;
+		other_arg.setType(TypeCategory::Struct);
+		other_arg.ir_type = IrType::Struct;
+		other_arg.size_in_bits = size_in_bits;
+		other_arg.value = value;
+		other_arg.type_index = type_index;
+		other_arg.ref_qualifier = is_move ? ReferenceQualifier::RValueReference : ReferenceQualifier::LValueReference;
+		other_arg.cv_qualifier = source_cv;
+		return other_arg;
+	};
+
+	// Bases can fall back to a synthesized implicit same-type constructor; members
+	// cannot. Queue once and record the winner for the subobject's constructor call.
+	auto selectAndQueueSameTypeSubobjectCtor = [&](ConstructorCallOp& ctor_op, const TypeInfo& type_info, const StructTypeInfo& struct_info,
+			StructTypeInfo* synthesized_base_owner, bool allow_synthesized_base_fallback) -> const ConstructorDeclarationNode* {
+		const ConstructorDeclarationNode* selected = selectImplicitSameTypeConstructor(sema_, struct_info, is_implicit_move_constructor,
+			implicit_copy_source_cv, node.name_token());
+		if (selected == nullptr && allow_synthesized_base_fallback) {
+			if (synthesized_base_owner == nullptr) {
+				throw InternalError("Same-type base fallback requires mutable base struct info");
+			}
+			selected = ensureSynthesizedBaseConstructor(type_info, *synthesized_base_owner, is_implicit_move_constructor);
+		}
+		if (selected == nullptr) {
+			return nullptr;
+		}
+		queueConstructorDefinition(type_info, selected);
+		ctor_op.resolved_constructor = selected;
+		return selected;
+	};
+
 	const auto selectInitializerConstructor = [&](const StructTypeInfo& target, TypeIndex target_index,
 		std::span<const ASTNode> arguments) {
 		if (arguments.size() == 1 && arguments.front().is<ExpressionNode>()) {
@@ -2471,28 +2506,12 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 			ctor_op.base_class_offset = static_cast<int>(virtual_base.offset);
 			ctor_op.call_base_object_variant = shouldCallBaseObjectVariant(base_struct_info);
 			if ((is_implicit_copy_constructor || is_implicit_move_constructor) && base_struct_info) {
-				const ConstructorDeclarationNode* base_same_type_ctor = nullptr;
-				if (const ConstructorDeclarationNode* selected =
-						selectImplicitSameTypeConstructor(sema_, *base_struct_info, is_implicit_move_constructor, implicit_copy_source_cv, node.name_token())) {
-					base_same_type_ctor = selected;
-				} else {
-					base_same_type_ctor = ensureSynthesizedBaseConstructor(
-						*base_type_info, *base_struct_info, is_implicit_move_constructor);
-				}
-				if (base_same_type_ctor == nullptr) {
+				if (selectAndQueueSameTypeSubobjectCtor(ctor_op, *base_type_info, *base_struct_info, base_struct_info, true) == nullptr) {
 					continue;
 				}
-				queueConstructorDefinition(*base_type_info, base_same_type_ctor);
-				ctor_op.resolved_constructor = base_same_type_ctor;
 				ctor_op.source_base_class_offset = static_cast<int>(virtual_base.offset);
-				TypedValue other_arg;
-				other_arg.type_index = virtual_base.type_index;
-				other_arg.setType(TypeCategory::Struct);
-				other_arg.size_in_bits = base_struct_info->sizeInBits();
-				other_arg.value = StringTable::getOrInternStringHandle("other");
-				other_arg.ref_qualifier = is_implicit_copy_constructor ? ReferenceQualifier::LValueReference : ReferenceQualifier::RValueReference;
-				other_arg.cv_qualifier = implicit_copy_source_cv;
-				ctor_op.arguments.push_back(std::move(other_arg));
+				ctor_op.arguments.push_back(makeSameTypeOtherArgument(virtual_base.type_index, base_struct_info->sizeInBits(),
+					StringTable::getOrInternStringHandle("other"), is_implicit_move_constructor, implicit_copy_source_cv));
 				finalizeConstructorCallOp(ctor_op, *base_struct_info, node.name_token());
 				emitTrackedSubobjectConstruction(std::move(ctor_op), *base_type_info, owner_flag, ConstructorSubobject::Base, node.name_token());
 			} else if (const BaseInitializer* base_init = findBaseInitializer(virtual_base)) {
@@ -2776,19 +2795,9 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 						// For move constructors, pass 'other' as the move source
 						ConstructorCallOp ctor_op;
 						ctor_op.object = StringTable::getOrInternStringHandle("this");
-						const ConstructorDeclarationNode* base_same_type_ctor = nullptr;
-						if (const ConstructorDeclarationNode* selected =
-								selectImplicitSameTypeConstructor(sema_, *base_struct_info, is_implicit_move_constructor, implicit_copy_source_cv, node.name_token())) {
-							base_same_type_ctor = selected;
-						} else {
-							base_same_type_ctor = ensureSynthesizedBaseConstructor(
-								*base_type_info, *base_struct_info, is_implicit_move_constructor);
-						}
-						if (base_same_type_ctor == nullptr) {
+						if (selectAndQueueSameTypeSubobjectCtor(ctor_op, *base_type_info, *base_struct_info, base_struct_info, true) == nullptr) {
 							continue;
 						}
-						queueConstructorDefinition(*base_type_info, base_same_type_ctor);
-						ctor_op.resolved_constructor = base_same_type_ctor;
 						// For multiple inheritance, the 'this' pointer must be adjusted to point to the base subobject
 						assert(base.offset <= static_cast<size_t>(std::numeric_limits<int>::max()) && "Base class offset exceeds int range");
 						ctor_op.base_class_offset = static_cast<int>(base.offset);
@@ -2796,19 +2805,9 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 						ctor_op.call_base_object_variant = shouldCallBaseObjectVariant(base_struct_info);
 						// Add 'other' parameter for copy/move constructor
 						// IMPORTANT: Use BASE CLASS type_index, not derived class, for proper name mangling
-						TypedValue other_arg;
-						other_arg.setType(TypeCategory::Struct);	 // Parameter type (struct reference)
-						other_arg.ir_type = IrType::Struct;
-						other_arg.size_in_bits = SizeInBits{static_cast<int>(base_type_info->getStructInfo() ? base_type_info->getStructInfo()->sizeInBits().value : struct_info->sizeInBits().value)};
-						other_arg.value = StringTable::getOrInternStringHandle("other");	 // Parameter value ('other' object)
-						other_arg.type_index = base.type_index;	// Use BASE class type index for proper mangling
-						if (is_implicit_copy_constructor) {
-							other_arg.ref_qualifier = ReferenceQualifier::LValueReference;  // Copy ctor takes lvalue reference
-							other_arg.cv_qualifier = implicit_copy_source_cv;
-						} else if (is_implicit_move_constructor) {
-							other_arg.ref_qualifier = ReferenceQualifier::RValueReference;  // Move ctor takes rvalue reference
-						}
-						ctor_op.arguments.push_back(std::move(other_arg));
+						ctor_op.arguments.push_back(makeSameTypeOtherArgument(base.type_index,
+							SizeInBits{static_cast<int>(base_type_info->getStructInfo() ? base_type_info->getStructInfo()->sizeInBits().value : struct_info->sizeInBits().value)},
+							StringTable::getOrInternStringHandle("other"), is_implicit_move_constructor, implicit_copy_source_cv));
 						finalizeConstructorCallOp(ctor_op, *base_struct_info, node.name_token());
 						emitTrackedSubobjectConstruction(std::move(ctor_op), *base_type_info, owner_flag, ConstructorSubobject::Base, node.name_token());
 					}
@@ -2825,8 +2824,9 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 							if (member.type_index.category() == TypeCategory::Struct) {
 								const TypeInfo* member_type_info = tryGetTypeInfo(member.type_index);
 								const StructTypeInfo* member_struct_info = member_type_info ? member_type_info->getStructInfo() : nullptr;
-								if (member_struct_info && selectImplicitSameTypeConstructor(sema_, *member_struct_info, is_implicit_move_constructor,
-									implicit_copy_source_cv, node.name_token()) != nullptr) {
+								ConstructorCallOp ctor_op;
+								ctor_op.object = StringTable::getOrInternStringHandle("this");
+								if (member_struct_info && selectAndQueueSameTypeSubobjectCtor(ctor_op, *member_type_info, *member_struct_info, nullptr, false) != nullptr) {
 									TempVar member_source_addr = var_counter.next();
 									AddressOfMemberOp addr_member_op;
 									addr_member_op.result = member_source_addr;
@@ -2836,29 +2836,11 @@ void AstToIr::visitConstructorDeclarationNode(const ConstructorDeclarationNode& 
 									addr_member_op.member_size_in_bits = static_cast<int>(member.size * 8);
 									ir_.addInstruction(IrInstruction(IrOpcode::AddressOfMember, std::move(addr_member_op), node.name_token()));
 
-									ConstructorCallOp ctor_op;
-									ctor_op.object = StringTable::getOrInternStringHandle("this");
-									if (const ConstructorDeclarationNode* member_same_type_ctor =
-											selectImplicitSameTypeConstructor(sema_, *member_struct_info, is_implicit_move_constructor, implicit_copy_source_cv, node.name_token())) {
-										queueConstructorDefinition(*member_type_info, member_same_type_ctor);
-										ctor_op.resolved_constructor = member_same_type_ctor;
-									}
 									assert(member.offset <= static_cast<size_t>(std::numeric_limits<int>::max()) && "Member offset exceeds int range");
 									ctor_op.base_class_offset = static_cast<int>(member.offset);
 
-									TypedValue other_arg;
-									other_arg.setType(TypeCategory::Struct);
-									other_arg.ir_type = IrType::Struct;
-									other_arg.size_in_bits = SizeInBits{static_cast<int>(member.size * 8)};
-									other_arg.value = member_source_addr;
-									other_arg.type_index = member.type_index;
-									if (is_implicit_copy_constructor) {
-										other_arg.ref_qualifier = ReferenceQualifier::LValueReference;
-										other_arg.cv_qualifier = implicit_copy_source_cv;
-									} else {
-										other_arg.ref_qualifier = ReferenceQualifier::RValueReference;
-									}
-									ctor_op.arguments.push_back(std::move(other_arg));
+									ctor_op.arguments.push_back(makeSameTypeOtherArgument(member.type_index, SizeInBits{static_cast<int>(member.size * 8)}, member_source_addr,
+										is_implicit_move_constructor, implicit_copy_source_cv));
 									finalizeConstructorCallOp(ctor_op, *member_struct_info, node.name_token());
 									emitTrackedSubobjectConstruction(std::move(ctor_op), *member_type_info, owner_flag, ConstructorSubobject::Member, node.name_token());
 									continue;
