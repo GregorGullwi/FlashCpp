@@ -1,6 +1,9 @@
 // Both copy constructors are deleted: a const lvalue must still diagnose the
 // deleted const copy constructor. The mutable deleted overload is a worse
-// match, and must not make the construction look viable.
+// match, and must not make the construction look viable. This is a guard
+// against losing deletion diagnosis after removing the class-wide pre-check;
+// the base revision also diagnosed it (at a different source location), so it
+// is not a repro of a difference between base and this branch.
 struct NoConstCopy {
 	unsigned long long wide;
 	unsigned short narrow;
