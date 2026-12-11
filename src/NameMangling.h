@@ -1563,12 +1563,77 @@ public:
 	void setEnclosingOwnerIsTemplateInstantiation(bool value) { enclosing_owner_is_template_instantiation_ = value; }
 	bool enclosingOwnerIsTemplateInstantiation() const { return enclosing_owner_is_template_instantiation_; }
 
+	// A name that encodes an anonymous namespace is translation-unit local. The
+	// encoder records it here rather than letting the object writer look for the
+	// `12_GLOBAL__N_1` component, which a source identifier can also contain.
+	void noteAnonymousNamespaceComponent() { has_anonymous_namespace_component_ = true; }
+	bool hasAnonymousNamespaceComponent() const { return has_anonymous_namespace_component_; }
+
 private:
 	StringBuilder& sb_;
 	std::vector<std::string> subs_;
 	std::span<const std::string_view> namespace_path_;
 	bool enclosing_owner_is_template_instantiation_ = false;
+	bool has_anonymous_namespace_component_ = false;
 };
+
+// Set while an encoder writes an anonymous-namespace component into any output,
+// including the plain builders that do not track substitutions. Function-name
+// builders that commit without a mangling context reset it on entry and read it
+// on commit; the context-based paths use their own per-name flag.
+inline bool& itaniumAnonymousNamespaceComponentSignal() {
+	static thread_local bool emitted = false;
+	return emitted;
+}
+
+// Name builders that can target either the substitution-tracking context or a
+// plain key builder report an anonymous namespace to both.
+template <typename OutputType>
+inline void noteItaniumAnonymousNamespaceComponent(OutputType& output) {
+	itaniumAnonymousNamespaceComponentSignal() = true;
+	if constexpr (requires { output.noteAnonymousNamespaceComponent(); }) {
+		output.noteAnonymousNamespaceComponent();
+	}
+}
+
+// Mangled function names whose encoding carries an anonymous-namespace
+// component, registered by the mangler when it commits the name.
+inline std::unordered_set<StringHandle>& translationUnitLocalMangledNames() {
+	static std::unordered_set<StringHandle> names;
+	return names;
+}
+
+inline void registerTranslationUnitLocalMangledName(std::string_view name) {
+	if (name.empty()) {
+		return;
+	}
+	translationUnitLocalMangledNames().insert(StringTable::getOrInternStringHandle(name));
+}
+
+inline bool isTranslationUnitLocalMangledName(std::string_view name) {
+	return translationUnitLocalMangledNames().contains(StringTable::getOrInternStringHandle(name));
+}
+
+// Commit a plain-builder Itanium function name, recording it as
+// translation-unit local when its encoding emitted an anonymous namespace.
+inline MangledName commitItaniumPlainFunctionMangledName(StringBuilder& builder) {
+	const MangledName name(builder.commit());
+	if (itaniumAnonymousNamespaceComponentSignal()) {
+		registerTranslationUnitLocalMangledName(name.view());
+	}
+	itaniumAnonymousNamespaceComponentSignal() = false;
+	return name;
+}
+
+// Commit a function symbol name and record it as translation-unit local when the
+// encoder emitted an anonymous-namespace component.
+inline MangledName commitItaniumFunctionMangledName(StringBuilder& builder, const ItaniumManglingCtx& context) {
+	const MangledName name(builder.commit());
+	if (context.hasAnonymousNamespaceComponent()) {
+		registerTranslationUnitLocalMangledName(name.view());
+	}
+	return name;
+}
 
 inline bool isTemplateInstantiationOwner(StringHandle struct_name, std::span<const std::string_view> namespace_path) {
 	if (!struct_name.isValid()) {
@@ -1818,6 +1883,7 @@ inline void appendItaniumNestedNameComponents(OutputType& output, std::string_vi
 			StringBuilder component_builder(gTemporaryChunkedStringAllocator);
 			if (component.empty()) {
 				component_builder.append("12_GLOBAL__N_1");
+				noteItaniumAnonymousNamespaceComponent(output);
 			} else {
 				component_builder.append(static_cast<uint64_t>(component.size())).append(component);
 			}
@@ -2789,6 +2855,7 @@ inline void appendCanonicalItaniumNameChain(OutputType& output, CanonicalTypeTab
 			literal_builder.append("St");
 		} else if (component.empty()) {
 			literal_builder.append("12_GLOBAL__N_1");
+			noteItaniumAnonymousNamespaceComponent(output);
 		} else {
 			literal_builder.append(static_cast<uint64_t>(component.size())).append(component);
 		}
@@ -3615,6 +3682,7 @@ inline void generateItaniumMangledName(OutputType& output, std::string_view func
 			// Anonymous namespaces are encoded as "_GLOBAL__N_1" per Itanium C++ ABI
 			if (ns.empty()) {
 				output += "12_GLOBAL__N_1";
+				noteItaniumAnonymousNamespaceComponent(output);
 			} else if (ns == "std") {
 				// Special handling: std namespace uses "St" in Itanium C++ ABI
 				output += "St";
@@ -4013,6 +4081,7 @@ inline void generateItaniumMangledNameWithTypeTemplateArgs(OutputType& output, s
 		for (const auto& ns : namespace_path) {
 			if (ns.empty()) {
 				output += "12_GLOBAL__N_1";
+				noteItaniumAnonymousNamespaceComponent(output);
 			} else if (ns == "std") {
 				output += "St";
 			} else {
@@ -4106,6 +4175,7 @@ inline void generateItaniumMangledNameWithTemplateArgs(OutputType& output, std::
 		for (const auto& ns : namespace_path) {
 			if (ns.empty()) {
 				output += "12_GLOBAL__N_1";
+				noteItaniumAnonymousNamespaceComponent(output);
 			} else if (ns == "std") {
 				output += "St";
 			} else {
@@ -5252,7 +5322,7 @@ inline MangledName generateMangledName(std::string_view func_name, const TypeSpe
 		}
 		generateItaniumMangledName(ctx, func_name, return_type, param_types, is_variadic, struct_name, namespace_path,
 			is_const_method, function_ref_qualifier, constructor_variant);
-		return MangledName(builder.commit());
+		return commitItaniumFunctionMangledName(builder, ctx);
 	}
 
 	// Match the compatibility symbols used by callers of template-owned members.
@@ -5317,7 +5387,7 @@ inline MangledName generateMangledName(std::string_view func_name, const TypeSpe
 		}
 		generateItaniumMangledName(ctx, func_name, return_type, param_nodes, is_variadic, struct_name, namespace_path,
 			is_const_method, function_ref_qualifier, constructor_variant);
-		return MangledName(builder.commit());
+		return commitItaniumFunctionMangledName(builder, ctx);
 	}
 
 	// Match the compatibility symbols used by callers of template-owned members.
@@ -5353,9 +5423,10 @@ inline MangledName generateMangledNameWithTemplateArgs(std::string_view func_nam
 	// Use Itanium ABI for template specializations (most portable)
 	if (g_mangling_style == ManglingStyle::Itanium) {
 		StringBuilder builder;
+		itaniumAnonymousNamespaceComponentSignal() = false;
 		generateItaniumMangledNameWithTemplateArgs(builder, func_name, return_type, param_types,
 												   non_type_template_args, is_variadic, struct_name, namespace_path, is_const_method, function_ref_qualifier);
-		return MangledName(builder.commit());
+		return commitItaniumPlainFunctionMangledName(builder);
 	}
 
 	// MSVC: Append template args to function name (simplified)
@@ -6112,6 +6183,7 @@ inline bool tryAppendItaniumFreeTemplateSignatureType(ItaniumManglingCtx& output
 // primary. For example, f<int>(int) from int f(T) ends in IiEiT_.
 inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const TemplateFunctionDeclarationNode& primary,
 	std::span<const TemplateTypeArg> args) {
+	itaniumAnonymousNamespaceComponentSignal() = false;
 	const FunctionDeclarationNode& pattern = primary.function_decl_node();
 	const auto& parameters = primary.template_parameters();
 	if (!primary.has_template_decl_id() || primary.has_requires_clause() || pattern.has_trailing_return_type_position() ||
@@ -6215,7 +6287,7 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 	} else if (pattern.parameter_nodes().empty()) {
 		context += 'v';
 	}
-	return MangledName(builder.commit());
+	return commitItaniumFunctionMangledName(builder, context);
 }
 
 // Generate mangled name with TYPE template arguments (e.g., sum<int>, sum<int, int>)
@@ -6232,9 +6304,10 @@ inline MangledName generateMangledNameWithTypeTemplateArgs(std::string_view func
 	// Use Itanium ABI for template specializations (most portable)
 	if (g_mangling_style == ManglingStyle::Itanium) {
 		StringBuilder builder;
+		itaniumAnonymousNamespaceComponentSignal() = false;
 		generateItaniumMangledNameWithTypeTemplateArgs(builder, func_name, return_type, param_types,
 													   type_template_args, is_variadic, struct_name, namespace_path, is_const_method, function_ref_qualifier);
-		return MangledName(builder.commit());
+		return commitItaniumPlainFunctionMangledName(builder);
 	}
 
 	return generateMsvcFunctionTemplateMangledName(func_name, return_type, param_types, type_template_args, is_variadic, struct_name,
@@ -6417,6 +6490,7 @@ inline TypeId tryImportCanonicalSpecialMemberOwner(CanonicalTypeTable& table, co
 // closed and leave the caller on its existing narrow compatibility path.
 inline std::optional<MangledName> tryGenerateCanonicalItaniumAssignmentName(CanonicalTypeTable& table, TypeId owner_type,
 	const FunctionDeclarationNode& function) {
+	itaniumAnonymousNamespaceComponentSignal() = false;
 	if (function.parameter_nodes().size() != 1) {
 		return std::nullopt;
 	}
@@ -6434,7 +6508,7 @@ inline std::optional<MangledName> tryGenerateCanonicalItaniumAssignmentName(Cano
 		return std::nullopt;
 	}
 	appendItaniumTypeCode(context, *parameter_type, true);
-	return MangledName(builder.commit());
+	return commitItaniumFunctionMangledName(builder, context);
 }
 
 // The semantic call bridge and codegen both use the canonical assignment name.
@@ -6671,6 +6745,7 @@ inline bool usesMsvcMostDerivedConstructorFlag(const StructTypeInfo* record) {
 
 inline std::optional<MangledName> tryGenerateCanonicalItaniumConstructorName(CanonicalTypeTable& table, TypeId owner_type,
 	std::span<const ASTNode> params, ConstructorVariant variant) {
+	itaniumAnonymousNamespaceComponentSignal() = false;
 	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	StringBuilder builder;
 	ItaniumManglingCtx context(builder);
@@ -6687,7 +6762,7 @@ inline std::optional<MangledName> tryGenerateCanonicalItaniumConstructorName(Can
 			appendItaniumTypeCode(context, param.as<DeclarationNode>().type_specifier_node(), true);
 		}
 	}
-	return MangledName(builder.commit());
+	return commitItaniumFunctionMangledName(builder, context);
 }
 
 // Use the same published owner and selected declaration for definitions and relocations.
@@ -6876,6 +6951,7 @@ inline MangledName generateMsvcVirtualThunkName(const TypeInfo& owner, const Str
 // exactly one body in either ABI.
 inline MangledName generateItaniumDestructorVariantName(const DestructorDeclarationNode& dtor_node, DestructorVariant variant,
 	std::span<const std::string_view> namespace_path) {
+	itaniumAnonymousNamespaceComponentSignal() = false;
 	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	std::string_view struct_name_sv = StringTable::getStringView(dtor_node.struct_name());
 	const size_t separator = struct_name_sv.rfind("::");
@@ -6892,12 +6968,13 @@ inline MangledName generateItaniumDestructorVariantName(const DestructorDeclarat
 	const std::string_view marker = variant == DestructorVariant::BaseObject ? "D2" : "D1";
 	generateItaniumMangledName(ctx, dtor_name, return_type, params, false, dtor_node.struct_name(), namespace_path, false,
 		ReferenceQualifier::None, ConstructorVariant::Complete, marker);
-	return MangledName(builder.commit());
+	return commitItaniumFunctionMangledName(builder, ctx);
 }
 
 // Implicit destructors have no AST node. Encode their D1/D2 variants directly
 // for Itanium and reuse the canonical COFF destructor encoder otherwise.
 inline MangledName generateImplicitDestructorName(StringHandle owner, DestructorVariant variant) {
+	itaniumAnonymousNamespaceComponentSignal() = false;
 	FlashCpp::ManglingTelemetryScope telemetry_scope;
 	if (g_mangling_style == ManglingStyle::Itanium) {
 		const std::string_view owner_view = StringTable::getStringView(owner);
@@ -6914,7 +6991,7 @@ inline MangledName generateImplicitDestructorName(StringHandle owner, Destructor
 		const std::string_view marker = variant == DestructorVariant::BaseObject ? "D2" : "D1";
 		generateItaniumMangledName(ctx, dtor_name, return_type, params, false, owner, {}, false,
 			ReferenceQualifier::None, ConstructorVariant::Complete, marker);
-		return MangledName(builder.commit());
+		return commitItaniumFunctionMangledName(builder, ctx);
 	}
 	return generateMsvcDestructorBodyName(owner, variant);
 }
