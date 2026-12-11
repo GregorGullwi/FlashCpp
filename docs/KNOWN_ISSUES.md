@@ -1376,10 +1376,14 @@ Gate 1 remains open on these active gaps:
   cannot leak into them. A shape that fails the canonical gate keeps the
   declaration spelling with its declaration namespace split off, so a nested
   class keeps its enclosing components and an anonymous namespace keeps
-  `12_GLOBAL__N_1` instead of collapsing to the bare simple name. Vtables,
-  RTTI, guard variables and other data symbols still emit their data names from
-  the compatibility encoders (`_ZTV5VBase`), so those remain external. Internal
-  linkage is still modeled only through the anonymous-namespace function path:
+  `12_GLOBAL__N_1` instead of collapsing to the bare simple name. The vtable of
+  a plain class directly in a global anonymous namespace carries that component
+  and has local ELF binding; canonical RTTI encodings that carry it also have
+  local binding. Vtables for nested and template owners still use compatibility
+  names, and RTTI for owner shapes whose canonical spelling omits the anonymous
+  namespace still needs that identity. Guard variables and other data symbols
+  also need local binding. Internal
+  linkage is otherwise still modeled only through the anonymous-namespace path:
   `static` functions and every other `static`-declared entity are emitted with
   global or weak binding and can collide across translation units. COFF has no
   local-binding path at all, so the two-translation-unit anonymous-namespace
