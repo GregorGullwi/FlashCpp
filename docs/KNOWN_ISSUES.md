@@ -583,9 +583,9 @@ ranked by this selector (copy/move constructors are not inherited per
 [class.inhctor]/1). Paths without a published initializer expression use a
 sema-owned class-level view over the same candidate set, so
 `findPreferredSameTypeConstructor` has been retired. Deleted and access
-diagnoses on migrated paths follow the selected declaration; one legacy
-class-wide deleted pre-check remains in sema init-list annotation for
-compatibility. A volatile source can still take the older acceptance path,
+diagnoses now follow the selected declaration in constructor-call, initializer-list,
+and codegen paths; the class-wide deleted pre-check and the mutable-referent
+assumption in codegen selection are removed. A volatile source can still take the older acceptance path,
 and by-value parameter annotation keeps the existing plain-object-copy ABI.
 Return statements still use the marker fallback. Calls nested under member
 access, casts, or subscripts, and ternary arguments, still use the parser-local
@@ -600,9 +600,9 @@ reference kind, cv, and the canonical referent as parameter TypeIds, so
 canonical constructibility sees the deleted same-type candidate. Deleted
 special-member classification for the compact class-level flags is still
 spelling-based in `classifyDeletedSpecialConstructor`; alias or qualified
-spellings can leave that mask unset, and sema's implicit-twin filter still
-consults those flags while the canonical schema follows declarations and
-canonical parameter shapes. Canonical constructibility still defers to the
+spellings can leave that mask unset. Sema's implicit-twin filter now compares the
+deleted declaration's real referent shape with the implicit candidate, and the
+canonical schema follows declarations and canonical parameter shapes. Canonical constructibility still defers to the
 compatibility resolver when an argument is a reference to a class-template
 specialization because strict canonical import does not recover its published
 entity. The implicit copy constructor still hardcodes a `const` parameter
@@ -610,10 +610,19 @@ instead of deriving its cv from subobject copy constructors
 ([class.copy.ctor]/8); the class-view regressions use `const volatile`
 subobject copy constructors so they do not depend on that unresolved bug. A
 pre-existing `__is_constructible(D, const D&)` case with a deleted noexcept
-copy and a viable template still reports true, and the modular
-`-fstack-usage` build fails on undeclared `canonicalArrayExtentCount` and
-`canonicalCopyArrayExtents` in `src/AstNodeTypes.cpp`. Remaining identity and
+copy and a viable template still reports true. The modular `-fstack-usage`
+build now succeeds warning-clean after adding the missing direct includes and
+sharing the previously unity-only helpers. Remaining identity and
 signature work is recorded in [migration progress](MIGRATION_PROGRESS.md).
+
+## Non-scalar aggregate members in a constructor initializer list still fail
+
+A member declared with a struct type and value-initialized from a constructor
+initializer list, such as `struct Inner {}; struct Outer { Inner value;
+Outer() : value(0) {} };` including through a class template, fails with
+`Non-scalar aggregate member value must have object storage`. Use scalar
+members in value-initializing regressions for now; constructor member-initializer
+lowering needs to allocate and copy a complete aggregate object.
 
 ## Long comma chains still misbehave
 
