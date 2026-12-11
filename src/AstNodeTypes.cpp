@@ -3945,7 +3945,7 @@ bool StructTypeInfo::buildVTable() {
 					}
 				} else {
 					vtable_sb.append("_ZTV");
-					NameMangling::appendItaniumTypeNameWithSubstitution(context, NameMangling::getQualifiedTypeInfoName(*owner));
+					NameMangling::appendItaniumTypeNameWithSubstitution(context, NameMangling::getItaniumQualifiedTypeInfoName(*owner));
 					local_vtable_name = true;
 				}
 			}
