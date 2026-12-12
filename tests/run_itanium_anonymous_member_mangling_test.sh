@@ -279,6 +279,41 @@ if [ "$pointer_ctor_count" -ne 2 ] || [ "$pointer_assign_count" -ne 1 ]; then
 	exit 1
 fi
 
+# The member template prefix participates in substitution numbering. Keep
+# the owner fixed while changing U, then change the enclosing specialization.
+cat > "$workdir/member_template.cpp" <<'EOF'
+namespace {
+template<class T> struct Box {
+	template<class U> U mix(U input) const { return input + sizeof(T); }
+};
+int local_mix() {
+	Box<int> small;
+	Box<long long> large;
+	return small.mix(3) + small.mix(static_cast<short>(4)) + large.mix(5);
+}
+}
+namespace control {
+struct Plain {
+	template<class U> U mix(U input) const & { return input + 1; }
+};
+}
+int main() {
+	control::Plain plain;
+	return local_mix() + plain.mix(13) == 42 ? 0 : 1;
+}
+EOF
+"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/member_template.cpp" -o "$workdir/member_template_flash.o"
+"$CXX" -std=c++20 -c "$workdir/member_template.cpp" -o "$workdir/member_template_clang.o"
+for variant in flash clang; do
+	nm --defined-only "$workdir/member_template_$variant.o" | awk '
+		$3 ~ /[0-9]mix/ { print ($2 == "t" ? "local" : "external"), $3 }
+	' | sort > "$workdir/member_template_$variant.txt"
+done
+test "$(wc -l < "$workdir/member_template_clang.txt")" -eq 4
+diff -u "$workdir/member_template_clang.txt" "$workdir/member_template_flash.txt"
+"$CXX" -no-pie "$workdir/member_template_flash.o" -o "$workdir/member_template"
+"$workdir/member_template"
+
 # The two Inner destructors must retain their enclosing specialization in
 # both definitions and cleanup calls. Named owners use FlashCpp's shared D1.
 for scope in named anonymous; do

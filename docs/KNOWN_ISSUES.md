@@ -1329,7 +1329,7 @@ Gate 1 remains open on these active gaps:
   consumers need published declaration, owner, and argument identities before
   the legacy paths can be removed.
 - Itanium free-function templates still fall back to `$hash` spellings for
-  constrained and template-template parameters, member/static/trailing-return
+  constrained and template-template parameters, static and trailing-return
   shapes, dependent `Box<T>`-style parameter or return types, non-null object,
   function, and member pointer template arguments, `auto` member-pointer values
   whose deduced type the front end currently discards, floating and
@@ -1379,12 +1379,12 @@ Gate 1 remains open on these active gaps:
   position still reuses the pattern declaration. The Itanium encoder can lose
   the enclosing template arguments and collide across specializations. COFF
   retains the shared pattern owner by design.
-- A member function template of an anonymous-namespace class still encodes the
-  function-template part through the legacy `$hash` path
-  (`_ZNK12_GLOBAL__N_13BoxIiE20mix$00a3...Ei` instead of clang's
-  `_ZNK12_GLOBAL__N_13BoxIiE3mixIiEET_S3_`). The owner is canonical; the
-  function-template id and its dependent parameter types are the remaining
-  gap.
+- Itanium member function templates with non-type or template-template
+  parameters, constraints, trailing returns, or operator names still use
+  compatibility spelling. A missing concrete owner, a primary absent from
+  the class layout, or a signature that still refers to an enclosing template
+  parameter can also leave a `$hash` symbol. The separate explicit member
+  specialization path does not yet share the instantiation encoder.
 - Non-integral non-type arguments cannot be composed by the shallow specialization
   identity, leaving their owners with legacy `$hash` spellings. Pointer-NTTP
   constructor codegen can also read a bad pointer at run time.

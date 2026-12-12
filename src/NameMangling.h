@@ -2985,11 +2985,10 @@ struct ItaniumCanonicalNameSegment {
 
 // Encode a canonical nested-name chain. Every prefix is a substitution
 // candidate; the `function_qualifier_prefix` carries a member function's cv/ref qualifiers
-// directly after N, and `suffix` is part of the unqualified name and stays
-// outside those prefixes, immediately before the closing E.
-template <typename OutputType, bool UseSubstitutions>
-inline void appendCanonicalItaniumNameChain(OutputType& output, CanonicalTypeTable& table, std::span<const TypeId> chain,
-	std::string_view function_qualifier_prefix, std::string_view suffix) {
+// directly after N. A member template adds another prefix before its arguments.
+template <typename OutputType, bool UseSubstitutions, typename AppendSuffix>
+inline void appendCanonicalItaniumNameChainWithSuffix(OutputType& output, CanonicalTypeTable& table, std::span<const TypeId> chain,
+	std::string_view function_qualifier_prefix, bool has_suffix, AppendSuffix append_suffix) {
 	NamespaceHandle ns;
 	if (table.node(chain.front()).kind == CanonicalTypeKind::TemplateSpecialization) {
 		ns = tryGetCanonicalTemplatePrimaryComponents(table.templateSpecializationDecl(chain.front())).ns;
@@ -3041,7 +3040,7 @@ inline void appendCanonicalItaniumNameChain(OutputType& output, CanonicalTypeTab
 		segments.push_back({accumulated_key, {}, member, true, true});
 	}
 	if constexpr (ItaniumSubsAware<OutputType>) {
-		if (suffix.empty() && output.tryEmitSubstitution(segments.back().key)) {
+		if (!has_suffix && output.tryEmitSubstitution(segments.back().key)) {
 			return;
 		}
 	}
@@ -3071,8 +3070,15 @@ inline void appendCanonicalItaniumNameChain(OutputType& output, CanonicalTypeTab
 			}
 		}
 	}
-	output += suffix;
+	append_suffix(output, accumulated_key);
 	output += 'E';
+}
+
+template <typename OutputType, bool UseSubstitutions>
+inline void appendCanonicalItaniumNameChain(OutputType& output, CanonicalTypeTable& table, std::span<const TypeId> chain,
+	std::string_view function_qualifier_prefix, std::string_view suffix) {
+	appendCanonicalItaniumNameChainWithSuffix<OutputType, UseSubstitutions>(output, table, chain, function_qualifier_prefix, !suffix.empty(),
+		[suffix](OutputType& target, std::string&) { target += suffix; });
 }
 
 // Compose a member-owned class-template specialization from the published
@@ -3573,6 +3579,25 @@ inline ItaniumLegacyOwnerName resolveItaniumMemberOwnerName(StringHandle struct_
 	return resolveItaniumLegacyOwnerName(struct_name, owner_namespace);
 }
 
+inline CVQualifier memberFunctionCV(const FunctionDeclarationNode& function) {
+	CVQualifier cv = function.is_const_member_function() ? CVQualifier::Const : CVQualifier::None;
+	if (function.is_volatile_member_function()) {
+		cv |= CVQualifier::Volatile;
+	}
+	return cv;
+}
+
+inline std::string_view itaniumMemberQualifierPrefix(CVQualifier cv, ReferenceQualifier ref) {
+	StringBuilder qualifiers(gTemporaryChunkedStringAllocator);
+	appendItaniumCVQualifier(qualifiers, cv);
+	if (ref == ReferenceQualifier::LValueReference) {
+		qualifiers.append('R');
+	} else if (ref == ReferenceQualifier::RValueReference) {
+		qualifiers.append('O');
+	}
+	return qualifiers.commit();
+}
+
 // Encode a member function from the owner's canonical chain. The cv/ref
 // qualifiers follow N, the unqualified name is ordinary (constructor marker,
 // `aS`, or the source spelling with its length), and parameters use the same
@@ -3607,16 +3632,8 @@ inline bool tryAppendCanonicalItaniumMemberFunctionName(OutputType& output, Stri
 	if (owner_simple_name.empty()) {
 		return false;
 	}
+	const auto function_qualifier_prefix = itaniumMemberQualifierPrefix(is_const_method ? CVQualifier::Const : CVQualifier::None, function_ref_qualifier);
 	StringBuilder name_builder(gTemporaryChunkedStringAllocator);
-	if (is_const_method) {
-		name_builder.append('K');
-	}
-	if (function_ref_qualifier == ReferenceQualifier::LValueReference) {
-		name_builder.append('R');
-	} else if (function_ref_qualifier == ReferenceQualifier::RValueReference) {
-		name_builder.append('O');
-	}
-	const std::string_view function_qualifier_prefix = name_builder.commit();
 	if (func_name == owner_simple_name || func_name == owner_spelling_leaf) {
 		name_builder.append(constructor_variant == ConstructorVariant::BaseObject ? "C2" : "C1");
 	} else if (func_name == "operator=") {
@@ -4841,10 +4858,7 @@ public:
 		if (!owner_type || !tryAppendFunctionTemplateId(primary_name, args, parameters, msvcFunctionTemplateNameCode(primary_name, operator_kind))) {
 			return false;
 		}
-		CVQualifier cv = function.is_const_member_function() ? CVQualifier::Const : CVQualifier::None;
-		if (function.is_volatile_member_function()) {
-			cv |= CVQualifier::Volatile;
-		}
+		const CVQualifier cv = memberFunctionCV(function);
 		const auto kind = function.is_static() ? MsvcMemberFunctionKind::Static : MsvcMemberFunctionKind::NonVirtual;
 		appendMemberOwnerAndQualifiers(owner_type, member.access, function.function_reference_qualifier(), cv, function.calling_convention(), kind);
 		return true;
@@ -5920,6 +5934,24 @@ inline MangledName generateMsvcFunctionTemplateMangledName(std::string_view func
 	return MangledName(builder.commit());
 }
 
+inline const StructMemberFunction* findPublishedMemberTemplate(const TypeInfo* owner, TemplateDeclId primary_id, OverloadableOperator requested_operator) {
+	const StructTypeInfo* layout = owner != nullptr ? owner->getStructInfo() : nullptr;
+	if (layout == nullptr) {
+		return nullptr;
+	}
+	const auto find_member = [&](OverloadableOperator kind) {
+		return std::ranges::find_if(layout->member_functions, [primary_id, kind](const StructMemberFunction& candidate) {
+			const auto* declaration = candidate.function_decl.get_if<TemplateFunctionDeclarationNode>();
+			return declaration != nullptr && declaration->template_decl_id() == primary_id && candidate.operator_kind == kind;
+		});
+	};
+	auto found = find_member(requested_operator);
+	if (found == layout->member_functions.end() && requested_operator != OverloadableOperator::None) {
+		found = find_member(OverloadableOperator::None);
+	}
+	return found == layout->member_functions.end() ? nullptr : &*found;
+}
+
 // The instantiator supplies the selected primary and the materialized signature.
 inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const TemplateFunctionDeclarationNode& primary,
 	const FunctionDeclarationNode& function, std::span<const TemplateTypeArg> args) {
@@ -5995,25 +6027,10 @@ inline MangledName tryGenerateMsvcFunctionTemplateInstantiationName(const Templa
 			return {};
 		}
 		owner_info = tryGetTypeInfo(function.access_owner_type_index());
-		const StructTypeInfo* layout = owner_info != nullptr ? owner_info->getStructInfo() : nullptr;
-		if (layout == nullptr) {
+		member = findPublishedMemberTemplate(owner_info, primary_id, overloadableOperatorFromFunctionName(name->view()));
+		if (member == nullptr) {
 			return {};
 		}
-		const OverloadableOperator requested_operator = overloadableOperatorFromFunctionName(name->view());
-		const auto find_member = [&](OverloadableOperator kind) {
-			return std::ranges::find_if(layout->member_functions, [primary_id, kind](const StructMemberFunction& candidate) {
-				const auto* declaration = candidate.function_decl.get_if<TemplateFunctionDeclarationNode>();
-				return declaration != nullptr && declaration->template_decl_id() == primary_id && candidate.operator_kind == kind;
-			});
-		};
-		auto found = find_member(requested_operator);
-		if (found == layout->member_functions.end() && requested_operator != OverloadableOperator::None) {
-			found = find_member(OverloadableOperator::None);
-		}
-		if (found == layout->member_functions.end()) {
-			return {};
-		}
-		member = &*found;
 	} else if (!ns.isValid() || primary.function_decl_node().is_member_function() || function.is_member_function()) {
 		return {};
 	}
@@ -6546,7 +6563,7 @@ inline bool tryAppendItaniumFreeTemplateArgumentPack(ItaniumManglingCtx& output,
 // Encode one return or parameter type of the primary's dependent signature.
 // Template parameter references stay symbolic, pack expansions re-add `Dp`,
 // and concrete types go through the canonical Itanium type encoder.
-inline bool tryAppendItaniumFreeTemplateSignatureType(ItaniumManglingCtx& output, CanonicalTypeTable& table, const TypeSpecifierNode& type,
+inline bool tryAppendItaniumTemplateSignatureType(ItaniumManglingCtx& output, CanonicalTypeTable& table, const TypeSpecifierNode& type,
 	bool is_pack_expansion, TemplateDeclId primary_id, size_t parameter_count) {
 	if (is_pack_expansion) {
 		if (!type.has_template_parameter_decl()) {
@@ -6574,7 +6591,8 @@ inline bool tryAppendItaniumFreeTemplateSignatureType(ItaniumManglingCtx& output
 		return false;
 	}
 	const CanonicalTypeImport imported = importItaniumNominalType(table, type);
-	if (imported.status != CanonicalTypeImportStatus::Supported || !isItaniumEncodableCanonicalType(table, imported.type)) {
+	if (imported.status != CanonicalTypeImportStatus::Supported || !isItaniumEncodableCanonicalType(table, imported.type) ||
+		!table.dependsOnlyOnTemplateParameters(imported.type, primary_id)) {
 		return false;
 	}
 	appendCanonicalItaniumTypeCodeWithSubstitution(output, table, imported.type);
@@ -6583,13 +6601,13 @@ inline bool tryAppendItaniumFreeTemplateSignatureType(ItaniumManglingCtx& output
 
 // For a function template, the return and parameter types come from the selected
 // primary. For example, f<int>(int) from int f(T) ends in IiEiT_.
-inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const TemplateFunctionDeclarationNode& primary,
-	std::span<const TemplateTypeArg> args) {
+inline MangledName tryGenerateItaniumFunctionTemplateInstantiationName(const TemplateFunctionDeclarationNode& primary,
+	const FunctionDeclarationNode& function, std::span<const TemplateTypeArg> args) {
 	itaniumAnonymousNamespaceComponentSignal() = false;
 	const FunctionDeclarationNode& pattern = primary.function_decl_node();
 	const auto& parameters = primary.template_parameters();
 	if (!primary.has_template_decl_id() || primary.has_requires_clause() || pattern.has_trailing_return_type_position() ||
-		pattern.is_member_function() || pattern.is_static()) {
+		pattern.is_hidden_friend() || function.linkage() == Linkage::C) {
 		return {};
 	}
 	if (args.empty() && std::ranges::none_of(parameters, [](const TemplateParameterNode& parameter) { return parameter.is_variadic(); })) {
@@ -6615,19 +6633,36 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 		return {};
 	}
 	const NamespaceHandle ns = namespaceHandleFromOwnerId(*owner);
-	if (!ns.isValid() || name->view().find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string_view::npos) {
+	const bool member = isClassOrTemplateOwnedOwnerId(*owner);
+	if (name->view().find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string_view::npos) {
 		return {};
 	}
 
 	CanonicalTypeTable& table = frontend.canonicalTypes();
 	CanonicalTypeTransaction transaction(table);
+	std::vector<TypeId> chain;
+	if (member) {
+		// Owner-dependent non-type parameter declarations need the enclosing bindings too.
+		if (std::ranges::any_of(parameters, [](const TemplateParameterNode& parameter) { return parameter.kind() != TemplateParameterKind::Type; })) {
+			return {};
+		}
+		const TypeInfo* info = tryGetTypeInfo(function.access_owner_type_index());
+		if (info == nullptr || info->isDependentPlaceholder() || findPublishedMemberTemplate(info, primary_id, OverloadableOperator::None) == nullptr) {
+			return {};
+		}
+		const auto owner_type = tryImportCanonicalItaniumMemberOwner(table, *info);
+		if (!owner_type || !tryBuildCanonicalItaniumOwnerChain(table, *owner_type, chain)) {
+			return {};
+		}
+	} else if (!ns.isValid() || pattern.is_member_function() || pattern.is_static() || function.is_member_function()) {
+		return {};
+	}
 	StringBuilder builder;
 	ItaniumManglingCtx context(builder);
 	context += "_Z";
 	const ItaniumFreeTemplateArgumentView view{parameters, args, pack_index, fixed_count};
-	const StringHandle qualified_name = gNamespaceRegistry.buildQualifiedIdentifier(ns, *name);
 	bool supported_arguments = false;
-	appendItaniumTemplateIdName(context, qualified_name.view(), std::nullopt, [&](ItaniumManglingCtx& output) {
+	const auto append_arguments = [&](ItaniumManglingCtx& output) {
 		output += 'I';
 		for (size_t parameter_index = 0; parameter_index < parameters.size(); ++parameter_index) {
 			const ItaniumFreeTemplateArgumentGroup group =
@@ -6661,12 +6696,29 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 		}
 		output += 'E';
 		supported_arguments = true;
-	}, ItaniumTemplateIdNesting::Inferred);
+	};
+	if (member) {
+		const auto qualifiers = itaniumMemberQualifierPrefix(memberFunctionCV(function), function.function_reference_qualifier());
+		appendCanonicalItaniumNameChainWithSuffix<ItaniumManglingCtx, true>(context, table, chain, qualifiers, true,
+			[&](ItaniumManglingCtx& output, std::string& prefix) {
+				const size_t owner_length = prefix.size();
+				StringBuilder literal(gTemporaryChunkedStringAllocator);
+				literal.append(static_cast<uint64_t>(name->view().size())).append(name->view());
+				prefix += literal.preview();
+				literal.reset();
+				output += std::string_view(prefix).substr(owner_length);
+				output.addSubstitution(std::move(prefix));
+				append_arguments(output);
+			});
+	} else {
+		const StringHandle qualified_name = gNamespaceRegistry.buildQualifiedIdentifier(ns, *name);
+		appendItaniumTemplateIdName(context, qualified_name.view(), std::nullopt, append_arguments, ItaniumTemplateIdNesting::Inferred);
+	}
 	if (!supported_arguments) {
 		builder.reset();
 		return {};
 	}
-	if (!tryAppendItaniumFreeTemplateSignatureType(context, table, pattern.decl_node().type_specifier_node().without_top_level_cv(), false, primary_id,
+	if (!tryAppendItaniumTemplateSignatureType(context, table, pattern.decl_node().type_specifier_node().without_top_level_cv(), false, primary_id,
 			parameters.size())) {
 		builder.reset();
 		return {};
@@ -6679,7 +6731,7 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 		const DeclarationNode& declaration = parameter_node.as<DeclarationNode>();
 		const TypeSpecifierNode adjusted = declaration.type_specifier_node().adjusted_function_parameter_type();
 		const bool is_pack_expansion = declaration.is_parameter_pack() || declaration.type_specifier_node().is_pack_expansion();
-		if (!tryAppendItaniumFreeTemplateSignatureType(context, table, adjusted, is_pack_expansion, primary_id, parameters.size())) {
+		if (!tryAppendItaniumTemplateSignatureType(context, table, adjusted, is_pack_expansion, primary_id, parameters.size())) {
 			builder.reset();
 			return {};
 		}
@@ -6690,6 +6742,15 @@ inline MangledName tryGenerateItaniumFreeFunctionTemplateInstantiationName(const
 		context += 'v';
 	}
 	return commitItaniumFunctionMangledName(builder, context);
+}
+
+inline void trySetFunctionTemplateInstantiationName(const TemplateFunctionDeclarationNode& primary, FunctionDeclarationNode& function,
+	std::span<const TemplateTypeArg> args) {
+	const auto name = g_mangling_style == ManglingStyle::MSVC ? tryGenerateMsvcFunctionTemplateInstantiationName(primary, function, args)
+		: tryGenerateItaniumFunctionTemplateInstantiationName(primary, function, args);
+	if (!name.empty()) {
+		function.set_mangled_name(name.view(), FunctionDeclarationNode::MangledNameKind::CanonicalTemplateInstantiation);
+	}
 }
 
 // Generate mangled name with TYPE template arguments (e.g., sum<int>, sum<int, int>)

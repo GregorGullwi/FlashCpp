@@ -3090,13 +3090,7 @@ std::optional<ASTNode> Parser::finalizeInstantiatedFunction(
 		finalize_function_signature_after_definition(new_func_ref);
 	}
 	if ((commit_instantiation || use_explicit_materialization) && !skip_body_materialization && !functionHasUnresolvedPlaceholderSignature(new_func_ref)) {
-		const auto args = instantiation_context.template_args;
-		const auto canonical_name = NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC
-			? NameMangling::tryGenerateMsvcFunctionTemplateInstantiationName(instantiation_context.template_func, new_func_ref, args)
-			: NameMangling::tryGenerateItaniumFreeFunctionTemplateInstantiationName(instantiation_context.template_func, args);
-		if (!canonical_name.empty()) {
-			new_func_ref.set_mangled_name(canonical_name.view(), FunctionDeclarationNode::MangledNameKind::CanonicalTemplateInstantiation);
-		}
+		NameMangling::trySetFunctionTemplateInstantiationName(instantiation_context.template_func, new_func_ref, instantiation_context.template_args);
 	}
 	compute_and_set_mangled_name(new_func_ref);
 
