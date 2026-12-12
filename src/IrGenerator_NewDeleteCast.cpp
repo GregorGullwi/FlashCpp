@@ -70,6 +70,33 @@ unsigned long long newArrayAliasExtentCount(const TypeSpecifierNode& type_spec) 
 	return count;
 }
 
+// Point initializer diagnostics at the clause that triggered them when the AST
+// kept a token; a braced clause inherits the token of its first nested clause.
+std::optional<Token> initializerClauseToken(const ASTNode& clause) {
+	if (clause.is<ExpressionNode>()) {
+		const ExpressionNode& expression = clause.as<ExpressionNode>();
+		if (const auto* numeric = std::get_if<NumericLiteralNode>(&expression)) {
+			return numeric->source_token();
+		}
+		if (const auto* identifier = std::get_if<IdentifierNode>(&expression)) {
+			return identifier->identifier_token();
+		}
+		if (const auto* string_literal = std::get_if<StringLiteralNode>(&expression)) {
+			return string_literal->source_token();
+		}
+		if (const auto* constructor_call = std::get_if<ConstructorCallNode>(&expression)) {
+			return constructor_call->called_from();
+		}
+	}
+	if (clause.is<InitializerListNode>()) {
+		const std::span<const ASTNode> nested = clause.as<InitializerListNode>().initializers();
+		if (!nested.empty()) {
+			return initializerClauseToken(nested.front());
+		}
+	}
+	return std::nullopt;
+}
+
 int newAllocatedObjectSizeBits(const TypeSpecifierNode& type_spec) {
 	if (type_spec.has_ordered_declarator()) {
 		return getTypeSpecSizeBits(type_spec);
@@ -377,6 +404,111 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 			}
 		} else {
 			// Regular heap-allocated array: new Type[size]
+			// Emit a default-constructor loop over [start_index, end_index) with the
+			// given stride. The no-initializer path uses start_index == 0; the
+			// alias initializer path uses the number of leaves already initialized.
+			auto emit_array_default_ctor_loop = [&](TempVar base_ptr, const TypedValue& start_index, const IrValue& end_index, size_t element_size,
+				const StructTypeInfo& struct_info) {
+				static size_t new_array_counter = 0;
+				size_t loop_id = new_array_counter++;
+				auto loop_start = StringTable::createStringHandle(StringBuilder().append("new_arr_start_").append(loop_id));
+				auto loop_end = StringTable::createStringHandle(StringBuilder().append("new_arr_end_").append(loop_id));
+
+				TempVar i_var = var_counter.next();
+				ir_.addInstruction(IrInstruction(IrOpcode::Assignment, AssignmentOp{
+																			   .result = i_var,
+																			   .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
+																			   .rhs = start_index,
+																		   },
+												 Token()));
+
+				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_start}, Token()));
+
+				TempVar cmp_var = var_counter.next();
+				ir_.addInstruction(IrInstruction(IrOpcode::UnsignedLessThan, BinaryOp{
+																					 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
+																					 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, end_index),
+																					 .result = cmp_var,
+																				 },
+												 Token()));
+
+				CondBranchOp cond;
+				cond.label_true = loop_start;
+				cond.label_false = loop_end;
+				cond.condition = makeTypedValue(TypeCategory::Bool, SizeInBits{1}, cmp_var);
+				auto loop_body = StringTable::createStringHandle(StringBuilder().append("new_arr_body_").append(loop_id));
+				cond.label_true = loop_body;
+				ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(cond), Token()));
+
+				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_body}, Token()));
+
+				TempVar offset_var = var_counter.next();
+				ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{
+																		 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
+																		 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(element_size)),
+																		 .result = offset_var,
+																	 },
+												 Token()));
+
+				TempVar elem_ptr = var_counter.next();
+				ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
+																	.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, base_ptr),
+																	.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, offset_var),
+																	.result = elem_ptr,
+																},
+												 Token()));
+
+				ConstructorCallOp ctor_op;
+				ctor_op.object = elem_ptr;
+				ctor_op.is_heap_allocated = true;
+				fillInDefaultConstructorArguments(ctor_op, struct_info);
+				finalizeConstructorCallOp(ctor_op, struct_info, Token());
+				ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
+
+				ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
+																	.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
+																	.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 1ULL),
+																	.result = i_var,
+																},
+												 Token()));
+
+				ir_.addInstruction(IrInstruction(IrOpcode::Branch, BranchOp{.target_label = loop_start}, Token()));
+				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_end}, Token()));
+			};
+
+			// Construct one leaf at leaf_index with the supplied constructor arguments.
+			// An empty argument span value-initializes the leaf with its default ctor.
+			// Aggregate leaves without a constructor are left alone, matching the
+			// non-alias path, instead of finalizing an op with a null ctor.
+			auto emit_array_alias_leaf_ctor = [&](TempVar base_ptr, unsigned long long leaf_index, std::span<const ASTNode> ctor_args, size_t leaf_size,
+				const StructTypeInfo& struct_info, const Token& source_token) {
+				if (!struct_info.hasAnyConstructor()) {
+					return;
+				}
+				TempVar element_ptr = var_counter.next();
+				BinaryOp offset_op{
+					.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, base_ptr),
+					.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, leaf_index * static_cast<unsigned long long>(leaf_size)),
+					.result = element_ptr,
+				};
+				ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(offset_op), Token()));
+
+				ConstructorCallOp ctor_op;
+				ctor_op.object = element_ptr;
+				ctor_op.is_heap_allocated = true;
+				if (ctor_args.empty()) {
+					fillInDefaultConstructorArguments(ctor_op, struct_info);
+				} else {
+					const ConstructorDeclarationNode* resolved_ctor = resolveCodegenConstructorFromArgs(struct_info, ctor_args);
+					if (!resolved_ctor) {
+						return;
+					}
+					appendConstructorCallArguments(ctor_op, resolved_ctor, ctor_args, source_token);
+				}
+				finalizeConstructorCallOp(ctor_op, struct_info, source_token);
+				ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), source_token));
+			};
+
 			// Create HeapAllocArrayOp
 			HeapAllocArrayOp op;
 			op.result = result_var;
@@ -386,6 +518,23 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 			// Convert IrOperand to IrValue for count
 			const auto count = generateTypeConversion(size_operands, size_operands.category(), TypeCategory::UnsignedLongLong, Token());
 			IrValue count_value = op.count = toIrValue(count.value);
+
+			// Alias initializer stores land at compile-time leaf indices, so their
+			// bound must be known while lowering. Prefer the folded IR value and
+			// fall back to constexpr evaluation of the source size expression.
+			std::optional<unsigned long long> constant_array_size;
+			if (const auto* literal = std::get_if<unsigned long long>(&count_value)) {
+				constant_array_size = *literal;
+			} else if (newExpr.size_expr().has_value()) {
+				ConstExpr::EvaluationContext ctx = makeEvalContext(symbol_table);
+				if (global_symbol_table_) {
+					ctx.global_symbols = global_symbol_table_;
+				}
+				const ConstExpr::EvalResult eval_result = ConstExpr::Evaluator::evaluate(*newExpr.size_expr(), ctx);
+				if (eval_result.success() && eval_result.as_int() > 0) {
+					constant_array_size = static_cast<unsigned long long>(eval_result.as_int());
+				}
+			}
 
 			// Check if struct type needs a cookie (has destructor)
 			bool needs_ctor_loop = false;
@@ -405,11 +554,11 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 			// A class-type array alias denotes N arrays of E leaf objects. Keep the
 			// allocation bytes unchanged but describe them as N*E leaf elements so
 			// the constructor loop, the delete[] cookie and the sized delete all
-			// walk the same objects with the leaf stride. Brace-initialized aliases
-			// still construct only the supplied initializers; normalizing their
-			// cookie would destroy objects that were never constructed.
+			// walk the same objects with the leaf stride. Initializer clauses are
+			// mapped to those leaves below, so every leaf is constructed exactly
+			// once and the cookie never outlives the objects it destroys.
 			IrValue element_count_value = count_value;
-			const unsigned long long alias_extent_count = constructs_record && array_inits.empty() ? newArrayAliasExtentCount(type_spec) : 1;
+			const unsigned long long alias_extent_count = constructs_record ? newArrayAliasExtentCount(type_spec) : 1;
 			if (alias_extent_count > 1) {
 				const TempVar element_count = var_counter.next();
 				ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{
@@ -434,38 +583,122 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 							const StructTypeInfo* struct_info = type_info->getStructInfo();
 							size_t element_size = toSizeT(struct_info->sizeInBytes());
 
-							for (size_t i = 0; i < array_inits.size(); ++i) {
-								const ASTNode& init = array_inits[i];
-
-								// Skip if the initializer is not supported
-								if (!init.is<InitializerListNode>() && !init.is<ExpressionNode>()) {
-									FLASH_LOG(Codegen, Warning, "Unsupported array initializer type in heap array, skipping element ", i);
-									continue;
+							if (alias_extent_count > 1) {
+								// [dcl.init.aggr] brace elision: a braced clause explicitly initializes
+								// one A = T[E] element, while an unbraced expression initializes one leaf
+								// and later unbraced clauses keep filling that element's leaves. Leaves a
+								// clause does not cover are value-initialized; the trailing loop fills any
+								// alias element left without a clause.
+								if (!constant_array_size.has_value()) {
+									throw CompileError("Brace-initialized array alias in new-expression requires a constant array size to bound initializer stores");
 								}
-
-								TempVar element_ptr = var_counter.next();
-								BinaryOp offset_op{
-									.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, result_var),
-									.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(i * element_size)),
-									.result = element_ptr,
-								};
-								ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(offset_op), Token()));
-
-								if (init.is<InitializerListNode>() && struct_info->hasAnyConstructor()) {
-									const InitializerListNode& init_list = init.as<InitializerListNode>();
-									ConstructorCallOp ctor_op;
-									ctor_op.object = element_ptr;
-									ctor_op.is_heap_allocated = true;
-									if (init_list.initializers().empty()) {
-										fillInDefaultConstructorArguments(ctor_op, *struct_info);
-									} else {
-										const ConstructorDeclarationNode* resolved_ctor =
-											resolveCodegenConstructorFromArgs(*struct_info, init_list.initializers());
-										appendConstructorCallArguments(ctor_op, resolved_ctor, init_list.initializers(), Token());
+								const unsigned long long total_leaves = [&]() {
+									if (*constant_array_size > std::numeric_limits<unsigned long long>::max() / alias_extent_count) {
+										throw InternalError("new-expression array alias leaf count is not representable");
 									}
-									finalizeConstructorCallOp(ctor_op, *struct_info, Token());
+									return *constant_array_size * alias_extent_count;
+								}();
+								const auto throwTooManyInitializers = [&](const ASTNode& clause, std::string_view message) {
+									const Token token = initializerClauseToken(clause).value_or(type_spec.token());
+									throw makeStructuredCompileError(
+										context_->diagnostics(),
+										DiagnosticId::TooManyInitializers,
+										DiagnosticSeverity::Error,
+										SourceLocation::fromToken(token),
+										message,
+										{});
+								};
+								// Check every leaf index before emitting its store. This covers both
+								// excessive alias elements and brace-elided leaves past N*E.
+								const auto checkLeafIndex = [&](unsigned long long leaf_index, unsigned long long offset, const ASTNode& clause) {
+									if (leaf_index >= total_leaves || offset >= total_leaves - leaf_index) {
+										throwTooManyInitializers(clause, "Too many initializers for array alias");
+									}
+								};
+								unsigned long long leaf_cursor = 0;
+								size_t clause_index = 0;
+								bool elision_active = false;
+								while (clause_index < array_inits.size()) {
+									const ASTNode& clause = array_inits[clause_index];
+									const Token clause_token = initializerClauseToken(clause).value_or(type_spec.token());
+									if (!elision_active && clause.is<InitializerListNode>()) {
+										const std::span<const ASTNode> nested = clause.as<InitializerListNode>().initializers();
+										if (static_cast<unsigned long long>(nested.size()) > alias_extent_count) {
+											throwTooManyInitializers(nested[static_cast<size_t>(alias_extent_count)], "Too many initializers for array alias element");
+										}
+										for (size_t j = 0; j < nested.size(); ++j) {
+											checkLeafIndex(leaf_cursor, j, nested[j]);
+											const ASTNode& leaf_init = nested[j];
+											const Token leaf_token = initializerClauseToken(leaf_init).value_or(clause_token);
+											if (leaf_init.is<InitializerListNode>()) {
+												emit_array_alias_leaf_ctor(result_var, leaf_cursor + j, leaf_init.as<InitializerListNode>().initializers(),
+													element_size, *struct_info, leaf_token);
+											} else if (leaf_init.is<ExpressionNode>()) {
+												emit_array_alias_leaf_ctor(result_var, leaf_cursor + j, std::span<const ASTNode>(&leaf_init, 1),
+													element_size, *struct_info, leaf_token);
+											} else {
+												throw InternalError("Unsupported array alias element initializer");
+											}
+										}
+										for (size_t j = nested.size(); static_cast<unsigned long long>(j) < alias_extent_count; ++j) {
+											checkLeafIndex(leaf_cursor, j, clause);
+											emit_array_alias_leaf_ctor(result_var, leaf_cursor + j, std::span<const ASTNode>(), element_size, *struct_info, clause_token);
+										}
+										leaf_cursor += alias_extent_count;
+										++clause_index;
+										elision_active = false;
+										continue;
+									}
+									// Brace elision: this clause initializes exactly one leaf.
+									checkLeafIndex(leaf_cursor, 0, clause);
+									if (clause.is<InitializerListNode>()) {
+										emit_array_alias_leaf_ctor(result_var, leaf_cursor, clause.as<InitializerListNode>().initializers(),
+											element_size, *struct_info, clause_token);
+									} else if (clause.is<ExpressionNode>()) {
+										emit_array_alias_leaf_ctor(result_var, leaf_cursor, std::span<const ASTNode>(&clause, 1), element_size, *struct_info, clause_token);
+									} else {
+										throw InternalError("Unsupported array alias initializer");
+									}
+									++leaf_cursor;
+									++clause_index;
+									elision_active = (leaf_cursor % alias_extent_count) != 0;
+								}
+								emit_array_default_ctor_loop(result_var, makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, leaf_cursor),
+									element_count_value, element_size, *struct_info);
+							} else {
+								for (size_t i = 0; i < array_inits.size(); ++i) {
+									const ASTNode& init = array_inits[i];
 
-									ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
+									// Skip if the initializer is not supported
+									if (!init.is<InitializerListNode>() && !init.is<ExpressionNode>()) {
+										FLASH_LOG(Codegen, Warning, "Unsupported array initializer type in heap array, skipping element ", i);
+										continue;
+									}
+
+									TempVar element_ptr = var_counter.next();
+									BinaryOp offset_op{
+										.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, result_var),
+										.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(i * element_size)),
+										.result = element_ptr,
+									};
+									ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(offset_op), Token()));
+
+									if (init.is<InitializerListNode>() && struct_info->hasAnyConstructor()) {
+										const InitializerListNode& init_list = init.as<InitializerListNode>();
+										ConstructorCallOp ctor_op;
+										ctor_op.object = element_ptr;
+										ctor_op.is_heap_allocated = true;
+										if (init_list.initializers().empty()) {
+											fillInDefaultConstructorArguments(ctor_op, *struct_info);
+										} else {
+											const ConstructorDeclarationNode* resolved_ctor =
+												resolveCodegenConstructorFromArgs(*struct_info, init_list.initializers());
+											appendConstructorCallArguments(ctor_op, resolved_ctor, init_list.initializers(), Token());
+										}
+										finalizeConstructorCallOp(ctor_op, *struct_info, Token());
+
+										ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
+									}
 								}
 							}
 						}
@@ -492,80 +725,8 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 				}
 			} else if (needs_ctor_loop && array_struct_info) {
 				// No explicit initializers: emit a loop calling the default constructor for each element
-				static size_t new_array_counter = 0;
-				size_t loop_id = new_array_counter++;
-				size_t elem_sz = toSizeT(array_struct_info->sizeInBytes());
-
-				auto loop_start = StringTable::createStringHandle(StringBuilder().append("new_arr_start_").append(loop_id));
-				auto loop_end = StringTable::createStringHandle(StringBuilder().append("new_arr_end_").append(loop_id));
-
-				// i_var = 0
-				TempVar i_var = var_counter.next();
-				ir_.addInstruction(IrInstruction(IrOpcode::Assignment, AssignmentOp{
-																		   .result = i_var,
-																		   .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																		   .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 0ULL),
-																	   },
-												 Token()));
-
-				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_start}, Token()));
-
-				// cmp = (i_var < element count)
-				TempVar cmp_var = var_counter.next();
-				ir_.addInstruction(IrInstruction(IrOpcode::UnsignedLessThan, BinaryOp{
-																				 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																				 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, element_count_value),
-																				 .result = cmp_var,
-																			 },
-												 Token()));
-
-				CondBranchOp cond;
-				cond.label_true = loop_start;  // placeholder - will immediately follow with body inline
-				cond.label_false = loop_end;
-				cond.condition = makeTypedValue(TypeCategory::Bool, SizeInBits{1}, cmp_var);
-				// We use a body label right after the branch
-				auto loop_body = StringTable::createStringHandle(StringBuilder().append("new_arr_body_").append(loop_id));
-				cond.label_true = loop_body;
-				ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(cond), Token()));
-
-				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_body}, Token()));
-
-				// offset_var = i_var * elem_sz
-				TempVar offset_var = var_counter.next();
-				ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{
-																		 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																		 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(elem_sz)),
-																		 .result = offset_var,
-																	 },
-												 Token()));
-
-				// elem_ptr = result_var + offset_var
-				TempVar elem_ptr = var_counter.next();
-				ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
-																	.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, result_var),
-																	.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, offset_var),
-																	.result = elem_ptr,
-																},
-												 Token()));
-
-				// Call default constructor
-				ConstructorCallOp ctor_op;
-				ctor_op.object = elem_ptr;
-				ctor_op.is_heap_allocated = true;
-				fillInDefaultConstructorArguments(ctor_op, *array_struct_info);
-				finalizeConstructorCallOp(ctor_op, *array_struct_info, Token());
-				ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
-
-				// i_var = i_var + 1  (write back to same TempVar slot)
-				ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
-																	.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																	.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 1ULL),
-																	.result = i_var,
-																},
-												 Token()));
-
-				ir_.addInstruction(IrInstruction(IrOpcode::Branch, BranchOp{.target_label = loop_start}, Token()));
-				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_end}, Token()));
+				emit_array_default_ctor_loop(result_var, makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 0ULL),
+					element_count_value, toSizeT(array_struct_info->sizeInBytes()), *array_struct_info);
 			}
 		}
 	} else if (newExpr.placement_address().has_value()) {
