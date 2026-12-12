@@ -1872,10 +1872,7 @@ inline TypeIndex resolveDependentMemberTemplateSubstitutionArtifacts(
 			std::string_view template_name,
 			std::span<const TemplateTypeArg> instantiation_args,
 			bool force_eager) {
-			return parser.try_instantiate_class_template(
-				template_name,
-				instantiation_args,
-				force_eager);
+			return parser.try_instantiate_class_template(template_name, instantiation_args, force_eager).declaration;
 		},
 		[&parser](
 			const TypeSpecifierNode& type_spec,

@@ -2823,7 +2823,10 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 					std::string_view base_template_name =
 						StringTable::getStringView(ti->baseTemplateName());
 					if (!base_template_name.empty()) {
-						try_instantiate_class_template(base_template_name, concrete_args);
+						auto instance = try_instantiate_class_template(base_template_name, concrete_args, false);
+						if (const TypeInfo* concrete = instance.typeInfo()) {
+							return {concrete->type_index_.withCategory(TypeCategory::Struct), nullptr};
+						}
 						std::string_view concrete_name =
 							get_instantiated_class_name(base_template_name, concrete_args);
 						auto concrete_it = getTypesByNameMap().find(

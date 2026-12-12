@@ -3571,13 +3571,13 @@ ParseResult Parser::parse_type_specifier() {
 					return ParseResult::success(type);
 				}
 
-				std::optional<ASTNode> instantiated_class;
 #if WITH_PARSER_RUNTIME_STATS
 				if (runtime_stats_enabled_) {
 					++runtime_stats_.type_specifier_triggered_template_instantiations;
 				}
 #endif
-				instantiated_class = try_instantiate_class_template(type_name, *template_args);
+				auto class_result = try_instantiate_class_template(type_name, *template_args, false);
+				auto& instantiated_class = class_result.declaration;
 
 				// If instantiation returned a struct node, add it to the AST so it gets visited during codegen
 				if (instantiated_class.has_value() && instantiated_class->is<StructDeclarationNode>()) {
@@ -3633,27 +3633,22 @@ ParseResult Parser::parse_type_specifier() {
 				// If filling defaults changed the template-id, instantiate that completed spelling too
 				// so nested aliases like enable_if<true>::type can be looked up via the normalized
 				// specialization (enable_if<true, void>).
-				if (filled_template_args.size() != template_args->size()) {
+				if (!class_result.class_type.is_valid() && filled_template_args.size() != template_args->size()) {
 #if WITH_PARSER_RUNTIME_STATS
 					if (runtime_stats_enabled_) {
 						++runtime_stats_.type_specifier_triggered_template_instantiations;
 					}
 #endif
-					auto normalized_instantiated_class = try_instantiate_class_template(type_name, filled_template_args);
-					if (normalized_instantiated_class.has_value() && normalized_instantiated_class->is<StructDeclarationNode>()) {
-						registerLateMaterializedTopLevelNode(*normalized_instantiated_class);
-						instantiated_class = normalized_instantiated_class;
+					auto normalized = try_instantiate_class_template(type_name, filled_template_args, false);
+					if (normalized.declaration) {
+						registerLateMaterializedTopLevelNode(*normalized.declaration);
+					}
+					if (normalized.name().isValid()) {
+						class_result = normalized;
 					}
 				}
 
-				// Whether instantiation succeeded or returned nullopt (for specializations),
-				// the type should now be registered. Look it up using filled args.
-				std::string_view instantiated_name = get_instantiated_class_name(type_name, filled_template_args);
-				// If try_instantiate_class_template returned a struct, use its actual name (which includes
-				// all default args filled in internally) to ensure the ::member lookup is correct.
-				if (instantiated_class.has_value() && instantiated_class->is<StructDeclarationNode>()) {
-					instantiated_name = StringTable::getStringView(instantiated_class->as<StructDeclarationNode>().name());
-				}
+				auto instantiated_name = class_result.name().isValid() ? class_result.name().view() : get_instantiated_class_name(type_name, filled_template_args);
 
 				// Check if any template arguments are dependent or pack expansions
 				// If so, we cannot instantiate the template, but we can still parse ::member syntax
@@ -4395,13 +4390,16 @@ ParseResult Parser::parse_type_specifier() {
 								}
 							}
 
-							auto member_instantiated = try_instantiate_class_template(StringTable::getStringView(member_template_name_handle), *member_template_args);
-							if (member_instantiated.has_value() && member_instantiated->is<StructDeclarationNode>()) {
-								registerAndNormalizeLateMaterializedTopLevelNode(*member_instantiated);
+							auto member_result = try_instantiate_class_template(member_template_name_handle.view(), *member_template_args, false);
+							if (member_result.declaration) {
+								registerAndNormalizeLateMaterializedTopLevelNode(*member_result.declaration);
 							}
-
-							std::string_view member_instantiated_name = get_instantiated_class_name(StringTable::getStringView(member_template_name_handle), *member_template_args);
-							auto member_type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(member_instantiated_name));
+							std::string_view member_instantiated_name = member_result.name().isValid() ? member_result.name().view() :
+								get_instantiated_class_name(member_template_name_handle.view(), *member_template_args);
+							const TypeInfo* selected_member = member_result.typeInfo();
+							if (!selected_member) {
+								selected_member = findTypeByName(StringTable::getOrInternStringHandle(member_instantiated_name));
+							}
 
 							// Handle multi-level member template chains: Outer<4>::Middle<5>::Inner<6>
 							// After resolving Middle<5>, continue resolving ::Inner<6> if present.
@@ -4475,13 +4473,16 @@ ParseResult Parser::parse_type_specifier() {
 									return ParseResult::error("Failed to parse template arguments for member class template", chain_member_tok);
 								}
 
-								auto chain_instantiated = try_instantiate_class_template(chain_template_name, *chain_template_args);
-								if (chain_instantiated.has_value() && chain_instantiated->is<StructDeclarationNode>()) {
-									registerAndNormalizeLateMaterializedTopLevelNode(*chain_instantiated);
+								auto chain_result = try_instantiate_class_template(chain_template_name, *chain_template_args, false);
+								if (chain_result.declaration) {
+									registerAndNormalizeLateMaterializedTopLevelNode(*chain_result.declaration);
 								}
-
-								member_instantiated_name = get_instantiated_class_name(chain_template_name, *chain_template_args);
-								member_type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(member_instantiated_name));
+								member_instantiated_name = chain_result.name().isValid() ? chain_result.name().view() :
+									get_instantiated_class_name(chain_template_name, *chain_template_args);
+								selected_member = chain_result.typeInfo();
+								if (!selected_member) {
+									selected_member = findTypeByName(StringTable::getOrInternStringHandle(member_instantiated_name));
+								}
 							}
 
 							// The instantiated member template body publishes its own
@@ -4515,16 +4516,15 @@ ParseResult Parser::parse_type_specifier() {
 								}
 								discard_saved_token(trailing_save);
 								member_instantiated_name = trailing_name;
-								member_type_it = trailing_it;
+								selected_member = trailing_it->second;
 							}
 
-							if (member_type_it != getTypesByNameMap().end()) {
+							if (selected_member != nullptr) {
 								// Resolve aliases the same way the ordinary qualified
 								// type-id path does, so a member template-id qualifier
 								// ending in a typedef yields the aliased type (with its
 								// size and modifiers) instead of the alias entry itself.
-								return ParseResult::success(
-									buildResolvedTypeNode(*member_type_it->second));
+								return ParseResult::success(buildResolvedTypeNode(*selected_member));
 							}
 							return ParseResult::error("Failed to resolve instantiated member class template type", type_name_token);
 						}
@@ -4960,51 +4960,8 @@ ParseResult Parser::parse_type_specifier() {
 			if (all_have_defaults) {
 				// Instantiate with empty args - defaults will be filled in
 				std::vector<TemplateTypeArg> empty_args;
-				try_instantiate_class_template(type_name, empty_args);
-
-				// Fill in default template arguments to get the actual instantiated name
-				// Helper lambda to build instantiated template name suffix
-				std::vector<TemplateTypeArg> filled_template_args;
-				const std::vector<std::string_view> template_param_names =
-					buildTemplateParamNames(template_params);
-				for (size_t i = 0; i < template_params.size(); ++i) {
-					const TemplateParameterNode* param = tryGetTemplateParameterNode(template_params[i]);
-					if (param == nullptr) {
-						FLASH_LOG_FORMAT(Templates, Error, "Template parameter {} is not a TemplateParameterNode", i);
-						continue;
-					}
-					if (!param->has_default()) {
-						continue;
-					}
-					const ASTNode& default_node = param->default_value();
-					TemplateArgumentVector inline_filled_args = toInlineTemplateArgs(filled_template_args);
-					if (param->kind() == TemplateParameterKind::Type && default_node.is<TypeSpecifierNode>()) {
-						ASTNode substituted_default_node = default_node;
-						if (!inline_filled_args.empty()) {
-							substituted_default_node = substituteTemplateParameters(default_node, template_params, inline_filled_args);
-						}
-						if (substituted_default_node.is<TypeSpecifierNode>()) {
-							filled_template_args.push_back(TemplateTypeArg(substituted_default_node.as<TypeSpecifierNode>()));
-						}
-					} else if (param->kind() == TemplateParameterKind::NonType && default_node.is<ExpressionNode>()) {
-						if (auto evaluated_default = substituteAndEvaluateNonTypeDefault(
-								default_node,
-								template_params,
-								std::span<const TemplateTypeArg>(
-									filled_template_args.data(),
-									filled_template_args.size()),
-								template_param_names);
-							evaluated_default.has_value()) {
-							filled_template_args.push_back(*evaluated_default);
-						}
-					}
-				}
-
-				std::string_view instantiated_name = get_instantiated_class_name(type_name, filled_template_args);
-
-				auto inst_type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(instantiated_name));
-				if (inst_type_it != getTypesByNameMap().end() && inst_type_it->second->isStruct()) {
-					const TypeInfo* struct_type_info = inst_type_it->second;
+				auto default_result = try_instantiate_class_template(type_name, empty_args, false);
+				if (const TypeInfo* struct_type_info = default_result.typeInfo(); struct_type_info != nullptr && struct_type_info->isStruct()) {
 					const StructTypeInfo* struct_info = struct_type_info->getStructInfo();
 
 					if (struct_info) {

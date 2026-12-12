@@ -3307,18 +3307,14 @@ bool Parser::instantiate_deduced_template(std::string_view class_name,
 		return false;
 	}
 
-	auto instantiated_class = try_instantiate_class_template(class_name, template_args);
-	if (instantiated_class.has_value() && instantiated_class->is<StructDeclarationNode>()) {
-		registerAndNormalizeLateMaterializedTopLevelNode(*instantiated_class);
+	auto instance = try_instantiate_class_template(class_name, template_args, false);
+	if (instance.declaration) {
+		registerAndNormalizeLateMaterializedTopLevelNode(*instance.declaration);
 	}
-
-	std::string_view instantiated_name = get_instantiated_class_name(class_name, template_args);
-	auto type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(instantiated_name));
-	if (type_it == getTypesByNameMap().end() || !type_it->second->isStruct()) {
+	const TypeInfo* struct_type_info = instance.typeInfo();
+	if (struct_type_info == nullptr || !struct_type_info->isStruct()) {
 		return false;
 	}
-
-	const TypeInfo* struct_type_info = type_it->second;
 	int size_bits = 0;
 	if (const StructTypeInfo* struct_info = struct_type_info->getStructInfo()) {
 		size_bits = static_cast<int>(struct_info->sizeInBits().value);

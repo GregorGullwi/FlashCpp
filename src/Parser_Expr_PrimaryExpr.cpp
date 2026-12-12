@@ -4457,7 +4457,7 @@ Parser::AliasTemplateMaterializationResult Parser::materializePrimaryTemplateOwn
 					cached_instantiation.has_value() &&
 					cached_instantiation->is<StructDeclarationNode>() &&
 					cached_instantiation->as<StructDeclarationNode>().is_shape_only()) {
-					cached_instantiation = try_instantiate_class_template(candidate_name, completed_args, false);
+					cached_instantiation = try_instantiate_class_template(candidate_name, completed_args, false).declaration;
 					if (!cached_instantiation.has_value()) {
 						cached_instantiation = gTemplateRegistry.getInstantiation(cache_key);
 					}
@@ -4530,19 +4530,12 @@ Parser::AliasTemplateMaterializationResult Parser::materializePrimaryTemplateOwn
 			}
 		}
 
-		auto instantiated = try_instantiate_class_template(candidate_name, completed_args);
-		if (instantiated.has_value() && instantiated->is<StructDeclarationNode>()) {
-			result.instantiated_name = StringTable::getStringView(
-				instantiated->as<StructDeclarationNode>().name());
-			result.instantiated_struct_node = instantiated;
-		} else {
-			result.instantiated_name =
-				get_instantiated_class_name(candidate_name, completed_args);
-		}
-
-		if (!result.instantiated_name.empty()) {
-			result.resolved_type_info = findTypeByName(
-				StringTable::getOrInternStringHandle(result.instantiated_name));
+		auto instance = try_instantiate_class_template(candidate_name, completed_args, false);
+		result.instantiated_struct_node = instance.declaration;
+		result.instantiated_name = instance.name().isValid() ? instance.name().view() : get_instantiated_class_name(candidate_name, completed_args);
+		result.resolved_type_info = instance.typeInfo();
+		if (result.resolved_type_info == nullptr && !result.instantiated_name.empty()) {
+			result.resolved_type_info = findTypeByName(StringTable::getOrInternStringHandle(result.instantiated_name));
 		}
 		return result;
 	};
