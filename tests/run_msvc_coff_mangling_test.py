@@ -169,6 +169,24 @@ def check_nested_destructor_compatibility(command, nm, tmp):
     return compare(['??1Inner@Outer@@QEAA@XZ'], [name for name in names if name.startswith('??1Inner@')], 'nested destructor (COFF compatibility)')
 
 
+def check_partial_specialization_nested_destructor_compatibility(command, nm, tmp):
+    fixture = tmp / 'partial-specialization-nested-destructor.cpp'
+    fixture.write_text(
+        'template<class T> struct Outer;\n'
+        'template<class T> struct Outer<T*> { struct Inner { ~Inner() {} }; };\n'
+        'int use_inner() { Outer<int*>::Inner object; return 0; }\n',
+        encoding='ascii',
+    )
+    obj = tmp / 'partial-specialization-nested-destructor.obj'
+    subprocess.run([*command, '-std=c++20', '-c', fixture, '-o', obj], check=True)
+    listing = subprocess.check_output([nm, '--defined-only', obj], text=True)
+    names = [line.split()[-1] for line in listing.splitlines() if line.strip()]
+    # The long-standing COFF spelling keeps the pattern owner; this pins it.
+    expected = ['??1Inner@Outer$pattern_P_I0@@QEAA@XZ']
+    actual = [name for name in names if name.startswith('??1Inner@')]
+    return compare(expected, actual, 'partial-specialization nested destructor (COFF compatibility)')
+
+
 def check_secondary_vtable_compatibility(command, nm, tmp):
     fixture = tmp / 'secondary.cpp'
     fixture.write_text(
@@ -282,6 +300,7 @@ def main():
         passed &= check_anonymous_data_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_secondary_vtable_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_nested_destructor_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
+        passed &= check_partial_specialization_nested_destructor_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
     return 0 if passed else 1
 
 
