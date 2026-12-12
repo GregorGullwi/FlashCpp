@@ -566,7 +566,7 @@ struct NonTypeValueIdentity {
 	int64_t value = 0;              // Integral value or ABI offset/sentinel for pointer-to-member
 	TypeIndex value_type_index = nativeTypeIndex(TypeCategory::Int);  // The full type identity of the value
 	StringHandle entity_name{};     // Named object/function for pointer/reference/function-pointer identities
-	EntityId object_target{};       // Published declaration identity for a non-null object pointer target
+	EntityId object_target{};       // Published declaration identity for an object or function address
 	TypeId canonical_function_type{}; // Published target function type for a function pointer target
 	TypeId canonical_member_pointer_value{}; // Published non-null member pointer value
 	StringHandle member_name{};     // Class member for pointer-to-member identities

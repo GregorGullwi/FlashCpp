@@ -1680,18 +1680,20 @@ std::optional<Parser::ConstantValue> Parser::tryEvaluateConstantExpression(const
 		const auto& unop = std::get<UnaryOperatorNode>(expr);
 		if (unop.op() == "&" && unop.is_prefix() && unop.get_operand().is<ExpressionNode>()) {
 			const auto& op_expr = unop.get_operand().as<ExpressionNode>();
+			const auto function_address = [](const FunctionDeclarationNode& target) {
+				const TypeIndex type = nativeTypeIndex(TypeCategory::FunctionPointer);
+				const StringHandle name = target.decl_node().identifier_token().handle();
+				auto identity = FlashCpp::NonTypeValueIdentity::makeFunctionPointer(type, name, target.entity_id());
+				identity.canonical_function_type = tryImportCanonicalTargetFunctionType(requireFrontendContext().canonicalTypes(), target).value_or(TypeId{});
+				return ConstantValue{0, TypeCategory::FunctionPointer, type, identity};
+			};
 			if (std::holds_alternative<IdentifierNode>(op_expr)) {
 				const auto& id = std::get<IdentifierNode>(op_expr);
 				StringHandle entity_handle = StringTable::getOrInternStringHandle(id.name());
 				auto sym = gSymbolTable.lookup(id.name());
 				if (sym.has_value()) {
 					if (sym->is<FunctionDeclarationNode>()) {
-						TypeIndex fp_type = nativeTypeIndex(TypeCategory::FunctionPointer);
-						const FunctionDeclarationNode& target = sym->as<FunctionDeclarationNode>();
-						auto identity = FlashCpp::NonTypeValueIdentity::makeFunctionPointer(fp_type, entity_handle, target.entity_id());
-						identity.canonical_function_type = tryImportCanonicalTargetFunctionType(requireFrontendContext().canonicalTypes(), target).value_or(TypeId{});
-						FLASH_LOG(Templates, Trace, "Address-of function '", id.name(), "' evaluated as FunctionPointer identity");
-						return ConstantValue{0, TypeCategory::FunctionPointer, fp_type, identity};
+						return function_address(sym->as<FunctionDeclarationNode>());
 					}
 					const DeclarationNode* declaration = nullptr;
 					if (sym->is<VariableDeclarationNode>()) {
@@ -1715,6 +1717,12 @@ std::optional<Parser::ConstantValue> Parser::tryEvaluateConstantExpression(const
 			if (const auto* qualified = std::get_if<QualifiedIdentifierNode>(&op_expr);
 				qualified != nullptr && qualified->namespace_handle().isValid() && !qualified->has_template_arguments()) {
 				const std::vector<ASTNode> candidates = gSymbolTable.lookup_qualified_all(qualified->namespace_handle(), qualified->nameHandle());
+				if (candidates.size() == 1 && candidates.front().is<FunctionDeclarationNode>()) {
+					const auto& target = candidates.front().as<FunctionDeclarationNode>();
+					if (target.entity_id() && !target.is_member_function() && !target.is_template_pattern()) {
+						return function_address(target);
+					}
+				}
 				if (candidates.size() == 1 &&
 					(candidates.front().is<VariableDeclarationNode>() || candidates.front().is<DeclarationNode>())) {
 					const ASTNode& symbol = candidates.front();

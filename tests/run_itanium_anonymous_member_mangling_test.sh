@@ -323,6 +323,48 @@ fi
 "$CXX" -no-pie "$workdir/address_flash.o" -o "$workdir/address"
 "$workdir/address"
 
+# Address expressions for function targets include the target parameter list.
+# Equal leaf names in separate namespaces must select different callbacks.
+cat > "$workdir/callback.cpp" <<'EOF'
+int answer() { return 12; }
+static int internal() { return 1; }
+namespace east { int adjust(short n) { return n + 4; } }
+namespace west { int adjust(short n) { return n + 8; } }
+namespace {
+template<int (*F)()> struct Source {
+	int run() const { return F(); }
+};
+template<int (*F)(short)> struct Callback {
+	int run(short n) const { return F(n); }
+};
+template<int (*F)()> struct Local {
+	int probe() const { return F(); }
+};
+}
+int main() {
+	Source<&answer> source;
+	Callback<&east::adjust> first;
+	Callback<&west::adjust> second;
+	Local<&internal> local;
+	return source.run() == 12 && first.run(9) == 13 && second.run(9) == 17 && local.probe() == 1 ? 0 : 1;
+}
+EOF
+"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/callback.cpp" -o "$workdir/callback_flash.o"
+"$CXX" -std=c++20 -c "$workdir/callback.cpp" -o "$workdir/callback_clang.o"
+for variant in flash clang; do
+	nm --defined-only "$workdir/callback_$variant.o" | awk '$3 ~ /3runE[vs]$/ {print $2, $3}' | sort > "$workdir/callback_$variant.txt"
+done
+test "$(wc -l < "$workdir/callback_clang.txt")" -eq 3
+diff -u "$workdir/callback_clang.txt" "$workdir/callback_flash.txt"
+nm --defined-only "$workdir/callback_flash.o" | awk '$3 ~ /5probeEv$/ {print $3}' > "$workdir/callback_static.txt"
+test "$(wc -l < "$workdir/callback_static.txt")" -eq 1
+if grep -q 'XadL_Z8internalvE' "$workdir/callback_static.txt"; then
+	echo "static function encoded as an external callback" >&2
+	exit 1
+fi
+"$CXX" -no-pie "$workdir/callback_flash.o" -o "$workdir/callback"
+"$workdir/callback"
+
 # The member template prefix participates in substitution numbering. Keep
 # the owner fixed while changing U, then change the enclosing specialization.
 cat > "$workdir/member_template.cpp" <<'EOF'

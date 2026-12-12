@@ -158,6 +158,9 @@ PublishResult DeclarationBuilder::makeRejected(EntityId existing_entity) {
 
 uint8_t DeclarationBuilder::requestFlags(const FunctionDeclRequest& request) {
 	uint8_t flags = 0;
+	if (request.is_static) {
+		flags |= DeclarationFlags::IsStaticFunction;
+	}
 	if (request.is_definition) {
 		flags = static_cast<uint8_t>(flags | DeclarationFlags::IsDefinition);
 	}
@@ -494,12 +497,7 @@ PublishResult DeclarationBuilder::commitFunctionPublication(
 
 	const DeclId decl_id = allocateDeclaration(decl_record);
 	live_entity.latest_decl_id = decl_id;
-	if (hasFlag(prepared.flags_, DeclarationFlags::IsDefinition)) {
-		live_entity.flags = static_cast<uint8_t>(live_entity.flags | DeclarationFlags::IsDefinition);
-	}
-	if (hasFlag(prepared.flags_, DeclarationFlags::IsInline)) {
-		live_entity.flags = static_cast<uint8_t>(live_entity.flags | DeclarationFlags::IsInline);
-	}
+	live_entity.flags |= prepared.flags_ & (DeclarationFlags::IsDefinition | DeclarationFlags::IsInline | DeclarationFlags::IsStaticFunction);
 
 	return PublishResult{PublishStatus::MergedRedeclaration, decl_id, entity_id};
 }
@@ -838,6 +836,7 @@ FunctionDeclRequest buildFreeFunctionDeclRequest(
 	request.is_definition = is_definition;
 	request.is_inline = func_decl.is_inline();
 	request.is_constexpr = func_decl.is_constexpr();
+	request.is_static = func_decl.is_static();
 	return request;
 }
 

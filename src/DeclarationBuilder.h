@@ -98,9 +98,10 @@ struct FunctionDeclRequest {
 	TelemetryTypeId signature_id;
 	TelemetryTypeId return_type_id;
 	LanguageLinkage language_linkage;
-	bool is_definition;
-	bool is_inline;
-	bool is_constexpr;
+	bool is_definition : 1;
+	bool is_inline : 1;
+	bool is_constexpr : 1;
+	bool is_static : 1 = false;
 };
 
 enum class FunctionDeclForm : uint8_t {
@@ -204,6 +205,7 @@ inline constexpr uint8_t IsDefinition = 1u << 0;
 inline constexpr uint8_t IsInline = 1u << 1;
 inline constexpr uint8_t IsConstexpr = 1u << 2;
 inline constexpr uint8_t IsOrdinaryNamespaceObject = 1u << 3;
+inline constexpr uint8_t IsStaticFunction = 1u << 4;
 }
 
 class PreparedFunctionPublication {
