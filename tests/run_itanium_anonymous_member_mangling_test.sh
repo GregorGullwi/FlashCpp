@@ -428,6 +428,10 @@ EOF
 			exit 1
 		fi
 	done
+	if [[ $scope == anonymous ]] && ! nm "$workdir/nested_ctor_clang.o" | awk '$NF ~ /5InnerC2Ev$/ { if ($(NF-1) != "t") exit 1 }'; then
+		echo "clang did not give the anonymous nested constructors local binding" >&2
+		exit 1
+	fi
 	"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/nested_ctor.cpp" -o "$workdir/nested_ctor.o"
 	for arg in i x; do
 		echo "_ZN${prefix}5OuterI${arg}E5Inner${variant}Ev"

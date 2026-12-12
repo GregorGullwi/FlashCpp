@@ -1369,9 +1369,12 @@ Gate 1 remains open on these active gaps:
   regression is Linux-only (`run_all_tests.ps1` excludes it). A class with
   virtual bases in an anonymous namespace keeps the existing complete/base
   constructor split, so it also publishes the base-object `C2` symbol clang
-  omits. A class nested inside an anonymous-namespace class-template
-  specialization keeps the complete-object constructor variant `C1` instead
-  of clang's `C2`.
+  omits.
+- A nested constructor with an in-class body inside a selected partial
+  specialization is registered before semantic normalization and aborts code
+  generation with `IR constructor root entered code generation before semantic
+  normalization`. The implicit and defaulted forms tried here emit no symbol,
+  so that constructor ABI has no working regression fixture yet.
 - A nested destructor declared without an in-class body or deferred body
   position still reuses the pattern declaration. The Itanium encoder can lose
   the enclosing template arguments and collide across specializations. COFF
