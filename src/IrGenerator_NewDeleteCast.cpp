@@ -55,7 +55,21 @@ bool heapArrayNeedsCookie(const StructTypeInfo& record) {
 // `using Row = int[4]; new Row[2]` allocates Row[2], not int[2]. Legacy alias
 // type specifiers keep the extents in `array_dimensions()` while `size_in_bits()`
 // still describes the element type. Ordered declarators already fold every
-// extent into getTypeSpecSizeBits(), so only the legacy shape is multiplied here.
+// extent into getTypeSpecSizeBits(), so only the legacy shape has a multiplier.
+unsigned long long newArrayAliasExtentCount(const TypeSpecifierNode& type_spec) {
+	if (type_spec.has_ordered_declarator() || !type_spec.is_array_object()) {
+		return 1;
+	}
+	unsigned long long count = 1;
+	for (const size_t extent : type_spec.array_dimensions()) {
+		if (extent == 0 || count > std::numeric_limits<unsigned long long>::max() / extent) {
+			throw InternalError("new-expression array alias extent is not representable");
+		}
+		count *= static_cast<unsigned long long>(extent);
+	}
+	return count;
+}
+
 int newAllocatedObjectSizeBits(const TypeSpecifierNode& type_spec) {
 	if (type_spec.has_ordered_declarator()) {
 		return getTypeSpecSizeBits(type_spec);
@@ -64,13 +78,11 @@ int newAllocatedObjectSizeBits(const TypeSpecifierNode& type_spec) {
 	if (!type_spec.is_array_object()) {
 		return size_bits;
 	}
-	for (const size_t extent : type_spec.array_dimensions()) {
-		if (size_bits <= 0 || extent == 0 || static_cast<size_t>(size_bits) > static_cast<size_t>(std::numeric_limits<int>::max()) / extent) {
-			throw InternalError("new-expression array object size is not representable");
-		}
-		size_bits *= static_cast<int>(extent);
+	const unsigned long long extent_count = newArrayAliasExtentCount(type_spec);
+	if (size_bits <= 0 || static_cast<unsigned long long>(size_bits) > static_cast<unsigned long long>(std::numeric_limits<int>::max()) / extent_count) {
+		throw InternalError("new-expression array object size is not representable");
 	}
-	return size_bits;
+	return size_bits * static_cast<int>(extent_count);
 }
 
 } // namespace
@@ -389,10 +401,30 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 				}
 			}
 
+			const auto& array_inits = newExpr.constructor_args();
+			// A class-type array alias denotes N arrays of E leaf objects. Keep the
+			// allocation bytes unchanged but describe them as N*E leaf elements so
+			// the constructor loop, the delete[] cookie and the sized delete all
+			// walk the same objects with the leaf stride. Brace-initialized aliases
+			// still construct only the supplied initializers; normalizing their
+			// cookie would destroy objects that were never constructed.
+			IrValue element_count_value = count_value;
+			const unsigned long long alias_extent_count = constructs_record && array_inits.empty() ? newArrayAliasExtentCount(type_spec) : 1;
+			if (alias_extent_count > 1) {
+				const TempVar element_count = var_counter.next();
+				ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{
+					.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, count_value),
+					.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, alias_extent_count),
+					.result = element_count,
+				}, Token()));
+				element_count_value = element_count;
+				op.count = element_count_value;
+				op.size_in_bytes = static_cast<int>(size_in_bits / static_cast<int>(alias_extent_count) / 8);
+			}
+
 			ir_.addInstruction(IrInstruction(IrOpcode::HeapAllocArray, std::move(op), Token()));
 
 			// Handle array initializers for heap-allocated arrays
-			const auto& array_inits = newExpr.constructor_args();
 			if (array_inits.size() > 0) {
 				// For struct types, call constructor for each element
 				if (constructs_record) {
@@ -478,11 +510,11 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 
 				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_start}, Token()));
 
-				// cmp = (i_var < count)
+				// cmp = (i_var < element count)
 				TempVar cmp_var = var_counter.next();
 				ir_.addInstruction(IrInstruction(IrOpcode::UnsignedLessThan, BinaryOp{
 																				 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																				 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, count_value),
+																				 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, element_count_value),
 																				 .result = cmp_var,
 																			 },
 												 Token()));
