@@ -329,8 +329,9 @@ done
 # A selected partial specialization publishes its own nested owner. Its Inner
 # destructors must keep the deduced enclosing arguments (`Pi`, `Px`) instead of
 # collapsing onto the pattern owner, in definitions and in cleanup calls.
-# clang is the reference for the owner encoding; FlashCpp keeps its documented
-# shared D1 for named owners and local D2 for anonymous ones.
+# clang is the reference for the owner encoding and emits only the shared D2
+# body for these inline destructors; FlashCpp keeps its documented shared D1 for
+# named owners and local D2 for anonymous ones.
 for scope in named anonymous; do
 	ns=named
 	qualifier=named::
@@ -364,7 +365,7 @@ int main() {
 EOF
 	"$CXX" -std=c++20 -c "$workdir/partial_nested_dtor.cpp" -o "$workdir/partial_nested_dtor_clang.o"
 	for arg in Pi Px; do
-		if ! nm --defined-only "$workdir/partial_nested_dtor_clang.o" | awk '{print $NF}' | grep -Fxq "_ZN${prefix}5OuterI${arg}E5Inner${variant}Ev"; then
+		if ! nm --defined-only "$workdir/partial_nested_dtor_clang.o" | awk '{print $NF}' | grep -Fxq "_ZN${prefix}5OuterI${arg}E5InnerD2Ev"; then
 			echo "clang did not publish the expected ${arg} partial-specialization nested destructor" >&2
 			exit 1
 		fi
