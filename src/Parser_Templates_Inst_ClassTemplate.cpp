@@ -14,7 +14,6 @@
 #include "TypeTraitEvaluator.h"
 #include "InstantiationQueue.h"
 #include "MigrationStats.h"
-#include "NameMangling.h"
 #include "ParserTemplateClassShared.h"
 #include "AstTraversal.h"
 #include "TemplateEnvironment.h"
@@ -6328,6 +6327,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				lazy_nested_info.qualified_name = StringTable::getOrInternStringHandle(
 					StringBuilder().append(instantiated_name).append("::"sv).append(nested_pattern.name()).commit());
 				lazy_nested_info.nested_type_declaration = nested_class;
+				lazy_nested_info.enclosing_class_declaration = &instantiated_struct_ref;
 				lazy_nested_info.parent_template_params = effective_pattern_template_params;
 				lazy_nested_info.parent_template_args.assign(effective_pattern_template_args.begin(), effective_pattern_template_args.end());
 				LazyNestedTypeRegistry::getInstance().registerLazyNestedType(lazy_nested_info);
@@ -10319,17 +10319,15 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				&nested_struct_info_member_identity_maps,
 				[&](const StructMemberFunctionDecl& source_member) -> ASTNode {
 					if (source_member.is_destructor) {
-						const auto& pattern = source_member.function_declaration.as<DestructorDeclarationNode>();
-						if (NameMangling::g_mangling_style != NameMangling::ManglingStyle::Itanium ||
-							(!pattern.is_materialized() && !pattern.has_template_body_position())) {
+						const std::optional<ASTNode> destructor =
+							tryMaterializeNestedTemplateDestructor(*this, source_member, nested_struct, nested_type_info, template_params, template_args_to_use);
+						if (!destructor.has_value()) {
 							return source_member.function_declaration;
 						}
-						const ASTNode destructor = instantiateClassTemplateDestructor(source_member, nested_struct, nested_type_info, template_params,
-							template_args_to_use);
-						instantiated_nested_struct_ref.add_destructor(destructor, source_member.access, source_member.is_virtual);
-						registerSourceMemberStubIdentity(nested_source_member_identity_maps, source_member.function_declaration, destructor);
+						instantiated_nested_struct_ref.add_destructor(*destructor, source_member.access, source_member.is_virtual);
+						registerSourceMemberStubIdentity(nested_source_member_identity_maps, source_member.function_declaration, *destructor);
 						destructor_owner = NestedDestructorOwner::Instantiation;
-						return destructor;
+						return *destructor;
 					}
 					const ConstructorDeclarationNode& original_ctor =
 						source_member.function_declaration.as<ConstructorDeclarationNode>();

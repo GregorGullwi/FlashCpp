@@ -2,12 +2,17 @@
 
 #include <deque>
 #include <new>
+#include <optional>
+#include <span>
 #include <string_view>
 
 #include "CanonicalTypeAdapter.h"
 #include "InlineVector.h"
+#include "NameMangling.h"
 #include "TemplateEnvironment.h"
 #include "TemplateRegistry_Types.h"
+
+class Parser;
 
 // [class.copy.ctor] classifies a non-template constructor as a copy or move
 // constructor only when its first parameter is a reference to the class itself;
@@ -3018,6 +3023,23 @@ inline void addNestedMemberFunctionsToStructInfo(const StructDeclarationNode& ne
 
 enum class NestedDestructorOwner : uint8_t { Pattern, Instantiation };
 
+// Both class-template paths materialize a nested destructor with the concrete
+// owner when Itanium can publish that identity. A declaration without a body
+// or a deferred body position keeps the pattern declaration, and COFF keeps its
+// existing pattern-owned spelling.
+template <typename TParams, typename TArgs>
+inline std::optional<ASTNode> tryMaterializeNestedTemplateDestructor(Parser& parser, const StructMemberFunctionDecl& member,
+	const StructDeclarationNode& pattern_owner, const TypeInfo& owner, const TParams& params, const TArgs& args) {
+	const auto* pattern = member.function_declaration.get_if<DestructorDeclarationNode>();
+	if (pattern == nullptr || NameMangling::g_mangling_style != NameMangling::ManglingStyle::Itanium ||
+		(!pattern->is_materialized() && !pattern->has_template_body_position())) {
+		return std::nullopt;
+	}
+	return parser.instantiateClassTemplateDestructor(member, pattern_owner, owner,
+		std::span<const TemplateParameterNode>(params.data(), params.size()),
+		std::span<const TemplateTypeArg>(args.data(), args.size()));
+}
+
 template <typename TParams, typename TArgs>
 inline void registerNestedMemberFunctionsLazyEntries(const StructDeclarationNode& nested_struct, StringHandle class_template_name, StringHandle qualified_name,
 	const TParams& template_params, const TArgs& template_args, const TemplateEnvironmentSnapshot* outer_parent_snapshot, bool should_register_lazy_members,
@@ -3075,25 +3097,19 @@ inline void registerNestedMemberFunctionsLazyEntries(const StructDeclarationNode
 	}
 }
 
-template <typename TParams, typename TArgs>
-inline void registerNestedMemberFunctionsForLazy(
-	const StructDeclarationNode& nested_struct,
-	StructTypeInfo& nested_struct_info,
-	StringHandle class_template_name,
-	StringHandle qualified_name,
-	const TParams& template_params,
-	const TArgs& template_args,
-	const TemplateEnvironmentSnapshot* outer_parent_snapshot,
-	bool should_register_lazy_members) {
-	addNestedMemberFunctionsToStructInfo(
-		nested_struct,
-		nested_struct_info,
-		nullptr,
-		[](const StructMemberFunctionDecl& mem_func) {
-			return mem_func.function_declaration;
+template <typename TParams, typename TArgs, typename MaterializeSpecialMemberFn>
+inline void registerNestedMemberFunctionsForLazy(const StructDeclarationNode& nested_struct, StructTypeInfo& nested_struct_info,
+	StringHandle class_template_name, StringHandle qualified_name, const TParams& template_params, const TArgs& template_args,
+	const TemplateEnvironmentSnapshot* outer_parent_snapshot, bool should_register_lazy_members, NestedDestructorOwner destructor_owner,
+	MaterializeSpecialMemberFn&& materialize_special_member) {
+	addNestedMemberFunctionsToStructInfo(nested_struct, nested_struct_info, nullptr,
+		[&](const StructMemberFunctionDecl& mem_func) {
+			return mem_func.is_destructor && destructor_owner == NestedDestructorOwner::Instantiation
+				? materialize_special_member(mem_func)
+				: mem_func.function_declaration;
 		});
 	registerNestedMemberFunctionsLazyEntries(nested_struct, class_template_name, qualified_name, template_params, template_args, outer_parent_snapshot,
-		should_register_lazy_members, NestedDestructorOwner::Pattern);
+		should_register_lazy_members, destructor_owner);
 }
 
 // ---------------------------------------------------------------------------

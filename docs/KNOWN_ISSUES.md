@@ -1382,11 +1382,10 @@ Gate 1 remains open on these active gaps:
   omits. A class nested inside an anonymous-namespace class-template
   specialization keeps the complete-object constructor variant `C1` instead
   of clang's `C2`.
-- Nested destructors registered through the selected partial specialization's
-  shared lazy-member path still reuse the pattern declaration. The same gap
-  remains for declarations without an in-class body or deferred body position.
-  The Itanium encoder can lose the enclosing template arguments and collide
-  across specializations. COFF also retains the shared pattern owner.
+- A nested destructor declared without an in-class body or deferred body
+  position still reuses the pattern declaration. The Itanium encoder can lose
+  the enclosing template arguments and collide across specializations. COFF
+  retains the shared pattern owner by design.
 - A member function template of an anonymous-namespace class still encodes the
   function-template part through the legacy `$hash` path
   (`_ZNK12_GLOBAL__N_13BoxIiE20mix$00a3...Ei` instead of clang's

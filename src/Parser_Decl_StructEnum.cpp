@@ -407,6 +407,11 @@ void Parser::tryPublishNestedClassIdentity(StructDeclarationNode& nested, bool i
 			const TemplateDeclId primary = enclosing->canonical_specialization_owner_template_decl_id();
 			enclosing_owner_id = ownerIdFromTemplateDecl(front_end.templateDecls().publishClassFullSpecialization(primary, imported.type));
 		}
+	} else if (active_template_decl_id_) {
+		// A selected partial-specialization pattern owns its nested classes through
+		// the published canonical environment, which distinguishes one partial from
+		// every other partial and the primary of the same class template.
+		enclosing_owner_id = ownerIdFromTemplateDecl(active_template_decl_id_);
 	}
 	if (!enclosing_owner_id) {
 		return;
