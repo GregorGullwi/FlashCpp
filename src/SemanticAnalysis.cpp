@@ -8157,12 +8157,27 @@ TypeId SemanticAnalysis::getExpressionStructuralTypeId(const ASTNode& node) {
 	return type_context_.get(type_id).structural_type_id;
 }
 
-std::optional<size_t> SemanticAnalysis::getExpressionSizeBytes(const ASTNode& node) const {
+std::optional<CanonicalTypeId> SemanticAnalysis::getPublishedExpressionTypeId(const ASTNode& node) const {
 	if (!node.is<ExpressionNode>()) {
 		return std::nullopt;
 	}
 	const auto slot = getSlot(getExpressionKey(node));
-	return slot ? getTypeSizeBytes(slot->type_id) : std::nullopt;
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return std::nullopt;
+	}
+	const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsResultPublished);
+	if (published == nullptr || !published->type_id || type_context_.find(published->type_id) == nullptr) {
+		return std::nullopt;
+	}
+	return published->type_id;
+}
+
+std::optional<size_t> SemanticAnalysis::getExpressionSizeBytes(const ASTNode& node) const {
+	// The published expression result is the only size authority: a legacy slot
+	// can hold an operand-conversion type, which would make sizeof report the
+	// wrong type for comma and assignment expressions.
+	const std::optional<CanonicalTypeId> type_id = getPublishedExpressionTypeId(node);
+	return type_id.has_value() ? getTypeSizeBytes(*type_id) : std::nullopt;
 }
 
 std::optional<size_t> SemanticAnalysis::getTypeSizeBytes(CanonicalTypeId type_id) const {

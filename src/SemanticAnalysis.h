@@ -353,6 +353,9 @@ public:
 	// truncates the result arena and reuses those IDs for unrelated expressions.
 	void invalidatePublishedResultsAfter(ExprId mark);
 	TypeSpecifierQueryResult getExpressionTypeQuery(const ASTNode& node) const;
+	// Validated IsResultPublished type only. Unlike the general query this
+	// never falls back to a legacy slot or parser-inferred type.
+	std::optional<CanonicalTypeId> getPublishedExpressionTypeId(const ASTNode& node) const;
 	TypeSpecifierQueryResult analyzeExpressionTypeQuery(const ASTNode& node);
 	std::optional<TypeSpecifierNode> getExpressionType(const ASTNode& node) const;
 	std::optional<TypeSpecifierNode> getMemberPointerPointeeType(const ASTNode& node);
