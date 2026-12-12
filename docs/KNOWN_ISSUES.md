@@ -1388,15 +1388,14 @@ Gate 1 remains open on these active gaps:
   regression is Linux-only (`run_all_tests.ps1` excludes it). A class with
   virtual bases in an anonymous namespace keeps the existing complete/base
   constructor split, so it also publishes the base-object `C2` symbol clang
-  omits. A class nested inside a class-template specialization still has no
-  published owner TypeInfo reachable from the destructor declaration, so its
-  destructor keeps the legacy spelling and drops the specialization arguments
-  (`_ZN5named5Outer5InnerD1Ev` instead of `_ZN5named5OuterIiE5InnerD1Ev`, and
-  `_ZN12_GLOBAL__N_15Outer5InnerD2Ev` instead of
-  `_ZN12_GLOBAL__N_15OuterIiE5InnerD2Ev`). That is a collision limitation for
-  same-named nested classes across specializations, not a benign spelling
-  difference. Its member functions encode canonically and its constructor keeps
-  the complete-object `C1` variant instead of clang's `C2`.
+  omits. A class nested inside an anonymous-namespace class-template
+  specialization keeps the complete-object constructor variant `C1` instead
+  of clang's `C2`.
+- Nested destructors registered through the selected partial specialization's
+  shared lazy-member path still reuse the pattern declaration. The same gap
+  remains for declarations without an in-class body or deferred body position.
+  The Itanium encoder can lose the enclosing template arguments and collide
+  across specializations. COFF also retains the shared pattern owner.
 - A member function template of an anonymous-namespace class still encodes the
   function-template part through the legacy `$hash` path
   (`_ZNK12_GLOBAL__N_13BoxIiE20mix$00a3...Ei` instead of clang's
