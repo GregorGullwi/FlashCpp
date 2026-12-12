@@ -4654,6 +4654,30 @@ ParseResult Parser::parseMaterializedTemplateFunctionalCast(
 	return ParseResult::success(result);
 }
 
+static const EntityRecord& publishedCallbackTarget(EntityId target) {
+	const auto& declarations = requireFrontendContext().declarationBuilder();
+	if (!target || target.value > declarations.entityCount()) {
+		throw InternalError("Function pointer template argument has no published target");
+	}
+	const auto& record = declarations.entity(target);
+	if (record.kind != static_cast<uint8_t>(DeclKind::Function) || !namespaceHandleFromOwnerId(record.owner_id).isValid()) {
+		throw InternalError("Function pointer template argument does not name a namespace function");
+	}
+	return record;
+}
+
+static std::optional<ASTNode> lookupCallbackTarget(const FlashCpp::NonTypeValueIdentity& identity) {
+	if (!identity.object_target) {
+		return gSymbolTable.lookup(identity.entity_name);
+	}
+	const auto& target = publishedCallbackTarget(identity.object_target);
+	auto symbol = gSymbolTable.findNamespaceFunction(namespaceHandleFromOwnerId(target.owner_id), target.name, target.id);
+	if (!symbol) {
+		throw InternalError("Published function pointer template argument lost its declaration");
+	}
+	return symbol;
+}
+
 bool Parser::trySubstituteValueTemplateParameterExpression(
 	StringHandle param_name,
 	const Token& source_token,
@@ -4684,7 +4708,17 @@ bool Parser::trySubstituteValueTemplateParameterExpression(
 				Token amp_token(Token::Type::Operator, "&"sv,
 					source_token.line(), source_token.column(),
 					source_token.file_index());
-				ASTNode entity_id = emplace_node<ExpressionNode>(createBoundIdentifier(entity_token));
+				ASTNode entity_id;
+				if (kind == FlashCpp::NonTypeValueIdentityKind::FunctionPointer && identity.object_target) {
+					if (peek() == "("_tok) {
+						// Keep the parameter reference until the call parser has its arguments.
+						return false;
+					}
+					const auto& target = publishedCallbackTarget(identity.object_target);
+					entity_id = emplace_node<ExpressionNode>(QualifiedIdentifierNode(namespaceHandleFromOwnerId(target.owner_id), entity_token));
+				} else {
+					entity_id = emplace_node<ExpressionNode>(createBoundIdentifier(entity_token));
+				}
 				result = emplace_node<ExpressionNode>(UnaryOperatorNode(amp_token, entity_id, true));
 				FLASH_LOG(Templates, Trace, "Substituted pointer/reference/function-pointer NTTP '", param_name,
 					"' with &", entity_name_view);
@@ -12193,7 +12227,7 @@ ParseResult Parser::parse_primary_expression(ExpressionContext context) {
 							continue;
 						}
 
-						if (std::optional<ASTNode> function_symbol = gSymbolTable.lookup(identity.entity_name);
+						if (std::optional<ASTNode> function_symbol = lookupCallbackTarget(identity);
 							function_symbol.has_value() &&
 							function_symbol->is<FunctionDeclarationNode>()) {
 							const FunctionDeclarationNode& func_decl =
