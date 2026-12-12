@@ -5279,18 +5279,21 @@ bool Parser::resolveAliasTemplateInstantiation(TypeSpecifierNode& type_spec) {
 	return resolveAliasTemplateInstantiation(type_spec, base_template_name, concrete_args);
 }
 
-// Helper function to instantiate base class template and register it in the AST
-// This consolidates the duplicated code for instantiating base class templates
-// Returns the instantiated name, or empty string_view if not a template
-std::string_view Parser::instantiate_and_register_base_template(
-	std::string_view& base_class_name,
-	std::span<const TemplateTypeArg> template_args) {
+// Compatibility adapter for replay and substitution callers that still consume a registry key.
+std::string_view Parser::instantiate_and_register_base_template(std::string_view& base_class_name, std::span<const TemplateTypeArg> template_args) {
+	const BaseClassTarget target = instantiateBaseTemplate(base_class_name, template_args);
+	if (!target.name.empty()) {
+		base_class_name = target.name;
+	}
+	return target.name;
+}
+
+Parser::BaseClassTarget Parser::instantiateBaseTemplate(std::string_view base_class_name, std::span<const TemplateTypeArg> template_args) {
 	if (auto current_instantiation =
 			tryResolveCurrentInstantiationTemplateOwner(base_class_name, template_args);
 		current_instantiation.has_value() &&
 		!current_instantiation->instantiated_name.empty()) {
-		base_class_name = current_instantiation->instantiated_name;
-		return base_class_name;
+		return {current_instantiation->instantiated_name, current_instantiation->resolved_type_info};
 	}
 
 	// First check if the base class is a template alias (like bool_constant)
@@ -5325,21 +5328,18 @@ std::string_view Parser::instantiate_and_register_base_template(
 			if (rebound_alias_arg.has_value() && !rebound_alias_arg->is_value) {
 				if (const TypeInfo* rebound_type_info = tryGetTypeInfo(rebound_alias_arg->type_index);
 					rebound_type_info != nullptr) {
-					base_class_name = StringTable::getStringView(rebound_type_info->name());
-					return base_class_name;
+					return {rebound_type_info->name().view(), rebound_type_info};
 				}
 				std::string_view rebound_builtin_name = getTypeName(rebound_alias_arg->category());
 				if (!rebound_builtin_name.empty()) {
-					base_class_name = rebound_builtin_name;
-					return base_class_name;
+					return {rebound_builtin_name, nullptr};
 				}
 			}
 
 			const TypeSpecifierNode& alias_target_type = alias_node.target_type_node();
 			const TypeInfo* alias_target_info = tryGetTypeInfo(alias_target_type.type_index());
 			if (alias_target_info != nullptr && alias_target_info->isStruct()) {
-				base_class_name = StringTable::getStringView(alias_target_info->name());
-				return base_class_name;
+				return {alias_target_info->name().view(), alias_target_info};
 			}
 			if (alias_target_info != nullptr && alias_target_info->deferredDecltypeExpression() != nullptr) {
 				const OuterTemplateBinding* outer =
@@ -5362,15 +5362,12 @@ std::string_view Parser::instantiate_and_register_base_template(
 					if (const TypeInfo* resolved_type_info =
 							tryGetTypeInfo(resolved_type->type_index());
 						resolved_type_info != nullptr) {
-						base_class_name =
-							StringTable::getStringView(resolved_type_info->name());
-						return base_class_name;
+						return {resolved_type_info->name().view(), resolved_type_info};
 					}
 					std::string_view builtin_name =
 						getTypeName(resolved_type->type());
 					if (!builtin_name.empty()) {
-						base_class_name = builtin_name;
-						return builtin_name;
+						return {builtin_name, nullptr};
 					}
 				}
 			}
@@ -5416,14 +5413,9 @@ std::string_view Parser::instantiate_and_register_base_template(
 						StringTable::getStringView(alias_target_info->baseTemplateName());
 				}
 				if (!target_template_name.empty()) {
-					std::string_view mutable_target_name = target_template_name;
-					std::string_view instantiated_target_name =
-						instantiate_and_register_base_template(
-							mutable_target_name,
-							concrete_target_args);
-					if (!instantiated_target_name.empty()) {
-						base_class_name = instantiated_target_name;
-						return instantiated_target_name;
+					const BaseClassTarget target = instantiateBaseTemplate(target_template_name, concrete_target_args);
+					if (!target.name.empty()) {
+						return target;
 					}
 				}
 			}
@@ -5435,47 +5427,36 @@ std::string_view Parser::instantiate_and_register_base_template(
 				template_args,
 				gTemplateRegistry.getOuterTemplateBinding(base_class_name));
 			if (!substituted_args_opt.has_value()) {
-				return std::string_view();
+				return {};
 			}
 			TemplateArgumentVector substituted_args = std::move(*substituted_args_opt);
 
 			// Now recursively instantiate the target template
 			// The target might itself be a template alias (chain of aliases)
 			std::string_view target_name(alias_node.target_template_name());
-			std::string_view instantiated_name;
+			BaseClassTarget target{};
 			if (!target_name.empty() &&
 				target_name != base_class_name &&
 				gTemplateRegistry.lookup_alias_template(target_name).has_value()) {
 				AliasTemplateMaterializationResult materialized_target_alias =
 					materializeAliasTemplateInstantiation(target_name, substituted_args);
-				if (materialized_target_alias.resolved_type_info != nullptr) {
-					instantiated_name =
-						StringTable::getStringView(materialized_target_alias.resolved_type_info->name());
-				} else {
-					instantiated_name = materialized_target_alias.instantiated_name;
-				}
+				target.type = materialized_target_alias.resolved_type_info;
+				target.name = target.type != nullptr ? target.type->name().view() : materialized_target_alias.instantiated_name;
 			}
-			if (instantiated_name.empty()) {
-				instantiated_name = instantiate_and_register_base_template(target_name, substituted_args);
+			if (target.name.empty()) {
+				target = instantiateBaseTemplate(target_name, substituted_args);
 			}
-			if (!instantiated_name.empty()) {
+			if (!target.name.empty()) {
 				if (alias_node.hasDeferredMemberTarget()) {
 					if (!hasComplexDeferredMemberChain(alias_node)) {
-						base_class_name = instantiated_name;
-						return instantiated_name;
+						return target;
 					}
-					if (const TypeInfo* materialized_member =
-							materializeDeferredAliasMemberTemplateChain(
-								alias_node,
-								template_args,
-								instantiated_name);
+					if (const TypeInfo* materialized_member = materializeDeferredAliasMemberTemplateChain(alias_node, template_args, target.name);
 						materialized_member != nullptr) {
-						base_class_name = StringTable::getStringView(materialized_member->name());
-						return base_class_name;
+						return {materialized_member->name().view(), materialized_member};
 					}
 				}
-				base_class_name = instantiated_name;
-				return instantiated_name;
+				return target;
 			}
 		}
 	}
@@ -5504,8 +5485,7 @@ std::string_view Parser::instantiate_and_register_base_template(
 			// Get the actual instantiated name from the struct node (includes default args)
 			StringHandle name_handle = instantiated_base->as<StructDeclarationNode>().name();
 			std::string_view instantiated_name = StringTable::getStringView(name_handle);
-			base_class_name = instantiated_name;
-			return instantiated_name;
+			return {instantiated_name, nullptr};
 		}
 
 		// If instantiation returned nullopt (already instantiated), look up the existing type
@@ -5560,13 +5540,12 @@ std::string_view Parser::instantiate_and_register_base_template(
 
 			// Generate name with filled-in defaults
 			std::string_view instantiated_name = get_instantiated_class_name(base_class_name, filled_args);
-			base_class_name = instantiated_name;
-			return instantiated_name;
+			return {instantiated_name, nullptr};
 		}
 
 		throw InternalError("Base class instantiation name should resolve after default filling");
 	}
-	return std::string_view();
+	return {};
 }
 
 // Helper: resolve sizeof(member_alias_type) for a qualified owner.

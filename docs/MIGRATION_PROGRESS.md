@@ -244,6 +244,13 @@ carriers and boundary-6 template-argument identity. `tests/architecture/check_fl
 checks zero migrated reads and rejects new readers; the 759 remaining compatibility
 reads keep named removal targets and only decrease.
 
+Base-specifier parsing carries resolved `TypeInfo` through alias materialization,
+member selection and immediate `decltype` resolution. Ordinary classes and full
+and partial specializations share concrete template-member selection. Validation
+checks the selected type directly, and registration records the same `TypeIndex`
+on the declaration and layout. The layout regression distinguishes a selector
+from its larger member alias target and includes a dependent replay control.
+
 Canonical inheritance is published as `TypeId` class-base schemas, including the
 finalized ABI virtual-base table. Publication is transactional and rejects
 conflicting order, duplicate targets, and self edges. AstToIr derived-to-base

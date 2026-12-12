@@ -1972,7 +1972,7 @@ const TypeInfo* Parser::resolveBaseClassMemberTypeChain(
 	// each template instantiation. Resolve that scoped alias to its concrete owner
 	// before forming Owner::member keys; the process-wide type-name map retains the
 	// first unqualified alias spelling and is not authoritative for block scope.
-	if (base_class_name.find("::") == std::string_view::npos) {
+	if (bound_owner == nullptr && base_class_name.find("::") == std::string_view::npos) {
 		StringHandle base_handle = StringTable::getOrInternStringHandle(base_class_name);
 		const TypeInfo* contextual_base = lookupTypeInCurrentContext(base_handle);
 		if (contextual_base != nullptr) {
@@ -2148,14 +2148,33 @@ std::vector<TemplateArgumentNodeInfo> Parser::build_template_arg_infos(
 	return arg_infos;
 }
 
-// Helper: Validate and add a base class (consolidates lookup, validation, and registration)
-ParseResult Parser::validate_and_add_base_class(
-	std::string_view base_class_name,
-	StructDeclarationNode& struct_ref,
-	StructTypeInfo* struct_info,
-	AccessSpecifier base_access,
-	bool is_virtual_base,
-	const Token& error_token) {
+ParseResult Parser::resolveTemplateBase(BaseClassTarget& base, std::span<const TemplateTypeArg> args, const BaseClassPostTemplateInfo& post, Token& token) {
+	const BaseClassTarget target = instantiateBaseTemplate(base.name, args);
+	if (!target.name.empty()) {
+		base = target;
+	}
+	if (post.member_type_chain.empty()) {
+		return ParseResult::success();
+	}
+
+	if (post.member_name_token.has_value()) {
+		token = *post.member_name_token;
+	}
+	const TypeInfo* member = resolveBaseClassMemberTypeChain(base.name, post.member_type_chain, base.type);
+	if (member == nullptr) {
+		StringBuilder name;
+		name.append(base.name);
+		for (const QualifiedTypeMemberAccess& access : post.member_type_chain) {
+			name.append("::").append(access.member_name).append(access.has_template_arguments ? "<...>" : "");
+		}
+		return ParseResult::error("Base class '" + std::string(name.preview()) + "' not found", token);
+	}
+	base = {member->name().view(), member};
+	return ParseResult::success();
+}
+
+// Compatibility lookup for source identifiers and instantiations that only publish a registry key.
+const TypeInfo* Parser::lookupBaseClassByName(std::string_view base_class_name, const Token& error_token) {
 	// A short registry alias can belong to a sibling namespace. Resolve an
 	// unqualified source identifier in its declaration context before consulting that alias.
 	const StringHandle base_handle = StringTable::getOrInternStringHandle(base_class_name);
@@ -2198,102 +2217,69 @@ ParseResult Parser::validate_and_add_base_class(
 			}
 		}
 	}
+	return base_type_info;
+}
 
+ParseResult Parser::validateBaseClass(const TypeInfo& type, std::string_view name, const Token& token) {
+	if (!type.isStruct()) {
+		return ParseResult::error("Base class '" + std::string(name) + "' is not a struct/class", token);
+	}
+	if (type.getStructInfo() != nullptr && type.getStructInfo()->is_final) {
+		return ParseResult::error("Cannot inherit from final class '" + std::string(name) + "'", token);
+	}
+	return ParseResult::success();
+}
+
+void Parser::registerBaseClass(const BaseClassSpecifier& base, StructDeclarationNode& declaration, StructTypeInfo& layout, const Token& token) {
+	declaration.add_base_class(base.name, base.type_index, base.access, base.is_virtual, base.is_deferred);
+	layout.addBaseClass(base.name, base.type_index, base.access, base.is_virtual, base.is_deferred);
+	layout.base_classes.back().source_location = SourceLocation::fromToken(token);
+}
+
+ParseResult Parser::resolveAndAddBaseClass(BaseClassTarget base, StructDeclarationNode& declaration, StructTypeInfo& layout, AccessSpecifier access,
+	bool is_virtual, const Token& token) {
+	const TypeInfo* base_type_info = base.type != nullptr ? base.type : lookupBaseClassByName(base.name, token);
 	if (base_type_info == nullptr) {
-		// In template bodies, unresolved base class names might be member type aliases
-		// that depend on template parameters (e.g., using __hash_code_base = typename __hashtable_base::__hash_code_base;)
-		// Defer resolution until template instantiation.
-		if ((parsing_template_depth_ > 0)) {
-			FLASH_LOG_FORMAT(Templates, Trace, "Deferring unresolved base class '{}' in template body", base_class_name);
-			bool is_deferred = true;
-			struct_ref.add_base_class(base_class_name, TypeIndex{}, base_access, is_virtual_base, is_deferred);
-			struct_info->addBaseClass(base_class_name, TypeIndex{}, base_access, is_virtual_base, is_deferred);
-			struct_info->base_classes.back().source_location = SourceLocation::fromToken(error_token);
-			return ParseResult::success();
+		if (parsing_template_depth_ == 0) {
+			return ParseResult::error("Base class '" + std::string(base.name) + "' not found", token);
 		}
-		return ParseResult::error("Base class '" + std::string(base_class_name) + "' not found", error_token);
+		registerBaseClass({base.name, TypeIndex{}, access, is_virtual, 0, true}, declaration, layout, token);
+		return ParseResult::success();
 	}
 
-	FLASH_LOG_FORMAT(Parser, Debug, "process_base_class: initial base_type_info for '{}': type={}, type_index={}",
-					 base_class_name, static_cast<int>(base_type_info->typeEnum()), base_type_info->type_index_);
-
-	// Resolve type aliases: if base_type_info points to another type (type alias),
-	// follow the chain to find the actual struct type
-	size_t max_alias_depth = 10;	 // Prevent infinite loops
-	while (!base_type_info->isStruct() && max_alias_depth-- > 0) {
-		const TypeInfo* underlying = tryGetTypeInfo(base_type_info->type_index_);
-		if (!underlying)
-			break;
-		// Stop if we're pointing to ourselves (not a valid alias)
-		if (underlying == base_type_info)
-			break;
-		FLASH_LOG_FORMAT(Parser, Debug, "Resolving type alias '{}' -> type_index {}, underlying type={}",
-						 base_class_name, base_type_info->type_index_, static_cast<int>(underlying->typeEnum()));
-		base_type_info = underlying;
+	const bool template_parameter = base.type == nullptr && is_base_class_template_parameter(base.name);
+	if (!base_type_info->isStruct()) {
+		const TypeIndex underlying = canonicalize_type_alias(base_type_info->type_index_).resolvedTypeIndex();
+		if (const TypeInfo* terminal = tryGetTypeInfo(underlying)) {
+			base_type_info = terminal;
+		}
 	}
 
 	if (base_type_info->isTemplateInstantiation() &&
 		(!base_type_info->getStructInfo() || !base_type_info->getStructInfo()->sizeInBytes().is_set())) {
-		bool has_dependent_template_args = false;
-		for (const auto& arg_info : base_type_info->templateArgs()) {
-			if (arg_info.dependent_name.isValid()) {
-				has_dependent_template_args = true;
-				break;
-			}
-		}
-
-		if (!has_dependent_template_args) {
+		if (!std::ranges::any_of(base_type_info->templateArgs(), templateArgInfoContainsDependentPlaceholder)) {
 			std::vector<ASTNode> no_template_params;
 			std::vector<TemplateTypeArg> no_template_args;
-			std::vector<TemplateTypeArg> concrete_args =
-				materializeTemplateArgs(*base_type_info, no_template_params, no_template_args);
-			std::string_view concrete_base_name = buildQualifiedNameFromHandle(
-				base_type_info->sourceNamespace(),
-				StringTable::getStringView(base_type_info->baseTemplateName()));
-			AliasTemplateMaterializationResult materialized_base =
-				materializeTemplateInstantiationForLookup(concrete_base_name, concrete_args);
+			std::vector<TemplateTypeArg> concrete_args = materializeTemplateArgs(*base_type_info, no_template_params, no_template_args);
+			std::string_view concrete_base_name = buildQualifiedNameFromHandle(base_type_info->sourceNamespace(), base_type_info->baseTemplateName().view());
+			AliasTemplateMaterializationResult materialized_base = materializeTemplateInstantiationForLookup(concrete_base_name, concrete_args);
 			if (materialized_base.resolved_type_info != nullptr) {
 				base_type_info = materialized_base.resolved_type_info;
 			}
 		}
 	}
 
-	FLASH_LOG_FORMAT(Parser, Debug, "process_base_class: final base_type_info: type={}, type_index={}",
-					 static_cast<int>(base_type_info->typeEnum()), base_type_info->type_index_);
-
-	// Check if base class is a template parameter
-	bool is_template_param = is_base_class_template_parameter(base_class_name);
-
-	// Check if base class is a dependent template placeholder (e.g., integral_constant$hash)
-	auto [is_dependent_placeholder, template_base] = isDependentTemplatePlaceholder(base_class_name);
-
-	// In template bodies, a UserDefined type alias (e.g., _Tp_alloc_type) may resolve to a struct
-	// at instantiation time. Treat it as a deferred base class.
-	bool is_dependent_type_alias = false;
-	if (!is_template_param && !is_dependent_placeholder && base_type_info->resolvedType() == TypeCategory::UserDefined &&
-		((parsing_template_depth_ > 0) || !struct_parsing_context_stack_.empty())) {
-		is_dependent_type_alias = true;
-	}
-
-	// Allow Type::Struct for concrete types OR template parameters OR dependent placeholders OR dependent type aliases
-	if (!is_template_param && !is_dependent_placeholder && !is_dependent_type_alias && !base_type_info->isStruct()) {
-		return ParseResult::error("Base class '" + std::string(base_class_name) + "' is not a struct/class", error_token);
-	}
-
-	// For template parameters, dependent placeholders, or dependent type aliases, skip 'final' check
-	if (!is_template_param && !is_dependent_placeholder && !is_dependent_type_alias) {
-		// Check if base class is final
-		if (base_type_info->getStructInfo() && base_type_info->getStructInfo()->is_final) {
-			return ParseResult::error("Cannot inherit from final class '" + std::string(base_class_name) + "'", error_token);
+	const bool template_placeholder = base_type_info->isTemplateInstantiation() && base_type_info->getStructInfo() == nullptr;
+	const bool dependent_alias = !template_placeholder && base_type_info->resolvedType() == TypeCategory::UserDefined &&
+		(parsing_template_depth_ > 0 || !struct_parsing_context_stack_.empty());
+	const bool deferred = template_parameter || dependent_alias;
+	if (!deferred && !template_placeholder) {
+		ParseResult validation = validateBaseClass(*base_type_info, base.name, token);
+		if (validation.is_error()) {
+			return validation;
 		}
 	}
-
-	// Add base class to struct node and type info
-	bool is_deferred = is_template_param || is_dependent_type_alias;
-	struct_ref.add_base_class(base_class_name, base_type_info->type_index_, base_access, is_virtual_base, is_deferred);
-	struct_info->addBaseClass(base_class_name, base_type_info->type_index_, base_access, is_virtual_base, is_deferred);
-	struct_info->base_classes.back().source_location = SourceLocation::fromToken(error_token);
-
+	registerBaseClass({base.name, base_type_info->type_index_, access, is_virtual, 0, deferred}, declaration, layout, token);
 	return ParseResult::success();
 }
 

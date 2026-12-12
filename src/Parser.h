@@ -5030,15 +5030,18 @@ private:	 // Resume private methods
 	// Check if a base class name is a template parameter (used for template parameter inheritance)
 	bool is_base_class_template_parameter(std::string_view base_class_name) const;
 
-	// Helper: Validate and add a base class (consolidates lookup, validation, and registration)
-	// Returns ParseResult::success() on success, or error if validation fails
-	ParseResult validate_and_add_base_class(
-		std::string_view base_class_name,
-		StructDeclarationNode& struct_ref,
-		StructTypeInfo* struct_info,
-		AccessSpecifier base_access,
-		bool is_virtual_base,
-		const Token& error_token);
+	// Transient parse result. A name without a type still needs registry resolution.
+	struct BaseClassTarget {
+		std::string_view name;
+		const TypeInfo* type;
+	};
+	BaseClassTarget instantiateBaseTemplate(std::string_view name, std::span<const TemplateTypeArg> args);
+	ParseResult resolveTemplateBase(BaseClassTarget& base, std::span<const TemplateTypeArg> args, const BaseClassPostTemplateInfo& post, Token& token);
+	const TypeInfo* lookupBaseClassByName(std::string_view name, const Token& token);
+	ParseResult resolveAndAddBaseClass(BaseClassTarget base, StructDeclarationNode& declaration, StructTypeInfo& layout, AccessSpecifier access, bool is_virtual,
+		const Token& token);
+	static ParseResult validateBaseClass(const TypeInfo& type, std::string_view name, const Token& token);
+	static void registerBaseClass(const BaseClassSpecifier& base, StructDeclarationNode& declaration, StructTypeInfo& layout, const Token& token);
 
 	// Helper: After parsing template arguments for a base class specifier, consume
 	// optional ::member type access and ... pack expansion in the correct order.
