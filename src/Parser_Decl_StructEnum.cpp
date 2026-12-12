@@ -1289,9 +1289,7 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 
 			// Parse base class name (or decltype expression)
 			// Check if this is a decltype base class (e.g., : decltype(expr))
-			std::string_view base_class_name;
-			TypeSpecifierNode base_type_spec;
-			[[maybe_unused]] bool is_decltype_base = false;
+			BaseClassTarget base_target{};
 			Token base_name_token; // For error reporting
 
 			if (peek() == "decltype"_tok) {
@@ -1325,26 +1323,15 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 					if (!base_type_info) {
 						return ParseResult::error("Failed to resolve decltype base class", current_token_);
 					}
-					std::string_view resolved_base_class_name = StringTable::getStringView(base_type_info->name());
-
-					FLASH_LOG(Templates, Trace, "Resolved decltype base class immediately: ", resolved_base_class_name);
-
-					// Check if base class is final
-					if (base_type_info->getStructInfo() && base_type_info->getStructInfo()->is_final) {
-						return ParseResult::error("Cannot inherit from final class '" + std::string(resolved_base_class_name) + "'", base_name_token);
+					const BaseClassTarget target{base_type_info->name().view(), base_type_info};
+					ParseResult result = resolveAndAddBaseClass(target, struct_ref, *struct_info, base_access, is_virtual_base, base_name_token);
+					if (result.is_error()) {
+						return result;
 					}
-
-					// Add base class to struct node and type info
-					struct_ref.add_base_class(resolved_base_class_name, base_type_info->type_index_, base_access, is_virtual_base);
-					struct_info->addBaseClass(resolved_base_class_name, base_type_info->type_index_, base_access, is_virtual_base);
-					struct_info->base_classes.back().source_location = SourceLocation::fromToken(base_name_token);
-
-					// Continue to next base class - skip the rest of the loop body
 					continue;
 				} else {
 					// Could not evaluate now - must be template-dependent, so defer it
 					FLASH_LOG(Templates, Trace, "Deferring decltype base class - will be resolved during template instantiation");
-					is_decltype_base = true;
 					auto [replay_definition_lookup_context, replay_template_parameters] =
 						buildDeferredBaseReplayMetadata(
 							base_name_token,
@@ -1385,7 +1372,7 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 					if (full_name_builder.preview().size() > 0)
 						full_name_builder += "::";
 					full_name_builder += qualified_result->final_identifier.value();
-					std::string_view full_name = full_name_builder.commit();
+					base_target.name = full_name_builder.commit();
 
 					// Check if there are template arguments
 					if (qualified_result->has_template_arguments) {
@@ -1408,7 +1395,7 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 								}
 							}
 							std::string_view member_chain = member_chain_builder.commit();
-							FLASH_LOG_FORMAT(Templates, Trace, "Found member type access after template args: {}{}", full_name, member_chain);
+							FLASH_LOG_FORMAT(Templates, Trace, "Found member type access after template args: {}{}", base_target.name, member_chain);
 						}
 
 						// Check if any template arguments are dependent
@@ -1422,7 +1409,7 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 
 						// If template arguments are dependent, defer resolution
 						if (has_dependent_args) {
-							FLASH_LOG_FORMAT(Templates, Trace, "Base class {} has dependent template arguments - deferring resolution", full_name);
+							FLASH_LOG_FORMAT(Templates, Trace, "Base class {} has dependent template arguments - deferring resolution", base_target.name);
 
 							std::vector<TemplateArgumentNodeInfo> arg_infos;
 							arg_infos.reserve(template_args.size());
@@ -1467,7 +1454,7 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 								arg_infos.push_back(std::move(info));
 							}
 
-							StringHandle template_name_handle = StringTable::getOrInternStringHandle(full_name);
+							StringHandle template_name_handle = StringTable::getOrInternStringHandle(base_target.name);
 							auto [replay_definition_lookup_context, replay_template_parameters] =
 								buildDeferredBaseReplayMetadata(
 									base_name_token,
@@ -1486,20 +1473,11 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 							continue; // Skip to next base class or exit loop
 						}
 
-						// Instantiate the template using the qualified name
-						// This handles namespace-qualified templates correctly, including
-						// alias templates (e.g. std::bool_constant<false> → integral_constant$hash).
-						// We use instantiate_and_register_base_template which resolves both class
-						// templates and alias template chains.
-						std::string_view mutable_full_name = full_name;
-						std::string_view resolved = instantiate_and_register_base_template(mutable_full_name, template_args);
-						if (!resolved.empty()) {
-							full_name = mutable_full_name;
-							FLASH_LOG_FORMAT(Templates, Trace, "Resolved base class template: {}", full_name);
+						ParseResult resolution = resolveTemplateBase(base_target, template_args, post_info, base_name_token);
+						if (resolution.is_error()) {
+							return resolution;
 						}
 					}
-
-					base_class_name = full_name;
 				} else {
 					// Simple identifier - restore position and parse it
 					restore_token_position(saved_pos);
@@ -1508,13 +1486,12 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 						return ParseResult::error("Expected base class name", base_name_token_opt);
 					}
 					base_name_token = base_name_token_opt;
-					base_class_name = base_name_token.value();
+					base_target.name = base_name_token.value();
 				}
 			}
 
 			// Regular (non-decltype) base class processing
 			// Check if this is a template base class (e.g., Base<T>) and not already handled
-			std::string_view instantiated_base_name;
 			if (peek() == "<"_tok) {
 				// Parse template arguments
 				std::vector<ASTNode> template_arg_nodes;
@@ -1541,7 +1518,7 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 						}
 					}
 					std::string_view member_chain = member_chain_builder.commit();
-					FLASH_LOG_FORMAT(Templates, Trace, "Found member type access after template args: {}{}", base_class_name, member_chain);
+					FLASH_LOG_FORMAT(Templates, Trace, "Found member type access after template args: {}{}", base_target.name, member_chain);
 				}
 
 				// Check if any template arguments are dependent
@@ -1670,11 +1647,11 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 				// If template arguments are dependent, we're inside a template declaration
 				// Don't try to instantiate or resolve the base class yet
 				if (has_dependent_args) {
-					FLASH_LOG_FORMAT(Templates, Trace, "Base class {} has dependent template arguments - deferring resolution", base_class_name);
+					FLASH_LOG_FORMAT(Templates, Trace, "Base class {} has dependent template arguments - deferring resolution", base_target.name);
 
 					auto arg_infos = build_template_arg_infos(template_args, template_arg_nodes);
 
-					StringHandle template_name_handle = StringTable::getOrInternStringHandle(base_class_name);
+					StringHandle template_name_handle = StringTable::getOrInternStringHandle(base_target.name);
 					auto [replay_definition_lookup_context, replay_template_parameters] =
 						buildDeferredBaseReplayMetadata(
 							base_name_token,
@@ -1693,36 +1670,9 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 					continue; // Skip to next base class or exit loop
 				}
 
-				// Instantiate base class template if needed and register in AST
-				// Note: try_instantiate_class_template returns nullopt on success
-				// (type is registered in getTypesByNameMap())
-				instantiated_base_name = instantiate_and_register_base_template(base_class_name, template_args);
-
-				// Resolve member type alias if present (e.g., Base<T>::type)
-				if (!post_info.member_type_chain.empty()) {
-					const TypeInfo* resolved_type =
-						resolveBaseClassMemberTypeChain(base_class_name, post_info.member_type_chain);
-					if (resolved_type == nullptr) {
-						std::string_view unresolved_base_name = base_class_name;
-						for (const QualifiedTypeMemberAccess& member_access : post_info.member_type_chain) {
-							unresolved_base_name = StringBuilder()
-								.append(unresolved_base_name)
-								.append("::")
-								.append(StringTable::getStringView(member_access.member_name))
-								.append(member_access.has_template_arguments ? "<...>" : "")
-								.commit();
-						}
-						return ParseResult::error(
-							"Base class '" + std::string(unresolved_base_name) + "' not found",
-							post_info.member_name_token.value_or(base_name_token));
-					}
-
-					base_class_name = StringTable::getStringView(resolved_type->name());
-					FLASH_LOG_FORMAT(Templates, Trace, "Resolved member alias base to underlying type: {}", base_class_name);
-
-					if (post_info.member_name_token.has_value()) {
-						base_name_token = *post_info.member_name_token;
-					}
+				ParseResult resolution = resolveTemplateBase(base_target, template_args, post_info, base_name_token);
+				if (resolution.is_error()) {
+					return resolution;
 				}
 			}
 
@@ -1732,7 +1682,7 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 			}
 
 			// Validate and add the base class
-			ParseResult result = validate_and_add_base_class(base_class_name, struct_ref, struct_info, base_access, is_virtual_base, base_name_token);
+			ParseResult result = resolveAndAddBaseClass(base_target, struct_ref, *struct_info, base_access, is_virtual_base, base_name_token);
 			if (result.is_error()) {
 				return result;
 			}

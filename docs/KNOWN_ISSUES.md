@@ -185,6 +185,16 @@ concrete call arguments so a value overload is not outranked by a pointer
 overload on an empty argument list. An ambiguous qualified explicit call is
 reported at the member-name token.
 
+## Base resolution still depends on registry keys
+
+Class-template materialization can return only a generated name, including
+when reconstructing a cached specialization with default arguments. Such bases
+still need a registry lookup. Qualified member selection and deferred replay
+also use owner-relative keys. The legacy lookup for unresolved names can still
+accept short aliases and namespace suffixes outside the intended scope. Removing
+these paths requires publishing the selected specialization and member identity
+through the remaining registry adapters.
+
 ## Legacy owner-relative member template key remains
 
 Namespace-qualified bridge keys now preserve the enclosing namespace for member

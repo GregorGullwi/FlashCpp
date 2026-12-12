@@ -2555,11 +2555,9 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 						FLASH_LOG_FORMAT(Parser, Debug, "Parsing qualified base class name in full specialization: {}", base_class_name_builder.preview());
 					}
 
-					std::string_view base_class_name = base_class_name_builder.commit();
+					BaseClassTarget base_target{base_class_name_builder.commit(), nullptr};
 					std::vector<ASTNode> template_arg_nodes;
 					std::optional<TemplateArgumentVector> base_template_args_opt;
-					std::vector<QualifiedTypeMemberAccess> member_type_chain;
-					std::optional<Token> member_name_token;
 
 					// Check if this is a template base class (e.g., Base<T>)
 					if (peek() == "<"_tok) {
@@ -2575,8 +2573,6 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 							return ParseResult::error("Expected member name after ::", current_token_);
 						}
 						auto post_info = *post_info_opt;
-						member_type_chain = post_info.member_type_chain;
-						member_name_token = post_info.member_name_token;
 
 						TemplateArgumentVector base_template_args = *base_template_args_opt;
 
@@ -2591,11 +2587,11 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 
 						// If template arguments are dependent, we're inside a template declaration
 						if (has_dependent_args) {
-							FLASH_LOG_FORMAT(Templates, Trace, "Base class {} has dependent template arguments - deferring resolution", base_class_name);
+							FLASH_LOG_FORMAT(Templates, Trace, "Base class {} has dependent template arguments - deferring resolution", base_target.name);
 
 							auto arg_infos = build_template_arg_infos(base_template_args, template_arg_nodes);
 
-							StringHandle template_name_handle = StringTable::getOrInternStringHandle(base_class_name);
+							StringHandle template_name_handle = StringTable::getOrInternStringHandle(base_target.name);
 							auto [replay_definition_lookup_context, replay_template_parameters] =
 								buildDeferredBaseReplayMetadata(
 									base_name_token,
@@ -2603,7 +2599,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 							struct_ref.add_deferred_template_base_class(
 								template_name_handle,
 								std::move(arg_infos),
-								std::move(member_type_chain),
+								std::move(post_info.member_type_chain),
 								base_access,
 								is_virtual_base,
 								post_info.is_pack_expansion,
@@ -2613,38 +2609,14 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 							continue;  // Skip to next base class or exit loop
 						}
 
-						// Instantiate base class template if needed and register in AST
-						std::optional<std::string_view> instantiated_base_name = instantiate_and_register_base_template(base_class_name, base_template_args);
-						if (instantiated_base_name.has_value()) {
-							base_class_name = *instantiated_base_name;
-						}
-
-						// Resolve member type alias if present (e.g., Base<T>::type)
-						if (!member_type_chain.empty()) {
-							const TypeInfo* resolved_type =
-								resolveBaseClassMemberTypeChain(base_class_name, member_type_chain);
-							if (resolved_type == nullptr) {
-								std::string_view unresolved_base_name = base_class_name;
-								for (const QualifiedTypeMemberAccess& member_access : member_type_chain) {
-									unresolved_base_name = StringBuilder()
-										.append(unresolved_base_name)
-										.append("::")
-										.append(StringTable::getStringView(member_access.member_name))
-										.append(member_access.has_template_arguments ? "<...>" : "")
-										.commit();
-								}
-								return ParseResult::error("Base class '" + std::string(unresolved_base_name) + "' not found", member_name_token.value_or(base_name_token));
-							}
-
-							base_class_name = StringTable::getStringView(resolved_type->name());
-							if (member_name_token.has_value()) {
-								base_name_token = *member_name_token;
-							}
+						ParseResult resolution = resolveTemplateBase(base_target, base_template_args, post_info, base_name_token);
+						if (resolution.is_error()) {
+							return resolution;
 						}
 					}
 
 					// Validate and add the base class
-					ParseResult result = validate_and_add_base_class(base_class_name, struct_ref, struct_info, base_access, is_virtual_base, base_name_token);
+					ParseResult result = resolveAndAddBaseClass(base_target, struct_ref, *struct_info, base_access, is_virtual_base, base_name_token);
 					if (result.is_error()) {
 						return result;
 					}
@@ -4043,7 +4015,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 						FLASH_LOG_FORMAT(Parser, Debug, "Parsing qualified base class name: {}", base_class_name_str);
 					}
 
-					std::string_view base_class_name = StringTable::getOrInternStringHandle(StringBuilder().append(base_class_name_str)).view();
+					BaseClassTarget base_target{StringTable::getOrInternStringHandle(StringBuilder().append(base_class_name_str)).view(), nullptr};
 
 					// Check if this is a template base class (e.g., Base<T>)
 					if (peek() == "<"_tok) {
@@ -4075,11 +4047,11 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 						// If template arguments are dependent, we're inside a template declaration
 						// Defer base class resolution until template instantiation
 						if (has_dependent_args) {
-							FLASH_LOG_FORMAT(Templates, Trace, "Base class {} has dependent template arguments - deferring resolution", base_class_name);
+							FLASH_LOG_FORMAT(Templates, Trace, "Base class {} has dependent template arguments - deferring resolution", base_target.name);
 
 							auto arg_infos = build_template_arg_infos(template_args, template_arg_nodes);
 
-							StringHandle template_name_handle = StringTable::getOrInternStringHandle(base_class_name);
+							StringHandle template_name_handle = StringTable::getOrInternStringHandle(base_target.name);
 							auto [replay_definition_lookup_context, replay_template_parameters] =
 								buildDeferredBaseReplayMetadata(
 									base_name_token,
@@ -4097,12 +4069,14 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 							continue;  // Skip to next base class or exit loop
 						}
 
-						// Instantiate base class template if needed and register in AST
-						instantiate_and_register_base_template(base_class_name, template_args);
+						ParseResult resolution = resolveTemplateBase(base_target, template_args, post_info, base_name_token);
+						if (resolution.is_error()) {
+							return resolution;
+						}
 					}
 
 					// Validate and add the base class
-					ParseResult result = validate_and_add_base_class(base_class_name, struct_ref, struct_info, base_access, is_virtual_base, base_name_token);
+					ParseResult result = resolveAndAddBaseClass(base_target, struct_ref, *struct_info, base_access, is_virtual_base, base_name_token);
 					if (result.is_error()) {
 						return result;
 					}
