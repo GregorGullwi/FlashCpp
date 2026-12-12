@@ -169,9 +169,14 @@ On ELF, vtables for plain classes and their nested classes in an anonymous
 namespace use the namespace component and local binding, including classes in
 named anonymous namespaces and same-named owner chains. Encodable class-template
 specializations use their canonical primary and arguments for the vtable owner.
-Canonical RTTI names that encode an anonymous namespace also use local binding,
-so separate translation units keep their own type information. Private
-secondary vtables for anonymous-namespace owners also have local binding.
+Canonical RTTI names that encode an anonymous namespace use local binding.
+The ELF writer prefixes their stored name bytes with the libstdc++ non-unique
+name marker `*`. The symbol spelling and public `type_info::name()` stay
+unchanged. A libstdc++ consumer compares descriptors from two FlashCpp objects
+for same-spelled anonymous classes, a derived class and a pointer, with a
+shared external class as the equality control.
+
+Private secondary vtables for anonymous-namespace owners also have local binding.
 Itanium secondary table definitions and vptr relocations share a private name
 formed from the complete and base primary vtable symbols and the subobject
 offset. The ABI corpus checks two same-named hierarchies under distinct

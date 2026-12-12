@@ -1368,10 +1368,7 @@ Gate 1 remains open on these active gaps:
   string-literal path still publishes `.L.str.N` as global symbols, so equal
   counter values can collide across translation units. Private secondary
   vtables inherit any missing owner or specialization identity in the complete
-  class's or base's primary vtable name. Separately emitted RTTI for same-spelled anonymous
-  types can compare equal with libstdc++ because the emitted type-name bytes
-  lack its non-unique-name marker; local binding alone does not provide runtime
-  type identity. Internal linkage outside anonymous namespaces remains
+  class's or base's primary vtable name. Internal linkage outside anonymous namespaces remains
   incomplete: `static` functions and namespace-scope `static` data definitions
   (including block-scope statics in those functions) are emitted with global or
   weak binding and can collide across translation units. COFF has no

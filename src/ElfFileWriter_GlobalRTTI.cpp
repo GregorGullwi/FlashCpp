@@ -383,18 +383,7 @@ std::string ElfFileWriter::get_or_create_class_typeinfo(TypeId type, const Struc
 		}
 	}
 
-	const std::string typename_symbol(StringBuilder().append("_ZTS").append(type_code).commit());
-	auto* rodata = getSectionByName(".rodata");
-	if (!rodata)
-		throw std::runtime_error(".rodata section not found");
-
-	uint32_t name_offset = rodata->get_size();
-	rodata->append_data(type_code.data(), type_code.size());
-	const char name_terminator = '\0';
-	rodata->append_data(&name_terminator, 1);
-
-	getOrCreateSymbol(typename_symbol, ELFIO::STT_OBJECT, ELFIO::STB_WEAK,
-					  rodata->get_index(), name_offset, type_code.size() + 1);
+	const std::string typename_symbol = emitCanonicalTypeName(type_code);
 
 	// RTTI's vtable/name/base pointer slots require a relocatable RELRO object.
 	auto* data_rel_ro = getOrCreateDataRelRoSection();
@@ -595,10 +584,15 @@ std::string ElfFileWriter::emitCanonicalTypeName(std::string_view type_code) {
 		throw std::runtime_error(".rodata section not found");
 	}
 	const uint32_t name_offset = rodata->get_size();
+	// libstdc++ skips '*' in type_info::name() and compares these names by address.
+	// Canonical encoding registers locality before emitting either RTTI symbol.
+	if (NameMangling::isTranslationUnitLocalMangledName(name_symbol)) {
+		rodata->append_data("*", 1);
+	}
 	rodata->append_data(type_code.data(), type_code.size());
 	const char terminator = '\0';
 	rodata->append_data(&terminator, 1);
-	getOrCreateSymbol(name_symbol, ELFIO::STT_OBJECT, ELFIO::STB_WEAK, rodata->get_index(), name_offset, type_code.size() + 1);
+	getOrCreateSymbol(name_symbol, ELFIO::STT_OBJECT, ELFIO::STB_WEAK, rodata->get_index(), name_offset, rodata->get_size() - name_offset);
 	return name_symbol;
 }
 
