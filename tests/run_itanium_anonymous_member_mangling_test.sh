@@ -326,6 +326,64 @@ EOF
 	"$workdir/nested_dtor"
 done
 
+# A selected partial specialization publishes its own nested owner. Its Inner
+# destructors must keep the deduced enclosing arguments (`Pi`, `Px`) instead of
+# collapsing onto the pattern owner, in definitions and in cleanup calls.
+# clang is the reference for the owner encoding; FlashCpp keeps its documented
+# shared D1 for named owners and local D2 for anonymous ones.
+for scope in named anonymous; do
+	ns=named
+	qualifier=named::
+	prefix=5named
+	variant=D1
+	if [[ $scope == anonymous ]]; then
+		ns=
+		qualifier=
+		prefix=12_GLOBAL__N_1
+		variant=D2
+	fi
+	cat > "$workdir/partial_nested_dtor.cpp" <<EOF
+int destroyed;
+namespace $ns {
+template<class T> struct Outer;
+template<class T> struct Outer<T*> {
+	struct Inner {
+		~Inner() { destroyed += sizeof(T); }
+	};
+};
+int exercise() {
+	Outer<int*>::Inner first;
+	Outer<long long*>::Inner second;
+	return 0;
+}
+}
+int main() {
+	${qualifier}exercise();
+	return destroyed == 12 ? 0 : 1;
+}
+EOF
+	"$CXX" -std=c++20 -c "$workdir/partial_nested_dtor.cpp" -o "$workdir/partial_nested_dtor_clang.o"
+	for arg in Pi Px; do
+		if ! nm --defined-only "$workdir/partial_nested_dtor_clang.o" | awk '{print $NF}' | grep -Fxq "_ZN${prefix}5OuterI${arg}E5Inner${variant}Ev"; then
+			echo "clang did not publish the expected ${arg} partial-specialization nested destructor" >&2
+			exit 1
+		fi
+	done
+	"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/partial_nested_dtor.cpp" -o "$workdir/partial_nested_dtor.o"
+	for arg in Pi Px; do
+		echo "_ZN${prefix}5OuterI${arg}E5Inner${variant}Ev"
+	done > "$workdir/partial_nested_dtor.expected"
+	nm "$workdir/partial_nested_dtor.o" | awk -v scope="$scope" '
+		$NF ~ /5InnerD[12]Ev$/ {
+			if (scope == "anonymous" && $(NF-1) != "t") exit 1
+			print $NF
+		}
+	' | sort > "$workdir/partial_nested_dtor.actual"
+	diff -u "$workdir/partial_nested_dtor.expected" "$workdir/partial_nested_dtor.actual"
+	"$CXX" -no-pie "$workdir/partial_nested_dtor.o" -o "$workdir/partial_nested_dtor"
+	"$workdir/partial_nested_dtor"
+done
+
 # Anonymous class RTTI and vtables must have the same names and local binding
 # as clang, so identical class spellings in separate TUs cannot be merged.
 cat > "$workdir/vtable_expected.txt" <<'EOF'
