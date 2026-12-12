@@ -385,6 +385,71 @@ EOF
 	"$workdir/partial_nested_dtor"
 done
 
+# A nested class of a class-template instantiation must keep the enclosing
+# specialization in its constructors. The anonymous-namespace owner is
+# translation-unit local, so it publishes only the base-object C2 while the
+# named-namespace control keeps FlashCpp's complete-object C1. clang emits C2
+# for both inline constructors; the named C1 is the documented control.
+# A sizeof(T) side effect makes a collapsed or wrong-variant body observable.
+for scope in named anonymous; do
+	ns=named
+	qualifier=named::
+	prefix=5named
+	variant=C1
+	if [[ $scope == anonymous ]]; then
+		ns=
+		qualifier=
+		prefix=12_GLOBAL__N_1
+		variant=C2
+	fi
+	cat > "$workdir/nested_ctor.cpp" <<EOF
+int constructed;
+namespace $ns {
+template<class T> struct Outer {
+	struct Inner {
+		Inner() { constructed += sizeof(T); }
+	};
+};
+int exercise() {
+	Outer<int>::Inner first;
+	Outer<long long>::Inner second;
+	return 0;
+}
+}
+int main() {
+	${qualifier}exercise();
+	return constructed == 12 ? 0 : 1;
+}
+EOF
+	"$CXX" -std=c++20 -c "$workdir/nested_ctor.cpp" -o "$workdir/nested_ctor_clang.o"
+	for arg in i x; do
+		if ! nm --defined-only "$workdir/nested_ctor_clang.o" | awk '{print $NF}' | grep -Fxq "_ZN${prefix}5OuterI${arg}E5InnerC2Ev"; then
+			echo "clang did not publish the expected ${arg} nested constructor" >&2
+			exit 1
+		fi
+	done
+	"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/nested_ctor.cpp" -o "$workdir/nested_ctor.o"
+	for arg in i x; do
+		echo "_ZN${prefix}5OuterI${arg}E5Inner${variant}Ev"
+	done > "$workdir/nested_ctor.expected"
+	nm "$workdir/nested_ctor.o" | awk -v scope="$scope" '
+		$NF ~ /5InnerC[12]Ev$/ {
+			if (scope == "anonymous" && $(NF-1) != "t") exit 1
+			print $NF
+		}
+	' | sort > "$workdir/nested_ctor.actual"
+	diff -u "$workdir/nested_ctor.expected" "$workdir/nested_ctor.actual"
+	readelf -rW "$workdir/nested_ctor.o" | grep -oE '_Z[A-Za-z0-9_]+' | sort -u > "$workdir/nested_ctor_relocs.txt"
+	comm -23 <(sort -u "$workdir/nested_ctor.expected") "$workdir/nested_ctor_relocs.txt" > "$workdir/nested_ctor_missing_relocs.txt"
+	if [ -s "$workdir/nested_ctor_missing_relocs.txt" ]; then
+		echo "FlashCpp nested constructor calls do not relocate against the canonical symbols:" >&2
+		cat "$workdir/nested_ctor_missing_relocs.txt" >&2
+		exit 1
+	fi
+	"$CXX" -no-pie "$workdir/nested_ctor.o" -o "$workdir/nested_ctor"
+	"$workdir/nested_ctor"
+done
+
 # Anonymous class RTTI and vtables must have the same names and local binding
 # as clang, so identical class spellings in separate TUs cannot be merged.
 cat > "$workdir/vtable_expected.txt" <<'EOF'
