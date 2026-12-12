@@ -136,6 +136,15 @@ substitution table with the template arguments. Deferred aliases publish
 canonical materialized targets, and direct nested and member-pointer uses
 redirect their imported owner to the complete target chain.
 
+Itanium ordinary member function templates with type parameters use the
+selected primary's `TemplateDeclId` to validate membership in the concrete
+class layout. The class chain, member template prefix, template arguments,
+and dependent signature share one substitution table. For example,
+`Box<int>::mix<int>` in an anonymous namespace encodes the repeated member
+type parameter as `T_` followed by `S3_`. The ABI corpus compares four
+instantiations with Clang, varying the class argument, member argument, and
+cv/ref qualifiers, and links the calls against their definitions.
+
 Itanium member-function names encode the published owner chain instead of the
 declaration node's owner spelling. A class-template specialization contributes
 its primary `TemplateDeclId` and argument `TypeId`s, a plain or nested class
