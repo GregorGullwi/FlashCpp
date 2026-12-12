@@ -176,6 +176,9 @@ Itanium secondary table definitions and vptr relocations share a private name
 formed from the complete and base primary vtable symbols and the subobject
 offset. The ABI corpus checks two same-named hierarchies under distinct
 namespace paths in one object and pins the existing COFF spelling separately.
+Unqualified base identifiers use contextual lookup before the shared short
+name alias. A layout regression gives same-named bases in sibling anonymous
+namespace paths different sizes so an incorrect base selection changes the result.
 
 ELF data definitions in anonymous namespaces use local binding from the
 published namespace registry identity; static data members use their published

@@ -2156,13 +2156,18 @@ ParseResult Parser::validate_and_add_base_class(
 	AccessSpecifier base_access,
 	bool is_virtual_base,
 	const Token& error_token) {
-	// Look up base class type
-	auto base_type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(base_class_name));
+	// A short registry alias can belong to a sibling namespace. Resolve an
+	// unqualified source identifier in its declaration context before consulting that alias.
+	const StringHandle base_handle = StringTable::getOrInternStringHandle(base_class_name);
+	const TypeInfo* base_type_info = base_handle == error_token.handle() ? lookupTypeInCurrentContext(base_handle) : nullptr;
+	if (base_type_info == nullptr) {
+		base_type_info = findTypeByName(base_handle);
+	}
 
 	// If not found directly, try with current namespace prefix
 	// This handles cases like: struct Derived : public inner::Base { }
 	// where inner::Base is actually ns::inner::Base and we're inside ns
-	if (base_type_it == getTypesByNameMap().end()) {
+	if (base_type_info == nullptr) {
 		NamespaceHandle current_handle = gSymbolTable.get_current_namespace_handle();
 		std::string_view qualified_namespace = gNamespaceRegistry.getQualifiedName(current_handle);
 		if (!qualified_namespace.empty()) {
@@ -2170,23 +2175,23 @@ ParseResult Parser::validate_and_add_base_class(
 			StringBuilder qualified_name;
 			qualified_name.append(qualified_namespace).append("::").append(base_class_name);
 			std::string_view qualified_name_view = qualified_name.commit();
-			base_type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(qualified_name_view));
-			if (base_type_it != getTypesByNameMap().end()) {
+			base_type_info = findTypeByName(StringTable::getOrInternStringHandle(qualified_name_view));
+			if (base_type_info != nullptr) {
 				FLASH_LOG(Parser, Debug, "Found base class '", base_class_name,
 						  "' as '", qualified_name_view, "' in current namespace context");
 			}
 
 			// Try suffixes like inner::Base, deep::Base for sibling namespace access.
 			for (size_t pos = qualified_namespace.find("::");
-				 pos != std::string_view::npos && base_type_it == getTypesByNameMap().end();
+				 pos != std::string_view::npos && base_type_info == nullptr;
 				 pos = qualified_namespace.find("::", pos + 2)) {
 				std::string_view suffix = qualified_namespace.substr(pos + 2);
 				StringBuilder suffix_builder;
 				suffix_builder.append(suffix).append("::").append(base_class_name);
 				qualified_name_view = suffix_builder.commit();
-				base_type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(qualified_name_view));
+				base_type_info = findTypeByName(StringTable::getOrInternStringHandle(qualified_name_view));
 
-				if (base_type_it != getTypesByNameMap().end()) {
+				if (base_type_info != nullptr) {
 					FLASH_LOG(Parser, Debug, "Found base class '", base_class_name,
 							  "' as '", qualified_name_view, "' in current namespace context");
 				}
@@ -2194,7 +2199,7 @@ ParseResult Parser::validate_and_add_base_class(
 		}
 	}
 
-	if (base_type_it == getTypesByNameMap().end()) {
+	if (base_type_info == nullptr) {
 		// In template bodies, unresolved base class names might be member type aliases
 		// that depend on template parameters (e.g., using __hash_code_base = typename __hashtable_base::__hash_code_base;)
 		// Defer resolution until template instantiation.
@@ -2208,8 +2213,6 @@ ParseResult Parser::validate_and_add_base_class(
 		}
 		return ParseResult::error("Base class '" + std::string(base_class_name) + "' not found", error_token);
 	}
-
-	const TypeInfo* base_type_info = base_type_it->second;
 
 	FLASH_LOG_FORMAT(Parser, Debug, "process_base_class: initial base_type_info for '{}': type={}, type_index={}",
 					 base_class_name, static_cast<int>(base_type_info->typeEnum()), base_type_info->type_index_);
