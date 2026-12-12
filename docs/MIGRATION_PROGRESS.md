@@ -172,6 +172,10 @@ specializations use their canonical primary and arguments for the vtable owner.
 Canonical RTTI names that encode an anonymous namespace also use local binding,
 so separate translation units keep their own type information. Private
 secondary vtables for anonymous-namespace owners also have local binding.
+Itanium secondary table definitions and vptr relocations share a private name
+formed from the complete and base primary vtable symbols and the subobject
+offset. The ABI corpus checks two same-named hierarchies under distinct
+namespace paths in one object and pins the existing COFF spelling separately.
 
 ELF data definitions in anonymous namespaces use local binding from the
 published namespace registry identity; static data members use their published

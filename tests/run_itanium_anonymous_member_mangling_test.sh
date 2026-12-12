@@ -309,6 +309,23 @@ for source in first second; do
 	'
 done
 
+# Both Widget and Right have the same leaf spelling and subobject offset.
+# Check the complete and base identities independently of the private prefix.
+for scope in east west; do
+	echo "namespace $scope {"
+	cat "$SCRIPT_DIR/multi_tu/anonymous_namespace_secondary_vtables_ret42/first.cpp"
+	echo
+	echo '}'
+done > "$workdir/secondary_owners.cpp"
+"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/secondary_owners.cpp" -o "$workdir/secondary_owners.o"
+for scope in east west; do
+	owner="_ZTVN4${scope}12_GLOBAL__N_16WidgetE"
+	base="_ZTVN4${scope}12_GLOBAL__N_15RightE"
+	echo "d \$flash\$vtable\$${#owner}$owner\$8\$${#base}$base"
+done > "$workdir/secondary_expected.txt"
+nm "$workdir/secondary_owners.o" | awk '$NF ~ /^\$flash\$vtable\$/ {print $(NF-1), $NF}' | sort > "$workdir/secondary_actual.txt"
+diff -u "$workdir/secondary_expected.txt" "$workdir/secondary_actual.txt"
+
 # Nested and class-template owners must use their complete canonical names for
 # vtables and RTTI in both translation units.
 cat > "$workdir/vtable_owners_expected.txt" <<'EOF'

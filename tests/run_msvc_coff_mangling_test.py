@@ -155,6 +155,23 @@ def check_anonymous_nested_owner_compatibility(command, nm, tmp):
     return True
 
 
+def check_secondary_vtable_compatibility(command, nm, tmp):
+    fixture = tmp / 'secondary.cpp'
+    fixture.write_text(
+        'struct Left { virtual int left() { return 1; } };\n'
+        'struct Right { virtual int right() { return 2; } };\n'
+        'struct Widget : Left, Right { int right() override { return 3; } };\n'
+        'int use_widget() { Widget w; Right* p = &w; return p->right(); }\n',
+        encoding='ascii',
+    )
+    obj = tmp / 'secondary.obj'
+    subprocess.run([*command, '-std=c++20', '-c', fixture, '-o', obj], check=True)
+    listing = subprocess.check_output([nm, '--defined-only', obj], text=True)
+    names = (line.split()[-1] for line in listing.splitlines() if line.strip())
+    symbols = [name for name in names if name.startswith('$flash$vtable$') and not name.endswith('$col')]
+    return compare(['$flash$vtable$6Widget$8$5Right'], symbols, 'secondary vtable (FlashCpp COFF control)')
+
+
 def check_anonymous_data_compatibility(command, nm, tmp):
     fixture = tmp / 'anonymous-data-compatibility.cpp'
     fixture.write_text(
@@ -249,6 +266,7 @@ def main():
         if 'callable' in stems:
             passed &= check_anonymous_nested_owner_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_anonymous_data_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
+        passed &= check_secondary_vtable_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
     return 0 if passed else 1
 
 
