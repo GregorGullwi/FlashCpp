@@ -177,6 +177,18 @@ destructors in named and anonymous namespaces against clang, ELF local binding
 for the anonymous case, cleanup bodies that use the deduced argument, and the
 unchanged COFF spelling.
 
+On the Itanium path, a nested constructor of a class-template instantiation now
+uses the declaration namespace published on its instantiated record layout, not
+only the owner `TypeInfo` namespace. An anonymous-namespace owner therefore
+publishes the base-object `C2` instead of `C1` when it has no virtual bases,
+matching clang's single-body omission for a translation-unit-local class. Named
+owners keep the existing complete-object `C1`. The ABI corpus checks distinct
+`Outer<int>::Inner` and `Outer<long long>::Inner` constructors in named and
+anonymous namespaces against clang, ELF local binding and construction-call
+relocations for the anonymous case, and construction effects that depend on the
+enclosing argument. The COFF control pins the unchanged nested-constructor
+spelling.
+
 For Itanium RTTI and vtable type names, namespace-owned plain classes and nested
 class chains are reconstructed from the published namespace handle and
 declaration `EntityId` owner chain; namespace-owned class-template primaries use

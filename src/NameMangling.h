@@ -3490,18 +3490,23 @@ inline bool splitsItaniumSpecialMemberVariants(const TypeInfo& owner) {
 	return record != nullptr && !record->virtual_bases.empty();
 }
 
+// Instantiated nested records publish their declaration namespace on the
+// layout, so the owner's TypeInfo alone cannot decide translation-unit locality.
+inline bool isTranslationUnitLocalSpecialMemberOwner(const TypeInfo& owner) {
+	const StructTypeInfo* const record = owner.getStructInfo();
+	const bool local_record = record != nullptr && hasAnonymousNamespaceComponent(record->getNamespaceHandle());
+	return isTranslationUnitLocalClassOwner(owner) || local_record;
+}
+
 inline ConstructorVariant normalizeItaniumConstructorVariant(const TypeInfo& owner, ConstructorVariant variant) {
-	if (!splitsItaniumSpecialMemberVariants(owner) && isTranslationUnitLocalClassOwner(owner)) {
+	if (!splitsItaniumSpecialMemberVariants(owner) && isTranslationUnitLocalSpecialMemberOwner(owner)) {
 		return ConstructorVariant::BaseObject;
 	}
 	return variant;
 }
 
 inline DestructorVariant normalizeItaniumDestructorVariant(const TypeInfo& owner, DestructorVariant variant) {
-	// Instantiated nested records publish their declaration namespace on the layout.
-	const StructTypeInfo* const record = owner.getStructInfo();
-	const bool local_record = record != nullptr && hasAnonymousNamespaceComponent(record->getNamespaceHandle());
-	if (!splitsItaniumSpecialMemberVariants(owner) && (isTranslationUnitLocalClassOwner(owner) || local_record)) {
+	if (!splitsItaniumSpecialMemberVariants(owner) && isTranslationUnitLocalSpecialMemberOwner(owner)) {
 		return DestructorVariant::BaseObject;
 	}
 	return variant;
