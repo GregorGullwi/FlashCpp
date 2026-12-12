@@ -365,6 +365,57 @@ fi
 "$CXX" -no-pie "$workdir/callback_flash.o" -o "$workdir/callback"
 "$workdir/callback"
 
+# Member addresses select declarations, even for methods whose stored offset
+# is identical. Exercise both shallow constructor and ordinary owner import.
+cat > "$workdir/member_address.cpp" <<'EOF'
+struct Item {
+	int left;
+	int right;
+	int first() {
+		return left;
+	}
+	int second() {
+		return right;
+	}
+};
+namespace {
+template<int Item::*P> struct Field {
+	Field() {}
+	int read() const {
+		Item item{17, 25};
+		return item.*P;
+	}
+};
+}
+namespace control {
+template<int (Item::*P)()> struct Method {
+	int read() const {
+		Item item{17, 25};
+		int (Item::*pointer)() = P;
+		return (item.*pointer)();
+	}
+};
+}
+int main() {
+	Field<&Item::left> a;
+	Field<&Item::right> b;
+	control::Method<&Item::first> c;
+	control::Method<&Item::second> d;
+	return a.read() == 17 && b.read() == 25 && c.read() == 17 && d.read() == 25 ? 0 : 1;
+}
+EOF
+"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/member_address.cpp" -o "$workdir/member_address_flash.o"
+"$CXX" -std=c++20 -c "$workdir/member_address.cpp" -o "$workdir/member_address_clang.o"
+for variant in flash clang; do
+	nm --defined-only "$workdir/member_address_$variant.o" | awk '
+		$3 ~ /(5Field|6Method)/ && $3 ~ /(C[12]Ev|4readEv)$/ {print ($2 == "t" ? "local" : "external"), $3}
+	' | sort > "$workdir/member_address_$variant.txt"
+done
+test "$(wc -l < "$workdir/member_address_clang.txt")" -eq 6
+diff -u "$workdir/member_address_clang.txt" "$workdir/member_address_flash.txt"
+"$CXX" -no-pie "$workdir/member_address_flash.o" -o "$workdir/member_address"
+"$workdir/member_address"
+
 # The member template prefix participates in substitution numbering. Keep
 # the owner fixed while changing U, then change the enclosing specialization.
 cat > "$workdir/member_template.cpp" <<'EOF'
