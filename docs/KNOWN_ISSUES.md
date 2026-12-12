@@ -1389,15 +1389,21 @@ Gate 1 remains open on these active gaps:
   pointer arguments with offsets, array or subobject addresses, static data
   members, and targets without a published ordinary namespace variable
   declaration. Explicit storage classes, const or non-arithmetic objects,
-  member pointers, floating and structural values also remain outside
-  the supported address path. Dereferencing a pointer template
-  argument in a constructor can still read a bad pointer at run time.
+  floating and structural values also retain compatibility spellings.
+  Dereferencing a pointer template argument in a constructor can still
+  read a bad pointer at run time.
 - Class-template arguments that address static functions, variadic functions,
   or functions with non-builtin parameters can retain compatibility spellings.
   Qualified function addresses with multiple candidates still need selection
   against the declared pointer type. An unqualified overload set can still
   select the first lookup result. Callback arguments without a published
   target can still be rebound by name during template body replay.
+- Itanium class-template arguments that point to members still need
+  conversion-path identity for base-to-derived adjustments. Null values,
+  nested or specialized declaring classes, deduced or packed parameters,
+  operators, and cv/ref-qualified, variadic or non-builtin-parameter methods
+  remain on compatibility paths. A missing member ordinal or declaring
+  class identity also prevents canonical encoding.
 - Out-of-line member definitions of a class template are sometimes not emitted
   (a constructor definition can be missing and the link fails), out-of-line
   definitions of a nested class fail to parse, and function-local classes still
