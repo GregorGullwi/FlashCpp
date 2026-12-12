@@ -144,11 +144,14 @@ inline FunctionDeclRequest makeFunctionDeclRequest(
 	return request;
 }
 
+enum class NamespaceObjectForm : uint8_t { Unspecified, Ordinary };
+
 struct ClassDeclRequest {
 	ScopeId lexical_scope_id;
 	StringHandle name;
 	bool is_definition;
 	DeclKind kind = DeclKind::Class;
+	NamespaceObjectForm object_form = NamespaceObjectForm::Unspecified;
 	// When set, publish under this owner instead of resolving a namespace owner
 	// from lexical_scope_id (class/template owners or the matching local scope).
 	OwnerId owner_id{};
@@ -200,6 +203,7 @@ namespace DeclarationFlags {
 inline constexpr uint8_t IsDefinition = 1u << 0;
 inline constexpr uint8_t IsInline = 1u << 1;
 inline constexpr uint8_t IsConstexpr = 1u << 2;
+inline constexpr uint8_t IsOrdinaryNamespaceObject = 1u << 3;
 }
 
 class PreparedFunctionPublication {
@@ -557,5 +561,5 @@ PublishResult commitParserEnumPublication(
 // not be recovered from spelling instead. `lexical_scope_id` is the scope the
 // declaration was written in; a class-owned member also passes the owner derived
 // from its class EntityId, because the lexical scope alone cannot name it.
-EntityId publishVariableDeclarationIdentity(DeclarationBuilder& builder, const SymbolTable& symbol_table,
-	const DeclarationNode& declaration, ScopeId lexical_scope_id, OwnerId owner_id);
+EntityId publishVariableDeclarationIdentity(DeclarationBuilder& builder, const SymbolTable& symbol_table, const DeclarationNode& declaration,
+	ScopeId lexical_scope_id, OwnerId owner_id, NamespaceObjectForm object_form);

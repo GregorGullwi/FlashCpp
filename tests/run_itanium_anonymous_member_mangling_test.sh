@@ -237,12 +237,8 @@ if [ -s "$workdir/missing_relocs.txt" ]; then
 	exit 1
 fi
 
-# Non-integral non-type arguments cannot be composed by the shallow
-# specialization identity, which only knows integral values. Every special
-# member must fall back together, so two pointer-argument specializations keep
-# two distinct constructors and assignment operators instead of collapsing onto
-# an `ILi0E` placeholder one. The object-pointer spelling itself remains a
-# documented compatibility gap.
+# The shallow constructor path and full parameter import must agree on the
+# addressed object, including the substitution for the assignment parameter.
 cat > "$workdir/pointer_nttp.cpp" <<'EOF'
 int first_target = 5;
 int second_target = 7;
@@ -278,6 +274,54 @@ if [ "$pointer_ctor_count" -ne 2 ] || [ "$pointer_assign_count" -ne 1 ]; then
 	cat "$workdir/pointer_nttp.txt" >&2
 	exit 1
 fi
+"$CXX" -std=c++20 -c "$workdir/pointer_nttp.cpp" -o "$workdir/pointer_nttp_clang.o"
+for variant in pointer_nttp pointer_nttp_clang; do
+	# Clang emits C2 for these inline constructors. FlashCpp shares C1.
+	nm --defined-only "$workdir/$variant.o" | awk '
+		$3 ~ /PointerOwner/ && $3 ~ /(C[12]Ev|aSERK.*|3getEv)$/ {print $3}
+	' | sed -E 's/C2Ev$/C1Ev/' | sort > "$workdir/$variant.names"
+done
+test "$(wc -l < "$workdir/pointer_nttp_clang.names")" -eq 5
+diff -u "$workdir/pointer_nttp_clang.names" "$workdir/pointer_nttp.names"
+
+# Two declarations with the same leaf name are distinct address arguments.
+cat > "$workdir/qualified_pointer.cpp" <<'EOF'
+namespace east { int target = 1; }
+namespace west { int target = 2; }
+static int hidden_target = 3;
+namespace {
+template<int* P> struct Address {
+	int value;
+	int read() const { return value; }
+};
+template<int* P> struct StaticAddress {
+	int value;
+	int probe() const { return value; }
+};
+}
+int main() {
+	Address<&east::target> a{17};
+	Address<&west::target> b{25};
+	StaticAddress<&hidden_target> c{1};
+	return a.read() + b.read() == 42 && c.probe() == 1 ? 0 : 1;
+}
+EOF
+"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/qualified_pointer.cpp" -o "$workdir/address_flash.o"
+"$CXX" -std=c++20 -c "$workdir/qualified_pointer.cpp" -o "$workdir/address_clang.o"
+for variant in flash clang; do
+	nm --defined-only "$workdir/address_$variant.o" | awk '$3 ~ /4readEv$/ {print $2, $3}' | sort > "$workdir/address_$variant.txt"
+done
+test "$(wc -l < "$workdir/address_clang.txt")" -eq 2
+diff -u "$workdir/address_clang.txt" "$workdir/address_flash.txt"
+# A static target must never be given the external name of an ordinary global.
+nm --defined-only "$workdir/address_flash.o" | awk '$3 ~ /5probeEv$/ {print $3}' > "$workdir/address_static.txt"
+test "$(wc -l < "$workdir/address_static.txt")" -eq 1
+if grep -q 'XadL_Z13hidden_targetE' "$workdir/address_static.txt"; then
+	echo "static object encoded as an external pointer argument" >&2
+	exit 1
+fi
+"$CXX" -no-pie "$workdir/address_flash.o" -o "$workdir/address"
+"$workdir/address"
 
 # The member template prefix participates in substitution numbering. Keep
 # the owner fixed while changing U, then change the enclosing specialization.
