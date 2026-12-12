@@ -2339,6 +2339,12 @@ inline std::optional<TypeId> tryImportCanonicalPointerIdentityPayload(CanonicalT
 }
 
 inline std::optional<TypeId> tryImportCanonicalPointerIdentityValue(CanonicalTypeTable& table, const TypeInfo::TemplateArgInfo& argument) {
+	if (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::MemberPointer) {
+		if (!argument.nttp_canonical_member_pointer_value) {
+			return std::nullopt;
+		}
+		return argument.nttp_canonical_member_pointer_value;
+	}
 	return tryImportCanonicalPointerIdentityPayload(table, argument.nttp_kind, argument.nttp_object_target, argument.nttp_pointer_offset,
 		argument.nttp_canonical_function_type, argument.type_index, std::nullopt);
 }
@@ -3062,15 +3068,7 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 		if (current.next_argument < source_arguments.size()) {
 			const size_t argument_index = current.next_argument;
 			const TypeInfo::TemplateArgInfo& argument = source_arguments[argument_index];
-			if (argument.is_value && !argument.is_pack &&
-				argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::MemberPointer &&
-				argument.nttp_canonical_member_pointer_value) {
-				current.arguments.push_back(CanonicalTemplateArgument::makeValue(argument.nttp_canonical_member_pointer_value));
-				++current.next_argument;
-				continue;
-			}
-			if (argument.is_value && !argument.is_pack && (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer ||
-				argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::FunctionPointer)) {
+			if (argument.is_value && !argument.is_pack) {
 				const auto value = tryImportCanonicalPointerIdentityValue(table, argument);
 				if (value) {
 					current.arguments.push_back(CanonicalTemplateArgument::makeValue(*value));
@@ -3179,8 +3177,7 @@ inline std::optional<TypeId> tryImportShallowSpecializationIdentity(CanonicalTyp
 				std::optional<TypeId> value;
 				if (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::Integral) {
 					value = tryImportCanonicalIntegralValue(table, argument.type_index, argument.intValue());
-				} else if (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer ||
-					argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::FunctionPointer) {
+				} else {
 					value = tryImportCanonicalPointerIdentityValue(table, argument);
 				}
 				if (!value.has_value()) {
