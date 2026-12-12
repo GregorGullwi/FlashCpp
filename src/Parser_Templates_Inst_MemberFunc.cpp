@@ -3569,11 +3569,8 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 		if (new_func_ref.is_materialized()) {
 			finalize_function_signature_after_definition(new_func_ref);
 		}
-		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC && !functionHasUnresolvedPlaceholderSignature(new_func_ref)) {
-			const auto canonical_name = NameMangling::tryGenerateMsvcFunctionTemplateInstantiationName(template_func, new_func_ref, template_args);
-			if (!canonical_name.empty()) {
-				new_func_ref.set_mangled_name(canonical_name.view(), FunctionDeclarationNode::MangledNameKind::CanonicalTemplateInstantiation);
-			}
+		if (!functionHasUnresolvedPlaceholderSignature(new_func_ref)) {
+			NameMangling::trySetFunctionTemplateInstantiationName(template_func, new_func_ref, template_args);
 		}
 		compute_and_set_mangled_name(new_func_ref);
 	};
