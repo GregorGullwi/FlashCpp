@@ -14,6 +14,7 @@
 #include "TypeTraitEvaluator.h"
 #include "InstantiationQueue.h"
 #include "MigrationStats.h"
+#include "NameMangling.h"
 #include "ParserTemplateClassShared.h"
 #include "AstTraversal.h"
 #include "TemplateEnvironment.h"
@@ -10311,11 +10312,25 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 
 			SourceMemberIdentityMaps nested_source_member_identity_maps;
 			SourceMemberStructInfoIndexMaps nested_struct_info_member_identity_maps;
+			NestedDestructorOwner destructor_owner = NestedDestructorOwner::Pattern;
 			addNestedMemberFunctionsToStructInfo(
 				nested_struct,
 				*nested_struct_info,
 				&nested_struct_info_member_identity_maps,
 				[&](const StructMemberFunctionDecl& source_member) -> ASTNode {
+					if (source_member.is_destructor) {
+						const auto& pattern = source_member.function_declaration.as<DestructorDeclarationNode>();
+						if (NameMangling::g_mangling_style != NameMangling::ManglingStyle::Itanium ||
+							(!pattern.is_materialized() && !pattern.has_template_body_position())) {
+							return source_member.function_declaration;
+						}
+						const ASTNode destructor = instantiateClassTemplateDestructor(source_member, nested_struct, nested_type_info, template_params,
+							template_args_to_use);
+						instantiated_nested_struct_ref.add_destructor(destructor, source_member.access, source_member.is_virtual);
+						registerSourceMemberStubIdentity(nested_source_member_identity_maps, source_member.function_declaration, destructor);
+						destructor_owner = NestedDestructorOwner::Instantiation;
+						return destructor;
+					}
 					const ConstructorDeclarationNode& original_ctor =
 						source_member.function_declaration.as<ConstructorDeclarationNode>();
 
@@ -10732,14 +10747,9 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			// top-level member functions of the parent template and would otherwise
 			// never be registered, causing link errors when called.
 			TemplateEnvironmentSnapshot outer_parent_snapshot{instantiated_nested_struct_ref.outer_template_environment_snapshot()};
-			registerNestedMemberFunctionsLazyEntries(
-				nested_struct,
-				instantiated_name,
-				qualified_name,
-				effective_template_params,
-				effective_template_args,
+			registerNestedMemberFunctionsLazyEntries(nested_struct, instantiated_name, qualified_name, effective_template_params, effective_template_args,
 				instantiated_nested_struct_ref.has_outer_template_bindings() ? &outer_parent_snapshot : nullptr,
-				shouldCommitTemplateInstantiationArtifacts());
+				shouldCommitTemplateInstantiationArtifacts(), destructor_owner);
 			if (shouldCommitTemplateInstantiationArtifacts()) {
 				OuterTemplateBinding nested_member_outer_binding;
 				collectOuterTemplateBinding(

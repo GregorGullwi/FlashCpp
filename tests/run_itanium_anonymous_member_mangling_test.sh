@@ -279,6 +279,53 @@ if [ "$pointer_ctor_count" -ne 2 ] || [ "$pointer_assign_count" -ne 1 ]; then
 	exit 1
 fi
 
+# The two Inner destructors must retain their enclosing specialization in
+# both definitions and cleanup calls. Named owners use FlashCpp's shared D1.
+for scope in named anonymous; do
+	ns=named
+	qualifier=named::
+	prefix=5named
+	variant=D1
+	if [[ $scope == anonymous ]]; then
+		ns=
+		qualifier=
+		prefix=12_GLOBAL__N_1
+		variant=D2
+	fi
+	cat > "$workdir/nested_dtor.cpp" <<EOF
+int destroyed;
+namespace $ns {
+template<class T> struct Outer {
+	struct Inner {
+		~Inner() { destroyed += sizeof(T); }
+	};
+};
+int exercise() {
+	Outer<int>::Inner first;
+	Outer<long long>::Inner second;
+	return 0;
+}
+}
+int main() {
+	${qualifier}exercise();
+	return destroyed == 12 ? 0 : 1;
+}
+EOF
+	"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/nested_dtor.cpp" -o "$workdir/nested_dtor.o"
+	for arg in i x; do
+		echo "_ZN${prefix}5OuterI${arg}E5Inner${variant}Ev"
+	done > "$workdir/nested_dtor.expected"
+	nm "$workdir/nested_dtor.o" | awk -v scope="$scope" '
+		$NF ~ /5InnerD[12]Ev$/ {
+			if (scope == "anonymous" && $(NF-1) != "t") exit 1
+			print $NF
+		}
+	' | sort > "$workdir/nested_dtor.actual"
+	diff -u "$workdir/nested_dtor.expected" "$workdir/nested_dtor.actual"
+	"$CXX" -no-pie "$workdir/nested_dtor.o" -o "$workdir/nested_dtor"
+	"$workdir/nested_dtor"
+done
+
 # Anonymous class RTTI and vtables must have the same names and local binding
 # as clang, so identical class spellings in separate TUs cannot be merged.
 cat > "$workdir/vtable_expected.txt" <<'EOF'

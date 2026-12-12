@@ -157,6 +157,15 @@ the canonical definitions and their call relocations must produce the expected
 result. Pointer-argument specializations are checked to keep distinct special
 members instead of collapsing onto the integral placeholder.
 
+On the Itanium path, a nested class in an ordinary primary template
+instantiation gets its own destructor declaration for an in-class definition,
+including deferred bodies. The layout and the instantiated class share that
+declaration, so definitions and automatic cleanup calls use the enclosing
+specialization's canonical arguments. The ABI corpus checks distinct
+`Outer<int>::Inner` and `Outer<long long>::Inner` destructors, named-namespace
+`D1` and anonymous-namespace local `D2` symbols, and cleanup effects that
+depend on the enclosing argument. The COFF control pins the existing name.
+
 For Itanium RTTI and vtable type names, namespace-owned plain classes and nested
 class chains are reconstructed from the published namespace handle and
 declaration `EntityId` owner chain; namespace-owned class-template primaries use

@@ -2954,23 +2954,15 @@ LazyMemberFunctionInfo buildLazyNestedMemberFunctionInfo(
 	return lazy_mem_info;
 }
 
-template <typename MaterializeConstructorFn>
-inline void addNestedMemberFunctionsToStructInfo(
-	const StructDeclarationNode& nested_struct,
-	StructTypeInfo& nested_struct_info,
-	SourceMemberStructInfoIndexMaps* struct_info_index_maps,
-	MaterializeConstructorFn&& materialize_constructor) {
+template <typename MaterializeSpecialMemberFn>
+inline void addNestedMemberFunctionsToStructInfo(const StructDeclarationNode& nested_struct, StructTypeInfo& nested_struct_info,
+	SourceMemberStructInfoIndexMaps* struct_info_index_maps, MaterializeSpecialMemberFn&& materialize_special_member) {
 	for (const StructMemberFunctionDecl& mem_func : nested_struct.member_functions()) {
 		if (mem_func.is_constructor || mem_func.is_destructor) {
 			if (mem_func.is_constructor) {
-				nested_struct_info.addConstructor(
-					materialize_constructor(mem_func),
-					mem_func.access);
+				nested_struct_info.addConstructor(materialize_special_member(mem_func), mem_func.access);
 			} else {
-				nested_struct_info.addDestructor(
-					mem_func.function_declaration,
-					mem_func.access,
-					mem_func.is_virtual);
+				nested_struct_info.addDestructor(materialize_special_member(mem_func), mem_func.access, mem_func.is_virtual);
 			}
 			if (struct_info_index_maps != nullptr) {
 				registerSourceMemberStructInfoIndex(
@@ -3024,17 +3016,18 @@ inline void addNestedMemberFunctionsToStructInfo(
 	}
 }
 
+enum class NestedDestructorOwner : uint8_t { Pattern, Instantiation };
+
 template <typename TParams, typename TArgs>
-inline void registerNestedMemberFunctionsLazyEntries(
-	const StructDeclarationNode& nested_struct,
-	StringHandle class_template_name,
-	StringHandle qualified_name,
-	const TParams& template_params,
-	const TArgs& template_args,
-	const TemplateEnvironmentSnapshot* outer_parent_snapshot,
-	bool should_register_lazy_members) {
+inline void registerNestedMemberFunctionsLazyEntries(const StructDeclarationNode& nested_struct, StringHandle class_template_name, StringHandle qualified_name,
+	const TParams& template_params, const TArgs& template_args, const TemplateEnvironmentSnapshot* outer_parent_snapshot, bool should_register_lazy_members,
+	NestedDestructorOwner destructor_owner) {
 	// Function templates stay in member-template lookup for deduction and specialization.
 	for (const StructMemberFunctionDecl& mem_func : nested_struct.member_functions()) {
+		// instantiateClassTemplateDestructor registers its own deferred body under the concrete owner.
+		if (mem_func.is_destructor && destructor_owner == NestedDestructorOwner::Instantiation) {
+			continue;
+		}
 		if (mem_func.is_constructor || mem_func.is_destructor) {
 			StringHandle member_function_name{};
 			if (mem_func.function_declaration.is<ConstructorDeclarationNode>()) {
@@ -3099,14 +3092,8 @@ inline void registerNestedMemberFunctionsForLazy(
 		[](const StructMemberFunctionDecl& mem_func) {
 			return mem_func.function_declaration;
 		});
-	registerNestedMemberFunctionsLazyEntries(
-		nested_struct,
-		class_template_name,
-		qualified_name,
-		template_params,
-		template_args,
-		outer_parent_snapshot,
-		should_register_lazy_members);
+	registerNestedMemberFunctionsLazyEntries(nested_struct, class_template_name, qualified_name, template_params, template_args, outer_parent_snapshot,
+		should_register_lazy_members, NestedDestructorOwner::Pattern);
 }
 
 // ---------------------------------------------------------------------------

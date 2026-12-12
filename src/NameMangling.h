@@ -3498,7 +3498,10 @@ inline ConstructorVariant normalizeItaniumConstructorVariant(const TypeInfo& own
 }
 
 inline DestructorVariant normalizeItaniumDestructorVariant(const TypeInfo& owner, DestructorVariant variant) {
-	if (!splitsItaniumSpecialMemberVariants(owner) && isTranslationUnitLocalClassOwner(owner)) {
+	// Instantiated nested records publish their declaration namespace on the layout.
+	const StructTypeInfo* const record = owner.getStructInfo();
+	const bool local_record = record != nullptr && hasAnonymousNamespaceComponent(record->getNamespaceHandle());
+	if (!splitsItaniumSpecialMemberVariants(owner) && (isTranslationUnitLocalClassOwner(owner) || local_record)) {
 		return DestructorVariant::BaseObject;
 	}
 	return variant;
