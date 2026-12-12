@@ -993,8 +993,12 @@ bool NonTypeValueIdentity::operator==(const NonTypeValueIdentity& other) const {
 		}
 		return entity_name == other.entity_name &&
 			   pointer_offset == other.pointer_offset;
-	case NonTypeValueIdentityKind::Reference:
 	case NonTypeValueIdentityKind::FunctionPointer:
+		if (object_target || other.object_target) {
+			return object_target == other.object_target;
+		}
+		[[fallthrough]];
+	case NonTypeValueIdentityKind::Reference:
 		return entity_name == other.entity_name;
 	case NonTypeValueIdentityKind::MemberPointer:
 		if (isNullMemberPointer() && other.isNullMemberPointer()) {
@@ -1022,6 +1026,11 @@ size_t NonTypeValueIdentity::hash() const {
 		return h;
 	}
 	h ^= std::hash<uint8_t>{}(static_cast<uint8_t>(kind)) + 0x9e3779b9 + (h << 6) + (h >> 2);
+	if (kind == NonTypeValueIdentityKind::FunctionPointer && object_target) {
+		h ^= std::hash<uint32_t>{}(object_target.value) + 0x9e3779b9 + (h << 6) + (h >> 2);
+		h ^= hashValueTypeIdentity(value_type_index) + 0x9e3779b9 + (h << 6) + (h >> 2);
+		return h;
+	}
 	if (!(kind == NonTypeValueIdentityKind::MemberPointer && !member_name.isValid())) {
 		h ^= std::hash<int64_t>{}(value) + 0x9e3779b9 + (h << 6) + (h >> 2);
 	}

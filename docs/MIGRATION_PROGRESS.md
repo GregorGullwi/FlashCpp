@@ -174,6 +174,15 @@ The ABI corpus compares constructors, assignment and getters with Clang
 and distinguishes two same-named targets in different namespaces through
 local member definitions and calls.
 
+Direct function addresses in Itanium class-template arguments carry the
+selected function's `EntityId` and canonical signature. For ordinary free
+functions with no parameters or builtin parameters, the address expression
+encodes the declaration namespace, name and bare parameter list. A unique
+qualified function address retains its target through argument comparison,
+hashing and direct callback invocation. The anonymous-member corpus compares
+local symbols with Clang and exercises two callbacks with the same leaf name
+and signature in different namespaces, plus a global zero-argument callback.
+
 On the Itanium path, a nested class in an ordinary primary template
 instantiation gets its own destructor declaration for an in-class definition,
 including deferred bodies. The layout and the instantiated class share that

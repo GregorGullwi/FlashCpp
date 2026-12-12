@@ -2472,18 +2472,53 @@ inline std::string_view tryGetItaniumSimpleRecordName(CanonicalTypeTable& table,
 	return name;
 }
 
-inline const EntityRecord* tryGetItaniumObjectAddressTarget(const CanonicalTypeNode& value) {
-	if (value.kind != CanonicalTypeKind::ObjectPointerValue || unpackObjectPointerValueOffset(value.array_extent) != 0) {
+inline bool isOrdinaryItaniumFunctionName(std::string_view name) {
+	return !name.empty() && name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string_view::npos;
+}
+
+inline bool isEncodableItaniumCallback(CanonicalTypeTable& table, TypeId function) {
+	const CanonicalTypeNode node = table.node(function);
+	if (node.kind != CanonicalTypeKind::Function || node.qualifiers != CVQualifier::None ||
+		hasCanonicalTypeNodeFlag(node.flags, CanonicalTypeNodeFlags::VariadicFunction) ||
+		hasCanonicalTypeNodeFlag(node.flags, CanonicalTypeNodeFlags::FunctionLValueRef) ||
+		hasCanonicalTypeNodeFlag(node.flags, CanonicalTypeNodeFlags::FunctionRValueRef)) {
+		return false;
+	}
+	const auto convention = static_cast<CanonicalCallingConvention>(node.builtin);
+	if (convention != CanonicalCallingConvention::Default && convention != CanonicalCallingConvention::Cdecl) {
+		return false;
+	}
+	for (TypeId link = table.functionParameters(function); link; link = table.functionParameterNext(link)) {
+		if (table.node(table.functionParameterType(link)).kind != CanonicalTypeKind::Builtin) {
+			return false;
+		}
+	}
+	return true;
+}
+
+inline const EntityRecord* tryGetItaniumAddressTarget(CanonicalTypeTable& table, const CanonicalTypeNode& value) {
+	EntityId target{};
+	if (value.kind == CanonicalTypeKind::ObjectPointerValue && unpackObjectPointerValueOffset(value.array_extent) == 0) {
+		target = unpackObjectPointerValueTarget(value.array_extent);
+	} else if (value.kind == CanonicalTypeKind::FunctionPointerValue && value.array_extent <= UINT32_MAX) {
+		target = EntityId{static_cast<uint32_t>(value.array_extent)};
+	} else {
 		return nullptr;
 	}
-	const EntityId target = unpackObjectPointerValueTarget(value.array_extent);
 	const DeclarationBuilder& declarations = requireFrontendContext().declarationBuilder();
 	if (!target || target.value > declarations.entityCount()) {
 		return nullptr;
 	}
 	const EntityRecord& entity = declarations.entity(target);
-	if (entity.kind != static_cast<uint8_t>(DeclKind::Variable) || !(entity.flags & DeclarationFlags::IsOrdinaryNamespaceObject) ||
-		!namespaceHandleFromOwnerId(entity.owner_id).isValid() || !isSimplePublishedName(entity.name.view())) {
+	if (!namespaceHandleFromOwnerId(entity.owner_id).isValid() || !isSimplePublishedName(entity.name.view())) {
+		return nullptr;
+	}
+	if (value.kind == CanonicalTypeKind::FunctionPointerValue) {
+		if (entity.kind != static_cast<uint8_t>(DeclKind::Function) || (entity.flags & DeclarationFlags::IsStaticFunction) ||
+			!isOrdinaryItaniumFunctionName(entity.name.view()) || !isEncodableItaniumCallback(table, table.node(value.child).child)) {
+			return nullptr;
+		}
+	} else if (entity.kind != static_cast<uint8_t>(DeclKind::Variable) || !(entity.flags & DeclarationFlags::IsOrdinaryNamespaceObject)) {
 		return nullptr;
 	}
 	return &entity;
@@ -2494,7 +2529,7 @@ inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, Type
 	if (value.kind == CanonicalTypeKind::IntegralValue) {
 		return value.child && table.node(value.child).kind == CanonicalTypeKind::Builtin;
 	}
-	return tryGetItaniumObjectAddressTarget(value) != nullptr;
+	return tryGetItaniumAddressTarget(table, value) != nullptr;
 }
 
 // Namespace-scope and directly member-owned canonical class-template
@@ -2945,9 +2980,9 @@ inline std::optional<TypeId> tryResolvePlainOwnerMemberSpecialization(CanonicalT
 }
 
 template <typename OutputType>
-inline void appendItaniumObjectAddress(OutputType& output, CanonicalTypeTable& table, const EntityRecord& target);
+inline void appendItaniumAddress(OutputType& output, CanonicalTypeTable& table, const EntityRecord& target, const CanonicalTypeNode& value);
 
-// Encode types, integral values and direct object addresses from published identities.
+// Encode types, integral values and direct addresses from published identities.
 template <typename OutputType, bool UseSubstitutions>
 inline void appendCanonicalItaniumTemplateArgs(OutputType& output, CanonicalTypeTable& table, TypeId specialization) {
 	output += 'I';
@@ -2965,8 +3000,8 @@ inline void appendCanonicalItaniumTemplateArgs(OutputType& output, CanonicalType
 		case CanonicalTemplateArgKind::Value: {
 			const TypeId value = table.templateArgumentValue(link);
 			const CanonicalTypeNode value_node = table.node(value);
-			if (const EntityRecord* target = tryGetItaniumObjectAddressTarget(value_node)) {
-				appendItaniumObjectAddress(output, table, *target);
+			if (const EntityRecord* target = tryGetItaniumAddressTarget(table, value_node)) {
+				appendItaniumAddress(output, table, *target, value_node);
 				break;
 			}
 			if (value_node.kind != CanonicalTypeKind::IntegralValue || !value_node.child) {
@@ -3107,8 +3142,24 @@ inline void appendCanonicalItaniumNameChain(OutputType& output, CanonicalTypeTab
 		function_qualifier_prefix, !suffix.empty(), [suffix](OutputType& target, std::string&) { target += suffix; });
 }
 
+template <typename OutputType, bool UseSubstitutions>
+inline void appendCanonicalItaniumFunctionParameters(OutputType& output, CanonicalTypeTable& table, TypeId function) {
+	const TypeId parameters = table.functionParameters(function);
+	if (!parameters) {
+		output += 'v';
+	}
+	for (TypeId link = parameters; link; link = table.functionParameterNext(link)) {
+		const TypeId parameter = table.functionParameterType(link);
+		if constexpr (UseSubstitutions) {
+			appendCanonicalItaniumTypeCodeWithSubstitution(output, table, parameter);
+		} else {
+			appendCanonicalItaniumTypeCode(output, table, parameter);
+		}
+	}
+}
+
 template <typename OutputType>
-inline void appendItaniumObjectAddress(OutputType& output, CanonicalTypeTable& table, const EntityRecord& target) {
+inline void appendItaniumAddress(OutputType& output, CanonicalTypeTable& table, const EntityRecord& target, const CanonicalTypeNode& value) {
 	const NamespaceHandle ns = namespaceHandleFromOwnerId(target.owner_id);
 	const auto append_name = [&](OutputType& out) {
 		out += static_cast<uint64_t>(target.name.view().size());
@@ -3121,6 +3172,11 @@ inline void appendItaniumObjectAddress(OutputType& output, CanonicalTypeTable& t
 	} else {
 		appendCanonicalItaniumNameChainWithSuffix<OutputType, ItaniumSubsAware<OutputType>>(output, table, ns, {}, {}, true,
 			[&](OutputType& out, std::string&) { append_name(out); });
+	}
+	if (value.kind == CanonicalTypeKind::FunctionPointerValue) {
+		// An ordinary function name includes its bare parameter list, without
+		// the result or the F...E wrapper used for a function type.
+		appendCanonicalItaniumFunctionParameters<OutputType, ItaniumSubsAware<OutputType>>(output, table, table.node(value.child).child);
 	}
 	output += "EE";
 }
@@ -3273,19 +3329,7 @@ inline void appendCanonicalItaniumFunctionTypeCodeImpl(OutputType& output, Canon
 	} else {
 		appendCanonicalItaniumTypeCode(output, table, node.child);
 	}
-	const TypeId parameters = table.functionParameters(function);
-	if (!parameters) {
-		output += 'v';
-	} else {
-		for (TypeId link = parameters; link; link = table.functionParameterNext(link)) {
-			const TypeId parameter = table.functionParameterType(link);
-			if constexpr (UseSubstitutions) {
-				appendCanonicalItaniumTypeCodeWithSubstitution(output, table, parameter);
-			} else {
-				appendCanonicalItaniumTypeCode(output, table, parameter);
-			}
-		}
-	}
+	appendCanonicalItaniumFunctionParameters<OutputType, UseSubstitutions>(output, table, function);
 	if (hasCanonicalTypeNodeFlag(node.flags, CanonicalTypeNodeFlags::VariadicFunction)) {
 		output += 'z';
 	}
@@ -6678,7 +6722,7 @@ inline MangledName tryGenerateItaniumFunctionTemplateInstantiationName(const Tem
 	}
 	const NamespaceHandle ns = namespaceHandleFromOwnerId(*owner);
 	const bool member = isClassOrTemplateOwnedOwnerId(*owner);
-	if (name->view().find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string_view::npos) {
+	if (!isOrdinaryItaniumFunctionName(name->view())) {
 		return {};
 	}
 

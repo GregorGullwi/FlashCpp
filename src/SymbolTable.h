@@ -1116,6 +1116,25 @@ public:
 	}
 
 	// Lookup all overloads in a specific namespace
+	// A selected callback already has a declaration owner. Do not collect
+	// overloads from using-directives or inline child namespaces again.
+	std::optional<ASTNode> findNamespaceFunction(NamespaceHandle owner, StringHandle name, EntityId target) const {
+		const auto ns = namespace_symbols_.find(owner);
+		if (!target || ns == namespace_symbols_.end()) {
+			return std::nullopt;
+		}
+		const auto symbols = ns->second.find(name);
+		if (symbols != ns->second.end()) {
+			for (const ASTNode& symbol : symbols->second) {
+				const auto* function = symbol.get_if<FunctionDeclarationNode>();
+				if (function != nullptr && function->entity_id() == target) {
+					return symbol;
+				}
+			}
+		}
+		return std::nullopt;
+	}
+
 	std::vector<ASTNode> lookup_qualified_all(NamespaceHandle namespace_handle, std::string_view identifier) const {
 		StringHandle key = StringTable::getOrInternStringHandle(identifier);
 		return lookup_qualified_all(namespace_handle, key);

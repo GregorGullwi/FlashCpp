@@ -937,6 +937,18 @@ TypeSpecifierNode ExpressionSubstitutor::substituteTypeSpecifier(
 
 ASTNode ExpressionSubstitutor::substituteConstructorCall(const ConstructorCallNode& ctor) {
 	FLASH_LOG(Templates, Trace, "ExpressionSubstitutor: Processing constructor call");
+	// A dependent F(args) shares the constructor representation with T(args)
+	// until the parameter binding identifies a function pointer.
+	const TypeSpecifierNode& type = ctor.type_node();
+	if (!ctor.isAggregateInitialization() && type.has_template_parameter_identity()) {
+		const auto binding = param_map_.find(type.template_parameter_name().view());
+		if (binding != param_map_.end() && binding->second.is_value && binding->second.has_typed_value_identity) {
+			const auto* identity = binding->second.typedValueIdentity();
+			if (identity && identity->kind == FlashCpp::NonTypeValueIdentityKind::FunctionPointer) {
+				return parser_.buildTemplateCallbackCall(*identity, substituteCallArgumentsPreservingPackExpansion(ctor.arguments()), ctor.called_from());
+			}
+		}
+	}
 	ASTNode root = ASTNode::emplace_node<ExpressionNode>(ctor);
 	ASTNode result = expression_rewriter_.rewrite(
 		root,

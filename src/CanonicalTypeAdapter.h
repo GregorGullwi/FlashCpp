@@ -3179,7 +3179,8 @@ inline std::optional<TypeId> tryImportShallowSpecializationIdentity(CanonicalTyp
 				std::optional<TypeId> value;
 				if (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::Integral) {
 					value = tryImportCanonicalIntegralValue(table, argument.type_index, argument.intValue());
-				} else if (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer) {
+				} else if (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer ||
+					argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::FunctionPointer) {
 					value = tryImportCanonicalPointerIdentityValue(table, argument);
 				}
 				if (!value.has_value()) {
