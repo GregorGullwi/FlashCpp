@@ -183,6 +183,15 @@ hashing and direct callback invocation. The anonymous-member corpus compares
 local symbols with Clang and exercises two callbacks with the same leaf name
 and signature in different namespaces, plus a global zero-argument callback.
 
+Direct member-pointer arguments of class templates use the canonical
+declaring class and member ordinal for fields and ordinary unqualified
+methods of namespace-scope records. The Itanium encoder checks the class
+against the declared template parameter and the selected field type or
+method signature against the published schema. Shallow constructor owners
+and full class imports share that pointer value. The ABI corpus compares
+local constructors and field readers plus named-namespace method readers
+with Clang, then exercises two fields and two methods of the same class.
+
 On the Itanium path, a nested class in an ordinary primary template
 instantiation gets its own destructor declaration for an in-class definition,
 including deferred bodies. The layout and the instantiated class share that

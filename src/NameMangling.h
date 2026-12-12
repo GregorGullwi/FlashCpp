@@ -2496,40 +2496,123 @@ inline bool isEncodableItaniumCallback(CanonicalTypeTable& table, TypeId functio
 	return true;
 }
 
-inline const EntityRecord* tryGetItaniumAddressTarget(CanonicalTypeTable& table, const CanonicalTypeNode& value) {
+struct ItaniumAddressTarget {
+	NamespaceHandle ns;
+	StringHandle name;
+	TypeId declaring_class;
+	TypeId function;
+};
+
+// The stored value describes the source expression. A concrete template
+// parameter can require a different class, even for an unadjusted source.
+inline bool hasDirectItaniumMemberParameter(CanonicalTypeTable& table, TypeId specialization, size_t index, TypeId owner) {
+	const auto primary = requireFrontendContext().templateDecls().primaryClassTemplatePattern(table.templateSpecializationDecl(specialization));
+	if (!primary || !primary->is<TemplateClassDeclarationNode>()) {
+		return false;
+	}
+	const auto& parameters = primary->as<TemplateClassDeclarationNode>().template_parameters();
+	if (index >= parameters.size() || !parameters[index].has_type() || parameters[index].kind() != TemplateParameterKind::NonType) {
+		return false;
+	}
+	for (size_t i = 0; i <= index; ++i) {
+		if (parameters[i].is_variadic()) {
+			return false;
+		}
+	}
+	const auto& type = parameters[index].type_specifier_node();
+	if (type.has_member_class_type_id()) {
+		return type.member_class_type_id() == owner;
+	}
+	return resolveMemberClassEntity(type) == table.recordEntity(owner);
+}
+
+inline std::optional<ItaniumAddressTarget> tryGetItaniumMemberAddressTarget(CanonicalTypeTable& table, const CanonicalTypeNode& value) {
+	const bool method = value.kind == CanonicalTypeKind::MemberFunctionPointerValue;
+	const TypeId owner = method ? unpackMemberFunctionPointerValueDeclaringClass(value.array_extent)
+		: unpackMemberObjectPointerValueDeclaringClass(value.array_extent);
+	// A conversion between declaring and destination classes needs an ABI
+	// adjustment path. Only direct members of namespace-owned records qualify.
+	if (!owner || table.node(owner).kind != CanonicalTypeKind::Record || table.memberPointerOwner(value.child) != owner) {
+		return std::nullopt;
+	}
+	const EntityId entity = table.recordEntity(owner);
+	const auto& declarations = requireFrontendContext().declarationBuilder();
+	if (!entity || entity.value > declarations.entityCount()) {
+		return std::nullopt;
+	}
+	const auto& declaration = declarations.entity(entity);
+	const NamespaceHandle ns = namespaceHandleFromOwnerId(declaration.owner_id);
+	if (declaration.kind != static_cast<uint8_t>(DeclKind::Class) || !ns.isValid() || tryGetItaniumSimpleRecordName(table, owner).empty()) {
+		return std::nullopt;
+	}
+	const StructTypeInfo* record = tryResolveCanonicalMemberPointerOwnerRecord(table, owner);
+	if (record == nullptr || !record->layout_is_complete) {
+		return std::nullopt;
+	}
+	const TypeId pointee = table.memberPointerPointee(value.child);
+	if (method) {
+		const uint16_t ordinal = unpackMemberFunctionPointerValueOrdinal(value.array_extent);
+		if (ordinal >= record->member_functions.size() || !table.hasMemberFunctionSignatures(owner) || ordinal >= table.memberFunctionSignatureCount(owner) ||
+			table.memberFunctionSignatureAt(owner, ordinal) != pointee || !isEncodableItaniumCallback(table, pointee)) {
+			return std::nullopt;
+		}
+		const StringHandle name = record->member_functions[ordinal].getName();
+		if (!isOrdinaryItaniumFunctionName(name.view())) {
+			return std::nullopt;
+		}
+		return ItaniumAddressTarget{ns, name, owner, pointee};
+	}
+	const uint16_t ordinal = unpackMemberObjectPointerValueOrdinal(value.array_extent);
+	if (ordinal >= record->members.size() || !table.hasRecordFieldSchema(owner) || table.recordMemberAt(owner, ordinal).type != pointee) {
+		return std::nullopt;
+	}
+	const StringHandle name = record->members[ordinal].getName();
+	if (!isSimplePublishedName(name.view())) {
+		return std::nullopt;
+	}
+	return ItaniumAddressTarget{ns, name, owner, {}};
+}
+
+inline std::optional<ItaniumAddressTarget> tryGetItaniumAddressTarget(CanonicalTypeTable& table, const CanonicalTypeNode& value) {
+	if (value.kind == CanonicalTypeKind::MemberObjectPointerValue || value.kind == CanonicalTypeKind::MemberFunctionPointerValue) {
+		return tryGetItaniumMemberAddressTarget(table, value);
+	}
 	EntityId target{};
 	if (value.kind == CanonicalTypeKind::ObjectPointerValue && unpackObjectPointerValueOffset(value.array_extent) == 0) {
 		target = unpackObjectPointerValueTarget(value.array_extent);
 	} else if (value.kind == CanonicalTypeKind::FunctionPointerValue && value.array_extent <= UINT32_MAX) {
 		target = EntityId{static_cast<uint32_t>(value.array_extent)};
 	} else {
-		return nullptr;
+		return std::nullopt;
 	}
 	const DeclarationBuilder& declarations = requireFrontendContext().declarationBuilder();
 	if (!target || target.value > declarations.entityCount()) {
-		return nullptr;
+		return std::nullopt;
 	}
 	const EntityRecord& entity = declarations.entity(target);
-	if (!namespaceHandleFromOwnerId(entity.owner_id).isValid() || !isSimplePublishedName(entity.name.view())) {
-		return nullptr;
+	const NamespaceHandle ns = namespaceHandleFromOwnerId(entity.owner_id);
+	if (!ns.isValid() || !isSimplePublishedName(entity.name.view())) {
+		return std::nullopt;
 	}
 	if (value.kind == CanonicalTypeKind::FunctionPointerValue) {
 		if (entity.kind != static_cast<uint8_t>(DeclKind::Function) || (entity.flags & DeclarationFlags::IsStaticFunction) ||
 			!isOrdinaryItaniumFunctionName(entity.name.view()) || !isEncodableItaniumCallback(table, table.node(value.child).child)) {
-			return nullptr;
+			return std::nullopt;
 		}
+		return ItaniumAddressTarget{ns, entity.name, {}, table.node(value.child).child};
 	} else if (entity.kind != static_cast<uint8_t>(DeclKind::Variable) || !(entity.flags & DeclarationFlags::IsOrdinaryNamespaceObject)) {
-		return nullptr;
+		return std::nullopt;
 	}
-	return &entity;
+	return ItaniumAddressTarget{ns, entity.name, {}, {}};
 }
 
-inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, TypeId id) {
+inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, TypeId specialization, size_t index, TypeId id) {
 	const CanonicalTypeNode value = table.node(id);
 	if (value.kind == CanonicalTypeKind::IntegralValue) {
 		return value.child && table.node(value.child).kind == CanonicalTypeKind::Builtin;
 	}
-	return tryGetItaniumAddressTarget(table, value) != nullptr;
+	const auto target = tryGetItaniumAddressTarget(table, value);
+	return target && (!target->declaring_class || hasDirectItaniumMemberParameter(table, specialization, index, target->declaring_class));
 }
 
 // Namespace-scope and directly member-owned canonical class-template
@@ -2539,7 +2622,8 @@ inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, Type
 inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId type) {
 	std::vector<TypeId> pending;
 	const auto validate_arguments = [&](TypeId specialization) {
-		for (TypeId link = table.templateSpecializationArguments(specialization); link; link = table.templateArgumentNext(link)) {
+		size_t index = 0;
+		for (TypeId link = table.templateSpecializationArguments(specialization); link; link = table.templateArgumentNext(link), ++index) {
 			switch (table.templateArgumentKind(link)) {
 			case CanonicalTemplateArgKind::Type: {
 				const TypeId argument = table.templateArgumentType(link);
@@ -2549,7 +2633,7 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 				break;
 			}
 			case CanonicalTemplateArgKind::Value: {
-				if (!isEncodableItaniumClassTemplateValue(table, table.templateArgumentValue(link))) {
+				if (!isEncodableItaniumClassTemplateValue(table, specialization, index, table.templateArgumentValue(link))) {
 					return false;
 				}
 				break;
@@ -2611,7 +2695,8 @@ inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, Type
 	if (tryGetCanonicalTemplatePrimaryName(table, type).empty()) {
 		return false;
 	}
-	for (TypeId link = table.templateSpecializationArguments(type); link; link = table.templateArgumentNext(link)) {
+	size_t index = 0;
+	for (TypeId link = table.templateSpecializationArguments(type); link; link = table.templateArgumentNext(link), ++index) {
 		if (table.templateArgumentKind(link) == CanonicalTemplateArgKind::Type) {
 			if (table.hasDependentTypeComponents(table.templateArgumentType(link))) {
 				return false;
@@ -2621,7 +2706,7 @@ inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, Type
 		if (table.templateArgumentKind(link) != CanonicalTemplateArgKind::Value) {
 			return false;
 		}
-		if (!isEncodableItaniumClassTemplateValue(table, table.templateArgumentValue(link))) {
+		if (!isEncodableItaniumClassTemplateValue(table, type, index, table.templateArgumentValue(link))) {
 			return false;
 		}
 	}
@@ -2980,7 +3065,7 @@ inline std::optional<TypeId> tryResolvePlainOwnerMemberSpecialization(CanonicalT
 }
 
 template <typename OutputType>
-inline void appendItaniumAddress(OutputType& output, CanonicalTypeTable& table, const EntityRecord& target, const CanonicalTypeNode& value);
+inline void appendItaniumAddress(OutputType& output, CanonicalTypeTable& table, const ItaniumAddressTarget& target);
 
 // Encode types, integral values and direct addresses from published identities.
 template <typename OutputType, bool UseSubstitutions>
@@ -3000,8 +3085,8 @@ inline void appendCanonicalItaniumTemplateArgs(OutputType& output, CanonicalType
 		case CanonicalTemplateArgKind::Value: {
 			const TypeId value = table.templateArgumentValue(link);
 			const CanonicalTypeNode value_node = table.node(value);
-			if (const EntityRecord* target = tryGetItaniumAddressTarget(table, value_node)) {
-				appendItaniumAddress(output, table, *target, value_node);
+			if (const auto target = tryGetItaniumAddressTarget(table, value_node)) {
+				appendItaniumAddress(output, table, *target);
 				break;
 			}
 			if (value_node.kind != CanonicalTypeKind::IntegralValue || !value_node.child) {
@@ -3159,24 +3244,24 @@ inline void appendCanonicalItaniumFunctionParameters(OutputType& output, Canonic
 }
 
 template <typename OutputType>
-inline void appendItaniumAddress(OutputType& output, CanonicalTypeTable& table, const EntityRecord& target, const CanonicalTypeNode& value) {
-	const NamespaceHandle ns = namespaceHandleFromOwnerId(target.owner_id);
+inline void appendItaniumAddress(OutputType& output, CanonicalTypeTable& table, const ItaniumAddressTarget& target) {
 	const auto append_name = [&](OutputType& out) {
 		out += static_cast<uint64_t>(target.name.view().size());
 		out += target.name.view();
 	};
 	// Expression argument, unary address-of, external-name literal.
 	output += "XadL_Z";
-	if (ns.isGlobal()) {
+	if (target.ns.isGlobal() && !target.declaring_class) {
 		append_name(output);
 	} else {
-		appendCanonicalItaniumNameChainWithSuffix<OutputType, ItaniumSubsAware<OutputType>>(output, table, ns, {}, {}, true,
+		const std::span<const TypeId> chain(&target.declaring_class, target.declaring_class ? 1u : 0u);
+		appendCanonicalItaniumNameChainWithSuffix<OutputType, ItaniumSubsAware<OutputType>>(output, table, target.ns, chain, {}, true,
 			[&](OutputType& out, std::string&) { append_name(out); });
 	}
-	if (value.kind == CanonicalTypeKind::FunctionPointerValue) {
+	if (target.function) {
 		// An ordinary function name includes its bare parameter list, without
 		// the result or the F...E wrapper used for a function type.
-		appendCanonicalItaniumFunctionParameters<OutputType, ItaniumSubsAware<OutputType>>(output, table, table.node(value.child).child);
+		appendCanonicalItaniumFunctionParameters<OutputType, ItaniumSubsAware<OutputType>>(output, table, target.function);
 	}
 	output += "EE";
 }
