@@ -1927,6 +1927,7 @@ std::optional<TypeIndex> Parser::instantiateLazyNestedType(
 
 	// Create a new struct type for the nested class
 	TypeInfo& nested_type_info = add_struct_type(lazy_info->qualified_name, decl_ns);
+	const TemplateParameterVector& parent_template_params_inline = lazy_info->parent_template_params;
 	TypeIndex type_index = nested_type_info.type_index_;
 
 	// Create StructTypeInfo for the nested type in the cold arena
@@ -1943,14 +1944,17 @@ std::optional<TypeIndex> Parser::instantiateLazyNestedType(
 			using_declaration.target_type_index, using_declaration.target_base_ordinal, using_declaration.access);
 	}
 	instantiated_nested_struct_ref.set_injected_class_pattern_declaration(&nested_struct);
+	if (lazy_info->enclosing_class_declaration != nullptr) {
+		// Publish the selected specialization's declaration as the owner chain
+		// root, so canonical Itanium names reach its template arguments.
+		instantiated_nested_struct_ref.set_enclosing_class(lazy_info->enclosing_class_declaration);
+	}
 	setOuterTemplateBindingsFromParams(
 		instantiated_nested_struct_ref,
 		lazy_info->parent_template_params,
 		lazy_info->parent_template_args);
 
 	// Process members with template parameter substitution
-	const TemplateParameterVector& parent_template_params_inline =
-		lazy_info->parent_template_params;
 	for (const auto& member_decl : nested_struct.members()) {
 		const DeclarationNode& decl = member_decl.declaration.as<DeclarationNode>();
 		const TypeSpecifierNode& type_spec = decl.type_specifier_node();
@@ -2086,13 +2090,32 @@ std::optional<TypeIndex> Parser::instantiateLazyNestedType(
 		lazy_info->parent_template_params,
 		lazy_info->parent_template_args,
 		nullptr);
-	registerNestedMemberFunctionsForLazy(nested_struct, *nested_struct_info,
-										 lazy_info->parent_class_name, lazy_info->qualified_name,
-										 lazy_info->parent_template_params, lazy_info->parent_template_args,
-										 hasTemplateEnvironmentSnapshotBindings(nested_outer_snapshot)
-											 ? &nested_outer_snapshot
-											 : nullptr,
-										 shouldCommitTemplateInstantiationArtifacts());
+	std::optional<ASTNode> instantiated_destructor;
+	for (const StructMemberFunctionDecl& mem_func : nested_struct.member_functions()) {
+		if (!mem_func.is_destructor) {
+			continue;
+		}
+		instantiated_destructor = tryMaterializeNestedTemplateDestructor(
+			*this, mem_func, nested_struct, nested_type_info, parent_template_params_inline, lazy_info->parent_template_args);
+		if (!instantiated_destructor.has_value()) {
+			continue;
+		}
+		instantiated_nested_struct_ref.add_destructor(*instantiated_destructor, mem_func.access, mem_func.is_virtual);
+		// A class has exactly one destructor, so this is the only declaration the
+		// special-member materializer below can be asked to substitute.
+		break;
+	}
+	const NestedDestructorOwner destructor_owner = instantiated_destructor.has_value() ? NestedDestructorOwner::Instantiation : NestedDestructorOwner::Pattern;
+	registerNestedMemberFunctionsForLazy(nested_struct, *nested_struct_info, lazy_info->parent_class_name, lazy_info->qualified_name,
+		parent_template_params_inline, lazy_info->parent_template_args,
+		hasTemplateEnvironmentSnapshotBindings(nested_outer_snapshot) ? &nested_outer_snapshot : nullptr,
+		shouldCommitTemplateInstantiationArtifacts(), destructor_owner,
+		[&](const StructMemberFunctionDecl&) -> ASTNode {
+			if (!instantiated_destructor.has_value()) {
+				throw InternalError("Instantiated nested destructor is missing");
+			}
+			return *instantiated_destructor;
+		});
 
 	if (!nested_struct_info->hasAnyConstructor()) {
 		nested_struct_info->needs_default_constructor = true;

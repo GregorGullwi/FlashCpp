@@ -166,6 +166,17 @@ specialization's canonical arguments. The ABI corpus checks distinct
 `D1` and anonymous-namespace local `D2` symbols, and cleanup effects that
 depend on the enclosing argument. The COFF control pins the existing name.
 
+A nested class in a selected class-template partial specialization now owns the
+same concrete destructor on the Itanium path. The specialization publishes its
+declaration to the lazy nested-type entry, and the instantiated nested class
+attaches that declaration as its owner so canonical names reach the selected
+specialization's arguments. The destructor declaration, layout, lazy registry and
+generated body share the concrete owner and its effective bindings. The ABI
+corpus checks distinct `Outer<int*>::Inner` and `Outer<long long*>::Inner`
+destructors in named and anonymous namespaces against clang, ELF local binding
+for the anonymous case, cleanup bodies that use the deduced argument, and the
+unchanged COFF spelling.
+
 For Itanium RTTI and vtable type names, namespace-owned plain classes and nested
 class chains are reconstructed from the published namespace handle and
 declaration `EntityId` owner chain; namespace-owned class-template primaries use

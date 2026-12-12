@@ -1082,6 +1082,7 @@ struct LazyNestedTypeInfo {
 	StringHandle nested_type_name;				   // Nested type name (e.g., "inner")
 	StringHandle qualified_name;					 // Fully qualified name (e.g., "outer_int::inner")
 	ASTNode nested_type_declaration;				 // The nested struct/class declaration AST node
+	StructDeclarationNode* enclosing_class_declaration = nullptr; // Published declaration of the selected specialization
 	TemplateParameterVector parent_template_params; // Template parameters from parent class
 	std::vector<TemplateTypeArg> parent_template_args; // Concrete template arguments for parent
 };
