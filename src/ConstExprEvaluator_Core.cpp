@@ -419,6 +419,14 @@ std::optional<TypeSpecifierNode> tryGetConstexprBoundExpressionType(const ASTNod
 	}
 
 	if (std::holds_alternative<BinaryOperatorNode>(expr)) {
+		// Sema owns binary result types: comma is the RHS type and assignment is
+		// the LHS type, neither of which can be derived from the operand common
+		// type. Only parser-only shapes without a validated published result use
+		// the walk below.
+		const std::optional<CanonicalTypeId> published_type_id = context.semanticAnalysis().getPublishedExpressionTypeId(expr_node);
+		if (published_type_id.has_value()) {
+			return materializeCanonicalTypeSpecifier(context.semanticAnalysis().typeContext().get(*published_type_id));
+		}
 		const auto& binary = std::get<BinaryOperatorNode>(expr);
 		TokenKind op_kind = binary.get_token().kind();
 		if (op_kind == tok::Equal || op_kind == tok::NotEqual ||
