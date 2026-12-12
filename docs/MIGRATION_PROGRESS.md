@@ -9,11 +9,8 @@ only in [KNOWN_ISSUES](KNOWN_ISSUES.md); link there instead of restating them.
 
 ## Next boundary: 3B ABI gaps (Gate 1 still open)
 
-Boundary 3A is complete; 3B now has canonical COFF and Itanium callables,
-specializations, constructor/destructor, assignment, and constructor-template owners.
-Class-template constructors and assignments share one canonical Itanium owner path,
-with shallow argument composition for deep chains. COFF function-template ids encode published
-primaries plus canonical arguments as `??$Name@Args@` with back-references.
+Boundary 3A is complete. See [Boundary 3B implemented coverage](#boundary-3b-implemented-coverage)
+for the current COFF and Itanium support.
 Gate 1 still tracks the
 [remaining ABI compatibility paths](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).
 Boundary 4 semantic-result bridges are landing iteratively and must consume
@@ -65,8 +62,11 @@ numbered temporaries order-dependent. Remaining gaps are tracked in
 
 ## Boundary 3B implemented coverage
 
+### COFF callables and special members
+
 Canonical COFF callable and class-template parameter encoders consume published
-declarations, owners, and argument `TypeId`s. Function-template ids encode the
+declarations, owners, and argument `TypeId`s. MSVC tracks name and parameter
+back-references in the symbol and in each template-id. Function-template ids encode the
 selected primary as `??$Name@Args@`, including explicit type specializations,
 implicit free and member instantiations, expanded packs, integral-like values,
 integral `auto` values, and `auto` values of type `decltype(nullptr)`. Free and
@@ -107,172 +107,71 @@ virtual bases when initializing the complete object. Windows C++ cleanup funclet
 preserve the unwinder's nonvolatile registers around destructor calls. COFF
 exception metadata distinguishes named namespace-scope enums.
 
-Itanium class-template special members encode published `TemplateDeclId`s and
-argument `TypeId`s, including assignment definitions and relocations. Free
-function-template instantiations encode the selected primary's published
-template-id: the flattened arguments are grouped by parameter, including a
-mid-list or trailing pack. Type arguments use the canonical Itanium type
-encoder for builtins, records, enums, arrays, pointers, references,
-callable and member-pointer types, and namespace-scope or directly member-owned
-class-template specializations. Multi-component names reuse the longest
-substitution prefix they share with the enclosing symbol (`abi::nested::Owner`
-inside `abi::nested::f` back-references `abi::nested` once), and an anonymous
-namespace contributes the empty component the ABI spells `12_GLOBAL__N_1`; a
-function whose name carries that component is emitted with local binding so two
-translation units never share it. Non-type arguments encode integral, bool,
-character (including `char8_t`, `char16_t`, `char32_t`, and `wchar_t`), enum,
-nullptr, null object/function/member pointer, `auto`, `decltype(auto)`, and
-dependent declaration literals. The literal type follows [temp.param]/6:
-top-level cv on the parameter type is ignored while pointee cv is kept, so
-`template<const int N>` encodes `Li4E`, `template<int* const P>` encodes
-`LPi0E`, and `template<int* const* P>` encodes `LPKPi0E`. A parameter declared
-on a type parameter keeps its pointer wrapper and substitutes the concrete
-argument, so `template<class T, T* const* P>` spells `TnPKPT_LPKPi0E` while a
-bare `template<class T, T V>` spells `TnT_`. Deduced parameters carry the
-`<template-param-decl>` prefix clang emits (`TnDa`, `TnDc`, `TpTn...J...E`,
-including empty packs). The dependent signature keeps template parameter
-references symbolic (`T_`, `PT_`, `RT_`, `DpT_`) and shares one `S_`/`S<n>_`
-substitution table with the template arguments. Deferred aliases publish
-canonical materialized targets, and direct nested and member-pointer uses
-redirect their imported owner to the complete target chain.
+### Itanium template owners and arguments
 
-Itanium ordinary member function templates with type parameters use the
-selected primary's `TemplateDeclId` to validate membership in the concrete
-class layout. The class chain, member template prefix, template arguments,
-and dependent signature share one substitution table. For example,
-`Box<int>::mix<int>` in an anonymous namespace encodes the repeated member
-type parameter as `T_` followed by `S3_`. The ABI corpus compares four
-instantiations with Clang, varying the class argument, member argument, and
-cv/ref qualifiers, and links the calls against their definitions.
+Member functions, including constructors, destructors and assignments, use
+published record chains. Class-template specializations contribute the primary
+`TemplateDeclId` and canonical arguments. Deferred aliases resolve to the
+materialized target and its complete owner chain. The compatibility path
+preserves enclosing classes when splitting off the declaration namespace.
 
-Itanium member-function names encode the published owner chain instead of the
-declaration node's owner spelling. A class-template specialization contributes
-its primary `TemplateDeclId` and argument `TypeId`s, a plain or nested class
-contributes its published record components, and an anonymous-namespace owner
-contributes the empty component the ABI spells `12_GLOBAL__N_1`, so
-`Box<int>::get` no longer uses a `$hash` owner and `VBase::~VBase` no longer
-drops the component. A shape that fails the canonical gate keeps the
-declaration spelling with its declaration namespace split off, so nested
-classes retain their enclosing component and same-named nested classes in one
-anonymous namespace keep distinct destructors. A translation-unit-local class
-without virtual bases publishes only the base-object `C2`/`D2` special-member
-variant clang emits, and those function symbols keep ELF local binding. The
-anonymous-member corpus pins 25 defined `_Z` symbols with their binding letters
-against clang, covering a plain class, a class-template specialization, a
-nested anonymous namespace, a named namespace inside an anonymous one,
-same-named nested classes, and a named-namespace control; a runtime regression
-calls those members and a two-translation-unit case links two units' members so
-the canonical definitions and their call relocations must produce the expected
-result.
+**Class-template address arguments** share a canonical value between shallow
+owner composition for deep chains and full type import.
 
-Itanium class-template owners encode direct, zero-offset addresses of
-ordinary non-const arithmetic variables at namespace scope. The declaration
-publisher records the variable form on the entity. Shallow owner composition
-and full parameter import use the same canonical pointer value, and the
-address expression uses the target entity's declaration namespace and name.
-The ABI corpus compares constructors, assignment and getters with Clang
-and distinguishes two same-named targets in different namespaces through
-local member definitions and calls.
+- **Objects** — direct, zero-offset addresses of non-const namespace-scope
+  arithmetic variables, identified by their published declarations.
+- **Functions** — ordinary free functions with zero or builtin parameters.
+  The selected `EntityId` and signature distinguish same-named callbacks across
+  namespaces during comparison, hashing, mangling and invocation.
+- **Members** — direct fields and ordinary unqualified methods of namespace-scope
+  records. The encoder checks the declaring class and member ordinal against
+  the parameter class and the published field type or method signature.
 
-Direct function addresses in Itanium class-template arguments carry the
-selected function's `EntityId` and canonical signature. For ordinary free
-functions with no parameters or builtin parameters, the address expression
-encodes the declaration namespace, name and bare parameter list. A unique
-qualified function address retains its target through argument comparison,
-hashing and direct callback invocation. The anonymous-member corpus compares
-local symbols with Clang and exercises two callbacks with the same leaf name
-and signature in different namespaces, plus a global zero-argument callback.
+**Function templates** group arguments by primary parameter, including
+mid-list and trailing packs. Free functions encode canonical types (including
+member pointers and member-owned specializations), integral and character
+values, enums, nullptr, null pointers, deduced and dependent literals.
+Literal types drop top-level cv and preserve pointee cv and dependent pointer
+wrappers. Deduced parameters retain their declaration prefixes and empty packs.
+Ordinary member templates with type parameters validate the selected primary
+against the concrete layout. Owner prefixes, arguments and symbolic dependent
+signatures share one substitution table and reuse the longest matching prefix.
 
-Direct member-pointer arguments of class templates use the canonical
-declaring class and member ordinal for fields and ordinary unqualified
-methods of namespace-scope records. The Itanium encoder checks the class
-against the declared template parameter and the selected field type or
-method signature against the published schema. Shallow constructor owners
-and full class imports share that pointer value. The ABI corpus compares
-local constructors and field readers plus named-namespace method readers
-with Clang, then exercises two fields and two methods of the same class.
+**Nested constructors and destructors.** Constructor selection uses the
+instantiated layout's declaration namespace. In-class destructors, including deferred bodies,
+share a concrete declaration and effective bindings across layout, definition
+and cleanup in primary instantiations and selected partial specializations.
+The latter publish the owner through the lazy nested-type registry.
+Translation-unit-local classes without virtual bases emit only local `C2`/`D2`
+variants. Named-namespace controls cover complete-object `C1`/`D1`.
 
-On the Itanium path, a nested class in an ordinary primary template
-instantiation gets its own destructor declaration for an in-class definition,
-including deferred bodies. The layout and the instantiated class share that
-declaration, so definitions and automatic cleanup calls use the enclosing
-specialization's canonical arguments. The ABI corpus checks distinct
-`Outer<int>::Inner` and `Outer<long long>::Inner` destructors, named-namespace
-`D1` and anonymous-namespace local `D2` symbols, and cleanup effects that
-depend on the enclosing argument. The COFF control pins the existing name.
+### Itanium RTTI and ELF binding
 
-A nested class in a selected class-template partial specialization now owns the
-same concrete destructor on the Itanium path. The specialization publishes its
-declaration to the lazy nested-type entry, and the instantiated nested class
-attaches that declaration as its owner so canonical names reach the selected
-specialization's arguments. The destructor declaration, layout, lazy registry and
-generated body share the concrete owner and its effective bindings. The ABI
-corpus checks distinct `Outer<int*>::Inner` and `Outer<long long*>::Inner`
-destructors in named and anonymous namespaces against clang, ELF local binding
-for the anonymous case, cleanup bodies that use the deduced argument, and the
-unchanged COFF spelling.
+RTTI and vtable names use published namespace and `EntityId` owner chains for
+plain and nested classes, `TemplateDeclId` for namespace-owned primaries and
+canonical arguments for specializations. Each anonymous namespace contributes
+`12_GLOBAL__N_1`, including inside named or anonymous namespaces. Functions,
+vtables, RTTI and data use local binding according to owner identity. Static
+data members take locality from their class and retain compatibility names.
+COFF ignores ELF locality metadata.
 
-On the Itanium path, a nested constructor of a class-template instantiation now
-uses the declaration namespace published on its instantiated record layout, not
-only the owner `TypeInfo` namespace. An anonymous-namespace owner therefore
-publishes the base-object `C2` instead of `C1` when it has no virtual bases,
-matching clang's single-body omission for a translation-unit-local class. Named
-owners keep the existing complete-object `C1`. The ABI corpus checks distinct
-`Outer<int>::Inner` and `Outer<long long>::Inner` constructors in named and
-anonymous namespaces against clang, ELF local binding and construction-call
-relocations for the anonymous case, and construction effects that depend on the
-enclosing argument. The COFF control pins the unchanged nested-constructor
-spelling.
+The ELF writer prefixes non-unique RTTI name bytes with libstdc++'s `*` marker
+while preserving symbol names and public `type_info::name()`. Private secondary
+vtables and vptr relocations share a name derived from complete and base
+vtable symbols plus subobject offset. Contextual base lookup precedes shared
+short-name aliases. Synthetic reference temporaries, string contents,
+member-function-pointer descriptors and virtual-base dispatch tables use
+local binding when their identity is translation-unit-specific.
 
-For Itanium RTTI and vtable type names, namespace-owned plain classes and nested
-class chains are reconstructed from the published namespace handle and
-declaration `EntityId` owner chain; namespace-owned class-template primaries use
-their `TemplateDeclId`. This covers global, named, and nested anonymous
-namespaces without inspecting a `TypeInfo` spelling. Class-template
-specializations continue through the existing canonical `TemplateDeclId` and
-`TypeId` owner encoder.
+### ABI regression coverage
 
-On ELF, vtables for plain classes and their nested classes in an anonymous
-namespace use the namespace component and local binding, including classes in
-named anonymous namespaces and same-named owner chains. Encodable class-template
-specializations use their canonical primary and arguments for the vtable owner.
-Canonical RTTI names that encode an anonymous namespace use local binding.
-The ELF writer prefixes their stored name bytes with the libstdc++ non-unique
-name marker `*`. The symbol spelling and public `type_info::name()` stay
-unchanged. A libstdc++ consumer compares descriptors from two FlashCpp objects
-for same-spelled anonymous classes, a derived class and a pointer, with a
-shared external class as the equality control.
-
-Private secondary vtables for anonymous-namespace owners also have local binding.
-Itanium secondary table definitions and vptr relocations share a private name
-formed from the complete and base primary vtable symbols and the subobject
-offset. The ABI corpus checks two same-named hierarchies under distinct
-namespace paths in one object and pins the existing COFF spelling separately.
-Unqualified base identifiers use contextual lookup before the shared short
-name alias. A layout regression gives same-named bases in sibling anonymous
-namespace paths different sizes so an incorrect base selection changes the result.
-
-ELF data definitions in anonymous namespaces use local binding from the
-published namespace registry identity; static data members use their published
-class owner's namespace identity. This covers nested anonymous namespaces,
-named namespaces nested inside anonymous namespaces, and same-named static data
-members under distinct owners. The ABI script checks matching anonymous data
-names and binding against Clang 18, verifies that source spellings containing
-`_GLOBAL__N_1` stay external, and relocatably links repeated anonymous data
-definitions. It checks class static-member binding while leaving their
-compatibility spellings unchanged. Synthetic reference temporaries, string
-contents, member-function-pointer descriptors, and virtual-base dispatch tables
-use local binding when their per-translation-unit identity requires it. The COFF
-writer ignores the locality metadata, so this ELF change does not alter COFF
-names or symbol storage classes; the existing COFF ABI script pins the
-anonymous-data compatibility spellings.
-
-The pinned corpus is checked against clang 18 spellings. Pinned COFF corpora
-check byte-for-byte names against Clang/MSVC. Constructor
-and operator-template coverage also checks call relocations; long-name coverage
-checks final-symbol hashing across definitions, references, exports, and RTTI.
-Gate 1 remains open on the
-[active ABI gaps](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).
+The pinned corpora compare Itanium names and ELF binding with Clang 18 and
+COFF symbol bytes with Clang/MSVC. Cases distinguish same-named owners and
+address targets, check call relocations and nested construction and cleanup
+effects, and cover long-name hashing across definitions, references, exports
+and RTTI. Multi-unit cases reverse specialization publication order, link
+repeated local definitions and check libstdc++ RTTI equality against a shared
+external class.
 
 ## Current state
 
@@ -625,15 +524,8 @@ These seed adjacent slices; the authoritative inventory is
   unity-only helpers are now shared inline helpers, and `-fstack-usage` can be
   collected from the modular build. The changed recursive-path frames are constant
   size and stay bounded with logical template depth.
-- **Callable ABI mangling:** Itanium and x64 MSVC function signatures use
-  canonical `TypeId`s for migrated callables, member pointers, and namespace-scope
-  and member-owned class-template specializations. Plain-class owners and
-  aliases to member-owned specializations share the owner reconstruction; plain
-  class special members also use canonical owners. Itanium tracks substitutions. MSVC tracks name and parameter back-references
-  in the symbol and in each template-id. The pinned Windows corpus checks COFF
-  symbol bytes against Clang. A multi-translation-unit test reverses the order
-  of specialization publication before linking the same signature. See
-  [remaining ABI work](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).
+- **Callable ABI mangling:** See [Boundary 3B coverage](#boundary-3b-implemented-coverage)
+  and [remaining ABI work](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).
 - **Pointer RTTI:** `typeid` carries the canonical pointer or member-pointer
   `TypeId` to the ELF and COFF writers; COFF descriptors coalesce across
   translation units. Class, nested-class and class-template operands now publish
