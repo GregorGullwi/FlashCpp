@@ -1,3 +1,5 @@
+#include <limits>
+
 #include "Parser.h"
 #include "IrGenerator.h"
 #include "BuiltinListInitNarrowing.h"
@@ -49,6 +51,28 @@ bool heapArrayNeedsCookie(const StructTypeInfo& record) {
 	return (record.has_vtable && hasStructVirtualDestructor(&record)) || (record.hasDestructor() && !hasStructTrivialDestructor(&record));
 }
 
+// [expr.new]: a new-type-id can denote an array through an alias, e.g.
+// `using Row = int[4]; new Row[2]` allocates Row[2], not int[2]. Legacy alias
+// type specifiers keep the extents in `array_dimensions()` while `size_in_bits()`
+// still describes the element type. Ordered declarators already fold every
+// extent into getTypeSpecSizeBits(), so only the legacy shape is multiplied here.
+int newAllocatedObjectSizeBits(const TypeSpecifierNode& type_spec) {
+	if (type_spec.has_ordered_declarator()) {
+		return getTypeSpecSizeBits(type_spec);
+	}
+	int size_bits = type_spec.runtime_pointer_depth() > 0 ? POINTER_SIZE_BITS : getTypeSpecSizeBits(type_spec);
+	if (!type_spec.is_array_object()) {
+		return size_bits;
+	}
+	for (const size_t extent : type_spec.array_dimensions()) {
+		if (size_bits <= 0 || extent == 0 || static_cast<size_t>(size_bits) > static_cast<size_t>(std::numeric_limits<int>::max()) / extent) {
+			throw InternalError("new-expression array object size is not representable");
+		}
+		size_bits *= static_cast<int>(extent);
+	}
+	return size_bits;
+}
+
 } // namespace
 
 ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
@@ -60,7 +84,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 	const TypeSpecifierNode& type_spec = newExpr.type_node().as<TypeSpecifierNode>();
 	const TypeCategory allocated_type_enum = type_spec.type();
 	const int pointer_depth = static_cast<int>(type_spec.runtime_pointer_depth());
-	const int size_in_bits = pointer_depth > 0 ? POINTER_SIZE_BITS : static_cast<int>(type_spec.size_in_bits());
+	const int size_in_bits = newAllocatedObjectSizeBits(type_spec);
 	const bool constructs_record = type_spec.category() == TypeCategory::Struct && pointer_depth == 0;
 
 	// Create a temporary variable for the result (pointer to allocated memory)

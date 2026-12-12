@@ -20,6 +20,7 @@ src/IrGenerator_Expr_Primitives.cpp	1
 src/IrGenerator_Helpers.cpp	2
 src/IrGenerator_Lambdas.cpp	4
 src/IrGenerator_MemberAccess.cpp	10
+src/IrGenerator_NewDeleteCast.cpp	1
 src/IrGenerator_Stmt_Control.cpp	2
 src/IrGenerator_Stmt_Decl.cpp	16
 src/IrGenerator_Visitors_Decl.cpp	7

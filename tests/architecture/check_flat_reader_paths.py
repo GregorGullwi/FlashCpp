@@ -59,6 +59,7 @@ FILE_REMOVAL_TARGETS = {
 	"src/IrGenerator_Helpers.cpp": "flat-projection-field-deletion",
 	"src/IrGenerator_Lambdas.cpp": "flat-projection-field-deletion",
 	"src/IrGenerator_MemberAccess.cpp": "flat-projection-field-deletion",
+	"src/IrGenerator_NewDeleteCast.cpp": "flat-projection-field-deletion",
 	"src/IrGenerator_Stmt_Control.cpp": "flat-projection-field-deletion",
 	"src/IrGenerator_Stmt_Decl.cpp": "flat-projection-field-deletion",
 	"src/IrGenerator_Visitors_Decl.cpp": "flat-projection-field-deletion",

@@ -115,6 +115,7 @@ src/IrGenerator_MemberAccess.cpp	if (base_type.pointer_levels().size() > 0) {	1	
 src/IrGenerator_MemberAccess.cpp	if (base_uses_array_elements && decl_ptr->array_size().has_value()) {	1	flat-projection-field-deletion
 src/IrGenerator_MemberAccess.cpp	operand_pointer_depth = static_cast<int>(sema_.typeContext().get(operand_slot->type_id).pointer_levels.size());	1	flat-projection-field-deletion
 src/IrGenerator_MemberAccess.cpp	return decl.array_dimension_count();	1	flat-projection-field-deletion
+src/IrGenerator_NewDeleteCast.cpp	for (const size_t extent : type_spec.array_dimensions()) {	1	flat-projection-field-deletion
 src/IrGenerator_Stmt_Control.cpp	auto array_size_node = array_decl.array_size();	1	flat-projection-field-deletion
 src/IrGenerator_Stmt_Control.cpp	if (element_type.array_dimensions().empty()) {	1	flat-projection-field-deletion
 src/IrGenerator_Stmt_Decl.cpp	auto eval_result = ConstExpr::Evaluator::evaluate(*decl.array_size(), ctx);	2	flat-projection-field-deletion
