@@ -1385,9 +1385,13 @@ Gate 1 remains open on these active gaps:
   the class layout, or a signature that still refers to an enclosing template
   parameter can also leave a `$hash` symbol. The separate explicit member
   specialization path does not yet share the instantiation encoder.
-- Non-integral non-type arguments cannot be composed by the shallow specialization
-  identity, leaving their owners with legacy `$hash` spellings. Pointer-NTTP
-  constructor codegen can also read a bad pointer at run time.
+- Itanium class-template owners can retain legacy `$hash` spellings for
+  pointer arguments with offsets, array or subobject addresses, static data
+  members, and targets without a published ordinary namespace variable
+  declaration. Explicit storage classes, const or non-arithmetic objects,
+  function and member pointers, floating and structural values also remain
+  outside the supported address path. Dereferencing a pointer template
+  argument in a constructor can still read a bad pointer at run time.
 - Out-of-line member definitions of a class template are sometimes not emitted
   (a constructor definition can be missing and the link fails), out-of-line
   definitions of a nested class fail to parse, and function-local classes still

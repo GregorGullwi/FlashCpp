@@ -172,6 +172,9 @@ uint8_t DeclarationBuilder::requestFlags(const FunctionDeclRequest& request) {
 
 uint8_t DeclarationBuilder::requestFlags(const ClassDeclRequest& request) {
 	uint8_t flags = 0;
+	if (request.kind == DeclKind::Variable && request.object_form == NamespaceObjectForm::Ordinary && !request.owner_id) {
+		flags |= DeclarationFlags::IsOrdinaryNamespaceObject;
+	}
 	if (request.is_definition) {
 		flags = static_cast<uint8_t>(flags | DeclarationFlags::IsDefinition);
 	}
@@ -674,9 +677,7 @@ PublishResult DeclarationBuilder::commitClassPublication(
 
 	const DeclId decl_id = allocateDeclaration(decl_record);
 	live_entity.latest_decl_id = decl_id;
-	if (hasFlag(prepared.flags_, DeclarationFlags::IsDefinition)) {
-		live_entity.flags = static_cast<uint8_t>(live_entity.flags | DeclarationFlags::IsDefinition);
-	}
+	live_entity.flags |= prepared.flags_ & (DeclarationFlags::IsDefinition | DeclarationFlags::IsOrdinaryNamespaceObject);
 
 	return PublishResult{PublishStatus::MergedRedeclaration, decl_id, entity_id};
 }
@@ -700,8 +701,8 @@ PublishResult DeclarationBuilder::publishVariable(
 	return publishClass(request, symbol_table);
 }
 
-EntityId publishVariableDeclarationIdentity(DeclarationBuilder& builder, const SymbolTable& symbol_table,
-	const DeclarationNode& declaration, ScopeId lexical_scope_id, OwnerId owner_id) {
+EntityId publishVariableDeclarationIdentity(DeclarationBuilder& builder, const SymbolTable& symbol_table, const DeclarationNode& declaration,
+	ScopeId lexical_scope_id, OwnerId owner_id, NamespaceObjectForm object_form) {
 	if (!lexical_scope_id || !declaration.identifier_token().handle().isValid()) {
 		return EntityId{};
 	}
@@ -719,6 +720,7 @@ EntityId publishVariableDeclarationIdentity(DeclarationBuilder& builder, const S
 	request.name = declaration.identifier_token().handle();
 	request.is_definition = false;
 	request.kind = DeclKind::Variable;
+	request.object_form = object_form;
 	request.owner_id = owner_id;
 	const PublishResult published = builder.publishVariable(request, symbol_table);
 	if (published.status == PublishStatus::Rejected) {

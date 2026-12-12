@@ -1172,9 +1172,18 @@ std::optional<Parser::ConstantValue> Parser::tryEvaluateConstantExpression(const
 	// block-scope or class-owned declaration has no publishable owner, so the
 	// payload keeps no target and must not later be accepted as template-argument
 	// identity.
-	auto publishObjectTarget = [&](const DeclarationNode& declaration) {
+	auto publishObjectTarget = [](const DeclarationNode& declaration, const VariableDeclarationNode* variable) {
 		const ScopeId declaration_scope = declaration.has_lexical_scope_id() ? declaration.lexical_scope_id() : ScopeId{};
-		return publishVariableDeclarationIdentity(requireFrontendContext().declarationBuilder(), gSymbolTable, declaration, declaration_scope, OwnerId{});
+		const TypeSpecifierNode& type = declaration.type_specifier_node();
+		NamespaceObjectForm form = NamespaceObjectForm::Unspecified;
+		// A bare declaration does not establish storage or language linkage. Array decay
+		// and reference binding also need a different address representation.
+		if (variable != nullptr && variable->storage_class() == StorageClass::None && !variable->is_thread_local() && !variable->is_constexpr() &&
+			!variable->has_outer_template_bindings() && (variable->linkage() == Linkage::None || variable->linkage() == Linkage::CPlusPlus) &&
+			isArithmeticType(type.category()) && !type.is_const() && !type.is_reference() && !type.is_array() && type.runtime_pointer_depth() == 0) {
+			form = NamespaceObjectForm::Ordinary;
+		}
+		return publishVariableDeclarationIdentity(requireFrontendContext().declarationBuilder(), gSymbolTable, declaration, declaration_scope, OwnerId{}, form);
 	};
 	auto inferMemberPointerClassNameFromNode =
 		[&](const ASTNode& node, const auto& self) -> StringHandle {
@@ -1227,7 +1236,7 @@ std::optional<Parser::ConstantValue> Parser::tryEvaluateConstantExpression(const
 		} else if (eval_result.pointer_to_var.isValid()) {
 			EntityId object_target{};
 			if (eval_result.source_declaration != nullptr) {
-				object_target = publishObjectTarget(eval_result.source_declaration->declaration());
+				object_target = publishObjectTarget(eval_result.source_declaration->declaration(), eval_result.source_declaration);
 			}
 			value.identity = FlashCpp::NonTypeValueIdentity::makeObjectPointer(
 				value.type_index,
@@ -1693,7 +1702,7 @@ std::optional<Parser::ConstantValue> Parser::tryEvaluateConstantExpression(const
 					if (declaration != nullptr) {
 						const TypeSpecifierNode& type_node = declaration->type_specifier_node();
 						const TypeIndex pointee_type = type_node.type_index();
-						const EntityId object_target = publishObjectTarget(*declaration);
+						const EntityId object_target = publishObjectTarget(*declaration, sym->get_if<VariableDeclarationNode>());
 						auto identity = FlashCpp::NonTypeValueIdentity::makeObjectPointer(pointee_type, entity_handle, 0, object_target);
 						FLASH_LOG(Templates, Trace, "Address-of variable '", id.name(), "' evaluated as ObjectPointer identity");
 						return ConstantValue{0, type_node.type(), pointee_type, identity};
@@ -1714,7 +1723,7 @@ std::optional<Parser::ConstantValue> Parser::tryEvaluateConstantExpression(const
 						: &symbol.as<DeclarationNode>();
 					const TypeSpecifierNode& type_node = declaration->type_specifier_node();
 					const TypeIndex pointee_type = type_node.type_index();
-					const EntityId object_target = publishObjectTarget(*declaration);
+					const EntityId object_target = publishObjectTarget(*declaration, symbol.get_if<VariableDeclarationNode>());
 					auto identity = FlashCpp::NonTypeValueIdentity::makeObjectPointer(
 						pointee_type, qualified->nameHandle(), 0, object_target);
 					FLASH_LOG(Templates, Trace, "Address-of qualified variable evaluated as ObjectPointer identity");
@@ -1744,9 +1753,8 @@ std::optional<Parser::ConstantValue> Parser::tryEvaluateConstantExpression(const
 							const ScopeId member_scope = declaration->has_lexical_scope_id()
 								? declaration->lexical_scope_id()
 								: owner->declaration_node != nullptr ? owner->declaration_node->lexical_scope_id() : ScopeId{};
-							const EntityId object_target = publishVariableDeclarationIdentity(
-								requireFrontendContext().declarationBuilder(), gSymbolTable, *declaration, member_scope,
-								ownerIdFromClassEntity(resolved->member_owner_entity));
+							const EntityId object_target = publishVariableDeclarationIdentity(requireFrontendContext().declarationBuilder(), gSymbolTable,
+								*declaration, member_scope, ownerIdFromClassEntity(resolved->member_owner_entity), NamespaceObjectForm::Unspecified);
 							if (object_target) {
 								const TypeIndex pointee_type = member->type_index;
 								auto identity = FlashCpp::NonTypeValueIdentity::makeObjectPointer(
