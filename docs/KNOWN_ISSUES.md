@@ -187,9 +187,10 @@ reported at the member-name token.
 
 ## Base resolution still depends on registry keys
 
-Class-template materialization can return only a generated name, including
-when reconstructing a cached specialization with default arguments. Such bases
-still need a registry lookup. Qualified member selection and deferred replay
+In-flight and dependent base requests can lack a concrete class result and
+still need a registry key. Some instantiator cache probes use the generated
+name to find an existing type. Signature replay and member-alias callbacks
+still take only the declaration. Qualified member selection and deferred replay
 also use owner-relative keys. The legacy lookup for unresolved names can still
 accept short aliases and namespace suffixes outside the intended scope. Removing
 these paths requires publishing the selected specialization and member identity

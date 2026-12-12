@@ -251,6 +251,15 @@ checks the selected type directly, and registration records the same `TypeIndex`
 on the declaration and layout. The layout regression distinguishes a selector
 from its larger member alias target and includes a dependent replay control.
 
+Class instantiation returns a declaration for AST processing separately from
+the selected class `TypeIndex`. The registry records that index with the cached
+declaration for primary, partial and exact specializations. A cache hit can
+therefore supply the base type without emitting a second declaration or
+reconstructing default arguments in the base parser. The regression covers
+same-named templates in different namespaces, omitted and explicit defaults,
+alias forwarding and dependent replay. A second case explicitly instantiates
+a class after its use as a base has already populated the cache.
+
 Canonical inheritance is published as `TypeId` class-base schemas, including the
 finalized ABI virtual-base table. Publication is transactional and rejects
 conflicting order, duplicate targets, and self edges. AstToIr derived-to-base

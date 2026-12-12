@@ -410,13 +410,12 @@ Parser::MemberPointerOwnerParse Parser::parseMemberPointerOwnerAfterName(
 			transaction.commit();
 		}
 	}
-	if (auto instantiated = try_instantiate_class_template(primary, *args);
-		instantiated.has_value() && instantiated->is<StructDeclarationNode>()) {
-		registerAndNormalizeLateMaterializedTopLevelNode(*instantiated);
-		parsed.specialization_node = *instantiated;
+	auto instance = try_instantiate_class_template(primary, *args, false);
+	if (instance.declaration) {
+		registerAndNormalizeLateMaterializedTopLevelNode(*instance.declaration);
+		parsed.specialization_node = instance.declaration;
 	}
-	parsed.spelling = StringTable::getOrInternStringHandle(
-		get_instantiated_class_name(primary, *args));
+	parsed.spelling = instance.name().isValid() ? instance.name() : StringTable::getOrInternStringHandle(get_instantiated_class_name(primary, *args));
 	return parsed;
 }
 
@@ -2865,15 +2864,8 @@ bool Parser::bareQualifiedTerminalIsValue(const TypeInfo* owner) {
 			return restore_before_return(false);
 		}
 
-		std::optional<ASTNode> instantiated = try_instantiate_class_template(template_name, *template_args, false);
-		const TypeInfo* instantiated_owner = nullptr;
-		if (instantiated.has_value() && instantiated->is<StructDeclarationNode>()) {
-			const StructDeclarationNode& instantiated_struct = instantiated->as<StructDeclarationNode>();
-			instantiated_owner = findTypeByName(instantiated_struct.semantic_name());
-			if (instantiated_owner == nullptr) {
-				instantiated_owner = findTypeByName(instantiated_struct.name());
-			}
-		}
+		auto instance = try_instantiate_class_template(template_name, *template_args, false);
+		const TypeInfo* instantiated_owner = instance.typeInfo();
 		if (instantiated_owner == nullptr) {
 			const StringHandle instantiated_name = StringTable::getOrInternStringHandle(get_instantiated_class_name(template_name, *template_args));
 			instantiated_owner = findTypeByName(instantiated_name);

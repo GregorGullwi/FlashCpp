@@ -1889,12 +1889,10 @@ ExpressionSubstitutor::materializeDependentQualifiedRecordOwner(
 					(materialized_owner.resolved_type_info == nullptr ||
 					 !materialized_owner.resolved_type_info->name().isValid()) &&
 					(!owner_args.empty() || owner_is_registered_template(owner_name))) {
-					if (auto instantiated_owner = parser_.try_instantiate_class_template(owner_name, owner_args);
-						instantiated_owner.has_value() && instantiated_owner->is<StructDeclarationNode>()) {
-						materialized_owner.instantiated_name =
-							StringTable::getStringView(instantiated_owner->as<StructDeclarationNode>().name());
-						materialized_owner.resolved_type_info = findTypeByName(
-							StringTable::getOrInternStringHandle(materialized_owner.instantiated_name));
+					auto owner_result = parser_.try_instantiate_class_template(owner_name, owner_args, false);
+					if (owner_result.name().isValid()) {
+						materialized_owner.instantiated_name = owner_result.name().view();
+						materialized_owner.resolved_type_info = owner_result.typeInfo();
 					}
 					if (materialized_owner.instantiated_name.empty()) {
 						materialized_owner =
@@ -1971,12 +1969,10 @@ ExpressionSubstitutor::materializeDependentQualifiedRecordOwner(
 			if (force_materialize_empty_owner) {
 				materialized_owner = {};
 			}
-			if (auto instantiated_owner = parser_.try_instantiate_class_template(owner_name, owner_args);
-				instantiated_owner.has_value() && instantiated_owner->is<StructDeclarationNode>()) {
-				materialized_owner.instantiated_name =
-					StringTable::getStringView(instantiated_owner->as<StructDeclarationNode>().name());
-				materialized_owner.resolved_type_info = findTypeByName(
-					StringTable::getOrInternStringHandle(materialized_owner.instantiated_name));
+			auto owner_result = parser_.try_instantiate_class_template(owner_name, owner_args, false);
+			if (owner_result.name().isValid()) {
+				materialized_owner.instantiated_name = owner_result.name().view();
+				materialized_owner.resolved_type_info = owner_result.typeInfo();
 			}
 			if (materialized_owner.instantiated_name.empty()) {
 				materialized_owner =
@@ -2117,43 +2113,17 @@ ExpressionSubstitutor::materializeDependentQualifiedMemberPrefixOwner(
 			}
 			materialized_prefix_chain.push_back(templated_member_access);
 
-			const TypeInfo* instantiated_member_type = nullptr;
-			StringHandle instantiated_member_name;
-			if (std::optional<ASTNode> instantiated_member_template =
-					parser_.templateEngine().tryInstantiateClassTemplate(
-						qualified_owner_name,
-						member_args,
-						false);
-				instantiated_member_template.has_value() &&
-				instantiated_member_template->is<StructDeclarationNode>()) {
-				const StructDeclarationNode& instantiated_declaration =
-					instantiated_member_template->as<StructDeclarationNode>();
-				instantiated_member_name = instantiated_declaration.semantic_name();
-				parser_.registerAndNormalizeLateMaterializedTopLevelNode(
-					*instantiated_member_template);
-				instantiated_member_type = findTypeByName(instantiated_member_name);
-				if (instantiated_member_type == nullptr &&
-					instantiated_declaration.semantic_name() != instantiated_declaration.name()) {
-					instantiated_member_name = instantiated_declaration.name();
-					instantiated_member_type = findTypeByName(instantiated_member_name);
-				}
+			auto member_result = parser_.templateEngine().tryInstantiateClassTemplate(qualified_owner_name, member_args, false);
+			if (member_result.declaration) {
+				parser_.registerAndNormalizeLateMaterializedTopLevelNode(*member_result.declaration);
 			}
-
-			Parser::AliasTemplateMaterializationResult materialized_member_owner =
-				parser_.resolveCanonicalInstantiatedOwnerForLookup(
-					qualified_owner_name,
-					std::span<const TemplateTypeArg>(
-						member_args.data(),
-						member_args.size()));
-			// The declaration that was just instantiated is the semantic
-			// identity; its spelling is derived from the published TypeInfo when
-			// available so a separate canonical qualification such as
-			// Derived::Inner cannot override the concrete member-template
-			// instance.
-			const TypeInfo* next_owner_type =
-				instantiated_member_type != nullptr
-					? instantiated_member_type
-					: materialized_member_owner.resolved_type_info;
+			const StringHandle instantiated_member_name = member_result.name();
+			const TypeInfo* next_owner_type = member_result.typeInfo();
+			Parser::AliasTemplateMaterializationResult materialized_member_owner;
+			if (next_owner_type == nullptr) {
+				materialized_member_owner = parser_.resolveCanonicalInstantiatedOwnerForLookup(qualified_owner_name, member_args);
+				next_owner_type = materialized_member_owner.resolved_type_info;
+			}
 			StringHandle next_owner_handle;
 			if (next_owner_type != nullptr && next_owner_type->name().isValid()) {
 				next_owner_handle = next_owner_type->name();

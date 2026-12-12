@@ -3253,11 +3253,9 @@ ParseResult Parser::parse_postfix_expression(ExpressionContext context) {
 				// This handles patterns like: std::is_integral<int>::value
 				if (!has_variable_template) {
 					FLASH_LOG(Templates, Debug, "Attempting class template instantiation for: ", qualified_name);
-					auto instantiation_result = try_instantiate_class_template(qualified_name, *template_args);
-					// Update the type_name to use the fully instantiated name (with defaults filled in)
-					if (instantiation_result.has_value() && instantiation_result->is<StructDeclarationNode>()) {
-						const StructDeclarationNode& inst_struct = instantiation_result->as<StructDeclarationNode>();
-						std::string_view instantiated_name = StringTable::getStringView(inst_struct.name());
+					auto instantiation_result = try_instantiate_class_template(qualified_name, *template_args, false);
+					if (instantiation_result.name().isValid()) {
+						std::string_view instantiated_name = instantiation_result.name().view();
 						// Replace the base template name in namespaces with the instantiated name
 						if (!namespaces.empty()) {
 							namespaces.back() = StringType<32>(instantiated_name);

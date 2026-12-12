@@ -35,10 +35,7 @@ public:
 		std::span<const TemplateTypeArg> explicit_types,
 		std::span<const TypeSpecifierNode> arg_types);
 
-	std::optional<ASTNode> tryInstantiateClassTemplate(
-		std::string_view template_name,
-		std::span<const TemplateTypeArg> template_args,
-		bool force_eager);
+	Parser::ClassInstantiationResult tryInstantiateClassTemplate(std::string_view template_name, std::span<const TemplateTypeArg> template_args, bool force_eager);
 
 	std::optional<ASTNode> tryInstantiateVariableTemplate(
 		std::string_view template_name,
@@ -217,12 +214,10 @@ inline std::optional<ASTNode> TemplateEngine::tryInstantiateTemplateExplicit(
 	return parser().try_instantiate_template_explicit(template_name, explicit_types, arg_types);
 }
 
-inline std::optional<ASTNode> TemplateEngine::tryInstantiateClassTemplate(
-	std::string_view template_name,
-	std::span<const TemplateTypeArg> template_args,
+inline Parser::ClassInstantiationResult TemplateEngine::tryInstantiateClassTemplate(std::string_view template_name, std::span<const TemplateTypeArg> args,
 	bool force_eager) {
 	recordTemplateEngineOldEngineRoute();
-	return parser().try_instantiate_class_template(template_name, template_args, force_eager);
+	return parser().try_instantiate_class_template(template_name, args, force_eager);
 }
 
 inline std::optional<ASTNode> TemplateEngine::tryInstantiateVariableTemplate(

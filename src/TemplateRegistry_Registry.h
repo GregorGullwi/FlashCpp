@@ -414,7 +414,7 @@ public:
 					template_arguments);
 			auto instantiation = instantiations_.find(key);
 			if (instantiation != instantiations_.end()) {
-				return structDeclaration(instantiation->second);
+				return structDeclaration(instantiation->second.node);
 			}
 		}
 		return nullptr;
@@ -457,7 +457,7 @@ public:
 					template_arguments);
 			auto instantiation = instantiations_.find(key);
 			if (instantiation != instantiations_.end()) {
-				return structDeclaration(instantiation->second);
+				return structDeclaration(instantiation->second.node);
 			}
 		}
 		return nullptr;
@@ -609,24 +609,27 @@ public:
 
 	// Get an existing instantiation
 	std::optional<ASTNode> getInstantiation(const FlashCpp::TemplateInstantiationKey& key) const {
+		TypeIndex ignored;
+		return getInstantiation(key, ignored);
+	}
+
+	std::optional<ASTNode> getInstantiation(const FlashCpp::TemplateInstantiationKey& key, TypeIndex& class_type) const {
 		auto it = instantiations_.find(key);
 		if (it != instantiations_.end()) {
-			return it->second;
+			class_type = it->second.class_type;
+			return it->second.node;
 		}
+		class_type = {};
 		return std::nullopt;
 	}
 
 	// Register a new instantiation
 	void registerInstantiation(const FlashCpp::TemplateInstantiationKey& key, ASTNode instantiated_node) {
-		instantiations_[key] = instantiated_node;
+		instantiations_[key] = {instantiated_node, {}};
 	}
 
-	// Convenience method: register instantiation using template name and TemplateTypeArg args
-	void registerInstantiation(StringHandle template_name,
-							   std::span<const TemplateTypeArg> args,
-							   ASTNode instantiated_node) {
-		auto key = FlashCpp::makeInstantiationKey(template_name, args);
-		instantiations_[key] = instantiated_node;
+	void registerClassInstantiation(const FlashCpp::TemplateInstantiationKey& key, ASTNode node, TypeIndex class_type) {
+		instantiations_[key] = {node, class_type};
 	}
 
 	// Convenience method: lookup instantiation using template name and TemplateTypeArg args
@@ -1434,7 +1437,11 @@ private:
 
 	// TypeIndex-based template instantiation cache
 	// Uses TemplateInstantiationKey for O(1) lookup without string concatenation
-	std::unordered_map<FlashCpp::TemplateInstantiationKey, ASTNode, FlashCpp::TemplateInstantiationKeyHash> instantiations_;
+	struct CachedInstantiation {
+		ASTNode node;
+		TypeIndex class_type;
+	};
+	std::unordered_map<FlashCpp::TemplateInstantiationKey, CachedInstantiation, FlashCpp::TemplateInstantiationKeyHash> instantiations_;
 
 	// Per-overload SFINAE substitution-failure memo.  See markFailedInstantiation.
 	std::unordered_set<FailedInstantiationKey, FailedInstantiationKeyHash> failed_instantiations_;

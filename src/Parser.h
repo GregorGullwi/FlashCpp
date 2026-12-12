@@ -2933,9 +2933,12 @@ std::optional<CallArgDeductionInfo> buildDeductionMapFromCallArgs(
 						[this](const ASTNode& expr, std::span<const ASTNode> params, std::span<const TemplateTypeArg> args) {
 							return this->evaluateDependentNTTPExpression(expr, params, args);
 						});
-				auto instantiated_base = try_instantiate_class_template(base_template_name, concrete_base_args);
-				if (instantiated_base.has_value() && instantiated_base->is<StructDeclarationNode>()) {
-					registerAndNormalizeLateMaterializedTopLevelNode(*instantiated_base);
+				auto instantiated_base = try_instantiate_class_template(base_template_name, concrete_base_args, false);
+				if (instantiated_base.declaration) {
+					registerAndNormalizeLateMaterializedTopLevelNode(*instantiated_base.declaration);
+				}
+				if (instantiated_base.name().isValid()) {
+					return instantiated_base.name();
 				}
 				std::string_view instantiated_base_name =
 					get_instantiated_class_name(base_template_name, concrete_base_args);
@@ -3043,7 +3046,10 @@ std::optional<CallArgDeductionInfo> buildDeductionMapFromCallArgs(
 					[this](const ASTNode& expr, std::span<const ASTNode> params, std::span<const TemplateTypeArg> args) {
 						return this->evaluateDependentNTTPExpression(expr, params, args);
 					});
-			try_instantiate_class_template(nested_template_name, nested_args);
+			auto nested_result = try_instantiate_class_template(nested_template_name, nested_args, false);
+			if (nested_result.name().isValid()) {
+				return nested_result.name();
+			}
 			std::string_view instantiated_nested_name =
 				get_instantiated_class_name(nested_template_name, nested_args);
 			if (instantiated_nested_name.empty()) {
@@ -3263,11 +3269,31 @@ std::optional<CallArgDeductionInfo> buildDeductionMapFromCallArgs(
 		const StructTypeInfo* struct_info,
 		StringHandle candidate_name,
 		TypeIndex owner_type_index);
-	std::optional<ASTNode> try_instantiate_class_template(std::string_view template_name, std::span<const TemplateTypeArg> template_args, bool force_eager = false);	// NEW: Instantiate class template
-	std::optional<ASTNode> try_instantiate_class_template_body(std::string_view template_name, std::span<const TemplateTypeArg> template_args,
-		bool force_eager, bool skip_dependency_worklist);
+	struct ClassInstantiationResult {
+		std::optional<ASTNode> declaration;
+		TypeIndex class_type;
+
+		const TypeInfo* typeInfo() const {
+			return tryGetTypeInfo(class_type);
+		}
+
+		StringHandle name() const {
+			if (const TypeInfo* type = typeInfo()) {
+				return type->name();
+			}
+			if (declaration && declaration->is<StructDeclarationNode>()) {
+				return declaration->as<StructDeclarationNode>().name();
+			}
+			return {};
+		}
+	};
+	[[nodiscard]] ClassInstantiationResult try_instantiate_class_template(std::string_view template_name, std::span<const TemplateTypeArg> template_args,
+		bool force_eager);
+	std::optional<ASTNode> try_instantiate_class_template_body(std::string_view template_name, std::span<const TemplateTypeArg> template_args, bool force_eager,
+		bool skip_dependency_worklist, TypeIndex& result_type);
 	bool preinstantiate_class_template_dependencies(std::string_view template_name, std::span<const TemplateTypeArg> filled_args);
-	std::optional<ASTNode> instantiate_full_specialization(std::string_view template_name, std::span<const TemplateTypeArg> template_args, ASTNode& spec_node);  // Instantiate full specialization
+	std::optional<ASTNode> instantiate_full_specialization(std::string_view template_name, std::span<const TemplateTypeArg> template_args, ASTNode& spec_node,
+		TypeIndex& result_type);
 	std::optional<ASTNode> try_instantiate_variable_template(
 		std::string_view template_name,
 		std::span<const TemplateTypeArg> template_args,
@@ -3479,9 +3505,7 @@ std::optional<CallArgDeductionInfo> buildDeductionMapFromCallArgs(
 		}
 		throw InternalError("Unhandled template instantiation mode for struct participation");
 	}
-	void promoteCachedClassTemplateInstantiationForCurrentUse(
-		TypeInfo* type_info,
-		const ASTNode* cached_node);
+	void promoteCachedClassTemplateInstantiationForCurrentUse(TypeIndex class_type, const ASTNode* cached_node);
 	bool isHardUseLikeInstantiationMode() const;
 	bool isTemplateInstantiationFailureProbeMode() const;
 	TemplateSubstitutionFailurePolicy currentTemplateSubstitutionFailurePolicy() const;
@@ -4414,7 +4438,7 @@ public:	// Public methods for template instantiation
 		std::string_view template_name,
 		std::span<const TemplateTypeArg> template_args,
 		bool force_eager = false) {
-		return try_instantiate_class_template(template_name, template_args, force_eager);
+		return try_instantiate_class_template(template_name, template_args, force_eager).declaration;
 	}
 
 private:	 // Resume private methods

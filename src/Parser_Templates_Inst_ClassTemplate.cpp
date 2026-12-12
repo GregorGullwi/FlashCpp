@@ -469,20 +469,11 @@ TemplateInstantiationAttemptScope::~TemplateInstantiationAttemptScope() {
 	}
 }
 
-void Parser::promoteCachedClassTemplateInstantiationForCurrentUse(
-	TypeInfo* type_info,
-	const ASTNode* cached_node) {
+void Parser::promoteCachedClassTemplateInstantiationForCurrentUse(TypeIndex class_type, const ASTNode* cached_node) {
 	if (template_instantiation_mode_ != TemplateInstantiationMode::HardUse) {
 		return;
 	}
-	if ((!type_info || !type_info->getStructInfo()) && cached_node &&
-		cached_node->is<StructDeclarationNode>()) {
-		auto type_it = getTypesByNameMap().find(
-			cached_node->as<StructDeclarationNode>().name());
-		if (type_it != getTypesByNameMap().end()) {
-			type_info = type_it->second;
-		}
-	}
+	TypeInfo* type_info = tryGetTypeInfoMut(class_type);
 	if (!type_info || !type_info->getStructInfo()) {
 		return;
 	}
@@ -1169,10 +1160,7 @@ bool Parser::preinstantiate_class_template_dependencies(std::string_view templat
 								effective_pattern_arguments,
 								[this](std::string_view concrete_name, std::span<const TemplateTypeArg> concrete_args) {
 									auto instantiated = try_instantiate_class_template(concrete_name, concrete_args, false);
-									if (instantiated.has_value() && instantiated->is<StructDeclarationNode>()) {
-										return StringTable::getStringView(instantiated->as<StructDeclarationNode>().name());
-									}
-									return std::string_view{};
+									return instantiated.name().isValid() ? instantiated.name().view() : std::string_view{};
 								});
 							materialized_argument.has_value()) {
 							concrete_argument = std::move(*materialized_argument);
@@ -1328,7 +1316,7 @@ bool Parser::preinstantiate_class_template_dependencies(std::string_view templat
 				};
 				for (size_t index = 0; index + 1 < worklist.scratch.postorder.size(); ++index) {
 					BaseInstantiationRequest& request = worklist.storage.requests[worklist.scratch.postorder[index]];
-					std::optional<ASTNode> materialized;
+					ClassInstantiationResult materialized{};
 					if (request.owner_request != kNoBaseInstantiationRequest) {
 						const BaseInstantiationRequest& owner_request = worklist.storage.requests[request.owner_request];
 						std::optional<OuterTemplateBinding> owner_binding =
@@ -1345,13 +1333,11 @@ bool Parser::preinstantiate_class_template_dependencies(std::string_view templat
 					} else {
 						materialized = instantiate_request(request);
 					}
-					if (materialized.has_value() &&
-						materialized->is<StructDeclarationNode>()) {
-						request.instantiated_name = materialized->as<StructDeclarationNode>().name();
-						if (shouldCommitTemplateInstantiationArtifacts()) {
-							registerAndNormalizeLateMaterializedTopLevelNode(*materialized);
-						}
-					} else {
+					if (materialized.declaration && shouldCommitTemplateInstantiationArtifacts()) {
+						registerAndNormalizeLateMaterializedTopLevelNode(*materialized.declaration);
+					}
+					request.instantiated_name = materialized.name();
+					if (!request.instantiated_name.isValid()) {
 						request.instantiated_name = StringTable::getOrInternStringHandle(
 							get_instantiated_class_name(
 								StringTable::getStringView(request.template_name),
@@ -1367,28 +1353,10 @@ bool Parser::preinstantiate_class_template_dependencies(std::string_view templat
 std::string_view Parser::instantiateAndResolveBaseName(std::string_view base_template_name,
 	std::span<TemplateTypeArg> base_args, bool force_eager_instantiation) {
 	auto result = try_instantiate_class_template(base_template_name, base_args, force_eager_instantiation);
-	if (result.has_value() && result->is<StructDeclarationNode>()) {
-		if (shouldCommitTemplateInstantiationArtifacts()) {
-			registerAndNormalizeLateMaterializedTopLevelNode(*result);
-		}
-		return StringTable::getStringView(result->as<StructDeclarationNode>().name());
+	if (result.declaration && shouldCommitTemplateInstantiationArtifacts()) {
+		registerAndNormalizeLateMaterializedTopLevelNode(*result.declaration);
 	}
-	std::string_view resolved_name = get_instantiated_class_name(base_template_name, base_args);
-	if (!base_template_name.empty()) {
-		auto lookup_cached_instantiation = [&](std::string_view lookup_name) -> std::optional<ASTNode> {
-			return gTemplateRegistry.getInstantiation(StringTable::getOrInternStringHandle(lookup_name), base_args);
-		};
-		auto registry_hit = lookup_cached_instantiation(base_template_name);
-		if (!registry_hit.has_value()) {
-			if (size_t last_colon = base_template_name.rfind("::"); last_colon != std::string_view::npos) {
-				registry_hit = lookup_cached_instantiation(base_template_name.substr(last_colon + 2));
-			}
-		}
-		if (registry_hit.has_value() && registry_hit->is<StructDeclarationNode>()) {
-			resolved_name = StringTable::getStringView(registry_hit->as<StructDeclarationNode>().name());
-		}
-	}
-	return resolved_name;
+	return result.name().isValid() ? result.name().view() : get_instantiated_class_name(base_template_name, base_args);
 }
 
 void Parser::replayDeferredTemplateBasesForPattern(
@@ -1674,15 +1642,19 @@ void Parser::replayDeferredTemplateBasesForPattern(
 	}
 }
 
-std::optional<ASTNode> Parser::try_instantiate_class_template(std::string_view template_name,
-	std::span<const TemplateTypeArg> template_args, bool force_eager) {
-	const bool non_type_only = !template_args.empty() && std::ranges::all_of(template_args,
-		[](const TemplateTypeArg& argument) { return argument.is_value && !argument.is_dependent && !argument.is_pack; });
+// The declaration controls emission. A committed cache hit publishes its type without re-emitting a declaration.
+Parser::ClassInstantiationResult Parser::try_instantiate_class_template(std::string_view template_name, std::span<const TemplateTypeArg> template_args,
+	bool force_eager) {
+	const bool non_type_only = !template_args.empty() && std::ranges::all_of(template_args, [](const TemplateTypeArg& argument) {
+		return argument.is_value && !argument.is_dependent && !argument.is_pack;
+	});
 	const bool preflighted = non_type_only && preinstantiate_class_template_dependencies(template_name, template_args);
-	return try_instantiate_class_template_body(template_name, template_args, force_eager, preflighted);
+	ClassInstantiationResult result{};
+	result.declaration = try_instantiate_class_template_body(template_name, template_args, force_eager, preflighted, result.class_type);
+	return result;
 }
-std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_view template_name,
-	std::span<const TemplateTypeArg> template_args, bool force_eager, bool skip_dependency_worklist) {
+std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_view template_name, std::span<const TemplateTypeArg> template_args,
+	bool force_eager, bool skip_dependency_worklist, TypeIndex& class_result_type) {
 #if WITH_PARSER_RUNTIME_STATS
 	FLASHCPP_PARSER_RUNTIME_PHASE(ClassTemplateInstantiation);
 #endif
@@ -1814,7 +1786,9 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			std::string_view concrete_name = StringTable::getStringView(subst.concrete_template_name);
 			FLASH_LOG(Templates, Trace, "Redirecting template template param '", template_name,
 						"' -> '", concrete_name, "'");
-			return try_instantiate_class_template(concrete_name, template_args, force_eager);
+			auto redirected = try_instantiate_class_template(concrete_name, template_args, force_eager);
+			class_result_type = redirected.class_type;
+			return redirected.declaration;
 		}
 	}
 
@@ -1873,7 +1847,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			StringHandle template_name_handle = StringTable::getOrInternStringHandle(normalized_template_name);
 			FlashCpp::TemplateInstantiationKey cache_key =
 				FlashCpp::makeInstantiationKey(template_name_handle, template_args);
-			auto cached = gTemplateRegistry.getInstantiation(cache_key);
+			TypeIndex cached_type;
+			auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);
 			if (cached.has_value()) {
 				const StructDeclarationNode* cached_struct = getCachedTemplateStructDecl(&cached.value());
 				bool current_wants_full = (template_instantiation_mode_ != TemplateInstantiationMode::ShapeOnly);
@@ -1889,7 +1864,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 					if (cached_is_shape_only || cached_failed_substitution) {
 						return cached;
 					}
-					promoteCachedClassTemplateInstantiationForCurrentUse(nullptr, &*cached);
+					class_result_type = cached_type;
+					promoteCachedClassTemplateInstantiationForCurrentUse(cached_type, &*cached);
 					return std::nullopt;
 				}
 			}
@@ -2059,7 +2035,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		auto exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, template_args);
 		if (exact_spec.has_value()) {
 			FLASH_LOG(Templates, Trace, "Found exact specialization for ", template_name, " with ", template_args.size(), " args before cache lookup");
-			return instantiate_full_specialization(template_name, template_args, *exact_spec);
+			return instantiate_full_specialization(template_name, template_args, *exact_spec, class_result_type);
 		}
 	}
 
@@ -2078,7 +2054,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		template_args.size(),
 		has_templated_class_owner);
 	if (can_use_raw_cache_key) {
-		auto cached = gTemplateRegistry.getInstantiation(cache_key);
+		TypeIndex cached_type;
+		auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);
 		if (cached.has_value()) {
 			// If the cached entry was produced under ShapeOnly mode but the current
 			// request is a full materialization (HardUse or SoftProbe), treat the
@@ -2104,7 +2081,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				if (cached_is_shape_only || cached_failed_substitution) {
 					return cached;
 				}
-				promoteCachedClassTemplateInstantiationForCurrentUse(nullptr, &*cached);
+				class_result_type = cached_type;
+				promoteCachedClassTemplateInstantiationForCurrentUse(cached_type, &*cached);
 				return std::nullopt; // Already instantiated and committed globally
 			}
 		}
@@ -2633,7 +2611,10 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 
 		// Try to instantiate the template if not already done
 		std::vector<TemplateTypeArg> base_template_args = {actual_arg};
-		try_instantiate_class_template(template_base_name, base_template_args);
+		auto base_result = try_instantiate_class_template(template_base_name, base_template_args, false);
+		if (base_result.name().isValid()) {
+			instantiated_base_name = base_result.name().view();
+		}
 
 		// Build the full qualified name (e.g., "wrapper_int::type")
 		StringBuilder qualified_name_builder;
@@ -2825,16 +2806,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 						materializeTemplateArgs(*substituted_type_info, params, args);
 					std::string_view concrete_template_name =
 						StringTable::getStringView(concrete_arg.template_name_handle);
-					std::string_view instantiated_name =
-						get_instantiated_class_name(concrete_template_name, concrete_template_args);
-					if (auto instantiated_node =
-							try_instantiate_class_template(concrete_template_name, concrete_template_args);
-						instantiated_node.has_value() && instantiated_node->is<StructDeclarationNode>()) {
-						instantiated_name =
-							StringTable::getStringView(instantiated_node->as<StructDeclarationNode>().name());
-					}
-					if (const TypeInfo* instantiated_type_info =
-							findTypeByName(StringTable::getOrInternStringHandle(instantiated_name))) {
+					auto instance = try_instantiate_class_template(concrete_template_name, concrete_template_args, false);
+					if (const TypeInfo* instantiated_type_info = instance.typeInfo()) {
 						substituted_type_index = instantiated_type_info->registeredTypeIndex();
 						substituted_type = instantiated_type_info->typeEnum();
 					}
@@ -3053,7 +3026,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		if (exact_spec.has_value()) {
 			FLASH_LOG(Templates, Trace, "Found exact specialization for ", template_name, " with ", template_args.size(), " args");
 			// Instantiate the exact specialization
-			return instantiate_full_specialization(template_name, template_args, *exact_spec);
+			return instantiate_full_specialization(template_name, template_args, *exact_spec, class_result_type);
 		}
 	}
 
@@ -3077,9 +3050,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				StringTable::getStringView(instantiated_name));
 		} else {
 			PROFILE_TEMPLATE_CACHE_HIT(instantiated_name);
-			promoteCachedClassTemplateInstantiationForCurrentUse(
-				existing_type->second,
-				cached_node);
+			class_result_type = existing_type->second ? existing_type->second->registeredTypeIndex() : TypeIndex{};
+			promoteCachedClassTemplateInstantiationForCurrentUse(class_result_type, cached_node);
 			return std::nullopt;
 		}
 	}
@@ -3376,9 +3348,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				FLASH_LOG(Templates, Trace, "Found ShapeOnly instantiation with filled-in defaults; re-entering full instantiation");
 			} else {
 				FLASH_LOG(Templates, Trace, "Found existing instantiation with filled-in defaults");
-				promoteCachedClassTemplateInstantiationForCurrentUse(
-					existing_type_with_defaults->second,
-					cached_node);
+				class_result_type = existing_type_with_defaults->second ? existing_type_with_defaults->second->registeredTypeIndex() : TypeIndex{};
+				promoteCachedClassTemplateInstantiationForCurrentUse(class_result_type, cached_node);
 				return std::nullopt;
 			}
 		}
@@ -6365,9 +6336,10 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			}
 
 			// Register in cache for O(1) lookup on future instantiations
-			gTemplateRegistry.registerInstantiation(cache_key, instantiated_struct);
+			class_result_type = struct_type_info.registeredTypeIndex();
+			gTemplateRegistry.registerClassInstantiation(cache_key, instantiated_struct, class_result_type);
 			if (can_use_raw_cache_key && unfilled_cache_key != cache_key) {
-				gTemplateRegistry.registerInstantiation(unfilled_cache_key, instantiated_struct);
+				gTemplateRegistry.registerClassInstantiation(unfilled_cache_key, instantiated_struct, class_result_type);
 			}
 
 			return instantiated_struct; // Return the struct node for code generation
@@ -7299,9 +7271,17 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			effective_template_args_vector.size()));
 	cache_key = normalized_cache_key;
 	if (!can_use_raw_cache_key) {
-		if (auto normalized_cached = gTemplateRegistry.getInstantiation(normalized_cache_key); normalized_cached.has_value()) {
-			FLASH_LOG_FORMAT(Templates, Debug, "Cache hit for '{}' with {} normalized args", template_name, template_args_to_use.size());
-			return std::nullopt;
+		TypeIndex normalized_type;
+		if (auto cached = gTemplateRegistry.getInstantiation(normalized_cache_key, normalized_type); cached.has_value()) {
+			const StructDeclarationNode* declaration = getCachedTemplateStructDecl(&*cached);
+			if (declaration && !declaration->needs_shape_only_upgrade(current_wants_full)) {
+				if (declaration->is_shape_only() || declaration->is_failed_substitution()) {
+					return cached;
+				}
+				class_result_type = normalized_type;
+				promoteCachedClassTemplateInstantiationForCurrentUse(normalized_type, &*cached);
+				return std::nullopt;
+			}
 		}
 	}
 
@@ -7452,12 +7432,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			FLASH_LOG(Templates, Trace, "Type already exists from ShapeOnly instantiation, continuing to upgrade");
 		} else {
 			FLASH_LOG(Templates, Trace, "Type already exists, returning nullopt");
-			promoteCachedClassTemplateInstantiationForCurrentUse(
-				existing_type->second,
-				cached_node);
-			// Already instantiated, return the existing struct node
-			// We need to find the struct node in the AST
-			// For now, just return nullopt and let the type lookup handle it
+			class_result_type = existing_type->second ? existing_type->second->registeredTypeIndex() : TypeIndex{};
+			promoteCachedClassTemplateInstantiationForCurrentUse(class_result_type, cached_node);
 			return std::nullopt;
 		}
 	}
@@ -8036,23 +8012,19 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 										// (e.g., is_integral<T> with T=int should become is_integral_int)
 										FLASH_LOG(Templates, Trace, "Nested template lookup found '", type_name,
 												  "', attempting instantiation with ", template_args_to_use.size(), " args");
-										auto instantiated = try_instantiate_class_template(type_name, template_args_to_use);
-										if (instantiated.has_value() && instantiated->is<StructDeclarationNode>()) {
-											if (shouldCommitTemplateInstantiationArtifacts()) {
-												registerAndNormalizeLateMaterializedTopLevelNode(*instantiated);
-											}
+										auto instance = try_instantiate_class_template(type_name, template_args_to_use, false);
+										if (instance.declaration && shouldCommitTemplateInstantiationArtifacts()) {
+											registerAndNormalizeLateMaterializedTopLevelNode(*instance.declaration);
 										}
-										std::string_view inst_name = get_instantiated_class_name(type_name, template_args_to_use);
-										auto inst_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(inst_name));
-										if (inst_it != getTypesByNameMap().end()) {
+										if (const TypeInfo* instantiated_type = instance.typeInfo()) {
 											TemplateTypeArg inst_arg;
-											inst_arg.type_index = inst_it->second->type_index_.withCategory(TypeCategory::Struct);
+											inst_arg.type_index = instantiated_type->type_index_.withCategory(TypeCategory::Struct);
 											inst_arg.pointer_depth = type_spec.runtime_pointer_depth();
 											inst_arg.ref_qualifier = type_spec.reference_qualifier();
 											inst_arg.cv_qualifier = type_spec.cv_qualifier();
 											resolved_args.push_back(inst_arg);
 											resolved = true;
-											FLASH_LOG_FORMAT(Templates, Trace, "Resolved nested template '{}' to '{}'", type_name, inst_name);
+											FLASH_LOG_FORMAT(Templates, Trace, "Resolved nested template '{}' to '{}'", type_name, instantiated_type->name().view());
 										}
 									}
 
@@ -8837,11 +8809,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				// Try to instantiate with the current template arguments
 				std::vector<TemplateTypeArg> member_template_args = materializeMemberTemplateArgs();
 				FLASH_LOG(Templates, Trace, "Instantiating member template: ", member_struct_name, " with ", member_template_args.size(), " args");
-				try_instantiate_class_template(member_struct_name, member_template_args);
-
-				// If instantiation succeeded, look up the instantiated type
-				std::string_view inst_name_view = get_instantiated_class_name(member_struct_name, member_template_args);
-				std::string inst_name(inst_name_view);
+				auto instance = try_instantiate_class_template(member_struct_name, member_template_args, false);
+				const auto inst_name_view = instance.name().isValid() ? instance.name().view() : get_instantiated_class_name(member_struct_name, member_template_args);
 				const std::string_view original_member_name = StringTable::getStringView(member_type_info->name());
 				bool resolved_member_placeholder = false;
 				if (size_t member_sep = original_member_name.rfind("::"); member_sep != std::string_view::npos) {
@@ -8859,13 +8828,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 					}
 				}
 				if (!resolved_member_placeholder) {
-					auto inst_type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(inst_name));
-					if (inst_type_it != getTypesByNameMap().end()) {
-					// Update member_type_index to point to the instantiated type
-						member_type_index = inst_type_it->second->registeredTypeIndex();
-						// Update member_type to match the instantiated type's actual type
-						// This ensures codegen knows it's a struct type (fixes Type::UserDefined issue)
-						member_type_index.setCategory(inst_type_it->second->typeEnum());
+					if (const TypeInfo* member_instance = instance.typeInfo()) {
+						member_type_index = member_instance->registeredTypeIndex().withCategory(member_instance->typeEnum());
 					}
 				}
 			}
@@ -9413,14 +9377,9 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				}
 
 				if (needs_instantiation) {
-					auto inst_result = try_instantiate_class_template(member_struct_name, template_args_to_use);
-					(void)inst_result;
-
-					std::string_view inst_name_view = get_instantiated_class_name(member_struct_name, template_args_to_use);
-					auto inst_type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(inst_name_view));
-					if (inst_type_it != getTypesByNameMap().end()) {
-						member_type_index = inst_type_it->second->type_index_;
-						member_type_index.setCategory(inst_type_it->second->typeEnum());
+					auto instance = try_instantiate_class_template(member_struct_name, template_args_to_use, false);
+					if (const TypeInfo* member_type = instance.typeInfo()) {
+						member_type_index = member_type->type_index_.withCategory(member_type->typeEnum());
 					}
 				}
 			}
@@ -15098,9 +15057,10 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	}
 
 	// Register in cache for O(1) lookup on future instantiations
-	gTemplateRegistry.registerInstantiation(cache_key, instantiated_struct);
+	class_result_type = struct_type_info.registeredTypeIndex();
+	gTemplateRegistry.registerClassInstantiation(cache_key, instantiated_struct, class_result_type);
 	if (can_use_raw_cache_key && unfilled_cache_key != cache_key) {
-		gTemplateRegistry.registerInstantiation(unfilled_cache_key, instantiated_struct);
+		gTemplateRegistry.registerClassInstantiation(unfilled_cache_key, instantiated_struct, class_result_type);
 	}
 
 	// Return the instantiated struct node for code generation

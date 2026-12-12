@@ -2686,15 +2686,14 @@ Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInsta
 							return true;
 						}
 					}
-					if (auto instantiated = try_instantiate_class_template(
-							primary, concrete_owner_args);
-						instantiated.has_value() &&
-						instantiated->is<StructDeclarationNode>()) {
-						registerAndNormalizeLateMaterializedTopLevelNode(
-							*instantiated);
+					auto owner_result = try_instantiate_class_template(primary, concrete_owner_args, false);
+					if (owner_result.declaration) {
+						registerAndNormalizeLateMaterializedTopLevelNode(*owner_result.declaration);
+					}
+					if (owner_result.name().isValid()) {
 						MemberPointerOwnerParse owner_parse;
-						owner_parse.specialization_node = *instantiated;
-						owner_parse.spelling = concrete_owner_spelling;
+						owner_parse.specialization_node = owner_result.declaration;
+						owner_parse.spelling = owner_result.name();
 						applyMemberPointerOwner(target_type_spec, owner_parse);
 						return target_type_spec.has_member_class_type_id();
 					}
@@ -3245,19 +3244,16 @@ Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInsta
 								return true;
 							}
 						}
-						if (auto instantiated = try_instantiate_class_template(
-								primary, concrete_owner_args);
-							instantiated.has_value() &&
-							instantiated->is<StructDeclarationNode>()) {
-							registerAndNormalizeLateMaterializedTopLevelNode(
-								*instantiated);
+						auto owner_result = try_instantiate_class_template(primary, concrete_owner_args, false);
+						if (owner_result.declaration) {
+							registerAndNormalizeLateMaterializedTopLevelNode(*owner_result.declaration);
+						}
+						if (owner_result.name().isValid()) {
 							MemberPointerOwnerParse owner_parse;
-							owner_parse.specialization_node = *instantiated;
-							owner_parse.spelling = concrete_owner_spelling;
-							applyMemberPointerOwner(
-								substituted_alias_target_type_spec, owner_parse);
-							return substituted_alias_target_type_spec
-								.has_member_class_type_id();
+							owner_parse.specialization_node = owner_result.declaration;
+							owner_parse.spelling = owner_result.name();
+							applyMemberPointerOwner(substituted_alias_target_type_spec, owner_parse);
+							return substituted_alias_target_type_spec.has_member_class_type_id();
 						}
 						return false;
 					}
@@ -4211,17 +4207,14 @@ std::optional<TemplateTypeArg> Parser::tryFoldDependentQualifiedStaticMemberNTTP
 				owner_info = resolved_owner;
 			}
 		}
-		std::optional<ASTNode> instantiated_owner = try_instantiate_class_template(
-			base_template_name_view,
-			concrete_owner_args,
-			false);
-		if (instantiated_owner.has_value() &&
-			instantiated_owner->is<StructDeclarationNode>()) {
-			owner_info = findTypeByName(
-				instantiated_owner->as<StructDeclarationNode>().name());
+		auto owner_result = try_instantiate_class_template(base_template_name_view, concrete_owner_args, false);
+		if (owner_result.typeInfo() != nullptr) {
+			owner_info = owner_result.typeInfo();
 		}
-		StringHandle concrete_owner_handle = StringTable::getOrInternStringHandle(
-			get_instantiated_class_name(base_template_name_view, concrete_owner_args));
+		StringHandle concrete_owner_handle = owner_result.name();
+		if (!concrete_owner_handle.isValid()) {
+			concrete_owner_handle = StringTable::getOrInternStringHandle(get_instantiated_class_name(base_template_name_view, concrete_owner_args));
+		}
 		if (owner_info == nullptr ||
 			owner_info->isDependentPlaceholder() ||
 			owner_info->is_incomplete_instantiation_) {
@@ -5475,75 +5468,15 @@ Parser::BaseClassTarget Parser::instantiateBaseTemplate(std::string_view base_cl
 	auto template_entry = base_template_lookup.firstDeclarationOfKind(
 		TemplateDeclarationKind::ClassTemplate);
 	if (template_entry && template_entry->is<TemplateClassDeclarationNode>()) {
-		// Try to instantiate the base template
-		auto instantiated_base = try_instantiate_class_template(base_class_name, template_args);
-
-		// If instantiation returned a struct node, add it to the AST so it gets visited during codegen
-		// and get the actual instantiated name from the struct (which includes default arguments)
-		if (instantiated_base.has_value() && instantiated_base->is<StructDeclarationNode>()) {
-			registerAndNormalizeLateMaterializedTopLevelNode(*instantiated_base);
-			// Get the actual instantiated name from the struct node (includes default args)
-			StringHandle name_handle = instantiated_base->as<StructDeclarationNode>().name();
-			std::string_view instantiated_name = StringTable::getStringView(name_handle);
-			return {instantiated_name, nullptr};
+		auto instance = try_instantiate_class_template(base_class_name, template_args, false);
+		if (instance.declaration && instance.declaration->is<StructDeclarationNode>()) {
+			registerAndNormalizeLateMaterializedTopLevelNode(*instance.declaration);
 		}
-
-		// If instantiation returned nullopt (already instantiated), look up the existing type
-		// We need to fill in default arguments to find the correct name
-		auto primary_template_opt = template_entry;
-		if (primary_template_opt.has_value() && primary_template_opt->is<TemplateClassDeclarationNode>()) {
-			const TemplateClassDeclarationNode& primary_template = primary_template_opt->as<TemplateClassDeclarationNode>();
-			const auto& primary_params = primary_template.template_parameters();
-			const std::vector<std::string_view> primary_param_names =
-				buildTemplateParamNames(primary_params);
-
-			// Fill in defaults for missing arguments
-			std::vector<TemplateTypeArg> filled_args(template_args.begin(), template_args.end());
-			for (size_t i = filled_args.size(); i < primary_params.size(); ++i) {
-				const TemplateParameterNode* param = tryGetTemplateParameterNode(primary_params[i]);
-				if (param == nullptr)
-					continue;
-				if (param->is_variadic())
-					continue;
-				if (!param->has_default())
-					break;
-
-				const ASTNode& default_node = param->default_value();
-				if (param->kind() == TemplateParameterKind::Type && default_node.is<TypeSpecifierNode>()) {
-					TemplateArgumentVector filled_args_inline =
-						toInlineTemplateArgs(filled_args);
-					ASTNode substituted_default_node = substituteTemplateParameters(
-						default_node,
-						primary_params,
-						filled_args_inline);
-					if (substituted_default_node.is<TypeSpecifierNode>()) {
-						filled_args.emplace_back(substituted_default_node.as<TypeSpecifierNode>());
-					} else {
-						const TypeSpecifierNode& default_type = default_node.as<TypeSpecifierNode>();
-						filled_args.emplace_back(default_type);
-					}
-					FLASH_LOG(Templates, Trace, "Filled in default type argument for param ", i);
-				} else if (param->kind() == TemplateParameterKind::NonType && default_node.is<ExpressionNode>()) {
-					if (auto evaluated_default = substituteAndEvaluateNonTypeDefault(
-							default_node,
-							primary_params,
-							std::span<const TemplateTypeArg>(
-								filled_args.data(),
-								filled_args.size()),
-							primary_param_names);
-						evaluated_default.has_value()) {
-						filled_args.push_back(*evaluated_default);
-						FLASH_LOG(Templates, Trace, "Filled in default non-type argument for param ", i);
-					}
-				}
-			}
-
-			// Generate name with filled-in defaults
-			std::string_view instantiated_name = get_instantiated_class_name(base_class_name, filled_args);
-			return {instantiated_name, nullptr};
+		if (instance.name().isValid()) {
+			return {instance.name().view(), instance.typeInfo()};
 		}
-
-		throw InternalError("Base class instantiation name should resolve after default filling");
+		// In-flight requests can still require the registry key before a layout is published.
+		return {get_instantiated_class_name(base_class_name, template_args), nullptr};
 	}
 	return {};
 }
@@ -6493,25 +6426,12 @@ std::optional<ASTNode> Parser::try_instantiate_variable_template(
 							FLASH_LOG(Templates, Trace, "Phase 3: Triggering instantiation of '", template_name_to_lookup,
 									  "' with ", inner_template_args.size(), " args from variable template initializer");
 
-							auto instantiated = try_instantiate_class_template(template_name_to_lookup, inner_template_args);
-							if (instantiated.has_value() && instantiated->is<StructDeclarationNode>()) {
-								// Add to AST so it gets codegen
-								registerAndNormalizeLateMaterializedTopLevelNode(*instantiated);
+							auto instance = try_instantiate_class_template(template_name_to_lookup, inner_template_args, false);
+							if (instance.declaration) {
+								registerAndNormalizeLateMaterializedTopLevelNode(*instance.declaration);
 							}
-							// A cache hit inside try_instantiate_class_template returns
-							// nullopt when the full specialization already exists; the
-							// qualifier rewrite below must still run so the initializer
-							// points at that existing instantiation instead of the
-							// declaration-time dependent placeholder namespace.
-							std::string_view instantiated_name = get_instantiated_class_name(template_name_to_lookup, inner_template_args);
-							auto instantiated_type_it = getTypesByNameMap().find(
-								StringTable::getOrInternStringHandle(instantiated_name));
-							const bool instantiation_ready =
-								instantiated.has_value() ||
-								(instantiated_type_it != getTypesByNameMap().end() &&
-								 instantiated_type_it->second != nullptr &&
-								 instantiated_type_it->second->isTemplateInstantiation());
-							if (instantiation_ready) {
+							if (instance.name().isValid()) {
+								const std::string_view instantiated_name = instance.name().view();
 								// Create a new qualified identifier with the updated namespace
 								// Get the parent namespace and add the instantiated name as a child
 								NamespaceHandle parent_ns = gNamespaceRegistry.getParent(ns_handle);
@@ -6576,10 +6496,8 @@ std::optional<ASTNode> Parser::try_instantiate_variable_template(
 }
 
 // Helper to instantiate a full template specialization (e.g., template<> struct Tuple<> {})
-std::optional<ASTNode> Parser::instantiate_full_specialization(
-	std::string_view template_name,
-	std::span<const TemplateTypeArg> template_args,
-	ASTNode& spec_node) {
+std::optional<ASTNode> Parser::instantiate_full_specialization(std::string_view template_name, std::span<const TemplateTypeArg> template_args,
+	ASTNode& spec_node, TypeIndex& class_result_type) {
 	// Generate the instantiated class name
 	std::string_view instantiated_name = get_instantiated_class_name(template_name, template_args);
 	FLASH_LOG(Templates, Trace, "instantiate_full_specialization called for: ", instantiated_name);
@@ -6592,20 +6510,11 @@ std::optional<ASTNode> Parser::instantiate_full_specialization(
 	StructDeclarationNode& spec_struct = spec_node.as<StructDeclarationNode>();
 	TemplateParameterVector no_template_params;
 	auto register_exact_specialization_instantiation = [&]() {
-		const StringHandle qualified_template_name =
-			StringTable::getOrInternStringHandle(template_name);
-		gTemplateRegistry.registerInstantiation(
-			qualified_template_name,
-			template_args,
-			spec_node);
-		if (size_t last_colon = template_name.rfind("::");
-			last_colon != std::string_view::npos) {
-			const StringHandle unqualified_template_name =
-				StringTable::getOrInternStringHandle(template_name.substr(last_colon + 2));
-			gTemplateRegistry.registerInstantiation(
-				unqualified_template_name,
-				template_args,
-				spec_node);
+		const StringHandle qualified_template_name = StringTable::getOrInternStringHandle(template_name);
+		gTemplateRegistry.registerClassInstantiation(FlashCpp::makeInstantiationKey(qualified_template_name, template_args), spec_node, class_result_type);
+		if (size_t last_colon = template_name.rfind("::"); last_colon != std::string_view::npos) {
+			const StringHandle short_name = StringTable::getOrInternStringHandle(template_name.substr(last_colon + 2));
+			gTemplateRegistry.registerClassInstantiation(FlashCpp::makeInstantiationKey(short_name, template_args), spec_node, class_result_type);
 		}
 	};
 
@@ -6847,7 +6756,8 @@ std::optional<ASTNode> Parser::instantiate_full_specialization(
 
 	// Check if we already have this instantiation
 	auto existing_type = getTypesByNameMap().find(StringTable::getOrInternStringHandle(instantiated_name));
-	if (existing_type != getTypesByNameMap().end()) {
+	if (existing_type != getTypesByNameMap().end() && existing_type->second != nullptr) {
+		class_result_type = existing_type->second->registeredTypeIndex();
 		FLASH_LOG(Templates, Trace, "Full spec already instantiated: ", instantiated_name);
 
 		// Even if the struct is already instantiated, we need to register type aliases
@@ -7177,6 +7087,7 @@ std::optional<ASTNode> Parser::instantiate_full_specialization(
 	if (struct_type_info.getStructInfo()) {
 		struct_type_info.fallback_size_bits_ = struct_type_info.getStructInfo()->sizeInBits().value;
 	}
+	class_result_type = struct_type_info.registeredTypeIndex();
 	register_exact_specialization_instantiation();
 
 	return std::nullopt;	 // Return nullopt since we don't need to add anything to AST

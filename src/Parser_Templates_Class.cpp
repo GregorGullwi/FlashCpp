@@ -441,11 +441,13 @@ bool Parser::instantiateNamedMemberExplicitInstantiation(
 		return func.parameter_nodes().size() == param_types.size();
 	}
 
-	if (!owner_template_args.empty()) {
-		(void)try_instantiate_class_template(owner_name, owner_template_args, false);
-	}
-
 	std::string_view instantiated_name = canonical_owner;
+	if (!owner_template_args.empty()) {
+		auto instance = try_instantiate_class_template(owner_name, owner_template_args, false);
+		if (instantiated_name.empty() && instance.name().isValid()) {
+			instantiated_name = instance.name().view();
+		}
+	}
 	if (instantiated_name.empty() && !owner_template_args.empty()) {
 		instantiated_name = get_instantiated_class_name(owner_name, owner_template_args);
 	}
@@ -753,17 +755,10 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 
 				// Try to instantiate the class template with force_eager=true
 				auto instantiated = try_instantiate_class_template(name_token.value(), *template_args, true);
-				if (instantiated.has_value()) {
-					// Success - the template is now explicitly instantiated
-					// Add the instantiated struct to the AST so its member functions get code-generated
-					registerAndNormalizeLateMaterializedTopLevelNode(*instantiated);
-					FLASH_LOG(Templates, Debug, "Successfully explicitly instantiated: ", name_token.value());
-				} else {
-					const std::string message = std::string(StringBuilder()
-						.append("Could not explicitly instantiate template '")
-						.append(name_token.value())
-						.append("'")
-						.commit());
+				if (instantiated.declaration) {
+					registerAndNormalizeLateMaterializedTopLevelNode(*instantiated.declaration);
+				} else if (instantiated.typeInfo() == nullptr) {
+					const std::string message = "Could not explicitly instantiate template '" + std::string(name_token.value()) + "'";
 					throw makeStructuredCompileError(
 						context_.diagnostics(),
 						DiagnosticId::ExplicitInstantiationNonClassTemplate,
