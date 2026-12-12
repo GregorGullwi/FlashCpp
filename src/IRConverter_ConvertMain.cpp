@@ -8792,10 +8792,8 @@ void IrToObjConverter<TWriterClass>::handleFunctionDecl(const IrInstruction& ins
 							return;
 						}
 
-						StringHandle secondary_vtable_symbol = NameMangling::generateSecondaryVTableSymbol(
-							struct_name,
-							StringTable::getStringView(base_type_info->name()),
-							base.offset);
+						const StringHandle secondary_vtable_symbol = NameMangling::generateSecondaryVTableSymbol(*struct_info, *base_struct_info, base.offset,
+							struct_name, StringTable::getStringView(base_type_info->name()));
 						for (const auto& vt : vtables_) {
 							if (vt.vtable_symbol == secondary_vtable_symbol) {
 								return;

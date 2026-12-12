@@ -356,9 +356,9 @@ std::vector<AstToIr::VptrSite> AstToIr::collectPolymorphicVptrSites(const Struct
 		if (std::ranges::any_of(sites, [&](const VptrSite& site) { return site.offset == offset; })) {
 			return;
 		}
-		sites.push_back(VptrSite{static_cast<uint32_t>(offset),
-			NameMangling::generateSecondaryVTableSymbol(complete_name_view,
-				StringTable::getStringView(base_type_info.name()), offset)});
+		const StringHandle symbol = NameMangling::generateSecondaryVTableSymbol(struct_info, *base_info, offset, complete_name_view,
+			StringTable::getStringView(base_type_info.name()));
+		sites.push_back(VptrSite{static_cast<uint32_t>(offset), symbol});
 	};
 	if (struct_info.has_vtable) {
 		sites.push_back(VptrSite{0, StringTable::getOrInternStringHandle(struct_info.vtable_symbol)});

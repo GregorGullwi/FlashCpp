@@ -131,20 +131,21 @@ private:
 	StringHandle storage_;
 };
 
-inline StringHandle generateSecondaryVTableSymbol(
-	std::string_view most_derived_name,
-	std::string_view base_name,
-	size_t base_offset) {
+inline StringHandle generateSecondaryVTableSymbol(const StructTypeInfo& complete, const StructTypeInfo& base, size_t base_offset,
+	std::string_view legacy_complete_name, std::string_view legacy_base_name) {
+	// Reuse the primary encodings so each component follows the same owner and specialization rules as its own vtable.
+	const bool itanium = g_mangling_style == ManglingStyle::Itanium;
+	const std::string_view most_derived_name = itanium ? complete.vtable_symbol : legacy_complete_name;
+	const std::string_view base_name = itanium ? base.vtable_symbol : legacy_base_name;
+	if (itanium && (most_derived_name.empty() || base_name.empty())) {
+		throw InternalError("Secondary vtable requires complete and base primary vtable symbols");
+	}
 	StringBuilder builder;
-	builder.append("$flash$vtable$")
-		.append(most_derived_name.size())
-		.append(most_derived_name)
-		.append("$")
-		.append(base_offset)
-		.append("$")
-		.append(base_name.size())
-		.append(base_name);
-	return StringTable::getOrInternStringHandle(builder.commit());
+	builder.append("$flash$vtable$").append(most_derived_name.size()).append(most_derived_name).append("$").append(base_offset).append("$")
+		.append(base_name.size()).append(base_name);
+	const StringHandle symbol = StringTable::getOrInternStringHandle(builder.preview());
+	builder.reset();
+	return symbol;
 }
 
 template <typename OutputType>
