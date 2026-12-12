@@ -163,8 +163,16 @@ nested anonymous namespace, a named namespace inside an anonymous one,
 same-named nested classes, and a named-namespace control; a runtime regression
 calls those members and a two-translation-unit case links two units' members so
 the canonical definitions and their call relocations must produce the expected
-result. Pointer-argument specializations are checked to keep distinct special
-members instead of collapsing onto the integral placeholder.
+result.
+
+Itanium class-template owners encode direct, zero-offset addresses of
+ordinary non-const arithmetic variables at namespace scope. The declaration
+publisher records the variable form on the entity. Shallow owner composition
+and full parameter import use the same canonical pointer value, and the
+address expression uses the target entity's declaration namespace and name.
+The ABI corpus compares constructors, assignment and getters with Clang
+and distinguishes two same-named targets in different namespaces through
+local member definitions and calls.
 
 On the Itanium path, a nested class in an ordinary primary template
 instantiation gets its own destructor declaration for an in-class definition,

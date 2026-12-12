@@ -2472,6 +2472,31 @@ inline std::string_view tryGetItaniumSimpleRecordName(CanonicalTypeTable& table,
 	return name;
 }
 
+inline const EntityRecord* tryGetItaniumObjectAddressTarget(const CanonicalTypeNode& value) {
+	if (value.kind != CanonicalTypeKind::ObjectPointerValue || unpackObjectPointerValueOffset(value.array_extent) != 0) {
+		return nullptr;
+	}
+	const EntityId target = unpackObjectPointerValueTarget(value.array_extent);
+	const DeclarationBuilder& declarations = requireFrontendContext().declarationBuilder();
+	if (!target || target.value > declarations.entityCount()) {
+		return nullptr;
+	}
+	const EntityRecord& entity = declarations.entity(target);
+	if (entity.kind != static_cast<uint8_t>(DeclKind::Variable) || !(entity.flags & DeclarationFlags::IsOrdinaryNamespaceObject) ||
+		!namespaceHandleFromOwnerId(entity.owner_id).isValid() || !isSimplePublishedName(entity.name.view())) {
+		return nullptr;
+	}
+	return &entity;
+}
+
+inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, TypeId id) {
+	const CanonicalTypeNode value = table.node(id);
+	if (value.kind == CanonicalTypeKind::IntegralValue) {
+		return value.child && table.node(value.child).kind == CanonicalTypeKind::Builtin;
+	}
+	return tryGetItaniumObjectAddressTarget(value) != nullptr;
+}
+
 // Namespace-scope and directly member-owned canonical class-template
 // specializations are migrated here. Enclosing owners may be canonical
 // specializations or published plain classes; unresolved, partial, or dependent
@@ -2489,9 +2514,7 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 				break;
 			}
 			case CanonicalTemplateArgKind::Value: {
-				const CanonicalTypeNode value = table.node(table.templateArgumentValue(link));
-				if (value.kind != CanonicalTypeKind::IntegralValue || !value.child ||
-					table.node(value.child).kind != CanonicalTypeKind::Builtin) {
+				if (!isEncodableItaniumClassTemplateValue(table, table.templateArgumentValue(link))) {
 					return false;
 				}
 				break;
@@ -2563,9 +2586,7 @@ inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, Type
 		if (table.templateArgumentKind(link) != CanonicalTemplateArgKind::Value) {
 			return false;
 		}
-		const CanonicalTypeNode value = table.node(table.templateArgumentValue(link));
-		if (value.kind != CanonicalTypeKind::IntegralValue || !value.child ||
-			table.node(value.child).kind != CanonicalTypeKind::Builtin) {
+		if (!isEncodableItaniumClassTemplateValue(table, table.templateArgumentValue(link))) {
 			return false;
 		}
 	}
@@ -2923,9 +2944,10 @@ inline std::optional<TypeId> tryResolvePlainOwnerMemberSpecialization(CanonicalT
 	return resolved;
 }
 
-// Encode canonical template arguments from published identities. Only type and
-// integral value arguments have a defined Itanium encoding in this slice; any
-// other argument fails closed instead of inventing a vendor spelling.
+template <typename OutputType>
+inline void appendItaniumObjectAddress(OutputType& output, CanonicalTypeTable& table, const EntityRecord& target);
+
+// Encode types, integral values and direct object addresses from published identities.
 template <typename OutputType, bool UseSubstitutions>
 inline void appendCanonicalItaniumTemplateArgs(OutputType& output, CanonicalTypeTable& table, TypeId specialization) {
 	output += 'I';
@@ -2943,6 +2965,10 @@ inline void appendCanonicalItaniumTemplateArgs(OutputType& output, CanonicalType
 		case CanonicalTemplateArgKind::Value: {
 			const TypeId value = table.templateArgumentValue(link);
 			const CanonicalTypeNode value_node = table.node(value);
+			if (const EntityRecord* target = tryGetItaniumObjectAddressTarget(value_node)) {
+				appendItaniumObjectAddress(output, table, *target);
+				break;
+			}
 			if (value_node.kind != CanonicalTypeKind::IntegralValue || !value_node.child) {
 				throw InternalError("Itanium name mangling: canonical template argument has no integral value");
 			}
@@ -2983,22 +3009,22 @@ struct ItaniumCanonicalNameSegment {
 	bool substitution_candidate = true;
 };
 
-// Encode a canonical nested-name chain. Every prefix is a substitution
-// candidate; the `function_qualifier_prefix` carries a member function's cv/ref qualifiers
-// directly after N. A member template adds another prefix before its arguments.
-template <typename OutputType, bool UseSubstitutions, typename AppendSuffix>
-inline void appendCanonicalItaniumNameChainWithSuffix(OutputType& output, CanonicalTypeTable& table, std::span<const TypeId> chain,
-	std::string_view function_qualifier_prefix, bool has_suffix, AppendSuffix append_suffix) {
-	NamespaceHandle ns;
-	if (table.node(chain.front()).kind == CanonicalTypeKind::TemplateSpecialization) {
-		ns = tryGetCanonicalTemplatePrimaryComponents(table.templateSpecializationDecl(chain.front())).ns;
-	} else {
-		const TypeInfo* const root_info = tryFindPublishedCanonicalClassTypeInfo(table, chain.front());
-		if (root_info == nullptr) {
-			throw InternalError("Itanium name mangling: nested owner has no published namespace");
-		}
-		ns = root_info->namespaceHandle().isValid() ? root_info->namespaceHandle() : root_info->sourceNamespace();
+inline NamespaceHandle canonicalItaniumRootNamespace(CanonicalTypeTable& table, TypeId root) {
+	if (table.node(root).kind == CanonicalTypeKind::TemplateSpecialization) {
+		return tryGetCanonicalTemplatePrimaryComponents(table.templateSpecializationDecl(root)).ns;
 	}
+	const TypeInfo* const root_info = tryFindPublishedCanonicalClassTypeInfo(table, root);
+	if (root_info == nullptr) {
+		throw InternalError("Itanium name mangling: nested owner has no published namespace");
+	}
+	return root_info->namespaceHandle().isValid() ? root_info->namespaceHandle() : root_info->sourceNamespace();
+}
+
+// Encode a canonical nested-name chain. Every prefix is a substitution
+// candidate. The suffix can name a function or a namespace-scope object.
+template <typename OutputType, bool UseSubstitutions, typename AppendSuffix>
+inline void appendCanonicalItaniumNameChainWithSuffix(OutputType& output, CanonicalTypeTable& table, NamespaceHandle ns, std::span<const TypeId> chain,
+	std::string_view function_qualifier_prefix, bool has_suffix, AppendSuffix append_suffix) {
 	std::vector<ItaniumCanonicalNameSegment> segments;
 	std::string accumulated_key;
 	const auto append_literal_segment = [&](std::string literal, bool is_std) {
@@ -3077,8 +3103,26 @@ inline void appendCanonicalItaniumNameChainWithSuffix(OutputType& output, Canoni
 template <typename OutputType, bool UseSubstitutions>
 inline void appendCanonicalItaniumNameChain(OutputType& output, CanonicalTypeTable& table, std::span<const TypeId> chain,
 	std::string_view function_qualifier_prefix, std::string_view suffix) {
-	appendCanonicalItaniumNameChainWithSuffix<OutputType, UseSubstitutions>(output, table, chain, function_qualifier_prefix, !suffix.empty(),
-		[suffix](OutputType& target, std::string&) { target += suffix; });
+	appendCanonicalItaniumNameChainWithSuffix<OutputType, UseSubstitutions>(output, table, canonicalItaniumRootNamespace(table, chain.front()), chain,
+		function_qualifier_prefix, !suffix.empty(), [suffix](OutputType& target, std::string&) { target += suffix; });
+}
+
+template <typename OutputType>
+inline void appendItaniumObjectAddress(OutputType& output, CanonicalTypeTable& table, const EntityRecord& target) {
+	const NamespaceHandle ns = namespaceHandleFromOwnerId(target.owner_id);
+	const auto append_name = [&](OutputType& out) {
+		out += static_cast<uint64_t>(target.name.view().size());
+		out += target.name.view();
+	};
+	// Expression argument, unary address-of, external-name literal.
+	output += "XadL_Z";
+	if (ns.isGlobal()) {
+		append_name(output);
+	} else {
+		appendCanonicalItaniumNameChainWithSuffix<OutputType, ItaniumSubsAware<OutputType>>(output, table, ns, {}, {}, true,
+			[&](OutputType& out, std::string&) { append_name(out); });
+	}
+	output += "EE";
 }
 
 // Compose a member-owned class-template specialization from the published
@@ -6699,8 +6743,8 @@ inline MangledName tryGenerateItaniumFunctionTemplateInstantiationName(const Tem
 	};
 	if (member) {
 		const auto qualifiers = itaniumMemberQualifierPrefix(memberFunctionCV(function), function.function_reference_qualifier());
-		appendCanonicalItaniumNameChainWithSuffix<ItaniumManglingCtx, true>(context, table, chain, qualifiers, true,
-			[&](ItaniumManglingCtx& output, std::string& prefix) {
+		appendCanonicalItaniumNameChainWithSuffix<ItaniumManglingCtx, true>(context, table, canonicalItaniumRootNamespace(table, chain.front()), chain,
+			qualifiers, true, [&](ItaniumManglingCtx& output, std::string& prefix) {
 				const size_t owner_length = prefix.size();
 				StringBuilder literal(gTemporaryChunkedStringAllocator);
 				literal.append(static_cast<uint64_t>(name->view().size())).append(name->view());

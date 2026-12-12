@@ -49,8 +49,8 @@ std::optional<TypeSpecifierNode> tryGetConstexprBoundExpressionType(const ASTNod
 // declaration reached through instantiation may not carry it, which fails closed.
 EntityId publishDeclarationIdentity(const DeclarationNode& declaration) {
 	const ScopeId scope = declaration.has_lexical_scope_id() ? declaration.lexical_scope_id() : ScopeId{};
-	return publishVariableDeclarationIdentity(
-		requireFrontendContext().declarationBuilder(), gSymbolTable, declaration, scope, OwnerId{});
+	return publishVariableDeclarationIdentity(requireFrontendContext().declarationBuilder(), gSymbolTable, declaration, scope, OwnerId{},
+		NamespaceObjectForm::Unspecified);
 }
 
 bool isStatementExecutedWithoutReturn(const EvalResult& result) {
