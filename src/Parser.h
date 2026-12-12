@@ -4737,6 +4737,7 @@ private:	 // Resume private methods
 	// Use ExpressionContext::Normal for most cases; TemplateTypeArg when inside <...>.
 	ParseResult parse_expression(int precedence, ExpressionContext context);
 	ParseResult parse_expression_statement() { return parse_expression(DEFAULT_PRECEDENCE, ExpressionContext::Normal); }	 // Wrapper for keyword map
+	ASTNode buildTemplateCallbackCall(const FlashCpp::NonTypeValueIdentity& identity, ChunkedVector<ASTNode>&& args, const Token& token);
 	bool trySubstituteValueTemplateParameterExpression(
 		StringHandle param_name,
 		const Token& source_token,
