@@ -298,6 +298,65 @@ for source in first second; do
 	diff -u "$workdir/vtable_expected.txt" "$workdir/vtable_flash.txt"
 done
 
+# FlashCpp exposes typeid as a descriptor pointer. Compare the descriptors
+# through libstdc++ so pointer inequality alone cannot mask equal type names.
+for unit in first second; do
+	cat > "$workdir/rtti_$unit.cpp" <<EOF
+namespace {
+struct Base { int value; };
+struct Derived : Base { long extra; };
+}
+struct Shared { int value; };
+const void* ${unit}Base() { return typeid(Base); }
+const void* ${unit}Derived() { return typeid(Derived); }
+const void* ${unit}Pointer() { return typeid(Base*); }
+const void* ${unit}Shared() { return typeid(Shared); }
+EOF
+	"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/rtti_$unit.cpp" -o "$workdir/rtti_$unit.o"
+	# Symbol sizes include the terminator and only local names get the marker.
+	for code in N12_GLOBAL__N_14BaseE N12_GLOBAL__N_17DerivedE PN12_GLOBAL__N_14BaseE 6Shared; do
+		size=$(nm -S --defined-only "$workdir/rtti_$unit.o" | awk -v sym="_ZTS$code" '$4 == sym {print $2}')
+		expected=$(printf '%016x' "$((${#code} + 1))")
+		if [[ "$code" != 6Shared ]]; then
+			expected=$(printf '%016x' "$((${#code} + 2))")
+		fi
+		if [[ "$size" != "$expected" ]]; then
+			echo "Unexpected _ZTS$code size: $size (expected $expected)" >&2
+			exit 1
+		fi
+	done
+done
+cat > "$workdir/rtti_compare.cpp" <<'EOF'
+#include <cstring>
+#include <typeinfo>
+const void* firstBase();
+const void* secondBase();
+const void* firstDerived();
+const void* secondDerived();
+const void* firstPointer();
+const void* secondPointer();
+const void* firstShared();
+const void* secondShared();
+
+const std::type_info& info(const void* ptr) {
+	return *static_cast<const std::type_info*>(ptr);
+}
+bool distinct(const void* a, const void* b, const char* name) {
+	return info(a) != info(b) && info(b) != info(a) &&
+		std::strcmp(info(a).name(), name) == 0 && std::strcmp(info(b).name(), name) == 0;
+}
+int main() {
+	if (!distinct(firstBase(), secondBase(), "N12_GLOBAL__N_14BaseE")) return 1;
+	if (!distinct(firstDerived(), secondDerived(), "N12_GLOBAL__N_17DerivedE")) return 2;
+	if (!distinct(firstPointer(), secondPointer(), "PN12_GLOBAL__N_14BaseE")) return 3;
+	if (info(firstBase()) != info(firstBase())) return 4;
+	if (info(firstShared()) != info(secondShared())) return 5;
+	return 0;
+}
+EOF
+"$CXX" -std=c++20 -stdlib=libstdc++ -no-pie "$workdir/rtti_compare.cpp" "$workdir/rtti_first.o" "$workdir/rtti_second.o" -o "$workdir/rtti_compare"
+"$workdir/rtti_compare"
+
 # FlashCpp uses private secondary-vtable symbols for multiple inheritance.
 # Each must be local even when a relocation precedes its definition.
 for source in first second; do
