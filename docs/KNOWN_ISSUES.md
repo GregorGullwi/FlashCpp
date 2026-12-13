@@ -1404,6 +1404,9 @@ Gate 1 remains open on these active gaps:
   Flattened argument lists lose the parameter association at the first pack.
   Declaration-only imports without a class binding can still project integers
   from their stored type, but cannot recover a pointer destination.
+  Enclosing class records without a published primary ID still use registry
+  names to recover parameters. Fully dependent owners without a resolved
+  declaration cannot publish destination types until substitution.
   Itanium also needs non-builtin callback results and parameters.
 - Class-template arguments that address static functions, variadic functions,
   or functions with non-builtin parameters can retain compatibility spellings.

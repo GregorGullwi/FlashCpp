@@ -216,18 +216,14 @@ static bool g_template_inst_depth_warned = false;
 // budget once function templates participate in the same counters.
 static constexpr size_t kMaxTemplateInstantiationNestingDepth = 128;
 
-static bool canUseRawClassTemplateCacheKey(
-	std::string_view template_name,
-	size_t provided_arg_count,
-	bool has_templated_class_owner) {
+static bool canUseRawClassTemplateCacheKey(const TemplateClassDeclarationNode* primary, size_t provided_arg_count, bool has_templated_class_owner) {
 	if (has_templated_class_owner) {
 		return false;
 	}
-	auto template_opt = gTemplateRegistry.lookupTemplate(template_name);
-	if (!template_opt.has_value() || !template_opt->is<TemplateClassDeclarationNode>()) {
+	if (!primary) {
 		return true;
 	}
-	const auto& raw_params = template_opt->as<TemplateClassDeclarationNode>().template_parameters();
+	const auto& raw_params = primary->template_parameters();
 	return provided_arg_count >= raw_params.size() ||
 		countRequiredTemplateArgsAfter(raw_params, provided_arg_count) == 0;
 }
@@ -1833,16 +1829,19 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		}
 	}
 
+	// Use the same owner-aware resolution for default arguments, partial
+	// specializations and the primary body, including qualified member templates.
+	const auto resolved_template = findClassTemplatePatternBySpelling(template_name);
+	const auto* resolved_primary = resolved_template && resolved_template->is<TemplateClassDeclarationNode>()
+		? &resolved_template->as<TemplateClassDeclarationNode>() : nullptr;
+
 	// Completed cache hits are not new instantiation work; return them before
 	// consuming parser instantiation depth.  The name is fully resolved above.
 	{
 		std::string_view normalized_template_name = getClassTemplateInstanceKeyStem(template_name);
 		bool has_templated_class_owner = hasTemplatedClassOwner(template_name);
 		bool can_use_raw_cache_key = !template_args_are_unresolved() &&
-			canUseRawClassTemplateCacheKey(
-			template_name,
-			template_args.size(),
-			has_templated_class_owner);
+			canUseRawClassTemplateCacheKey(resolved_primary, template_args.size(), has_templated_class_owner);
 		if (can_use_raw_cache_key) {
 			StringHandle template_name_handle = StringTable::getOrInternStringHandle(normalized_template_name);
 			FlashCpp::TemplateInstantiationKey cache_key =
@@ -1892,7 +1891,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	// Early check: verify this is actually a class template before proceeding
 	// This prevents errors when function templates like 'declval' are passed to this function
 	{
-		if (gTemplateRegistry.lookup_alias_template(template_name).has_value()) {
+		if (const auto alias = findAliasTemplateBySpelling(template_name); alias && alias->is<TemplateAliasNode>()) {
 			std::string_view alias_template_name = template_name;
 			std::string_view resolved_name = instantiate_and_register_base_template(alias_template_name, template_args);
 			if (!resolved_name.empty()) {
@@ -1944,7 +1943,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 					}
 
 					if (alias_info != nullptr) {
-						auto template_args_info = toTemplateArgInfoList(template_args);
+						auto template_args_info = collectBoundClassArguments(alias->as<TemplateAliasNode>().template_parameters(), template_args);
 						alias_info->setTemplateInstantiationInfo(
 							QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()),
 							template_args_info);
@@ -1955,8 +1954,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			return std::nullopt;
 		}
 
-		auto template_opt = gTemplateRegistry.lookupTemplate(template_name);
-		if (template_opt.has_value() && !template_opt->is<TemplateClassDeclarationNode>()) {
+		if (resolved_template && !resolved_primary) {
 			// This is not a class template (probably a function template) - skip silently
 			FLASH_LOG_FORMAT(Templates, Trace, "Skipping try_instantiate_class_template for non-class template '{}'", template_name);
 			return std::nullopt;
@@ -1999,13 +1997,12 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				type_info.is_incomplete_instantiation_ = true;
 				type_info.placeholder_kind_ = DependentPlaceholderKind::DependentArgs;
 				type_info.name_ = inst_handle;
-				auto template_args_info = toTemplateArgInfoList(template_args);
+				auto template_args_info = resolved_primary ? collectBoundClassArguments(resolved_primary->template_parameters(), template_args)
+					: toTemplateArgInfoList(template_args);
 				TemplateParamNameVector placeholder_param_names;
 				TemplateVector<TypeIndex, 4> placeholder_param_type_indices;
-				if (auto template_opt = gTemplateRegistry.lookupTemplate(template_name);
-					template_opt.has_value() && template_opt->is<TemplateClassDeclarationNode>()) {
-					const auto& placeholder_params =
-						template_opt->as<TemplateClassDeclarationNode>().template_parameters();
+				if (resolved_primary) {
+					const auto& placeholder_params = resolved_primary->template_parameters();
 					placeholder_param_names = collectParamNameHandles(
 						placeholder_params,
 						template_args.size());
@@ -2049,10 +2046,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	const FlashCpp::TemplateInstantiationKey unfilled_cache_key = cache_key;
 	bool current_wants_full = (template_instantiation_mode_ != TemplateInstantiationMode::ShapeOnly);
 	bool can_use_raw_cache_key = !template_args_are_unresolved() &&
-		canUseRawClassTemplateCacheKey(
-		template_name,
-		template_args.size(),
-		has_templated_class_owner);
+		canUseRawClassTemplateCacheKey(resolved_primary, template_args.size(), has_templated_class_owner);
 	if (can_use_raw_cache_key) {
 		TypeIndex cached_type;
 		auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);
@@ -3063,9 +3057,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	// When has_type<WithType> is instantiated, we need to fill in the default (void) before pattern matching.
 	std::vector<TemplateTypeArg> filled_args_for_pattern_match(template_args.begin(), template_args.end());
 	{
-		auto primary_template_opt = gTemplateRegistry.lookupTemplate(template_name);
-		if (primary_template_opt.has_value() && primary_template_opt->is<TemplateClassDeclarationNode>()) {
-			const TemplateClassDeclarationNode& primary_template = primary_template_opt->as<TemplateClassDeclarationNode>();
+		if (resolved_primary) {
+			const auto& primary_template = *resolved_primary;
 			const auto& primary_params = primary_template.template_parameters();
 			TemplateParameterVector typed_primary_params = primary_params;
 
@@ -3403,8 +3396,12 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			ScopeGuard partial_binding_scope([&]() { partial_binding_scratch.rollbackTo(partial_binding_mark); });
 			TemplateEnvironment& local_partial_environment = *partial_binding_scratch.allocateObject<TemplateEnvironment>();
 			local_partial_environment.bindings.assign(pattern_match_opt->bindings.begin(), pattern_match_opt->bindings.end());
-			for (const TemplateBinding& binding : pattern_match_opt->bindings) {
-				template_args_for_member_copy_storage.insert( template_args_for_member_copy_storage.end(), binding.args.begin(), binding.args.end());
+			for (size_t i = 0; i < local_partial_environment.bindings.size(); ++i) {
+				auto& binding = local_partial_environment.bindings[i];
+				if (!binding.is_pack && binding.kind == TemplateParameterKind::NonType && i < template_params.size() && template_params[i].nameHandle() == binding.name) {
+					bindClassTemplateValues(std::span<const TemplateParameterNode>(&template_params[i], 1), binding.args);
+				}
+				template_args_for_member_copy_storage.insert(template_args_for_member_copy_storage.end(), binding.args.begin(), binding.args.end());
 			}
 			std::span<const TemplateTypeArg> template_args_for_member_copy = template_args_for_member_copy_storage;
 			const OuterTemplateBinding* partial_outer_binding = gTemplateRegistry.getOuterTemplateBinding(template_name);
@@ -3462,10 +3459,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			}
 
 			// Store template instantiation metadata for O(1) lookup (Phase 6)
-			if (auto primary = gTemplateRegistry.lookupTemplate(template_name); primary && primary->is<TemplateClassDeclarationNode>()) {
-				bindClassTemplateValues(primary->as<TemplateClassDeclarationNode>().template_parameters(), filled_args_for_pattern_match);
-			}
-			auto template_args_info = toTemplateArgInfoList(filled_args_for_pattern_match);
+			auto template_args_info = resolved_primary ? collectBoundClassArguments(resolved_primary->template_parameters(), filled_args_for_pattern_match)
+				: toTemplateArgInfoList(filled_args_for_pattern_match);
 			struct_type_info.setTemplateInstantiationInfo(
 				QualifiedIdentifier::fromQualifiedName(template_name, spec_decl_ns),
 				template_args_info);
@@ -4994,11 +4989,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			// The pattern bindings above stay the substitution environment. The
 			// canonical type is templateSpecialization(primary, published arguments),
 			// the same identity an explicit specialization already records.
-			if (const std::optional<ASTNode> primary_template = gTemplateRegistry.lookupTemplate(template_name);
-				primary_template.has_value() && primary_template->is<TemplateClassDeclarationNode>() &&
-				primary_template->as<TemplateClassDeclarationNode>().has_template_decl_id()) {
-				instantiated_struct_ref.set_canonical_specialization_owner_template_decl_id(
-					primary_template->as<TemplateClassDeclarationNode>().template_decl_id());
+			if (resolved_primary && resolved_primary->has_template_decl_id()) {
+				instantiated_struct_ref.set_canonical_specialization_owner_template_decl_id(resolved_primary->template_decl_id());
 			}
 
 			// Copy data members
@@ -5708,15 +5700,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			FLASH_LOG(Templates, Trace, "Processing ", out_of_line_members.size(),
 				" out-of-line member functions for ", template_name,
 				" (base fallback: ", template_base_name, ")");
-			const StructDeclarationNode* primary_pattern_owner = nullptr;
-			if (const std::optional<ASTNode> primary_template =
-					gTemplateRegistry.lookupTemplate(template_name);
-				primary_template.has_value() &&
-				primary_template->is<TemplateClassDeclarationNode>()) {
-				primary_pattern_owner =
-					&primary_template->as<TemplateClassDeclarationNode>()
-						 .class_decl_node();
-			}
+			const StructDeclarationNode* primary_pattern_owner = resolved_primary ? &resolved_primary->class_decl_node() : nullptr;
 			for (const auto& out_of_line_member : out_of_line_members) {
 				const Token out_of_line_member_token =
 					out_of_line_member.function_node.is<FunctionDeclarationNode>()
@@ -6354,23 +6338,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	ASTNode template_node;
 	{
 		PROFILE_TEMPLATE_LOOKUP();
-		// Identity-based owner-chain resolution: a qualified member template-id
-		// resolves to the published primary under the owner EntityId, so
-		// same-spelling chains under different owners never share a spelling
-		// lookup key. The registry lookup remains the fallback for chains this
-		// path cannot resolve (instantiated owners, pattern-only forms).
-		if (template_name.find("::"sv) != std::string_view::npos) {
-			std::optional<ASTNode> identity_pattern =
-				findClassTemplatePatternByIdentityChain(template_name);
-			if (identity_pattern.has_value()) {
-				template_node = *identity_pattern;
-			}
-		}
-		std::optional<ASTNode> template_opt;
-		if (!template_node.is<TemplateClassDeclarationNode>()) {
-			template_opt = gTemplateRegistry.lookupTemplate(template_name);
-		}
-		if (!template_opt.has_value() && !template_node.is<TemplateClassDeclarationNode>()) {
+		auto template_opt = resolved_template;
+		if (!template_opt) {
 			// If we're inside a template body, the template might be referencing itself
 			// (self-referential templates like __ratio_add_impl). In this case, the template
 			// hasn't been registered yet because we're still parsing its body.
@@ -6488,7 +6457,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 					}
 				}
 		}
-		if (!template_opt.has_value() && !template_node.is<TemplateClassDeclarationNode>()) {
+		if (!template_opt) {
 			std::string error_msg = std::string(StringBuilder()
 				.append("No primary class template found for '")
 				.append(template_name)
@@ -7247,7 +7216,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	}
 	const bool omitted_outer = outer_binding && template_params_already_include_outer_prefix &&
 		template_args_to_use.size() + outer_prefix_count == template_params.size();
-	bindClassTemplateValues(std::span<const TemplateParameterNode>(template_params).subspan(omitted_outer ? outer_prefix_count : 0), filled_template_args);
+	const auto local_params = std::span<const TemplateParameterNode>(template_params).subspan(omitted_outer ? outer_prefix_count : 0);
+	bindClassTemplateValues(local_params, filled_template_args);
 	if (omitted_outer) {
 		const auto& outer_args = outer_binding->bindings.empty() && outer_binding->all_args.empty()
 			? outer_binding->param_args : outer_binding->all_args;
@@ -7466,7 +7436,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	// Store template instantiation metadata for O(1) lookup (Phase 6)
 	// This allows us to check if a type is a template instantiation without parsing the name
 	// QualifiedIdentifier captures both the namespace and unqualified name.
-	auto template_args_info = collectEnrichedTemplateArgInfos(template_params, template_args_to_use);
+	auto template_args_info = collectEnrichedTemplateArgInfos(local_params, template_args_to_use);
 	struct_type_info.setTemplateInstantiationInfo(
 		QualifiedIdentifier::fromQualifiedName(template_name, decl_ns),
 		template_args_info);

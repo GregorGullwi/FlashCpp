@@ -83,18 +83,16 @@ static bool isConcreteClassValueArgument(const TemplateTypeArg& argument) {
 	return argument.is_value && !argument.is_dependent && !argument.is_pack && !argument.dependent_name.isValid() && !argument.dependent_expr.has_value();
 }
 
-// Declarator syntax can precede materialization. Use the same parameter
-// conversion as class binding without mutating or copying the source argument.
-std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, const TemplateParameterNode& parameter, const TemplateTypeArg& argument) {
-	using Binding = FlashCpp::ClassValueBinding;
+std::optional<TypeId> tryConvertClassTemplateValue(CanonicalTypeTable& table, const TemplateParameterNode& parameter, const TemplateTypeArg& argument) {
 	if (!isConcreteClassValueArgument(argument) || parameter.kind() != TemplateParameterKind::NonType || parameter.is_variadic() || !parameter.has_type()) {
 		return std::nullopt;
 	}
-	if (argument.class_value_binding == Binding::Converted) {
-		return argument.bound_class_value;
+	const auto* identity = argument.typedValueIdentity();
+	if (identity && identity->kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass) {
+		return tryImportCanonicalStructuralValue(table, identity->structural_value);
 	}
 	const auto& type = parameter.type_specifier_node();
-	if (argument.class_value_binding == Binding::Unsupported || type.is_reference()) {
+	if (type.is_reference()) {
 		return std::nullopt;
 	}
 	const auto category = type.category();
@@ -108,28 +106,59 @@ std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, const
 	return tryImportCanonicalIntegralValue(table, argument.type_index, argument.value);
 }
 
-void bindClassTemplateValues(std::span<const TemplateParameterNode> parameters, std::span<TemplateTypeArg> arguments) {
+// Syntax may precede materialization. A new binding always converts against
+// its own parameter, even when the argument came from another specialization.
+std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, const TemplateParameterNode& parameter, const TemplateTypeArg& argument) {
+	if (!isConcreteClassValueArgument(argument) || argument.class_value_binding == FlashCpp::ClassValueBinding::Unsupported) {
+		return std::nullopt;
+	}
+	if (argument.class_value_binding == FlashCpp::ClassValueBinding::Converted) {
+		return argument.bound_class_value;
+	}
+	return tryConvertClassTemplateValue(table, parameter, argument);
+}
+
+// A flat index identifies a parameter only before the first pack.
+static std::span<const TemplateParameterNode> fixedClassParameters(std::span<const TemplateParameterNode> parameters) {
+	const auto pack = std::find_if(parameters.begin(), parameters.end(), [](const auto& parameter) {
+		return parameter.is_variadic();
+	});
+	return parameters.first(static_cast<size_t>(pack - parameters.begin()));
+}
+
+static void bindClassValue(const TemplateParameterNode* parameter, const TemplateTypeArg& argument, TypeId& value, FlashCpp::ClassValueBinding& binding) {
 	using Binding = FlashCpp::ClassValueBinding;
-	auto& table = requireFrontendContext().canonicalTypes();
-	// A flattened argument index only identifies its parameter before the first pack.
+	value = {};
+	binding = Binding::Unbound;
+	if (!parameter || !isConcreteClassValueArgument(argument)) {
+		return;
+	}
+	const auto* identity = argument.typedValueIdentity();
+	if (identity && identity->kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass) {
+		return;
+	}
+	value = tryConvertClassTemplateValue(requireFrontendContext().canonicalTypes(), *parameter, argument).value_or(TypeId{});
+	binding = value ? Binding::Converted : Binding::Unsupported;
+}
+
+void bindClassTemplateValues(std::span<const TemplateParameterNode> parameters, std::span<TemplateTypeArg> arguments) {
+	parameters = fixedClassParameters(parameters);
 	for (size_t i = 0; i < arguments.size(); ++i) {
 		auto& argument = arguments[i];
-		argument.bound_class_value = {};
-		argument.class_value_binding = Binding::Unbound;
-		if (i >= parameters.size() || parameters[i].is_variadic()) {
-			parameters = {};
-			continue;
-		}
-		if (!isConcreteClassValueArgument(argument)) {
-			continue;
-		}
-		const auto* identity = argument.typedValueIdentity();
-		if (identity && identity->kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass) {
-			continue;
-		}
-		argument.bound_class_value = tryImportClassScalarValue(table, parameters[i], argument).value_or(TypeId{});
-		argument.class_value_binding = argument.bound_class_value ? Binding::Converted : Binding::Unsupported;
+		bindClassValue(i < parameters.size() ? &parameters[i] : nullptr, argument, argument.bound_class_value, argument.class_value_binding);
 	}
+}
+
+TemplateArgInfoVector collectBoundClassArguments(std::span<const TemplateParameterNode> parameters, std::span<const TemplateTypeArg> arguments) {
+	parameters = fixedClassParameters(parameters);
+	TemplateArgInfoVector result;
+	result.reserve(arguments.size());
+	for (size_t i = 0; i < arguments.size(); ++i) {
+		result.push_back(toTemplateArgInfo(arguments[i]));
+		auto& info = result.back();
+		bindClassValue(i < parameters.size() ? &parameters[i] : nullptr, arguments[i], info.nttp_bound_value, info.class_value_binding);
+	}
+	return result;
 }
 
 TypeInfo::TemplateArgInfo toTemplateArgInfo(const TemplateTypeArg& arg) {

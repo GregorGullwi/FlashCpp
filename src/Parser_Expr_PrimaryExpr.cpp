@@ -4856,91 +4856,42 @@ Parser::ensureIncompleteClassTemplateSpecializationPlaceholder(
 		return result;
 	}
 
-	StringHandle instantiated_handle =
-		StringTable::getOrInternStringHandle(instantiated_name);
-	auto existing_it = getTypesByNameMap().find(instantiated_handle);
-	if (existing_it != getTypesByNameMap().end() && existing_it->second != nullptr) {
-		TypeInfo& existing_type = *existing_it->second;
-		if (!existing_type.isTemplateInstantiation()) {
-			TemplateArgInfoVector template_args_info =
-				toTemplateArgInfoList(template_args);
-			TemplateParamNameVector placeholder_param_names;
-			if (auto template_opt = gTemplateRegistry.lookupTemplate(template_name);
-				template_opt.has_value() &&
-				template_opt->is<TemplateClassDeclarationNode>()) {
-				const auto& template_params =
-					template_opt->as<TemplateClassDeclarationNode>().template_parameters();
-				const size_t count = std::min(template_params.size(), template_args.size());
-				placeholder_param_names.reserve(count);
-				for (size_t i = 0; i < count; ++i) {
-					if (const TemplateParameterNode* param =
-							tryGetTemplateParameterNode(template_params[i]);
-						param != nullptr) {
-						placeholder_param_names.push_back(param->nameHandle());
-					}
-				}
-			} else {
-				for (StringHandle param_name : currentTemplateParamNames()) {
-					placeholder_param_names.push_back(param_name);
-				}
-			}
-			existing_type.is_incomplete_instantiation_ = true;
-			if (existing_type.placeholder_kind_ == DependentPlaceholderKind::None) {
-				existing_type.placeholder_kind_ = DependentPlaceholderKind::DependentArgs;
-			}
-			existing_type.setTemplateInstantiationInfo(
-				QualifiedIdentifier::fromQualifiedName(
-					template_name,
-					gSymbolTable.get_current_namespace_handle()),
-				template_args_info);
-			existing_type.setInstantiationContext(
-				std::move(placeholder_param_names),
-				template_args_info,
-				nullptr);
-		}
-		result.instantiated_name = instantiated_name;
-		result.resolved_type_info = &existing_type;
+	const StringHandle instantiated_handle = StringTable::getOrInternStringHandle(instantiated_name);
+	const auto existing = getTypesByNameMap().find(instantiated_handle);
+	TypeInfo* info = existing == getTypesByNameMap().end() ? nullptr : existing->second;
+	result.instantiated_name = instantiated_name;
+	if (info && info->isTemplateInstantiation()) {
+		result.resolved_type_info = info;
 		return result;
 	}
+	if (!info) {
+		info = &add_empty_type_entry().info;
+		info->fallback_size_bits_ = 0;
+		info->name_ = instantiated_handle;
+		getTypesByNameMap()[instantiated_handle] = info;
+	}
+	info->is_incomplete_instantiation_ = true;
+	if (info->placeholder_kind_ == DependentPlaceholderKind::None) {
+		info->placeholder_kind_ = DependentPlaceholderKind::DependentArgs;
+	}
 
-	TypeInfo& type_info = add_empty_type_entry();
-	type_info.fallback_size_bits_ = 0;
-	type_info.name_ = instantiated_handle;
-	type_info.is_incomplete_instantiation_ = true;
-	type_info.placeholder_kind_ = DependentPlaceholderKind::DependentArgs;
-	getTypesByNameMap()[instantiated_handle] = &type_info;
-
-	TemplateArgInfoVector template_args_info =
-		toTemplateArgInfoList(template_args);
+	const auto* primary = findPrimaryClassTemplateForStamping(StringTable::getOrInternStringHandle(template_name));
+	auto template_args_info = primary ? collectBoundClassArguments(primary->template_parameters(), template_args) : toTemplateArgInfoList(template_args);
 	TemplateParamNameVector placeholder_param_names;
-	if (auto template_opt = gTemplateRegistry.lookupTemplate(template_name);
-		template_opt.has_value() &&
-		template_opt->is<TemplateClassDeclarationNode>()) {
-		const auto& template_params =
-			template_opt->as<TemplateClassDeclarationNode>().template_parameters();
-		const size_t count = std::min(template_params.size(), template_args.size());
+	if (primary) {
+		const auto& params = primary->template_parameters();
+		const size_t count = std::min(params.size(), template_args.size());
 		placeholder_param_names.reserve(count);
 		for (size_t i = 0; i < count; ++i) {
-			if (const TemplateParameterNode* param =
-					tryGetTemplateParameterNode(template_params[i]);
-				param != nullptr) {
-				placeholder_param_names.push_back(param->nameHandle());
-			}
+			placeholder_param_names.push_back(params[i].nameHandle());
 		}
 	} else {
 		for (StringHandle param_name : currentTemplateParamNames()) {
 			placeholder_param_names.push_back(param_name);
 		}
 	}
-	type_info.setTemplateInstantiationInfo(
-		QualifiedIdentifier::fromQualifiedName(
-			template_name,
-			gSymbolTable.get_current_namespace_handle()),
-		template_args_info);
-	type_info.setInstantiationContext(
-		std::move(placeholder_param_names),
-		template_args_info,
-		nullptr);
+	info->setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()), template_args_info);
+	info->setInstantiationContext(std::move(placeholder_param_names), template_args_info, nullptr);
 
 	FLASH_LOG_FORMAT(
 		Templates,
@@ -4950,8 +4901,7 @@ Parser::ensureIncompleteClassTemplateSpecializationPlaceholder(
 		template_name,
 		template_args_info.size());
 
-	result.instantiated_name = instantiated_name;
-	result.resolved_type_info = &type_info;
+	result.resolved_type_info = info;
 	return result;
 }
 

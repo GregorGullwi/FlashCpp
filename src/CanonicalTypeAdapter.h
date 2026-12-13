@@ -3122,6 +3122,22 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 	}
 }
 
+inline TemplateDeclId publishedClassTemplatePrimary(const TypeInfo& info) {
+	const StructTypeInfo* const record = info.getStructInfo();
+	if (record == nullptr || record->declaration_node == nullptr) {
+		return TemplateDeclId{};
+	}
+	const StructDeclarationNode& declaration = *record->declaration_node;
+	if (const StructDeclarationNode* const pattern = declaration.injected_class_pattern_declaration();
+		pattern != nullptr && pattern->has_template_decl_id()) {
+		return pattern->template_decl_id();
+	}
+	if (declaration.has_canonical_specialization_owner()) {
+		return declaration.canonical_specialization_owner_template_decl_id();
+	}
+	return TemplateDeclId{};
+}
+
 // Compose a class-template specialization identity from published declaration
 // identities and shallow argument identities. Unlike importCanonicalClassTypeInfo
 // this never imports layouts and never walks a nested argument's class source:
@@ -3135,22 +3151,7 @@ inline std::optional<TypeId> tryImportShallowSpecializationIdentity(CanonicalTyp
 		size_t next_argument;
 		TemplateVector<CanonicalTemplateArgument, 4> arguments;
 	};
-	const auto primary_of = [](const TypeInfo& info) {
-		const StructTypeInfo* const record = info.getStructInfo();
-		if (record == nullptr || record->declaration_node == nullptr) {
-			return TemplateDeclId{};
-		}
-		const StructDeclarationNode& declaration = *record->declaration_node;
-		if (const StructDeclarationNode* const pattern = declaration.injected_class_pattern_declaration();
-			pattern != nullptr && pattern->has_template_decl_id()) {
-			return pattern->template_decl_id();
-		}
-		if (declaration.has_canonical_specialization_owner()) {
-			return declaration.canonical_specialization_owner_template_decl_id();
-		}
-		return TemplateDeclId{};
-	};
-	const TemplateDeclId root_primary = primary_of(root);
+	const TemplateDeclId root_primary = publishedClassTemplatePrimary(root);
 	if (!root_primary || !root.isTemplateInstantiation() || root.templateArgs().empty()) {
 		return std::nullopt;
 	}
@@ -3178,7 +3179,7 @@ inline std::optional<TypeId> tryImportShallowSpecializationIdentity(CanonicalTyp
 			}
 			const TypeInfo* const argument_info = tryGetTypeInfo(argument.type_index);
 			if (argument_info != nullptr) {
-				const TemplateDeclId argument_primary = primary_of(*argument_info);
+				const TemplateDeclId argument_primary = publishedClassTemplatePrimary(*argument_info);
 				if (argument_primary && argument_info->isTemplateInstantiation() && !argument_info->templateArgs().empty()) {
 					worklist.push_back({argument_info, argument_primary, 0, {}});
 					continue;

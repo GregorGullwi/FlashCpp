@@ -105,8 +105,10 @@ struct TemplateInstantiationContext {
 	}
 };
 
+std::optional<TypeId> tryConvertClassTemplateValue(CanonicalTypeTable& table, const TemplateParameterNode& parameter, const TemplateTypeArg& argument);
 std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, const TemplateParameterNode& parameter, const TemplateTypeArg& argument);
 void bindClassTemplateValues(std::span<const TemplateParameterNode> parameters, std::span<TemplateTypeArg> arguments);
+TemplateArgInfoVector collectBoundClassArguments(std::span<const TemplateParameterNode> parameters, std::span<const TemplateTypeArg> arguments);
 TypeInfo::TemplateArgInfo toTemplateArgInfo(const TemplateTypeArg& arg);
 TemplateTypeArg toTemplateTypeArg(const TypeInfo::TemplateArgInfo& arg);
 TemplateArgInfoVector toTemplateArgInfoList(std::span<const TemplateTypeArg> args);

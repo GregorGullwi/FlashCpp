@@ -1897,8 +1897,7 @@ TypeSpecifierNode Parser::buildDependentAliasTemplateTypeSpecifier(
 		for (const TemplateParameterNode& param : alias_node.template_parameters()) {
 			alias_param_names.push_back(param.nameHandle());
 		}
-		TemplateArgInfoVector alias_args =
-			toTemplateArgInfoList(template_args);
+		auto alias_args = collectBoundClassArguments(alias_node.template_parameters(), template_args);
 		placeholder_type.setTemplateInstantiationInfo(
 			QualifiedIdentifier::fromQualifiedName(
 				alias_name,
@@ -1930,8 +1929,7 @@ TypeSpecifierNode Parser::buildDependentAliasTemplateTypeSpecifier(
 	// environment when they name a published type parameter. Concrete published
 	// primary class templates used as template-template arguments retain their
 	// TemplateDeclId, and active template-template parameters keep owner + index.
-	// Non-type arguments still need a published ExprId, so they remain deferred
-	// and leave the call-site spelling on the legacy placeholder.
+	// Concrete values use the alias destination. Dependent arguments retain their source ExprId.
 	if (alias_node.has_template_decl_id()) {
 		const auto stampDependentTypeArgument =
 			[&](TypeSpecifierNode& type_arg, const TemplateTypeArg& argument) {
@@ -2055,7 +2053,7 @@ TypeSpecifierNode Parser::buildDependentAliasTemplateTypeSpecifier(
 					break;
 				}
 				if (!argument.is_dependent) {
-					const auto value_id = tryImportCanonicalValue(requireFrontendContext().canonicalTypes(), argument.valueIdentity());
+					const auto value_id = tryConvertClassTemplateValue(requireFrontendContext().canonicalTypes(), alias_params[index], argument);
 					if (value_id.has_value()) {
 						argument_kinds.push_back(SpecTemplateArgKind::Value);
 						nttp_args.emplace_back(*value_id);
@@ -3850,18 +3848,25 @@ void Parser::buildAccumulatedOuterTemplateBindingInto(const TypeInfo* owner_type
 		}
 	}
 
-	if (owner_type_info != nullptr && owner_type_info->isTemplateInstantiation()) {
-		const StringHandle primary_name = gNamespaceRegistry.buildQualifiedIdentifier(
-			owner_type_info->sourceNamespace(), owner_type_info->baseTemplateName());
-		auto primary = gTemplateRegistry.lookupTemplate(primary_name);
-		if (!primary.has_value()) primary = gTemplateRegistry.lookupTemplate(owner_type_info->baseTemplateName());
-		if (primary.has_value() && primary->is<TemplateClassDeclarationNode>()) {
-			for (const TemplateParameterNode& parameter : primary->as<TemplateClassDeclarationNode>().template_parameters()) {
-				parameters.push_back(parameter);
+	if (owner_type_info && owner_type_info->isTemplateInstantiation()) {
+		const TemplateDeclId primary_id = publishedClassTemplatePrimary(*owner_type_info);
+		std::optional<ASTNode> primary;
+		if (primary_id) {
+			primary = requireFrontendContext().templateDecls().primaryClassTemplatePattern(primary_id);
+		} else {
+			// Older owner records may only carry the lookup key for their environment.
+			const StringHandle primary_name = gNamespaceRegistry.buildQualifiedIdentifier(owner_type_info->sourceNamespace(), owner_type_info->baseTemplateName());
+			primary = gTemplateRegistry.lookupTemplate(primary_name);
+			if (!primary) {
+				primary = gTemplateRegistry.lookupTemplate(owner_type_info->baseTemplateName());
 			}
 		}
+		if (primary && primary->is<TemplateClassDeclarationNode>()) {
+			const auto& declared = primary->as<TemplateClassDeclarationNode>().template_parameters();
+			parameters.insert(parameters.end(), declared.begin(), declared.end());
+		}
 	}
-	if (owner_type_info != nullptr && owner_type_info->hasInstantiationContext()) {
+	if (owner_type_info && owner_type_info->hasInstantiationContext()) {
 		environment.overlayBindings(buildTemplateEnvironment(*owner_type_info->instantiationContext()));
 	}
 	populateOuterTemplateBinding(environment, parameters, binding);
@@ -6796,11 +6801,10 @@ std::optional<ASTNode> Parser::instantiate_full_specialization(std::string_view 
 	// Create TypeInfo for the specialization
 	TypeInfo& struct_type_info = add_struct_type(StringTable::getOrInternStringHandle(instantiated_name), decl_ns);
 
-	// Store template instantiation metadata for O(1) lookup (Phase 6)
-	auto template_args_info = convertToTemplateArgInfo(template_args);
-	struct_type_info.setTemplateInstantiationInfo(
-		QualifiedIdentifier::fromQualifiedName(template_name, decl_ns),
-		template_args_info);
+	// A full specialization owns its converted primary arguments. The lookup
+	// arguments can be fresh, unbound projections of the same specialization.
+	auto template_args_info = spec_struct.has_canonical_specialization_owner() ? spec_struct.outer_template_args() : convertToTemplateArgInfo(template_args);
+	struct_type_info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName(template_name, decl_ns), template_args_info);
 	struct_type_info.setInstantiationContext({}, template_args_info, nullptr);
 
 	StructTypeInfo* struct_info = &struct_type_info.emplaceStructInfo(StringTable::getOrInternStringHandle(instantiated_name), spec_struct.default_access(), spec_struct.is_union(), decl_ns);

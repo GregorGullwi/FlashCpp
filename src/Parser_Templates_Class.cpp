@@ -2356,25 +2356,27 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			// Parse template arguments: <int>, <float>, etc.
 			std::optional<TemplateArgumentVector> template_args_opt;
 			std::vector<ASTNode> template_arg_syntax_nodes;
-			const StructDeclarationNode* primary_class_declaration = nullptr;
-			if (auto class_template_opt = gTemplateRegistry.lookupTemplate(template_name);
-				class_template_opt.has_value() && class_template_opt->is<TemplateClassDeclarationNode>()) {
-				primary_class_declaration =
-					&class_template_opt->as<TemplateClassDeclarationNode>().class_decl_node();
-				template_args_opt = parse_explicit_template_arguments(
-					class_template_opt->as<TemplateClassDeclarationNode>().template_parameters(),
-					&template_arg_syntax_nodes);
-				if (template_args_opt) {
-					bindClassTemplateValues(class_template_opt->as<TemplateClassDeclarationNode>().template_parameters(), *template_args_opt);
-				}
+			const auto* primary = findPrimaryClassTemplateForStamping(class_name_token.handle());
+			const auto* primary_class_declaration = primary ? &primary->class_decl_node() : nullptr;
+			if (primary) {
+				template_args_opt = parse_explicit_template_arguments(primary->template_parameters(), &template_arg_syntax_nodes);
 			} else {
 				template_args_opt = parse_explicit_template_arguments();
 			}
-			if (!template_args_opt.has_value()) {
+			if (!template_args_opt) {
 				return ParseResult::error("Expected template arguments in specialization", current_token_);
 			}
 
-			TemplateArgumentVector template_args = *template_args_opt;
+			TemplateArgumentVector template_args = std::move(*template_args_opt);
+			if (primary) {
+				bindClassTemplateValues(primary->template_parameters(), template_args);
+			}
+			const auto publish_specialization_owner = [&](StructDeclarationNode& specialization) {
+				if (primary && primary->has_template_decl_id()) {
+					specialization.set_canonical_specialization_owner_template_decl_id(primary->template_decl_id());
+					specialization.set_outer_template_bindings(primary_class_declaration->outer_template_param_names(), template_args);
+				}
+			};
 
 			// Check for out-of-line member class definition: template<> class Foo<Args>::Bar { ... }
 			// E.g., template<> class basic_ostream<char, char_traits<char>>::sentry { ... };
@@ -2452,6 +2454,8 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					is_class,
 					is_union);
 
+				publish_specialization_owner(struct_ref);
+
 				// Register the type so it can be referenced later
 				TypeInfo& struct_type_info = add_struct_type(instantiated_name, gSymbolTable.get_current_namespace_handle());
 
@@ -2486,10 +2490,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				instantiated_name,
 				is_class,
 				is_union);
-			if (primary_class_declaration != nullptr && primary_class_declaration->has_template_decl_id()) {
-				struct_ref.set_canonical_specialization_owner_template_decl_id(primary_class_declaration->template_decl_id());
-				struct_ref.set_outer_template_bindings(primary_class_declaration->outer_template_param_names(), template_args);
-			}
+			publish_specialization_owner(struct_ref);
 
 			// Create struct type info first so we can reference it
 			TypeInfo& struct_type_info = add_struct_type(instantiated_name, gSymbolTable.get_current_namespace_handle());
@@ -3777,9 +3778,8 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 
 			// Parse the specialization pattern: <T&>, <T*, U>, etc.
 			std::vector<ASTNode> pattern_arg_syntax_nodes;
-			auto class_template_opt = gTemplateRegistry.lookupTemplate(template_name);
-			if (!class_template_opt.has_value() ||
-				!class_template_opt->is<TemplateClassDeclarationNode>()) {
+			const auto* primary_pattern = findPrimaryClassTemplateForStamping(class_name_token.handle());
+			if (!primary_pattern) {
 				return ParseResult::error(
 					"Partial specialization requires a declared primary class template",
 					class_name_token);
@@ -3787,9 +3787,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			std::optional<TemplateArgumentVector> pattern_args_opt;
 			{
 				ScopedPartialPatternAliasIdentity pattern_alias_scope;
-				pattern_args_opt = parse_explicit_template_arguments(
-					class_template_opt->as<TemplateClassDeclarationNode>().template_parameters(),
-					&pattern_arg_syntax_nodes);
+				pattern_args_opt = parse_explicit_template_arguments(primary_pattern->template_parameters(), &pattern_arg_syntax_nodes);
 			}
 			if (!pattern_args_opt.has_value()) {
 				return ParseResult::error("Expected template argument pattern in partial specialization", current_token_);
@@ -3922,7 +3920,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			active_template_decl_id_ = {};
 			std::optional<TemplateDeclId> pattern_environment;
 			const ScopeType partial_scope = gSymbolTable.get_current_scope_type();
-			const TemplateClassDeclarationNode& primary = class_template_opt->as<TemplateClassDeclarationNode>();
+			const TemplateClassDeclarationNode& primary = *primary_pattern;
 			const std::span<const TemplateParameterNode> pattern_template_params(template_param_nodes.data(), template_param_nodes.size());
 			const std::span<const TemplateTypeArg> pattern_arguments(pattern_args.data(), pattern_args.size());
 			const std::optional<StringHandle> declaration_identity = partialPatternDeclarationIdentity(
@@ -4200,8 +4198,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				gSymbolTable.get_current_namespace_handle(),
 				{}};
 			partial_struct_context.injected_class_pattern_node = &struct_ref;
-			partial_struct_context.injected_class_lookup_declaration =
-				&class_template_opt->as<TemplateClassDeclarationNode>().class_decl_node();
+			partial_struct_context.injected_class_lookup_declaration = &primary.class_decl_node();
 			struct_parsing_context_stack_.push_back(partial_struct_context);
 
 			// Parse class body (same as full specialization)
