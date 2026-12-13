@@ -6,6 +6,7 @@
 #include "CanonicalArrayDecay.h"
 #include "AggregateInitialization.h"
 #include "CanonicalShapeTelemetry.h"
+#include "SemanticTypes.h"
 #include "TypeVisitSets.h"
 
 // Forward-declare to avoid pulling SemanticAnalysis.h into every TU that includes AstToIr.h
@@ -465,17 +466,12 @@ private:
 	void visitUsingEnumNode(const UsingEnumNode& node);
 	void visitNamespaceAliasNode(const NamespaceAliasNode& node);
 	void visitReturnStatementNode(const ReturnStatementNode& node);
-	void prepareNRVOCandidates(const ASTNode& body, const TypeSpecifierNode& return_type);
+	void prepareNRVOCandidates(const ASTNode& body, const TypeSpecifierNode& return_type, const Token& owner_token);
 	// Block-scope locals have no published DeclId/EntityId, and template
 	// instantiations do not carry a reliable ScopeId on the copied declarator.
 	// The declarator's source position is the stable, pointer-free lookup key
 	// that resolves the existing per-function LocalVarId at the declaration site.
-	struct NRVOCandidateKey {
-		size_t file_index;
-		size_t line;
-		size_t column;
-		friend constexpr bool operator==(const NRVOCandidateKey&, const NRVOCandidateKey&) = default;
-	};
+	using NRVOCandidateKey = NrvoCandidateKey;
 	std::optional<NRVOCandidateKey> tryNRVOCandidateKey(const DeclarationNode& declaration) const;
 	bool isPendingNRVOCandidate(const DeclarationNode& declaration) const {
 		if (!pending_nrvo_candidate_) {
