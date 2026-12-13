@@ -5018,6 +5018,7 @@ void pushNrvoScanChildren(const ASTNode& node, size_t child_scope, std::vector<N
 		const auto& stmt = node.as<RangedForStatementNode>();
 		push(stmt.get_body_statement());
 		push(stmt.get_range_expression());
+		push(stmt.get_loop_variable_decl());
 		if (stmt.has_init_statement()) {
 			push(*stmt.get_init_statement());
 		}
