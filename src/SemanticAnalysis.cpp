@@ -3670,6 +3670,12 @@ void SemanticAnalysis::normalizeInstantiatedLambdaBody(LambdaInfo& lambda_info) 
 	if (!body_already_normalized) {
 		normalizeStatement(lambda_info.lambda_body, lambda_ctx);
 	}
+	const Token& lambda_owner_token = lambda_info.lambda_token;
+	const NrvoReturnShape lambda_return_shape{lambda_info.return_type_index, lambda_info.returnType(),
+		static_cast<uint8_t>(lambda_info.return_ref_qualifier == ReferenceQualifier::RValueReference ? 2 : (lambda_info.returnsReference() ? 1 : 0))};
+	publishNrvoFact(lambda_info.lambda_body, NrvoFactKey{
+		lambda_owner_token.file_index(), lambda_owner_token.line(), lambda_owner_token.column(),
+		lambda_info.return_type_index.index()}, lambda_return_shape);
 	if (lambda_info.is_generic) {
 		normalized_ast_nodes_.insert(lambda_info.lambda_body.raw_pointer());
 	}
@@ -4918,6 +4924,330 @@ void SemanticAnalysis::checkAccessControlInTemplatePattern(
 	});
 }
 
+namespace {
+
+// Flat scope/binding arenas for the NRVO analysis. Bindings keep a link to the
+// previous binding in the same scope, so a scope frame stays two words and a
+// lookup walks only the active scope chain instead of copying maps per block.
+constexpr size_t kNoNrvoBinding = ~size_t{0};
+
+struct NrvoScanScope {
+	size_t parent = kNoNrvoBinding;
+	size_t last_binding = kNoNrvoBinding;
+};
+
+struct NrvoScanBinding {
+	StringHandle name;
+	NrvoCandidateKey declaration{};
+	bool is_candidate = false;
+	size_t previous = kNoNrvoBinding;
+};
+
+struct NrvoScanCandidate {
+	NrvoCandidateKey key{};
+	SourceLocation location{};
+	size_t order = 0;
+};
+
+struct NrvoScanReturn {
+	size_t order = 0;
+	ExprId expr_id{};
+	NrvoCandidateKey resolved{};
+	bool resolves_to_candidate = false;
+	bool has_invalid_token = false;
+};
+
+struct NrvoScanItem {
+	ASTNode node;
+	size_t scope = 0;
+};
+
+bool nrvoIsSeparateFunctionBody(const ASTNode& node) {
+	return node.is<LambdaExpressionNode>() || node.is<StructDeclarationNode>() ||
+		   node.is<FunctionDeclarationNode>() || node.is<ConstructorDeclarationNode>() ||
+		   node.is<DestructorDeclarationNode>();
+}
+
+// Returns in a local class or lambda belong to that body, not this one, so the
+// worklist never enters those nodes. Expressions carry no NRVO-relevant
+// declaration or return, so only statements and blocks are scanned.
+void pushNrvoScanChildren(const ASTNode& node, size_t child_scope, std::vector<NrvoScanItem>& worklist) {
+	auto push = [&worklist, child_scope](const ASTNode& child) {
+		if (child.has_value()) {
+			worklist.push_back({child, child_scope});
+		}
+	};
+	// The worklist is a stack: push children in reverse so a depth-first walk
+	// sees declarations and returns in source order without native recursion.
+	auto pushReversed = [&](const auto& statements) {
+		for (size_t index = statements.size(); index > 0; --index) {
+			push(statements[index - 1]);
+		}
+	};
+	if (node.is<BlockNode>()) {
+		pushReversed(node.as<BlockNode>().get_statements());
+	} else if (node.is<IfStatementNode>()) {
+		const auto& stmt = node.as<IfStatementNode>();
+		if (stmt.has_else()) {
+			push(*stmt.get_else_statement());
+		}
+		push(stmt.get_then_statement());
+		if (stmt.has_init()) {
+			push(*stmt.get_init_statement());
+		}
+		push(stmt.get_condition());
+	} else if (node.is<ForStatementNode>()) {
+		const auto& stmt = node.as<ForStatementNode>();
+		push(stmt.get_body_statement());
+		if (stmt.has_update()) {
+			push(*stmt.get_update_expression());
+		}
+		if (stmt.has_condition()) {
+			push(*stmt.get_condition());
+		}
+		if (stmt.has_init()) {
+			push(*stmt.get_init_statement());
+		}
+	} else if (node.is<WhileStatementNode>()) {
+		push(node.as<WhileStatementNode>().get_body_statement());
+		push(node.as<WhileStatementNode>().get_condition());
+	} else if (node.is<DoWhileStatementNode>()) {
+		push(node.as<DoWhileStatementNode>().get_condition());
+		push(node.as<DoWhileStatementNode>().get_body_statement());
+	} else if (node.is<RangedForStatementNode>()) {
+		const auto& stmt = node.as<RangedForStatementNode>();
+		push(stmt.get_body_statement());
+		push(stmt.get_range_expression());
+		if (stmt.has_init_statement()) {
+			push(*stmt.get_init_statement());
+		}
+	} else if (node.is<SwitchStatementNode>()) {
+		push(node.as<SwitchStatementNode>().get_body());
+		push(node.as<SwitchStatementNode>().get_condition());
+	} else if (node.is<CaseLabelNode>()) {
+		const auto& label = node.as<CaseLabelNode>();
+		if (label.has_statement()) {
+			push(*label.get_statement());
+		}
+	} else if (node.is<DefaultLabelNode>()) {
+		const auto& label = node.as<DefaultLabelNode>();
+		if (label.has_statement()) {
+			push(*label.get_statement());
+		}
+	} else if (node.is<TryStatementNode>()) {
+		const auto& stmt = node.as<TryStatementNode>();
+		for (auto it = stmt.catch_clauses().rbegin(); it != stmt.catch_clauses().rend(); ++it) {
+			push(*it);
+		}
+		push(stmt.try_block());
+	} else if (node.is<CatchClauseNode>()) {
+		push(node.as<CatchClauseNode>().body());
+	} else if (node.is<SehTryExceptStatementNode>()) {
+		const auto& stmt = node.as<SehTryExceptStatementNode>();
+		push(stmt.except_clause());
+		push(stmt.try_block());
+	} else if (node.is<SehTryFinallyStatementNode>()) {
+		const auto& stmt = node.as<SehTryFinallyStatementNode>();
+		push(stmt.finally_clause());
+		push(stmt.try_block());
+	} else if (node.is<SehExceptClauseNode>()) {
+		push(node.as<SehExceptClauseNode>().body());
+	} else if (node.is<SehFinallyClauseNode>()) {
+		push(node.as<SehFinallyClauseNode>().body());
+	}
+}
+
+} // namespace
+
+const SemanticNrvoFact* SemanticAnalysis::findNrvoFact(const NrvoFactKey& key) const {
+	return requireFrontendContext().nrvoFacts().find(key);
+}
+
+bool SemanticAnalysis::isNrvoCandidateVariable(const VariableDeclarationNode& variable, TypeIndex return_type_index) const {
+	const StorageClass storage = variable.storage_class();
+	if (storage == StorageClass::Static || storage == StorageClass::Extern || variable.is_thread_local() ||
+		variable.is_constexpr() || variable.is_constinit()) {
+		return false;
+	}
+	const TypeSpecifierNode& local_type = variable.declaration().type_specifier_node();
+	if (local_type.is_reference() || local_type.is_rvalue_reference() || local_type.category() != TypeCategory::Struct ||
+		!local_type.type_index().is_valid() || !return_type_index.is_valid()) {
+		return false;
+	}
+	if (local_type.type_index() != return_type_index &&
+		!isLogicallySameStructType(local_type.type_index(), return_type_index)) {
+		return false;
+	}
+	if (const std::optional<ASTNode>& initializer = variable.initializer(); initializer.has_value()) {
+		return initializer->is<InitializerListNode>() ||
+			   (initializer->is<ExpressionNode>() &&
+				std::holds_alternative<ConstructorCallNode>(initializer->as<ExpressionNode>()));
+	}
+	return true;
+}
+
+void SemanticAnalysis::publishNrvoFact(const ASTNode& body, const NrvoFactKey& key, const NrvoReturnShape& return_shape) {
+	FrontendContext& context = requireFrontendContext();
+	const TypeInfo* return_type_info = return_shape.type_index.is_valid() ? tryGetTypeInfo(return_shape.type_index) : nullptr;
+	const StructTypeInfo* return_struct_info = return_type_info != nullptr ? return_type_info->getStructInfo() : nullptr;
+	const bool return_type_supported = return_shape.category == TypeCategory::Struct && return_shape.reference_flags == 0 &&
+		return_struct_info != nullptr && return_struct_info->hasUserDefinedConstructor() &&
+		return_struct_info->sizeInBits().value >= 64;
+	if (!return_type_supported || !body.is<BlockNode>()) {
+		return;
+	}
+
+	// Heap-backed arenas: a single block can push an unbounded number of
+	// statements, and nesting depth comes from source code rather than this
+	// frame. Nothing here is mapped onto the native call stack.
+	std::vector<NrvoScanScope> scopes{{kNoNrvoBinding, kNoNrvoBinding}};
+	std::vector<NrvoScanBinding> bindings;
+	std::vector<NrvoScanCandidate> candidates;
+	std::vector<NrvoScanReturn> returns;
+	std::vector<NrvoScanItem> worklist;
+
+	auto addBinding = [&](size_t scope, StringHandle name, const NrvoCandidateKey& declaration, bool is_candidate) {
+		if (!name.isValid()) {
+			return;
+		}
+		NrvoScanBinding binding;
+		binding.name = name;
+		binding.declaration = declaration;
+		binding.is_candidate = is_candidate;
+		binding.previous = scopes[scope].last_binding;
+		bindings.push_back(binding);
+		scopes[scope].last_binding = bindings.size() - 1;
+	};
+	auto resolveBinding = [&](size_t scope, StringHandle name) -> const NrvoScanBinding* {
+		for (size_t current = scope; current != kNoNrvoBinding; current = scopes[current].parent) {
+			for (size_t index = scopes[current].last_binding; index != kNoNrvoBinding; index = bindings[index].previous) {
+				if (bindings[index].name == name) {
+					return &bindings[index];
+				}
+			}
+		}
+		return nullptr;
+	};
+
+	worklist.push_back({body, 0});
+	size_t declaration_order = 0;
+	while (!worklist.empty()) {
+		const NrvoScanItem item = worklist.back();
+		worklist.pop_back();
+		if (nrvoIsSeparateFunctionBody(item.node)) {
+			continue;
+		}
+		size_t child_scope = item.scope;
+		if (item.node.is<BlockNode>() ||
+			item.node.is<IfStatementNode>() || item.node.is<ForStatementNode>() ||
+			item.node.is<WhileStatementNode>() || item.node.is<DoWhileStatementNode>() ||
+			item.node.is<RangedForStatementNode>() || item.node.is<SwitchStatementNode>() ||
+			item.node.is<CatchClauseNode>() || item.node.is<SehExceptClauseNode>() ||
+			item.node.is<SehFinallyClauseNode>()) {
+			scopes.push_back({item.scope, kNoNrvoBinding});
+			child_scope = scopes.size() - 1;
+		}
+		pushNrvoScanChildren(item.node, child_scope, worklist);
+
+		if (item.node.is<VariableDeclarationNode>()) {
+			const auto& variable = item.node.as<VariableDeclarationNode>();
+			const Token& token = variable.declaration().identifier_token();
+			const bool is_candidate = token.line() != 0 && isNrvoCandidateVariable(variable, return_shape.type_index);
+			const NrvoCandidateKey candidate_key{token.file_index(), token.line(), token.column()};
+			addBinding(item.scope, token.handle(), candidate_key, is_candidate);
+			if (is_candidate) {
+				candidates.push_back({candidate_key, SourceLocation::fromToken(token), declaration_order++});
+			}
+		} else if (item.node.is<ReturnStatementNode>()) {
+			const auto& statement = item.node.as<ReturnStatementNode>();
+			NrvoScanReturn result;
+			result.order = declaration_order++;
+			result.has_invalid_token = statement.return_token().line() == 0;
+			if (statement.expression().has_value() && statement.expression()->is<ExpressionNode>()) {
+				const auto* identifier = std::get_if<IdentifierNode>(&statement.expression()->as<ExpressionNode>());
+				if (identifier != nullptr) {
+					const StringHandle name = identifier->getOrInternNameHandle();
+					if (const NrvoScanBinding* binding = resolveBinding(item.scope, name); binding != nullptr) {
+						result.resolved = binding->declaration;
+						result.resolves_to_candidate = binding->is_candidate;
+					}
+					const std::optional<SemanticSlot> slot = getSlot(static_cast<const void*>(identifier));
+					if (slot.has_value()) {
+						result.expr_id = slot->expression_result_id;
+					}
+				}
+			}
+			result.has_invalid_token = result.has_invalid_token || !result.expr_id;
+			returns.push_back(result);
+		}
+	}
+	if (candidates.empty()) {
+		return;
+	}
+
+	size_t chosen = candidates.size();
+	size_t returned_candidates = 0;
+	for (size_t index = 0; index < candidates.size(); ++index) {
+		bool is_returned = false;
+		for (const NrvoScanReturn& result : returns) {
+			if (result.order > candidates[index].order && result.resolves_to_candidate && result.resolved == candidates[index].key) {
+				is_returned = true;
+				break;
+			}
+		}
+		if (is_returned) {
+			++returned_candidates;
+			if (chosen == candidates.size()) {
+				chosen = index;
+			}
+		}
+	}
+	if (chosen == candidates.size()) {
+		return;
+	}
+
+	NrvoFactFlags flags = NrvoFactFlags::HasCandidate;
+	if (returned_candidates > 1) {
+		flags = flags | NrvoFactFlags::MultipleCandidates;
+	}
+	const uint32_t exit_start = static_cast<uint32_t>(context.nrvoExitExprIds().size());
+	uint32_t exit_count = 0;
+	for (const NrvoScanReturn& result : returns) {
+		if (result.order <= candidates[chosen].order) {
+			continue;
+		}
+		if (result.has_invalid_token) {
+			flags = flags | NrvoFactFlags::InvalidExitToken;
+			continue;
+		}
+		if (result.resolves_to_candidate && result.resolved == candidates[chosen].key) {
+			context.nrvoExitExprIds().push_back(result.expr_id);
+			++exit_count;
+		} else {
+			flags = flags | NrvoFactFlags::ConflictingExit;
+		}
+	}
+	if (exit_count == 0) {
+		flags = flags | NrvoFactFlags::NoExit;
+	}
+	if (flags == NrvoFactFlags::HasCandidate) {
+		flags = flags | NrvoFactFlags::Elidable;
+	}
+
+	SemanticNrvoFact fact;
+	fact.key = key;
+	fact.candidate = candidates[chosen].key;
+	fact.source_location = candidates[chosen].location;
+	fact.exit_start = exit_start;
+	fact.exit_count = exit_count;
+	fact.flags = flags;
+	context.nrvoFacts().publish(fact);
+	FLASH_LOG_FORMAT(General, Debug,
+					 "NRVO fact for {}:{}:{} candidate {}:{}:{} flags={} exits={}",
+					 key.file_index, key.line, key.column, fact.candidate.file_index, fact.candidate.line,
+					 fact.candidate.column, static_cast<uint32_t>(flags), exit_count);
+}
+
 void SemanticAnalysis::normalizeFunctionDeclaration(const FunctionDeclarationNode& func) {
 	if (func.ownership_phase() == AstOwnershipPhase::ParserPattern ||
 		func.ownership_phase() == AstOwnershipPhase::ParserDeferredBody) {
@@ -4998,6 +5328,14 @@ void SemanticAnalysis::normalizeFunctionDeclaration(const FunctionDeclarationNod
 	});
 
 	normalizeStatement(*def, ctx);
+	const ASTNode return_type_node = func.decl_node().type_node();
+	if (return_type_node.is<TypeSpecifierNode>()) {
+		const TypeSpecifierNode& return_type = return_type_node.as<TypeSpecifierNode>();
+		const Token& owner_token = func.decl_node().identifier_token();
+		const NrvoReturnShape return_shape{return_type.type_index(), return_type.category(),
+			static_cast<uint8_t>(return_type.is_rvalue_reference() ? 2 : (return_type.is_reference() ? 1 : 0))};
+		publishNrvoFact(*def, NrvoFactKey{owner_token.file_index(), owner_token.line(), owner_token.column(), return_type.type_index().index()}, return_shape);
+	}
 	func.markSemaNormalized();
 	popScope();
 }

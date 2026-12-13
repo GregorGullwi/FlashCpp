@@ -4,6 +4,7 @@
 #include "FrontendIds.h"
 #include "IRTypes_Registers.h"
 #include "InlineVector.h"
+#include "SourceLocation.h"
 #include "TemplateTypes.h"
 #include <functional>
 #include <limits>
@@ -729,6 +730,115 @@ public:
 	void eraseAfter(ExprId mark) { eraseEntriesAfter(mark); }
 
 	size_t size() const { return entryCount(); }
+};
+
+// --- Named return value optimization facts ---
+
+// Stable, pointer-free identity of the declarator that owns the NRVO slot.
+// Template instantiations copy the declarator token, so its source position is
+// the key that survives substitution while a ScopeId or address does not.
+struct NrvoCandidateKey {
+	size_t file_index = 0;
+	size_t line = 0;
+	size_t column = 0;
+	friend constexpr bool operator==(const NrvoCandidateKey&, const NrvoCandidateKey&) = default;
+};
+
+// Identity of the function body that owns an NRVO fact. The declaration token
+// is unique per body, and the return type index separates template
+// instantiations that share a copied token but differ in eligibility.
+struct NrvoFactKey {
+	size_t file_index = 0;
+	size_t line = 0;
+	size_t column = 0;
+	uint32_t return_type_value = 0;
+	friend constexpr bool operator==(const NrvoFactKey&, const NrvoFactKey&) = default;
+};
+
+// Compact return-type view used by NRVO fact publication. Keeping this small
+// avoids materializing a full TypeSpecifierNode on body-normalization frames.
+struct NrvoReturnShape {
+	TypeIndex type_index{};
+	TypeCategory category = TypeCategory::Invalid;
+	uint8_t reference_flags = 0; // bit0 lvalue reference, bit1 rvalue reference
+};
+
+// Reason bits recorded for a published candidate. Elidable is set only when
+// none of the blocking bits are; blocked facts remain published so lowering
+// can distinguish "no candidate" from "candidate examined and rejected".
+enum class NrvoFactFlags : uint32_t {
+	None = 0,
+	HasCandidate = 1u << 0,
+	Elidable = 1u << 1,
+	MultipleCandidates = 1u << 2,
+	ConflictingExit = 1u << 3,
+	NoExit = 1u << 4,
+	InvalidExitToken = 1u << 5, // missing return token or unpublished exit ExprId
+};
+
+inline NrvoFactFlags operator|(NrvoFactFlags a, NrvoFactFlags b) {
+	return static_cast<NrvoFactFlags>(static_cast<uint32_t>(a) | static_cast<uint32_t>(b));
+}
+
+inline NrvoFactFlags operator&(NrvoFactFlags a, NrvoFactFlags b) {
+	return static_cast<NrvoFactFlags>(static_cast<uint32_t>(a) & static_cast<uint32_t>(b));
+}
+
+inline bool hasFlag(NrvoFactFlags flags, NrvoFactFlags flag) {
+	return (static_cast<uint32_t>(flags) & static_cast<uint32_t>(flag)) != 0;
+}
+
+// One fact per normalized function body that has an NRVO-shaped local.
+// Exit ExprIds live in a pinned FrontendContext arena addressed by
+// (exit_start, exit_count), so the fact itself stays a small fixed record.
+struct SemanticNrvoFact {
+	NrvoFactKey key{};
+	NrvoCandidateKey candidate{};
+	SourceLocation source_location{};
+	uint32_t exit_start = 0;
+	uint32_t exit_count = 0;
+	NrvoFactFlags flags = NrvoFactFlags::None;
+};
+
+// Append-only, pinned fact arena. A body can be normalized more than once
+// (template replay, generic lambda replay); publishing appends a new record
+// and find returns the latest one. A publication rollback truncates records
+// back to its mark, restoring the previously authoritative fact exactly like
+// the other semantic fact tables.
+class SemanticNrvoFactsTable {
+public:
+	static constexpr uint32_t kFactChunkSize = 64;
+	using Mark = size_t;
+
+	NrvoFactId publish(const SemanticNrvoFact& fact) {
+		if (facts_.size() >= UINT32_MAX) {
+			throw InternalError("NRVO fact: id overflow");
+		}
+		facts_.push_back(fact);
+		return NrvoFactId{static_cast<uint32_t>(facts_.size())};
+	}
+
+	const SemanticNrvoFact* find(const NrvoFactKey& key) const {
+		for (size_t index = facts_.size(); index > 0; --index) {
+			if (facts_[index - 1].key == key) {
+				return &facts_[index - 1];
+			}
+		}
+		return nullptr;
+	}
+
+	Mark mark() const { return facts_.size(); }
+
+	void rollbackTo(Mark mark) {
+		while (facts_.size() > mark) {
+			facts_.pop_back();
+		}
+	}
+
+	size_t size() const { return facts_.size(); }
+
+private:
+	ChunkedVector<SemanticNrvoFact, kFactChunkSize> facts_;
 };
 
 // --- Conversion context (what kind of conversion site) ---

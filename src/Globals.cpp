@@ -362,7 +362,8 @@ FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& 
 	context.legacy_variable_declaration_rewrite_segment_start_ = context.legacy_variable_declaration_rewrites_.size();
 	context.legacy_type_specifier_rewrite_segment_start_ = context.legacy_type_specifier_rewrites_.size();
 	return FrontendPublicationJournalMark{context_depth, namespace_depth, legacy_type_registry_depth, context.scope_records_.size(),
-		context.semanticExpressionResults().mark(), context.newExpressionInitializerLeaves().size(),
+		context.semanticExpressionResults().mark(), context.nrvoFacts().mark(), context.nrvoExitExprIds().size(),
+		context.newExpressionInitializerLeaves().size(),
 		context.newExpressionInitializerArguments().size(), gChunkedAnyStorage.size(), context.legacy_qualified_identifier_rewrites_.size(),
 		previous_rewrite_start,
 		context.legacy_outer_template_binding_rewrites_.size(), previous_template_binding_rewrite_start,
@@ -502,6 +503,12 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 	context.constructorSelectionFacts().eraseAfter(semantic_mark);
 	context.newExpressionFacts().eraseAfter(semantic_mark);
 	context.newExpressionInitializerFacts().eraseAfter(semantic_mark);
+	// NRVO facts and their exit ExprIds are append-only and share the semantic
+	// mark. Truncate both so a reused ExprId cannot inherit a stale exit fact.
+	context.nrvoFacts().rollbackTo(mark.nrvo_fact_count);
+	while (context.nrvoExitExprIds().size() > mark.nrvo_exit_expr_count) {
+		context.nrvoExitExprIds().pop_back();
+	}
 	// Leaf records are append-only and addressed by index; truncate them to the
 	// mark so a reused plan slot cannot point at a rolled-back leaf range.
 	while (context.newExpressionInitializerLeaves().size() > mark.new_expression_initializer_leaf_count) {
