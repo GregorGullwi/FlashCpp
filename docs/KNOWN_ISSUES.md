@@ -1407,7 +1407,7 @@ Gate 1 remains open on these active gaps:
   deduced and packed parameters and pointers to class-template specializations.
   Dependent pointer destinations still need substitution for enclosing
   parameters, member and alias chains, and non-primitive type arguments.
-  Flattened argument lists lose the parameter association at the first pack.
+  A nonterminal pack still leaves argument positions ambiguous in flat lists.
   Enclosing class records without a published primary ID still use registry
   names to recover parameters. Fully dependent owners without a resolved
   declaration cannot publish destination types until substitution.

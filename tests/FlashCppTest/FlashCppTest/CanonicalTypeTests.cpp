@@ -6257,6 +6257,36 @@ TEST_CASE("A dependent class pointer destination binds only after its own type a
 	CHECK_FALSE(tryImportClassScalarValue(table, toTemplateArgInfo(args[1])).has_value());
 }
 
+TEST_CASE("A trailing integral class pack publishes each concrete element against the same parameter") {
+	FrontendContext frontend;
+	auto& table = frontend.canonicalTypes();
+	TypeSpecifierNode integer(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	TemplateParameterNode pack(StringTable::getOrInternStringHandle("Ns"), integer, Token{});
+	pack.set_variadic(true);
+	const TemplateParameterNode prefix(StringTable::getOrInternStringHandle("T"), Token{});
+	const TemplateParameterNode parameters[] = {prefix, pack};
+	const auto int_type = nativeTypeIndex(TypeCategory::Int);
+	TemplateTypeArg args[] = {TemplateTypeArg::makeType(nativeTypeIndex(TypeCategory::Short)),
+		TemplateTypeArg::makeValue(2, int_type), TemplateTypeArg::makeValue(-3, int_type)};
+	const auto stored = collectBoundClassArguments(parameters, args);
+	bindClassTemplateValues(parameters, args);
+	const auto canonical_int = table.builtin(CanonicalBuiltinKind::Int);
+	for (size_t i = 1; i < 3; ++i) {
+		const auto expected = table.integralValue(canonical_int, i == 1 ? 2 : static_cast<uint64_t>(-3));
+		CHECK(table.resolveValue(args[i].class_value_binding) == expected);
+		CHECK(tryImportCanonicalTemplateArgInfoValue(table, stored[i]) == expected);
+	}
+	const TemplateParameterNode ambiguous[] = {pack, prefix};
+	const auto values = std::span<TemplateTypeArg>(args).subspan(1);
+	bindClassTemplateValues(ambiguous, values);
+	CHECK(values[0].class_value_binding.isUnbound());
+	CHECK(values[1].class_value_binding.isUnbound());
+	values[1].is_pack = true;
+	bindClassTemplateValues({&pack, 1}, values);
+	CHECK(table.resolveValue(values[0].class_value_binding) == table.integralValue(canonical_int, 2));
+	CHECK(values[1].class_value_binding.isUnbound());
+}
+
 TEST_CASE("Stored class scalars require a published value even with a complete integral projection") {
 	FrontendContext frontend;
 	auto& table = frontend.canonicalTypes();

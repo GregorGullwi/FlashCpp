@@ -116,6 +116,11 @@ struct ValueTags {
 	ValueTags(int) {}
 };
 
+template<class T, int... Ns>
+struct IndexedTags {
+	IndexedTags(int) {}
+};
+
 template<int... Ns>
 int count_values(const ValueTags<Ns...>&) {
 	return static_cast<int>(sizeof...(Ns));
@@ -172,6 +177,7 @@ long long use_constructor_values() {
 	TypedNullValue typed_null_value(42LL);
 	NullMemberValue null_member_value(static_cast<short>(42));
 	ValueTags<2, -3> tags(0);
+	IndexedTags<short, 2, -3> indexed(0);
 	ValuePacks packed(40LL, tags);
 	EmptyValues empty_values(static_cast<short>(42));
 	return deduced.number + defaults.number + owned.number + automatic.number + packed.number + empty_values.number + null_value.number
