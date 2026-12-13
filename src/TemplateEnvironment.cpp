@@ -102,6 +102,13 @@ static std::optional<TypeId> convertClassValue(CanonicalTypeTable& table, const 
 	return tryImportCanonicalIntegralValue(table, argument.type_index, argument.value);
 }
 
+// A top-level parameter list is parsed before the template body. Its
+// T* retains T's registered slot even when no parameter name was stamped.
+static bool needsClassPointerSubstitution(const TypeSpecifierNode& type) {
+	return type.category() == TypeCategory::UserDefined && type.runtime_pointer_depth() != 0 && !type.has_function_signature() &&
+		!type.has_dependent_name_type() && !type.has_template_specialization();
+}
+
 CanonicalValueBinding tryConvertClassTemplateValue(CanonicalTypeTable& table, ClassValueSite site) {
 	if (site.index >= site.parameters.size() || site.index >= site.arguments.size()) {
 		return {};
@@ -117,7 +124,7 @@ CanonicalValueBinding tryConvertClassTemplateValue(CanonicalTypeTable& table, Cl
 	}
 	const auto& type = parameter.type_specifier_node();
 	TypeId base;
-	if (type.has_template_parameter_identity() && type.runtime_pointer_depth() != 0 && !type.has_function_signature()) {
+	if (needsClassPointerSubstitution(type)) {
 		// Match the parser registration within this parameter list. A type
 		// from an enclosing template cannot select a local argument by name.
 		for (size_t i = 0; i < site.index; ++i) {
@@ -164,7 +171,7 @@ std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, Class
 	}
 	const auto binding = site.arguments[site.index].class_value_binding;
 	const auto& parameter = site.parameters[site.index];
-	if (binding.isUnbound() || binding.isDeferred() || (parameter.has_type() && parameter.type_specifier_node().has_template_parameter_identity())) {
+	if (binding.isUnbound() || binding.isDeferred() || (parameter.has_type() && needsClassPointerSubstitution(parameter.type_specifier_node()))) {
 		return table.resolveValue(tryConvertClassTemplateValue(table, site));
 	}
 	return table.resolveValue(binding);
