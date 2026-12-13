@@ -11853,14 +11853,52 @@ void SemanticAnalysis::invalidatePublishedResultsAfter(ExprId mark) {
 	requireFrontendContext().newExpressionInitializerFacts().eraseAfter(mark);
 }
 
+void SemanticAnalysis::retirePublishedResult(ExprId id) {
+	if (!id) {
+		return;
+	}
+	bool found = false;
+	if (SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().findMutable(id); published != nullptr) {
+		found = true;
+		// The arena is append-only, so a retired record stays at its index. Clearing
+		// its authority flags makes it inert without ever dereferencing a stale id.
+		published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
+		published->flags = clearFlag(published->flags, SemanticExprFlags::IsOperatorResultPublished);
+		published->flags = clearFlag(published->flags, SemanticExprFlags::IsInitializerConstructorPublished);
+		published->flags = clearFlag(published->flags, SemanticExprFlags::IsAddressabilityPublished);
+		published->flags = clearFlag(published->flags, SemanticExprFlags::IsThrowOperandPublished);
+		published->type_id = {};
+		published->cast_info_index = {};
+		published->initializer_constructor_cast_info_index = {};
+		published->throw_operand_type_id = {};
+		published->addressability = {};
+	}
+	if (!found) {
+		return;
+	}
+	requireFrontendContext().binaryOperationFacts().erase(id);
+	requireFrontendContext().constructorSelectionFacts().erase(id);
+	requireFrontendContext().newExpressionFacts().erase(id);
+	requireFrontendContext().newExpressionInitializerFacts().erase(id);
+}
+
 void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
 	SemanticSlot stored = slot;
+	const auto existing = semantic_slots_.find(key);
 	if (!stored.expression_result_id) {
 		// Slot refreshes (type annotation, conversion, cast selection) must not
-		// orphan the arena facts already published for this expression.
-		if (const auto existing = semantic_slots_.find(key); existing != semantic_slots_.end()) {
+		// orphan the arena facts already published for this expression. The ExprId
+		// arena is the authority; the slot only carries its handle, so a refresh
+		// reuses that handle instead of minting a second record.
+		if (existing != semantic_slots_.end()) {
 			stored.expression_result_id = existing->second.expression_result_id;
 		}
+	}
+	if (existing != semantic_slots_.end() && existing->second.expression_result_id && existing->second.expression_result_id != stored.expression_result_id) {
+		// A genuinely different result replaces the slot's old handle. Retire the
+		// old record before the pointer-keyed slot stops reaching it; otherwise its
+		// authority flags and ExprId-keyed facts would linger unreachable.
+		retirePublishedResult(existing->second.expression_result_id);
 	}
 	if (stored.expression_result_id) {
 		SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().findMutable(stored.expression_result_id);
@@ -16447,7 +16485,9 @@ void SemanticAnalysis::publishResolvedBinaryOperatorResult(const ExpressionNode&
 	published.type_id = slot->type_id;
 	published.value_category = slot->value_category;
 	published.source_value_category = inferExpressionValueCategory(ASTNode(&node));
-	published.cast_info_index = {};
+	// normalizeExpression already copied the slot's cast into the record. A
+	// conversion annotation after normalization owns that cast, so clearing it
+	// here would leave a reachable but stale result for the operator expression.
 	published.flags = published.flags | SemanticExprFlags::IsOperatorResultPublished;
 }
 
