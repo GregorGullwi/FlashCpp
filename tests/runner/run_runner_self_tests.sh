@@ -226,9 +226,6 @@ migration_output+=$'Lazy-constraint trait fallbacks: 11\n'
 migration_output+=$'Partial-pattern name-lookup fallbacks: 13\n'
 migration_output+=$'Canonical shape import gaps: 0\n'
 migration_output+=$'Canonical conversion compatibility fallbacks: 14\n'
-migration_output+=$'Class integral reconstructions member_owner: 17\n'
-migration_output+=$'Class integral reconstructions type_info: 16\n'
-migration_output+=$'Class integral reconstructions declaration: 15\n'
 declare -A RUNNER_MIGRATION_COUNTER_VALUES=()
 if runner_parse_migration_counter_values "$migration_output" &&
 	[ "${RUNNER_MIGRATION_COUNTER_VALUES[outside_engine]}" = 1 ] &&
@@ -239,9 +236,6 @@ if runner_parse_migration_counter_values "$migration_output" &&
 	[ "${RUNNER_MIGRATION_COUNTER_VALUES[partial_pattern_name_fallback]}" = 13 ] &&
 	[ "${RUNNER_MIGRATION_COUNTER_VALUES[canonical_shape_import_gap]}" = 0 ] &&
 	[ "${RUNNER_MIGRATION_COUNTER_VALUES[canonical_conversion_compatibility_fallback]}" = 14 ] &&
-	[ "${RUNNER_MIGRATION_COUNTER_VALUES[class_integral_declaration]}" = 15 ] &&
-	[ "${RUNNER_MIGRATION_COUNTER_VALUES[class_integral_type_info]}" = 16 ] &&
-	[ "${RUNNER_MIGRATION_COUNTER_VALUES[class_integral_member_owner]}" = 17 ] &&
 	[ "${RUNNER_MIGRATION_COUNTER_VALUES[template_old_engine]}" = 6 ]; then
 	migration_parse_ok=true
 else

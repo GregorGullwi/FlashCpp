@@ -82,12 +82,10 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    clear the old binding when replacing a value. The canonical table checks
    each published value's index and generation. Rollback preserves earlier
    bindings and invalidates the discarded suffix, even after slot reuse.
-4. [ ] **Remove the [unbound integral path](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).**
-   Dependent class placeholders bind concrete arguments against the resolved
-   primary. Migration counters group remaining reconstructions by declaration,
-   `TypeInfo` and member-owner argument lists. Migrate remaining producers and
-   delete the fallback once the regression suite records zero uses. Unsupported
-   pointer conversions must never produce integral values.
+4. [x] **Remove unbound integral reconstruction.** Dependent class placeholders
+   bind concrete values against the resolved primary. Stored scalar arguments
+   require a published binding, including integer zero. An unbound projection
+   cannot supply canonical value identity.
 5. [ ] **Migrate specialization keys together.** Matching, equality, hashing
    and instantiation caches must agree. Equivalent converted arguments must
    reuse one specialization. Distinct declaration targets must stay separate.
