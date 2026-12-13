@@ -6172,7 +6172,7 @@ TEST_CASE("A dependent class pointer destination binds only after its own type a
 	FrontendContext frontend;
 	CompileContext context;
 	context.setInputFile("dependent_pointer_binding.cpp");
-	Lexer lexer("template<class T, T* P> struct Typed {};");
+	Lexer lexer("template<class T, T* P> struct Typed {}; template<class T> struct Other {};");
 	SemanticAnalysis sema(context, gSymbolTable);
 	Parser parser(lexer, context, sema);
 	TemplateEngine engine;
@@ -6192,6 +6192,21 @@ TEST_CASE("A dependent class pointer destination binds only after its own type a
 	REQUIRE(args[1].class_value_binding.isDeferred());
 	CHECK_FALSE(tryImportClassScalarValue(table, toTemplateArgInfo(args[1])).has_value());
 	const auto deferred = toTemplateTypeArg(toTemplateArgInfo(args[1]));
+	// Top-level parameter lists can carry the registration without the
+	// optional template-body name marker. Only the matching slot may bind.
+	TemplateParameterVector unmarked = parameters;
+	unmarked[1].type_specifier_node().clear_template_parameter_identity();
+	const TemplateTypeArg direct[] = {TemplateTypeArg::makeType(nativeTypeIndex(TypeCategory::Int)), null};
+	const auto bound = collectBoundClassArguments(unmarked, direct);
+	CHECK(tryImportClassScalarValue(table, bound[1]) == table.nullPointerValue(table.pointer(table.builtin(CanonicalBuiltinKind::Int))));
+	const auto other = gTemplateRegistry.lookupTemplate(StringTable::getOrInternStringHandle("Other"));
+	REQUIRE(other.has_value());
+	const auto& other_parameters = other->as<TemplateClassDeclarationNode>().template_parameters();
+	REQUIRE(other_parameters.size() == 1);
+	REQUIRE(other_parameters[0].registered_type_index() != parameters[0].registered_type_index());
+	unmarked[0] = other_parameters[0];
+	const auto mismatched = collectBoundClassArguments(unmarked, direct);
+	CHECK_FALSE(tryImportClassScalarValue(table, mismatched[1]).has_value());
 	args[0] = TemplateTypeArg::makeType(nativeTypeIndex(TypeCategory::Double));
 	CanonicalValueBinding discarded;
 	{
