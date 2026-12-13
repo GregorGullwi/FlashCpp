@@ -374,6 +374,14 @@ public:
 	// Validated IsResultPublished type only. Unlike the general query this
 	// never falls back to a legacy slot or parser-inferred type.
 	std::optional<CanonicalTypeId> getPublishedExpressionTypeId(const ASTNode& node) const;
+	// Validated cast info for an expression with a published result. Fails closed
+	// for a missing/stale ExprId, an unpublished result, or an out-of-range index;
+	// never re-derives a conversion from syntax.
+	// Returns a copy: cast_info_table_ is a growing vector, not a pinned arena.
+	std::optional<ImplicitCastInfo> getPublishedCastInfo(const ASTNode& node) const;
+	// Converted result category from the same validated published record. Unlike
+	// expressionSourceValueCategory this reads the post-conversion category.
+	std::optional<ValueCategory> getPublishedResultValueCategory(const ASTNode& node) const;
 	TypeSpecifierQueryResult analyzeExpressionTypeQuery(const ASTNode& node);
 	std::optional<TypeSpecifierNode> getExpressionType(const ASTNode& node) const;
 	std::optional<TypeSpecifierNode> getMemberPointerPointeeType(const ASTNode& node);

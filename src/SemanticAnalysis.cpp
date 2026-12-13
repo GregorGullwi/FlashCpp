@@ -1258,19 +1258,18 @@ TypeId tryGetConditionalCallableGlvalueType(const CanonicalTypeDesc& lhs, const 
 }
 
 ValueCategory conditionalCallableOperandCategory(const SemanticAnalysis& sema, const ASTNode& operand, ValueCategory inferred) {
-	if (operand.is<ExpressionNode>()) {
-		const auto slot = sema.getSlot(&operand.as<ExpressionNode>());
-		if (slot.has_value() && slot->has_cast()) {
-			const CanonicalTypeId source_id = sema.castInfoTable()[slot->cast_info_index.value - 1].source_type_id;
-			if (source_id) {
-				const CanonicalTypeDesc source = sema.typeContext().get(source_id);
-				if (importConditionalCallableType(source)) {
-					return slot->value_category;
-				}
-			}
-		}
+	const std::optional<ImplicitCastInfo> cast_info = sema.getPublishedCastInfo(operand);
+	if (!cast_info.has_value()) {
+		return inferred;
 	}
-	return inferred;
+	if (!cast_info->source_type_id) {
+		return inferred;
+	}
+	const CanonicalTypeDesc source = sema.typeContext().get(cast_info->source_type_id);
+	if (!importConditionalCallableType(source)) {
+		return inferred;
+	}
+	return sema.getPublishedResultValueCategory(operand).value_or(inferred);
 }
 
 // Re-export a structural result so TypeContext::intern's flat refresh can
@@ -3933,11 +3932,8 @@ void SemanticAnalysis::resolvePendingCopyInitAnnotations() {
 		if (!entry.target_type_id || !entry.init_expr.has_value())
 			continue;
 		// Skip if already annotated by a previous step.
-		if (entry.init_expr.is<ExpressionNode>()) {
-			const void* key = static_cast<const void*>(&entry.init_expr.as<ExpressionNode>());
-			const auto existing_slot = getSlot(key);
-			if (existing_slot.has_value() && existing_slot->has_cast())
-				continue;
+		if (getPublishedCastInfo(entry.init_expr).has_value()) {
+			continue;
 		}
 		tryAnnotateVariableInitializationConversion(
 			entry.init_expr,
@@ -8570,6 +8566,40 @@ std::optional<CanonicalTypeId> SemanticAnalysis::getPublishedExpressionTypeId(co
 		return std::nullopt;
 	}
 	return published->type_id;
+}
+
+std::optional<ImplicitCastInfo> SemanticAnalysis::getPublishedCastInfo(const ASTNode& node) const {
+	if (!node.is<ExpressionNode>()) {
+		return std::nullopt;
+	}
+	const auto slot = getSlot(getExpressionKey(node));
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return std::nullopt;
+	}
+	const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsResultPublished);
+	if (published == nullptr || !published->cast_info_index) {
+		return std::nullopt;
+	}
+	const uint32_t cast_index = published->cast_info_index.value;
+	if (cast_index > cast_info_table_.size()) {
+		return std::nullopt;
+	}
+	return cast_info_table_[cast_index - 1u];
+}
+
+std::optional<ValueCategory> SemanticAnalysis::getPublishedResultValueCategory(const ASTNode& node) const {
+	if (!node.is<ExpressionNode>()) {
+		return std::nullopt;
+	}
+	const auto slot = getSlot(getExpressionKey(node));
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return std::nullopt;
+	}
+	const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsResultPublished);
+	if (published == nullptr) {
+		return std::nullopt;
+	}
+	return published->value_category;
 }
 
 std::optional<size_t> SemanticAnalysis::getExpressionSizeBytes(const ASTNode& node) const {

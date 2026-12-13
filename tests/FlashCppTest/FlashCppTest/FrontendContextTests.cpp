@@ -633,6 +633,69 @@ TEST_SUITE("FrontendContext") {
 		CHECK(sema.expressionSemantics(binary).type_id != later_type_id);
 	}
 
+	TEST_CASE("Published cast info accessor validates authority and cast index") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source = "struct Boxed { operator int() const { return 42; } }; "
+			"int convert_boxed(const Boxed& value) { return const_cast<const Boxed&>(value); }";
+		ScratchTransactionParserFixture fixture(context, source);
+		SemanticAnalysis& sema = fixture.semantic_analysis;
+		REQUIRE(!fixture.parser.parse().is_error());
+		sema.run();
+		REQUIRE(!sema.castInfoTable().empty());
+
+		const Token token(Token::Type::Identifier, std::string_view("cast_accessor_operand"), 0, 0, 0);
+		const ASTNode operand = ASTNode::emplace_node<ExpressionNode>(IdentifierNode(token));
+		const void* key = static_cast<const void*>(&operand.as<ExpressionNode>());
+		const auto stamp = [&fixture, key](const SemanticExprInfo& published, ExprId id) {
+			fixture.setPublishedExpressionSlotForTest(key, published, id);
+		};
+		CHECK(!sema.getPublishedCastInfo(operand).has_value());
+		CHECK(!sema.getPublishedCastInfo(ASTNode{}).has_value());
+		CHECK(sema.getPublishedResultValueCategory(operand) == std::nullopt);
+
+		auto& results = context.semanticExpressionResults();
+		SemanticExprInfo info;
+		info.flags = SemanticExprFlags::IsResultPublished;
+		info.type_id = CanonicalTypeId{1};
+		info.cast_info_index = CastInfoIndex{1};
+		info.value_category = ValueCategory::PRValue;
+		stamp(info, results.publish(info));
+		const auto published_cast = sema.getPublishedCastInfo(operand);
+		REQUIRE(published_cast.has_value());
+		CHECK(published_cast->source_type_id == sema.castInfoTable()[0].source_type_id);
+		CHECK(sema.getPublishedResultValueCategory(operand) == ValueCategory::PRValue);
+
+		fixture.setExpressionResultIdForTest(key, ExprId{});
+		CHECK(!sema.getPublishedCastInfo(operand).has_value());
+		stamp(info, results.publish(info));
+
+		SemanticExprInfo unpublished = info;
+		unpublished.flags = SemanticExprFlags::None;
+		stamp(unpublished, results.publish(unpublished));
+		CHECK(!sema.getPublishedCastInfo(operand).has_value());
+		CHECK(sema.getPublishedResultValueCategory(operand) == std::nullopt);
+
+		SemanticExprInfo out_of_range = info;
+		out_of_range.cast_info_index = CastInfoIndex{static_cast<uint16_t>(sema.castInfoTable().size() + 1u)};
+		stamp(out_of_range, results.publish(out_of_range));
+		CHECK(!sema.getPublishedCastInfo(operand).has_value());
+
+		fixture.setExpressionResultIdForTest(key, ExprId{static_cast<uint32_t>(results.size() + 100u)});
+		CHECK(!sema.getPublishedCastInfo(operand).has_value());
+		CHECK(sema.getPublishedResultValueCategory(operand) == std::nullopt);
+	}
+
 	TEST_CASE("Frontend scratch rollback restores legacy type registry publication") {
 		clearLegacyTypeTablesForTesting();
 		auto legacy_types = ScopeGuard([] { clearLegacyTypeTablesForTesting(); });
