@@ -57,7 +57,6 @@ TYPE_SPEC_RECEIVERS = re.compile(
 # Named spelling / diagnostic sites (function-local allowlists).
 FUNCTION_ALLOWLIST_SPANS: dict[str, list[tuple[int, int]]] = {
 	"src/Parser_Expr_QualLookup.cpp": [(5389, 5600)],  # Parser::type_to_string
-	"src/AstNodeTypes.cpp": [(2270, 2342)],  # readableFunctionDeclarator spelling
 	"src/IrGenerator_Visitors_Decl.cpp": [(411, 412)],  # debug FLASH_LOG loop
 }
 
@@ -110,10 +109,17 @@ def collect_projection_reads(rel_path: str, content: str) -> list[tuple[int, str
 	if rel_path in ALLOWLIST_FILES:
 		return []
 	stripped_content = strip_c_comments(content)
+	# Match the spelling helper itself so edits above it cannot hide adjacent reads.
+	excluded = range(0)
+	if rel_path == "src/AstNodeTypes.cpp":
+		match = re.search(r"^static std::string readableFunctionDeclarator\([^{;]*\)\s*\{.*?^}", stripped_content, re.M | re.S)
+		if match:
+			first = stripped_content.count("\n", 0, match.start()) + 1
+			excluded = range(first, first + match.group().count("\n") + 1)
 	lines = stripped_content.splitlines()
 	reads: list[tuple[int, str, str]] = []
 	for line_no, line in enumerate(lines, start=1):
-		if line_in_allowlist_span(rel_path, line_no):
+		if line_no in excluded or line_in_allowlist_span(rel_path, line_no):
 			continue
 		if is_template_type_arg_field_init(line) or is_struct_field_declaration(line):
 			continue
