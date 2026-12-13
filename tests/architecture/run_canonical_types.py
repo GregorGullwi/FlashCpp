@@ -109,8 +109,20 @@ def check_guards():
     normalization = read_text(ROOT / "src/Parser_Templates_Params.cpp")
     start = normalization.index("const auto normalize_integral_argument =")
     body = normalization[start:normalization.index("\n\t};", start)]
-    if "argument.setIntegralValue(" not in body or re.search(r"argument\.(?:value|type_index)\s*=(?!=)", body):
-        raise RuntimeError("integral normalization must invalidate the previous class value")
+    if re.search(r"\bnormalizeClassIntegralArgument\s*\(", body) is None:
+        raise RuntimeError("integral normalization must use the shared destination conversion")
+    # Item 5: one canonical specialization key from converted values. Neither
+    # the raw projection nor a spelling may re-enter the key or its cache.
+    shared = read_text(ROOT / "src/ParserTemplateClassShared.h")
+    start = shared.index("inline std::optional<TypeId> tryBuildCanonicalClassSpecializationKey(")
+    body = shared[start:shared.index("\n}", start)]
+    if "tryImportClassScalarValue" not in body or re.search(r"\bvalueIdentity\s*\(|\bmakeInstantiationKey\s*\(", body):
+        raise RuntimeError("canonical specialization key bypasses converted class arguments")
+    instantiation = read_text(ROOT / "src/Parser_Templates_Inst_ClassTemplate.cpp")
+    start = instantiation.index("const std::optional<TypeId> specialization_key = tryBuildCanonicalClassSpecializationKey(")
+    body = instantiation[start:instantiation.index("canonical_transaction.commit();", start)]
+    if re.search(r"\bvalueIdentity\s*\(|argument\.template_name_handle|\bmakeInstantiationKey\s*\(", body):
+        raise RuntimeError("class instantiation cache rebuilds identity from projections")
     # The native harness links only the canonical table and the adapter. A
     # Parser or SemanticAnalysis member-context dependency would be an
     # unresolved link symbol; keep these textual checks so a future probe
@@ -329,6 +341,27 @@ def main():
         ]
         original = read_text(IMPL)
         mutations = {
+            # Item 5: declaration, converted value and owner are all part of
+            # specialization identity; dropping any of them must fail.
+            "lost_specialization_primary": (
+                ".child = rebuildMixedTemplateArgListUnlocked(arguments),\n"
+                "\t\t\t.kind = CanonicalTypeKind::TemplateSpecialization,\n"
+                "\t\t\t.builtin = CanonicalBuiltinKind::Void,\n"
+                "\t\t\t.qualifiers = CVQualifier::None,\n"
+                "\t\t\t.flags = CanonicalTypeNodeFlags::None,\n"
+                "\t\t\t.array_extent = packTemplateSpecializationExtent(primary, TypeId{}),",
+                ".child = rebuildMixedTemplateArgListUnlocked(arguments),\n"
+                "\t\t\t.kind = CanonicalTypeKind::TemplateSpecialization,\n"
+                "\t\t\t.builtin = CanonicalBuiltinKind::Void,\n"
+                "\t\t\t.qualifiers = CVQualifier::None,\n"
+                "\t\t\t.flags = CanonicalTypeNodeFlags::None,\n"
+                "\t\t\t.array_extent = packTemplateSpecializationExtent(TemplateDeclId{}, TypeId{}),"),
+            "lost_specialization_owner": (
+                ".array_extent = packTemplateSpecializationExtent(member_primary, owner_specialization),",
+                ".array_extent = packTemplateSpecializationExtent(member_primary, TypeId{}),"),
+            "lost_integral_value_type": (
+                "return internUnlocked({.child = value_type, .kind = CanonicalTypeKind::IntegralValue, .builtin = CanonicalBuiltinKind::Void,",
+                "return internUnlocked({.child = TypeId{}, .kind = CanonicalTypeKind::IntegralValue, .builtin = CanonicalBuiltinKind::Void,"),
             "lost_nested_record_owner": (
                 "return internUnlocked({.child = owner, .kind = CanonicalTypeKind::NestedRecord,",
                 "return internUnlocked({.child = TypeId{}, .kind = CanonicalTypeKind::NestedRecord,"),

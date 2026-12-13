@@ -14102,7 +14102,8 @@ std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectCo
 		const std::optional<TypeId> owner_specialization = owner_info != nullptr ? tryResolveCanonicalMemberTemplateOwner(types, *owner_info) : std::nullopt;
 		TypeId specialization_key{};
 		if (owner_specialization.has_value()) {
-			specialization_key = tryBuildCanonicalTemplateSpecializationKey(types, function_template.template_decl_id(), *arguments, *owner_specialization)
+			specialization_key = tryBuildCanonicalClassSpecializationKey(types, function_template.template_decl_id(),
+				std::span<const TemplateParameterNode>(function_template.template_parameters()), *arguments, *owner_specialization)
 				.value_or(TypeId{});
 		}
 		const auto signature = parser().try_instantiate_member_function_template_explicit_candidate(member.owner_name.view(), member.name.view(),

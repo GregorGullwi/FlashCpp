@@ -217,6 +217,31 @@ inline void rejects(Action action) {
 	require(rejected);
 }
 
+// One canonical specialization identity: declaration, converted argument and
+// enclosing owner. Mutations that drop any component must be rejected here.
+inline void checkSpecializationKeyIdentity() {
+	CanonicalTypeTable table;
+	const TemplateDeclId primary{42001};
+	const TemplateDeclId other_primary{42002};
+	const TypeId integer = table.builtin(CanonicalBuiltinKind::Int);
+	const TypeId unsigned_integer = table.builtin(CanonicalBuiltinKind::UnsignedInt);
+	const TypeId converted = table.integralValue(unsigned_integer, 0xffffffffu);
+	const TypeId narrowed = table.integralValue(integer, 0xffffffffu);
+	const CanonicalTemplateArgument converted_args[] = {CanonicalTemplateArgument::makeValue(converted)};
+	const CanonicalTemplateArgument narrowed_args[] = {CanonicalTemplateArgument::makeValue(narrowed)};
+	const TypeId first = table.templateSpecialization(primary, converted_args);
+	require(first == table.templateSpecialization(primary, converted_args));
+	require(first != table.templateSpecialization(primary, narrowed_args));
+	require(first != table.templateSpecialization(other_primary, converted_args));
+	const TypeId owner = table.templateSpecialization(other_primary, std::span<const CanonicalTemplateArgument>{});
+	const TypeId other_owner = table.templateSpecialization(primary, std::span<const CanonicalTemplateArgument>{});
+	const TypeId owned = table.memberTemplateSpecialization(primary, owner, converted_args);
+	require(owned == table.memberTemplateSpecialization(primary, owner, converted_args));
+	require(owned != table.memberTemplateSpecialization(primary, other_owner, converted_args));
+	require(owned != first);
+	require(table.templateSpecializationOwner(owned) == owner);
+}
+
 inline void checkPublishedValueLifetime() {
 	CanonicalTypeTable table;
 	const auto integer = table.builtin(CanonicalBuiltinKind::Int);
@@ -4966,6 +4991,7 @@ inline int run() {
 	checkCanonicalTypeIdentityHash();
 	checkTypeSpecifierSimilarityQuery();
 #endif
+	checkSpecializationKeyIdentity();
 	checkPointerShapeQuery();
 	checkCvSimilarityQuery();
 	checkFunctionIdentityIndependence();

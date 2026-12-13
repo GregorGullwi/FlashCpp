@@ -99,7 +99,16 @@ static std::optional<TypeId> convertClassValue(CanonicalTypeTable& table, const 
 	if (argument.has_typed_value_identity) {
 		return std::nullopt;
 	}
-	return tryImportCanonicalIntegralValue(table, argument.type_index, argument.value);
+	// The argument may reach binding through substitution without having been
+	// normalized against the resolved primary. Convert the projection to the
+	// declared destination before publishing its canonical value.
+	if (!is_integer_type(type.category()) && type.category() != TypeCategory::Bool && type.category() != TypeCategory::Enum) {
+		return std::nullopt;
+	}
+	const TypeIndex destination = type.type_index();
+	const int64_t converted = static_cast<int64_t>(
+		normalizeIntegralImmediateValue(static_cast<uint64_t>(argument.value), type.category(), get_type_size_bits(type.category())));
+	return tryImportCanonicalIntegralValue(table, destination.is_valid() ? destination : nativeTypeIndex(type.category()), converted);
 }
 
 // A top-level parameter list is parsed before the template body. Its

@@ -356,6 +356,117 @@ inline std::optional<TypeId> tryImportCanonicalTemplateTypeArgument(CanonicalTyp
 	return tryImportSupportedCanonical(table, syntax);
 }
 
+// Convert one integral argument to the declared destination of the resolved
+// primary parameter. Substitution can hand an argument to a specialization
+// whose destination differs from the source spelling; normalizing against the
+// primary keeps source-expression identity separate from the converted value.
+inline void normalizeClassIntegralArgument(TemplateTypeArg& argument, const TemplateParameterNode& parameter) {
+	if (parameter.kind() != TemplateParameterKind::NonType || !parameter.has_type() ||
+		!argument.is_value || argument.is_dependent ||
+		argument.valueIdentity().kind != FlashCpp::NonTypeValueIdentityKind::Integral) {
+		return;
+	}
+	const TypeSpecifierNode& target = parameter.type_specifier_node();
+	if ((!is_integer_type(target.type()) && target.type() != TypeCategory::Bool) ||
+		target.runtime_pointer_depth() != 0 || target.reference_qualifier() != ReferenceQualifier::None) {
+		return;
+	}
+	const auto converted = normalizeIntegralImmediateValue(static_cast<uint64_t>(argument.value),
+		target.type(), get_type_size_bits(target.type()));
+	argument.setIntegralValue(static_cast<int64_t>(converted),
+		target.type_index().is_valid() ? target.type_index() : nativeTypeIndex(target.type()));
+}
+
+// Instantiation-time normalization covers fixed parameters only. A pack's
+// destination is its element type and its arguments were already converted by
+// argument parsing; treating a flat index as the pack element would invalidate
+// those published bindings.
+inline void normalizeClassIntegralArguments(std::span<TemplateTypeArg> arguments,
+	std::span<const TemplateParameterNode> parameters) {
+	for (size_t index = 0; index < arguments.size() && index < parameters.size(); ++index) {
+		if (parameters[index].is_variadic()) {
+			break;
+		}
+		normalizeClassIntegralArgument(arguments[index], parameters[index]);
+	}
+}
+
+// Resolve a template-template argument to its published declaration. The name
+// only finds the declaration; identity comes from the declaration's
+// TemplateDeclId, never from the spelling or a type-table slot.
+inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(StringHandle name) {
+	const std::optional<ASTNode> pattern = gTemplateRegistry.lookupTemplate(name);
+	if (!pattern.has_value() || !pattern->is<TemplateClassDeclarationNode>()) {
+		return std::nullopt;
+	}
+	const TemplateClassDeclarationNode& declaration = pattern->as<TemplateClassDeclarationNode>();
+	if (!declaration.has_template_decl_id()) {
+		return std::nullopt;
+	}
+	return declaration.template_decl_id();
+}
+
+// One canonical identity for a class-template specialization, built from
+// converted values bound against the resolved primary parameters. Values use
+// the published binding (never the raw integral projection), types use their
+// published canonical import, dependent arguments keep their source ExprId as
+// NonType, template arguments use a published TemplateDeclId, and a member
+// specialization keeps its enclosing owner TypeId outside the argument list.
+// The result is interned by structural content, so equality, hashing and cache
+// keys agree. Generation numbers are lifetime checks and never enter the key.
+// An argument that cannot be converted or published leaves the specialization
+// unkeyed instead of inventing a concrete value.
+inline std::optional<TypeId> tryBuildCanonicalClassSpecializationKey(CanonicalTypeTable& table,
+	TemplateDeclId primary, std::span<const TemplateParameterNode> parameters,
+	std::span<const TemplateTypeArg> arguments, TypeId member_owner_specialization) {
+	if (!primary) {
+		return std::nullopt;
+	}
+	std::vector<CanonicalTemplateArgument> canonical_arguments;
+	canonical_arguments.reserve(arguments.size());
+	for (size_t index = 0; index < arguments.size(); ++index) {
+		const TemplateTypeArg& argument = arguments[index];
+		if (argument.is_pack) {
+			return std::nullopt;
+		}
+		if (argument.is_value) {
+			if (argument.is_dependent || argument.dependent_name.isValid() || argument.dependent_expr.has_value()) {
+				if (!argument.nttp_expr) {
+					return std::nullopt;
+				}
+				canonical_arguments.push_back(CanonicalTemplateArgument::makeNonType(argument.nttp_expr));
+				continue;
+			}
+			const std::optional<TypeId> value = tryImportClassScalarValue(table, {parameters, arguments, index});
+			if (!value.has_value()) {
+				return std::nullopt;
+			}
+			canonical_arguments.push_back(CanonicalTemplateArgument::makeValue(*value));
+			continue;
+		}
+		if (argument.is_template_template_arg) {
+			const std::optional<TemplateDeclId> template_decl = tryResolvePublishedTemplateArgumentDecl(argument.template_name_handle);
+			if (!template_decl.has_value()) {
+				return std::nullopt;
+			}
+			canonical_arguments.push_back(CanonicalTemplateArgument::makeTemplate(*template_decl));
+			continue;
+		}
+		if (argument.is_dependent) {
+			return std::nullopt;
+		}
+		const std::optional<TypeId> type = tryImportCanonicalTemplateTypeArgument(table, argument);
+		if (!type.has_value()) {
+			return std::nullopt;
+		}
+		canonical_arguments.push_back(CanonicalTemplateArgument::makeType(*type));
+	}
+	if (member_owner_specialization) {
+		return table.memberTemplateSpecialization(primary, member_owner_specialization, canonical_arguments);
+	}
+	return table.templateSpecialization(primary, canonical_arguments);
+}
+
 // Numeric identity for one specialization of a published template: the template
 // declaration plus its interned canonical argument list. Neither component is a
 // spelling or an AST address, and the result is interned, so two specializations

@@ -487,17 +487,13 @@ void Parser::promoteCachedClassTemplateInstantiationForCurrentUse(TypeIndex clas
 
 namespace {
 
+// The class base-instantiation worklist keys a request by the canonical
+// specialization identity: the resolved primary plus its converted arguments,
+// interned by CanonicalTypeTable. The enclosing request is compared separately
+// so nested member instantiations stay distinct without needing the owner's
+// canonical TypeId before it is materialized.
 struct BaseInstantiationArgumentIdentity {
-	enum class Kind : uint8_t {
-		Type,
-		Value,
-		Template,
-	};
-	Kind kind = Kind::Type;
-	TypeId type{};
-	TypeId value_type{};
-	int64_t value = 0;
-	TemplateDeclId template_decl{};
+	TypeId specialization_key{};
 	bool operator==(const BaseInstantiationArgumentIdentity&) const = default;
 };
 constexpr size_t kNoBaseInstantiationRequest = std::numeric_limits<size_t>::max();
@@ -507,6 +503,7 @@ struct BaseInstantiationRequest {
 	TemplateDeclId template_decl{};
 	size_t arguments_begin = 0;
 	size_t arguments_count = 0;
+	size_t identity_begin = 0;
 	size_t children_begin = 0;
 	size_t children_count = 0;
 	size_t owner_request = kNoBaseInstantiationRequest;
@@ -611,75 +608,19 @@ bool Parser::preinstantiate_class_template_dependencies(std::string_view templat
 			const TemplateDeclId template_decl = class_template.template_decl_id();
 			std::pmr::vector<BaseInstantiationArgumentIdentity>& identity_arguments = worklist.storage.identity_arguments;
 			const size_t identity_begin = identity_arguments.size();
-			identity_arguments.reserve(identity_begin + requested_args.size());
+			identity_arguments.reserve(identity_begin + 1);
 			auto reject_identity = [&]() -> std::optional<size_t> {
 				identity_arguments.resize(identity_begin);
 				return std::nullopt;
 			};
 			CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
 			CanonicalTypeTransaction canonical_transaction(canonical_types);
-			for (const TemplateTypeArg& argument : requested_args) {
-				if (argument.is_dependent || argument.is_pack) {
-					return reject_identity();
-				}
-				BaseInstantiationArgumentIdentity argument_identity;
-				if (argument.is_value) {
-					const FlashCpp::NonTypeValueIdentity value_identity =
-						argument.valueIdentity();
-					if (value_identity.is_dependent ||
-						value_identity.kind != FlashCpp::NonTypeValueIdentityKind::Integral) {
-						return reject_identity();
-					}
-					TypeIndex value_type_index = value_identity.value_type_index;
-					if (!value_type_index.is_valid()) {
-						value_type_index = nativeTypeIndex(argument.typeEnum());
-					}
-					TypeSpecifierNode value_type(value_type_index.withCategory(value_type_index.category()), 0, Token{},
-						CVQualifier::None, ReferenceQualifier::None);
-					const std::optional<TypeId> imported_value_type = tryImportSupportedCanonical(canonical_types, value_type);
-					if (!imported_value_type.has_value()) {
-						return reject_identity();
-					}
-					argument_identity.kind = BaseInstantiationArgumentIdentity::Kind::Value;
-					argument_identity.value_type = *imported_value_type;
-					argument_identity.value = value_identity.value;
-				} else if (argument.is_template_template_arg) {
-					auto template_argument_entry =
-						gTemplateRegistry.lookupTemplate(argument.template_name_handle);
-					if (!template_argument_entry.has_value() ||
-						!template_argument_entry->is<TemplateClassDeclarationNode>() ||
-						!template_argument_entry->as<TemplateClassDeclarationNode>()
-							 .has_template_decl_id()) {
-						return reject_identity();
-					}
-					argument_identity.kind = BaseInstantiationArgumentIdentity::Kind::Template;
-					argument_identity.template_decl = template_argument_entry->as<
-						TemplateClassDeclarationNode>().template_decl_id();
-				} else {
-					TypeSpecifierNode argument_type =
-						makeTypeSpecifierFromTemplateTypeArg(argument, Token{});
-					tryBindPublishedTypeEntity(argument_type);
-					if (argument_type.has_member_class()) {
-						tryBindPublishedMemberClassEntity(argument_type);
-					}
-					std::optional<TypeId> imported_type = tryImportSupportedCanonical(canonical_types, argument_type);
-					if (!imported_type.has_value()) {
-						if (const TypeInfo* argument_type_info = tryGetTypeInfo(argument_type.type_index());
-							argument_type_info != nullptr && argument_type_info->isTemplateInstantiation()) {
-							const CanonicalTypeImport class_import = importCanonicalClassTypeInfo(canonical_types, *argument_type_info);
-							if (class_import.status == CanonicalTypeImportStatus::Supported) {
-								imported_type = class_import.type;
-							}
-						}
-					}
-					if (!imported_type.has_value()) {
-						return reject_identity();
-					}
-					argument_identity.kind = BaseInstantiationArgumentIdentity::Kind::Type;
-					argument_identity.type = *imported_type;
-				}
-				identity_arguments.push_back(argument_identity);
+			const std::optional<TypeId> specialization_key = tryBuildCanonicalClassSpecializationKey(
+				canonical_types, template_decl, class_template.template_parameters(), requested_args, TypeId{});
+			if (!specialization_key.has_value()) {
+				return reject_identity();
 			}
+			identity_arguments.push_back({*specialization_key});
 			canonical_transaction.commit();
 
 			auto combine_hash = [](size_t& seed, size_t value) {
@@ -689,25 +630,17 @@ bool Parser::preinstantiate_class_template_dependencies(std::string_view templat
 			combine_hash(identity_hash, requested_owner_request == kNoBaseInstantiationRequest
 				? 0
 				: requested_owner_request + 1);
-			for (size_t identity_index = identity_begin; identity_index < identity_arguments.size(); ++identity_index) {
-				const BaseInstantiationArgumentIdentity& argument = identity_arguments[identity_index];
-				combine_hash(identity_hash, static_cast<size_t>(argument.kind));
-				combine_hash(identity_hash, argument.type.value);
-				combine_hash(identity_hash, argument.value_type.value);
-				combine_hash(identity_hash, std::hash<int64_t>{}(argument.value));
-				combine_hash(identity_hash, argument.template_decl.value);
-			}
+			combine_hash(identity_hash, specialization_key->value);
 
 			std::optional<size_t> matching_request_id;
 			worklist.storage.ids_by_hash.forEachValue(
 				identity_hash,
 				[&](size_t candidate_request_id) {
 					const BaseInstantiationRequest& existing = worklist.storage.requests[candidate_request_id];
-					if (existing.template_decl != template_decl || existing.owner_request != requested_owner_request ||
-						existing.arguments_count != identity_arguments.size() - identity_begin) {
+					if (existing.template_decl != template_decl || existing.owner_request != requested_owner_request) {
 						return false;
 					}
-					const auto existing_identity_begin = identity_arguments.begin() + existing.arguments_begin;
+					const auto existing_identity_begin = identity_arguments.begin() + existing.identity_begin;
 					if (!std::equal(identity_arguments.begin() + identity_begin, identity_arguments.end(), existing_identity_begin)) {
 						return false;
 					}
@@ -726,6 +659,7 @@ bool Parser::preinstantiate_class_template_dependencies(std::string_view templat
 			request.owner_request = requested_owner_request;
 			request.arguments_begin = worklist.storage.arguments.size();
 			request.arguments_count = requested_args.size();
+			request.identity_begin = identity_begin;
 			worklist.storage.arguments.insert(
 				worklist.storage.arguments.end(),
 				std::make_move_iterator(requested_args.begin()),
@@ -1835,6 +1769,15 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	const auto* resolved_primary = resolved_template && resolved_template->is<TemplateClassDeclarationNode>()
 		? &resolved_template->as<TemplateClassDeclarationNode>() : nullptr;
 
+	// A forwarded argument may still carry its source integral category. Convert
+	// it to the resolved primary's destination before specialization lookup and
+	// cache keying so matching, equality, hashing and caches agree on one value.
+	std::vector<TemplateTypeArg> converted_arguments(template_args.begin(), template_args.end());
+	if (resolved_primary != nullptr) {
+		normalizeClassIntegralArguments(converted_arguments, resolved_primary->template_parameters());
+	}
+	const std::span<const TemplateTypeArg> lookup_args(converted_arguments.data(), converted_arguments.size());
+
 	// Completed cache hits are not new instantiation work; return them before
 	// consuming parser instantiation depth.  The name is fully resolved above.
 	{
@@ -1845,7 +1788,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		if (can_use_raw_cache_key) {
 			StringHandle template_name_handle = StringTable::getOrInternStringHandle(normalized_template_name);
 			FlashCpp::TemplateInstantiationKey cache_key =
-				FlashCpp::makeInstantiationKey(template_name_handle, template_args);
+				FlashCpp::makeInstantiationKey(template_name_handle, lookup_args);
 			TypeIndex cached_type;
 			auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);
 			if (cached.has_value()) {
@@ -2029,9 +1972,9 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	}
 
 	{
-		auto exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, template_args);
+		auto exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, lookup_args);
 		if (exact_spec.has_value()) {
-			FLASH_LOG(Templates, Trace, "Found exact specialization for ", template_name, " with ", template_args.size(), " args before cache lookup");
+			FLASH_LOG(Templates, Trace, "Found exact specialization for ", template_name, " with ", lookup_args.size(), " args before cache lookup");
 			return instantiate_full_specialization(template_name, template_args, *exact_spec, class_result_type);
 		}
 	}
@@ -2042,7 +1985,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	bool has_templated_class_owner = hasTemplatedClassOwner(template_name);
 	StringHandle template_name_handle = StringTable::getOrInternStringHandle(normalized_template_name);
 	FlashCpp::TemplateInstantiationKey cache_key =
-		FlashCpp::makeInstantiationKey(template_name_handle, template_args);
+		FlashCpp::makeInstantiationKey(template_name_handle, lookup_args);
 	const FlashCpp::TemplateInstantiationKey unfilled_cache_key = cache_key;
 	bool current_wants_full = (template_instantiation_mode_ != TemplateInstantiationMode::ShapeOnly);
 	bool can_use_raw_cache_key = !template_args_are_unresolved() &&
@@ -2084,7 +2027,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 
 	// Build InstantiationKey for cycle detection
 	// Note: Caching is handled by getTypesByNameMap() check later in the function
-	FlashCpp::InstantiationKey inst_key = FlashCpp::InstantiationQueue::makeKey(template_name, template_args);
+	FlashCpp::InstantiationKey inst_key = FlashCpp::InstantiationQueue::makeKey(template_name, lookup_args);
 
 	// Create RAII guard for in-progress tracking (handles cycle detection)
 	auto in_progress_guard = FlashCpp::gInstantiationQueue.makeInProgressGuard(inst_key);
@@ -3016,11 +2959,11 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	// it always wins over partial specializations and the primary template.
 	// Note: This also handles empty template args (e.g., template<> struct Tuple<> {})
 	{
-		auto exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, template_args);
+		auto exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, lookup_args);
 		if (exact_spec.has_value()) {
-			FLASH_LOG(Templates, Trace, "Found exact specialization for ", template_name, " with ", template_args.size(), " args");
+			FLASH_LOG(Templates, Trace, "Found exact specialization for ", template_name, " with ", lookup_args.size(), " args");
 			// Instantiate the exact specialization
-			return instantiate_full_specialization(template_name, template_args, *exact_spec, class_result_type);
+			return instantiate_full_specialization(template_name, lookup_args, *exact_spec, class_result_type);
 		}
 	}
 
