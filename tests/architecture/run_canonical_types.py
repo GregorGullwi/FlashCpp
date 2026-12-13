@@ -80,7 +80,7 @@ def check_guards():
             raise RuntimeError("adapter identity dependency: " + forbidden)
     # Re-projecting source identity here loses the destination of a flattened null.
     for file, functions in (
-        ("CanonicalTypeAdapter.h", ("tryImportCanonicalTemplateArgInfoValue",)),
+        ("CanonicalTypeAdapter.h", ("tryImportClassScalarValue", "tryImportCanonicalTemplateArgInfoValue")),
         ("TemplateEnvironment.cpp", ("tryImportClassScalarValue", "tryConvertClassTemplateValue")),
         ("Parser_Templates_Inst_Substitution.cpp", ("Parser::buildDependentAliasTemplateTypeSpecifier",)),
         ("Parser_TypeSpecifiers.cpp", ("collectClassTemplateArgSpecs",)),
@@ -90,6 +90,8 @@ def check_guards():
         for function in functions:
             start = source.index(function + "(")
             body = source[start:source.index("\n}", start)]
+            if file == "CanonicalTypeAdapter.h" and re.search(r"\btryImportCanonicalIntegralValue\b|\bargument\.(?:type_index|intValue|value)\b", body):
+                raise RuntimeError(f"{function} reconstructs a stored class value from its integral projection")
             if re.search(r"\btryImportCanonicalValue\s*\(", body):
                 raise RuntimeError(f"{file}: {function} bypasses converted class arguments")
     # Resolve once before cache lookup. Defaults, partial selection and owner

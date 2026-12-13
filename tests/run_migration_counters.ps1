@@ -83,7 +83,6 @@ $unmeasurable = @()
 $measurements = @()
 $index = 0
 $compiledOutput = @{}
-$integralCounters = @('class_integral_declaration', 'class_integral_type_info', 'class_integral_member_owner')
 
 try {
 	foreach ($path in ($uniquePaths | Sort-Object)) {
@@ -101,16 +100,6 @@ try {
 			continue
 		}
 		$compiledOutput[$path] = $actualValues
-		foreach ($counter in $integralCounters) {
-			if ($actualValues[$counter] -gt 0) {
-				Write-Host "Unbound integral reconstruction: $path $counter=$($actualValues[$counter])"
-			}
-		}
-	}
-
-	foreach ($counter in $integralCounters) {
-		$total = ($compiledOutput.Values | ForEach-Object { $_[$counter] } | Measure-Object -Sum).Sum
-		Write-Host "Migration corpus total $counter=$total"
 	}
 
 	foreach ($entry in ($entries | Sort-Object Path, Counter)) {
