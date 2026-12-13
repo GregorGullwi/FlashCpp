@@ -1392,6 +1392,9 @@ Gate 1 remains open on these active gaps:
   floating and structural values also retain compatibility spellings.
   Dereferencing a pointer template argument in a constructor can still
   read a bad pointer at run time.
+- Class-template null pointer arguments still need canonical support for
+  deduced and packed parameters, multi-level object pointers and pointers
+  to records. Itanium also needs non-builtin callback results and parameters.
 - Class-template arguments that address static functions, variadic functions,
   or functions with non-builtin parameters can retain compatibility spellings.
   Qualified function addresses with multiple candidates still need selection

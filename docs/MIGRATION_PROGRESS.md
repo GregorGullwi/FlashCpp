@@ -75,7 +75,8 @@ member operator templates use MSVC operator codes; conversion templates use
 selection probes signatures before materializing the selected body.
 Function and class templates share the encoding for explicitly typed null
 member pointers. Data-member pointers select `-1` or `0` from the owner's published
-polymorphism and virtual-base facts; member-function pointers use `0`.
+polymorphism and virtual-base facts. Null member-function pointers use `0`,
+as do explicitly typed null object and function pointers in class templates.
 
 COFF class-template owners use the same published targets as Itanium for
 direct address arguments. Ordinary namespace objects and functions and public
@@ -134,9 +135,11 @@ owner composition for deep chains and full type import.
   the parameter class and the published field type or method signature.
   Class-template body substitution preserves the qualified member address
   for field access and method pointer initialization. The ABI corpus checks
-  constructors and readers for both field and method addresses. Null arguments
-  encode the primary parameter's member-pointer type and zero, preserving the
-  distinction from a named member at offset zero.
+  constructors and readers for both field and method addresses.
+- **Null pointers** — the primary parameter supplies the pointer type for
+  builtin objects, ordinary callbacks and members. The Itanium literal keeps
+  pointee cv and function signatures, distinguishing it from integer zero
+  and named members at offset zero.
 
 **Function templates** group arguments by primary parameter, including
 mid-list and trailing packs. Free functions encode canonical types (including
