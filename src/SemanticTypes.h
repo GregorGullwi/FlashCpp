@@ -180,6 +180,39 @@ struct SemanticConstructorSelectionDetails {
 	AccessSpecifier access = AccessSpecifier::Public;
 };
 
+// Runtime allocation facts for one sema-normalized new-expression. Lowering
+// consumes these instead of re-deriving alias extents from the legacy flat
+// TypeSpecifierNode projection. Counts fit 32 bits because lowering already
+// rejects allocations whose size in bits exceeds INT_MAX; the record is 24
+// bytes including three tail padding bytes after the flag.
+enum class SemanticNewExpressionFlags : uint8_t {
+	None = 0,
+	IsArray = 1 << 0,
+	HasConstantLeafCount = 1 << 1,
+};
+
+inline SemanticNewExpressionFlags operator|(SemanticNewExpressionFlags a, SemanticNewExpressionFlags b) {
+	return static_cast<SemanticNewExpressionFlags>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
+}
+
+inline bool hasFlag(SemanticNewExpressionFlags flags, SemanticNewExpressionFlags flag) {
+	return (static_cast<uint8_t>(flags) & static_cast<uint8_t>(flag)) != 0;
+}
+
+struct SemanticNewExpressionFact {
+	ExprId expression{};
+	TypeId leaf_type_id{};
+	uint32_t leaf_size_bits = 0;
+	uint32_t alias_extent_count = 1;
+	uint32_t total_leaf_count = 0;
+	SemanticNewExpressionFlags flags = SemanticNewExpressionFlags::None;
+
+	bool isArray() const { return hasFlag(flags, SemanticNewExpressionFlags::IsArray); }
+	bool hasConstantLeafCount() const { return hasFlag(flags, SemanticNewExpressionFlags::HasConstantLeafCount); }
+};
+
+static_assert(sizeof(SemanticNewExpressionFact) == 24, "new-expression fact must stay at 24 bytes");
+
 // --- Canonical type descriptor (stored in TypeContext, indexed by CanonicalTypeId) ---
 
 enum class CanonicalTypeFlags : uint8_t {
@@ -575,6 +608,27 @@ public:
 	}
 
 	const SemanticConstructorSelectionFact* find(ExprId id) const { return findEntry(id); }
+
+	void erase(ExprId id) { eraseEntry(id); }
+
+	void eraseAfter(ExprId mark) { eraseEntriesAfter(mark); }
+
+	size_t size() const { return entryCount(); }
+};
+
+// Sparse ExprId-keyed publication of new-expression allocation facts. Only
+// sema-normalized new-expressions with a published result carry an entry; the
+// pinned sorted arena keeps references stable and rollback truncates by ExprId.
+class SemanticNewExpressionFactsTable : public SparseExprFactsTable<SemanticNewExpressionFact, 64> {
+public:
+	const SemanticNewExpressionFact& publish(const SemanticNewExpressionFact& fact) {
+		if (!fact.expression) {
+			throw InternalError("new-expression fact: invalid ExprId");
+		}
+		return publishEntry(fact.expression, fact);
+	}
+
+	const SemanticNewExpressionFact* find(ExprId id) const { return findEntry(id); }
 
 	void erase(ExprId id) { eraseEntry(id); }
 

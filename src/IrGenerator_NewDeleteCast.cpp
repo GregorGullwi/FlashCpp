@@ -51,25 +51,6 @@ bool heapArrayNeedsCookie(const StructTypeInfo& record) {
 	return (record.has_vtable && hasStructVirtualDestructor(&record)) || (record.hasDestructor() && !hasStructTrivialDestructor(&record));
 }
 
-// [expr.new]: a new-type-id can denote an array through an alias, e.g.
-// `using Row = int[4]; new Row[2]` allocates Row[2], not int[2]. Legacy alias
-// type specifiers keep the extents in `array_dimensions()` while `size_in_bits()`
-// still describes the element type. Ordered declarators already fold every
-// extent into getTypeSpecSizeBits(), so only the legacy shape has a multiplier.
-unsigned long long newArrayAliasExtentCount(const TypeSpecifierNode& type_spec) {
-	if (type_spec.has_ordered_declarator() || !type_spec.is_array_object()) {
-		return 1;
-	}
-	unsigned long long count = 1;
-	for (const size_t extent : type_spec.array_dimensions()) {
-		if (extent == 0 || count > std::numeric_limits<unsigned long long>::max() / extent) {
-			throw InternalError("new-expression array alias extent is not representable");
-		}
-		count *= static_cast<unsigned long long>(extent);
-	}
-	return count;
-}
-
 // Point initializer diagnostics at the clause that triggered them when the AST
 // kept a token; a braced clause inherits the token of its first nested clause.
 std::optional<Token> initializerClauseToken(const ASTNode& clause) {
@@ -97,33 +78,32 @@ std::optional<Token> initializerClauseToken(const ASTNode& clause) {
 	return std::nullopt;
 }
 
-int newAllocatedObjectSizeBits(const TypeSpecifierNode& type_spec) {
-	if (type_spec.has_ordered_declarator()) {
-		return getTypeSpecSizeBits(type_spec);
-	}
-	int size_bits = type_spec.runtime_pointer_depth() > 0 ? POINTER_SIZE_BITS : getTypeSpecSizeBits(type_spec);
-	if (!type_spec.is_array_object()) {
-		return size_bits;
-	}
-	const unsigned long long extent_count = newArrayAliasExtentCount(type_spec);
-	if (size_bits <= 0 || static_cast<unsigned long long>(size_bits) > static_cast<unsigned long long>(std::numeric_limits<int>::max()) / extent_count) {
-		throw InternalError("new-expression array object size is not representable");
-	}
-	return size_bits * static_cast<int>(extent_count);
-}
-
 } // namespace
 
-ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
+ExprResult AstToIr::generateNewExpressionIr(const ExpressionNode& node, const NewExpressionNode& newExpr) {
 	if (!newExpr.type_node().is<TypeSpecifierNode>()) {
 		FLASH_LOG(Codegen, Error, "New expression type node is not a TypeSpecifierNode");
 		return ExprResult{};
 	}
 
+	// Sema owns the allocation shape. A normalized new-expression without a
+	// published fact is a publication defect, never a reason to read the legacy
+	// flat type specifier projection for extents or object size.
+	const SemanticNewExpressionFact* allocation_fact = sema_.getPublishedNewExpressionFacts(node);
+	if (allocation_fact == nullptr) {
+		throw InternalError("sema-normalized new-expression has no published allocation fact");
+	}
+	if (allocation_fact->isArray() != newExpr.is_array()) {
+		throw InternalError("new-expression allocation fact array form does not match the syntax");
+	}
+
 	const TypeSpecifierNode& type_spec = newExpr.type_node().as<TypeSpecifierNode>();
 	const TypeCategory allocated_type_enum = type_spec.type();
 	const int pointer_depth = static_cast<int>(type_spec.runtime_pointer_depth());
-	const int size_in_bits = newAllocatedObjectSizeBits(type_spec);
+	if (allocation_fact->leaf_size_bits > static_cast<uint32_t>(std::numeric_limits<int>::max()) / allocation_fact->alias_extent_count) {
+		throw InternalError("new-expression fact has an unrepresentable allocation size");
+	}
+	const int size_in_bits = static_cast<int>(allocation_fact->leaf_size_bits * allocation_fact->alias_extent_count);
 	const bool constructs_record = type_spec.category() == TypeCategory::Struct && pointer_depth == 0;
 
 	// Create a temporary variable for the result (pointer to allocated memory)
@@ -519,22 +499,8 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 			const auto count = generateTypeConversion(size_operands, size_operands.category(), TypeCategory::UnsignedLongLong, Token());
 			IrValue count_value = op.count = toIrValue(count.value);
 
-			// Alias initializer stores land at compile-time leaf indices, so their
-			// bound must be known while lowering. Prefer the folded IR value and
-			// fall back to constexpr evaluation of the source size expression.
-			std::optional<unsigned long long> constant_array_size;
-			if (const auto* literal = std::get_if<unsigned long long>(&count_value)) {
-				constant_array_size = *literal;
-			} else if (newExpr.size_expr().has_value()) {
-				ConstExpr::EvaluationContext ctx = makeEvalContext(symbol_table);
-				if (global_symbol_table_) {
-					ctx.global_symbols = global_symbol_table_;
-				}
-				const ConstExpr::EvalResult eval_result = ConstExpr::Evaluator::evaluate(*newExpr.size_expr(), ctx);
-				if (eval_result.success() && eval_result.as_int() > 0) {
-					constant_array_size = static_cast<unsigned long long>(eval_result.as_int());
-				}
-			}
+			// The constant outer bound is a sema-owned fact. Lowering does not
+			// re-evaluate the size expression for the initializer leaf bound.
 
 			// Check if struct type needs a cookie (has destructor)
 			bool needs_ctor_loop = false;
@@ -558,7 +524,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 			// mapped to those leaves below, so every leaf is constructed exactly
 			// once and the cookie never outlives the objects it destroys.
 			IrValue element_count_value = count_value;
-			const unsigned long long alias_extent_count = constructs_record ? newArrayAliasExtentCount(type_spec) : 1;
+			const unsigned long long alias_extent_count = constructs_record ? allocation_fact->alias_extent_count : 1;
 			if (alias_extent_count > 1) {
 				const TempVar element_count = var_counter.next();
 				ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{
@@ -568,7 +534,7 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 				}, Token()));
 				element_count_value = element_count;
 				op.count = element_count_value;
-				op.size_in_bytes = static_cast<int>(size_in_bits / static_cast<int>(alias_extent_count) / 8);
+				op.size_in_bytes = static_cast<int>(allocation_fact->leaf_size_bits / 8);
 			}
 
 			ir_.addInstruction(IrInstruction(IrOpcode::HeapAllocArray, std::move(op), Token()));
@@ -588,16 +554,11 @@ ExprResult AstToIr::generateNewExpressionIr(const NewExpressionNode& newExpr) {
 								// one A = T[E] element, while an unbraced expression initializes one leaf
 								// and later unbraced clauses keep filling that element's leaves. Leaves a
 								// clause does not cover are value-initialized; the trailing loop fills any
-								// alias element left without a clause.
-								if (!constant_array_size.has_value()) {
+								// alias element left without a clause. The leaf bound is sema-owned.
+								if (!allocation_fact->hasConstantLeafCount()) {
 									throw CompileError("Brace-initialized array alias in new-expression requires a constant array size to bound initializer stores");
 								}
-								const unsigned long long total_leaves = [&]() {
-									if (*constant_array_size > std::numeric_limits<unsigned long long>::max() / alias_extent_count) {
-										throw InternalError("new-expression array alias leaf count is not representable");
-									}
-									return *constant_array_size * alias_extent_count;
-								}();
+								const unsigned long long total_leaves = allocation_fact->total_leaf_count;
 								const auto throwTooManyInitializers = [&](const ASTNode& clause, std::string_view message) {
 									const Token token = initializerClauseToken(clause).value_or(type_spec.token());
 									throw makeStructuredCompileError(

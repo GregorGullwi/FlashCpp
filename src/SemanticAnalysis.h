@@ -269,6 +269,9 @@ public:
 	ValueCategory expressionSourceValueCategory(const ASTNode& node);
 	ValueCategory expressionValueCategory(const ASTNode& node) { return expressionSourceValueCategory(node); }
 	std::optional<SemanticBinaryOperationFacts> getPublishedBinaryOperationFacts(const ExpressionNode& node);
+	// Allocation facts for a sema-normalized new-expression, keyed by the
+	// expression slot's ExprId. Fails closed (nullptr) when sema published none.
+	const SemanticNewExpressionFact* getPublishedNewExpressionFacts(const ExpressionNode& node) const;
 	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultType(const ExpressionNode& expression_node,
 		const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
 	std::optional<TypeSpecifierNode> resolveBuiltinAssignmentOrCommaResultType(const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type,
@@ -840,6 +843,10 @@ private:
 	// cleared when a later slot refresh changes the operand's semantic type.
 	void publishThrowOperandType(const ASTNode& operand);
 	void publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
+	// Derive and publish the allocation facts of a normalized new-expression
+	// from canonical array shapes. Fails closed when no structural identity or
+	// representable leaf size exists; the slot must carry its ExprId by then.
+	void publishNewExpressionFacts(const ExpressionNode& node, const NewExpressionNode& new_expression);
 	// One policy for the operation types of a binary expression: the
 	// [expr.arith.conv] type, the independent [expr.shift] RHS promotion, the
 	// [expr.ass]/7 compound back-conversion, and the composite pointer type of
