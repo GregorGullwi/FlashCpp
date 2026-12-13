@@ -1,3 +1,5 @@
+namespace east { struct Entry { int value; }; }
+namespace west { struct Entry { short value; }; }
 struct Plain {
 	int value;
 };
@@ -17,10 +19,16 @@ template<int (Plain::*P)(short)> struct CallTag {
 template<int N, const int* P, long long (*F)(short)> struct NullPair {
 	NullPair() {}
 };
+template<const east::Entry* A, west::Entry* const* B, unsigned short** C> struct Links {
+	Links() {}
+};
 
+void readLinks(const Links<nullptr, nullptr, nullptr>&) {}
 void readPair(const NullPair<0, nullptr, nullptr>&) {}
 void consume(const DataTag<nullptr>&, const PolyTag<nullptr>&, const CallTag<nullptr>&) {}
 void construct() {
+	Links<nullptr, nullptr, nullptr> links;
+	readLinks(links);
 	NullPair<0, nullptr, nullptr> pair;
 	readPair(pair);
 	DataTag<nullptr> data;
