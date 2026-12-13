@@ -78,6 +78,19 @@ def check_guards():
     for forbidden in ("StringTable", "gTypeInfo", "matches_signature", "Parser"):
         if re.search(r"\b" + forbidden + r"\b", adapter):
             raise RuntimeError("adapter identity dependency: " + forbidden)
+    # Re-projecting source identity here loses the destination of a flattened null.
+    for file, functions in (
+        ("CanonicalTypeAdapter.h", ("tryImportCanonicalTemplateArgInfoValue",)),
+        ("TemplateEnvironment.cpp", ("tryImportClassScalarValue",)),
+        ("Parser_TypeSpecifiers.cpp", ("collectClassTemplateArgSpecs",)),
+        ("ParserTemplateClassShared.h", ("tryStampMaterializedClassTemplateType", "tryRestampPatternNonTypeArgsFromTypeInfo")),
+    ):
+        source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src" / file))
+        for function in functions:
+            start = source.index(function + "(")
+            body = source[start:source.index("\n}", start)]
+            if re.search(r"\btryImportCanonicalValue\s*\(", body):
+                raise RuntimeError(f"{file}: {function} bypasses converted class arguments")
     # The native harness links only the canonical table and the adapter. A
     # Parser or SemanticAnalysis member-context dependency would be an
     # unresolved link symbol; keep these textual checks so a future probe

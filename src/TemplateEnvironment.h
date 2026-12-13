@@ -8,6 +8,7 @@
 #include "TemplateRegistry_Types.h"
 
 enum class TemplateParameterKind;
+class CanonicalTypeTable;
 class TemplateParameterNode;
 struct OuterTemplateBinding;
 
@@ -104,6 +105,7 @@ struct TemplateInstantiationContext {
 	}
 };
 
+std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, const TemplateParameterNode& parameter, const TemplateTypeArg& argument);
 void bindClassTemplateValues(std::span<const TemplateParameterNode> parameters, std::span<TemplateTypeArg> arguments);
 TypeInfo::TemplateArgInfo toTemplateArgInfo(const TemplateTypeArg& arg);
 TemplateTypeArg toTemplateTypeArg(const TypeInfo::TemplateArgInfo& arg);

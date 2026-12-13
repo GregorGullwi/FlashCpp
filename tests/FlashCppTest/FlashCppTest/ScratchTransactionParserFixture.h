@@ -15,6 +15,10 @@ public:
 		}
 	}
 
+	static void stampClassArguments(Parser& parser, TypeSpecifierNode& syntax, StringHandle primary, std::span<const TemplateTypeArg> args) {
+		parser.tryStampTypeOnlyClassTemplateSpecialization(syntax, primary, args, {});
+	}
+
 	size_t memberContextDepthForTest() const {
 		return parser.member_function_context_stack_.size();
 	}

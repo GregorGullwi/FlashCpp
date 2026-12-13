@@ -17,7 +17,7 @@ Boundary 4 semantic-result bridges are landing iteratively and must consume
 published result slots. Mangled names must stay
 byte-for-byte clang/MSVC on the pinned corpora and parse-order independent.
 
-Start with step 1 of the [class-template value checklist](#class-template-value-checklist).
+The [class-template value checklist](#class-template-value-checklist) tracks the migration from ABI encoding to specialization identity.
 
 Conversion planning now consumes the source value category published on
 `SemanticExprInfo`; type-level callers without an expression node pass an explicit
@@ -68,11 +68,11 @@ Steps 1–3 establish a single converted value for Boundary 3B. Steps 4–6
 complete the handoff to [Boundary 6](2026-08-24-front-end-rearchitecture-plan.md#architecture-boundary-6-template-identity-arguments-and-environments).
 Apply step 7 throughout. Check off each step when its exit criterion holds.
 
-1. [ ] **Unify scalar imports.** Route `collectClassTemplateArgSpecs` and
-   `tryImportCanonicalTemplateArgInfoValue` through the same published value
-   as `tryImportClassScalarValue`. Syntax stamping and materialization must
-   yield the same canonical ID within one context in either parse order.
-   Verify that integer zero and a typed null pointer remain distinct.
+1. [x] **Unify scalar imports.** Syntax stamping uses the class binding
+   conversion when it precedes materialization. Materialized types and partial
+   specialization restamping consume the published value. The regression
+   checks that both orders yield the same specialization ID in one context
+   and that integer zero and a typed null pointer remain distinct.
 2. [ ] **Centralize binding.** Use the resolved primary declaration for
    defaults, full and partial specializations, substitution, aliases and
    enclosing arguments. Every supported path must publish the converted

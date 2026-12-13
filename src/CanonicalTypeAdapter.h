@@ -2343,7 +2343,8 @@ inline std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table
 		return argument.nttp_bound_value;
 	}
 	// Unbound integral projections also occur in declaration-only imports.
-	if (argument.class_value_binding == FlashCpp::ClassValueBinding::Unbound && argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::Integral) {
+	if (argument.class_value_binding == FlashCpp::ClassValueBinding::Unbound && argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::Integral &&
+		std::holds_alternative<int64_t>(argument.value)) {
 		return tryImportCanonicalIntegralValue(table, argument.type_index, argument.intValue());
 	}
 	return std::nullopt;
@@ -2737,6 +2738,13 @@ inline std::optional<TypeId> tryImportCanonicalStructuralValue(CanonicalTypeTabl
 	throw InternalError("canonical value importer: worklist ended without a result");
 }
 
+inline std::optional<TypeId> tryImportCanonicalTemplateArgInfoValue(CanonicalTypeTable& table, const TypeInfo::TemplateArgInfo& argument) {
+	if (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass) {
+		return tryImportCanonicalStructuralValue(table, argument.structural_value);
+	}
+	return tryImportClassScalarValue(table, argument);
+}
+
 inline std::optional<TypeId> tryImportCanonicalValue(CanonicalTypeTable& table, const FlashCpp::NonTypeValueIdentity& value) {
 	if (value.is_dependent) {
 		return std::nullopt;
@@ -3068,8 +3076,7 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 		if (current.next_argument < source_arguments.size()) {
 			const TypeInfo::TemplateArgInfo& argument = source_arguments[current.next_argument];
 			if (argument.is_value && !argument.is_pack && !argument.dependent_name.isValid() && !argument.dependent_expr().has_value()) {
-				const auto value_id = argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass
-					? tryImportCanonicalStructuralValue(table, argument.structural_value) : tryImportClassScalarValue(table, argument);
+				const auto value_id = tryImportCanonicalTemplateArgInfoValue(table, argument);
 				if (value_id.has_value()) {
 					current.arguments.push_back(CanonicalTemplateArgument::makeValue(*value_id));
 					++current.next_argument;
