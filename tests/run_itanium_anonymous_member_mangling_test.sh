@@ -328,6 +328,9 @@ fi
 cat > "$workdir/callback.cpp" <<'EOF'
 int answer() { return 12; }
 static int internal() { return 1; }
+// Internal linkage survives a later definition without the static specifier.
+static int previous();
+int previous() { return 2; }
 namespace east { int adjust(short n) { return n + 4; } }
 namespace west { int adjust(short n) { return n + 8; } }
 namespace {
@@ -346,7 +349,8 @@ int main() {
 	Callback<&east::adjust> first;
 	Callback<&west::adjust> second;
 	Local<&internal> local;
-	return source.run() == 12 && first.run(9) == 13 && second.run(9) == 17 && local.probe() == 1 ? 0 : 1;
+	Local<&previous> redeclared;
+	return source.run() == 12 && first.run(9) == 13 && second.run(9) == 17 && local.probe() == 1 && redeclared.probe() == 2 ? 0 : 1;
 }
 EOF
 "$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/callback.cpp" -o "$workdir/callback_flash.o"
@@ -357,8 +361,8 @@ done
 test "$(wc -l < "$workdir/callback_clang.txt")" -eq 3
 diff -u "$workdir/callback_clang.txt" "$workdir/callback_flash.txt"
 nm --defined-only "$workdir/callback_flash.o" | awk '$3 ~ /5probeEv$/ {print $3}' > "$workdir/callback_static.txt"
-test "$(wc -l < "$workdir/callback_static.txt")" -eq 1
-if grep -q 'XadL_Z8internalvE' "$workdir/callback_static.txt"; then
+test "$(wc -l < "$workdir/callback_static.txt")" -eq 2
+if grep -E 'XadL_Z8(internal|previous)vE' "$workdir/callback_static.txt"; then
 	echo "static function encoded as an external callback" >&2
 	exit 1
 fi
