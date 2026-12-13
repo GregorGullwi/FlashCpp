@@ -42,18 +42,18 @@ void TemplateEnvironment::overlayBindings(const TemplateEnvironment& source) {
 	}
 }
 
-static std::optional<TypeId> bindClassPointerValue(CanonicalTypeTable& table, const TypeSpecifierNode& type, const TemplateTypeArg& argument) {
+static std::optional<TypeId> bindClassPointerValue(CanonicalTypeTable& table, const TypeSpecifierNode& type, const TemplateTypeArg& argument, TypeId base) {
 	using Kind = FlashCpp::NonTypeValueIdentityKind;
 	const auto category = type.category();
 	const bool member = category == TypeCategory::MemberObjectPointer || category == TypeCategory::MemberFunctionPointer;
 	if (!member && category != TypeCategory::FunctionPointer) {
 		const bool record = category == TypeCategory::Struct && !type.has_template_specialization() && resolveNamedTypeEntity(type);
-		if ((!is_primitive_type(category) && !record) || (type.has_ordered_declarator() && !hasPointerOnlyOrderedDeclarator(type))) {
+		if ((!base && !is_primitive_type(category) && !record) || (type.has_ordered_declarator() && !hasPointerOnlyOrderedDeclarator(type))) {
 			return std::nullopt;
 		}
 	}
 	const auto* source = argument.typedValueIdentity();
-	const auto imported = importCanonicalType(table, type);
+	const auto imported = base ? importCanonicalShapedBase(table, type, CanonicalTypeImportContext::Exact, base) : importCanonicalType(table, type);
 	if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
 		return std::nullopt;
 	}
@@ -83,25 +83,18 @@ static bool isConcreteClassValueArgument(const TemplateTypeArg& argument) {
 	return argument.is_value && !argument.is_dependent && !argument.is_pack && !argument.dependent_name.isValid() && !argument.dependent_expr.has_value();
 }
 
-std::optional<TypeId> tryConvertClassTemplateValue(CanonicalTypeTable& table, const TemplateParameterNode& parameter, const TemplateTypeArg& argument) {
-	if (!isConcreteClassValueArgument(argument) || parameter.kind() != TemplateParameterKind::NonType || parameter.is_variadic() || !parameter.has_type()) {
-		return std::nullopt;
-	}
-	if (!argument.class_value_binding.isUnbound() && !table.resolveValue(argument.class_value_binding)) {
-		return std::nullopt;
-	}
+static std::optional<TypeId> convertClassValue(CanonicalTypeTable& table, const TypeSpecifierNode& type, const TemplateTypeArg& argument, TypeId base) {
 	const auto* identity = argument.typedValueIdentity();
 	if (identity && identity->kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass) {
 		return tryImportCanonicalStructuralValue(table, identity->structural_value);
 	}
-	const auto& type = parameter.type_specifier_node();
 	if (type.is_reference()) {
 		return std::nullopt;
 	}
 	const auto category = type.category();
 	if (category == TypeCategory::MemberObjectPointer || category == TypeCategory::MemberFunctionPointer || category == TypeCategory::FunctionPointer ||
 		type.runtime_pointer_depth() != 0) {
-		return bindClassPointerValue(table, type, argument);
+		return bindClassPointerValue(table, type, argument, base);
 	}
 	if (argument.has_typed_value_identity) {
 		return std::nullopt;
@@ -109,16 +102,72 @@ std::optional<TypeId> tryConvertClassTemplateValue(CanonicalTypeTable& table, co
 	return tryImportCanonicalIntegralValue(table, argument.type_index, argument.value);
 }
 
-// Syntax may precede materialization. A new binding always converts against
-// its own parameter, even when the argument came from another specialization.
-std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, const TemplateParameterNode& parameter, const TemplateTypeArg& argument) {
-	if (!isConcreteClassValueArgument(argument)) {
+CanonicalValueBinding tryConvertClassTemplateValue(CanonicalTypeTable& table, ClassValueSite site) {
+	if (site.index >= site.parameters.size() || site.index >= site.arguments.size()) {
+		return {};
+	}
+	const auto& parameter = site.parameters[site.index];
+	const auto& argument = site.arguments[site.index];
+	if (!isConcreteClassValueArgument(argument) || parameter.kind() != TemplateParameterKind::NonType || parameter.is_variadic() || !parameter.has_type()) {
+		return {};
+	}
+	const auto prior = argument.class_value_binding;
+	if (!prior.isUnbound() && !prior.isDeferred() && !table.resolveValue(prior)) {
+		return CanonicalValueBinding::unsupported();
+	}
+	const auto& type = parameter.type_specifier_node();
+	TypeId base;
+	if (type.has_template_parameter_identity() && type.runtime_pointer_depth() != 0 && !type.has_function_signature()) {
+		// Match the parser registration within this parameter list. A type
+		// from an enclosing template cannot select a local argument by name.
+		for (size_t i = 0; i < site.index; ++i) {
+			const auto& earlier = site.parameters[i];
+			if (earlier.is_variadic()) {
+				return CanonicalValueBinding::unsupported();
+			}
+			const auto slot = earlier.registered_type_index();
+			if (earlier.kind() != TemplateParameterKind::Type || !slot.is_valid() || slot != type.type_index() || slot.category() != type.category()) {
+				continue;
+			}
+			const auto& actual = site.arguments[i];
+			if (!actual.isTypeArgument() || actual.is_pack) {
+				return CanonicalValueBinding::unsupported();
+			}
+			if (actual.is_dependent || actual.dependent_name.isValid() || actual.dependent_expr.has_value()) {
+				return CanonicalValueBinding::deferred();
+			}
+			const auto syntax = typeSpecifierFromTemplateTypeArgProjection(actual);
+			if (!is_primitive_type(syntax.category()) || syntax.is_reference() || syntax.is_array() || syntax.has_function_signature() ||
+				actual.pointer_depth != 0 || syntax.has_ordered_declarator()) {
+				return CanonicalValueBinding::unsupported();
+			}
+			const auto imported = importCanonicalType(table, syntax);
+			if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
+				return CanonicalValueBinding::unsupported();
+			}
+			base = imported.type;
+			break;
+		}
+		if (!base) {
+			return CanonicalValueBinding::unsupported();
+		}
+	}
+	const auto value = convertClassValue(table, type, argument, base);
+	return value ? table.publishValue(*value) : CanonicalValueBinding::unsupported();
+}
+
+// Syntax may precede materialization. A deferred destination needs the
+// current argument list even when the value expression itself is concrete.
+std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, ClassValueSite site) {
+	if (site.index >= site.parameters.size() || site.index >= site.arguments.size() || !isConcreteClassValueArgument(site.arguments[site.index])) {
 		return std::nullopt;
 	}
-	if (!argument.class_value_binding.isUnbound()) {
-		return table.resolveValue(argument.class_value_binding);
+	const auto binding = site.arguments[site.index].class_value_binding;
+	const auto& parameter = site.parameters[site.index];
+	if (binding.isUnbound() || binding.isDeferred() || (parameter.has_type() && parameter.type_specifier_node().has_template_parameter_identity())) {
+		return table.resolveValue(tryConvertClassTemplateValue(table, site));
 	}
-	return tryConvertClassTemplateValue(table, parameter, argument);
+	return table.resolveValue(binding);
 }
 
 // A flat index identifies a parameter only before the first pack.
@@ -129,8 +178,9 @@ static std::span<const TemplateParameterNode> fixedClassParameters(std::span<con
 	return parameters.first(static_cast<size_t>(pack - parameters.begin()));
 }
 
-static CanonicalValueBinding bindClassValue(const TemplateParameterNode* parameter, const TemplateTypeArg& argument) {
-	if (!parameter || !isConcreteClassValueArgument(argument)) {
+static CanonicalValueBinding bindClassValue(ClassValueSite site) {
+	const auto& argument = site.arguments[site.index];
+	if (site.index >= site.parameters.size() || !isConcreteClassValueArgument(argument)) {
 		return {};
 	}
 	if (argument.class_value_binding.isUnbound()) {
@@ -139,16 +189,14 @@ static CanonicalValueBinding bindClassValue(const TemplateParameterNode* paramet
 			return {};
 		}
 	}
-	auto& table = requireFrontendContext().canonicalTypes();
-	const auto value = tryConvertClassTemplateValue(table, *parameter, argument);
-	return value ? table.publishValue(*value) : CanonicalValueBinding::unsupported();
+	return tryConvertClassTemplateValue(requireFrontendContext().canonicalTypes(), site);
 }
 
 void bindClassTemplateValues(std::span<const TemplateParameterNode> parameters, std::span<TemplateTypeArg> arguments) {
 	parameters = fixedClassParameters(parameters);
 	for (size_t i = 0; i < arguments.size(); ++i) {
 		auto& argument = arguments[i];
-		argument.class_value_binding = bindClassValue(i < parameters.size() ? &parameters[i] : nullptr, argument);
+		argument.class_value_binding = bindClassValue({parameters, arguments, i});
 	}
 }
 
@@ -159,7 +207,7 @@ TemplateArgInfoVector collectBoundClassArguments(std::span<const TemplateParamet
 	for (size_t i = 0; i < arguments.size(); ++i) {
 		result.push_back(toTemplateArgInfo(arguments[i]));
 		auto& info = result.back();
-		info.class_value_binding = bindClassValue(i < parameters.size() ? &parameters[i] : nullptr, arguments[i]);
+		info.class_value_binding = bindClassValue({parameters, arguments, i});
 	}
 	return result;
 }
