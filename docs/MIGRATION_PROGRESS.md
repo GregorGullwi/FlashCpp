@@ -535,9 +535,9 @@ These seed adjacent slices; the authoritative inventory is
   bugs there.
 - **Boundary 4/9 fact handoffs:** new-expression allocation, per-leaf
   initialization, and NRVO eligibility are published by sema and consumed by
-  lowering; the return site still uses name lookup instead of published exit
-  `ExprId`s, and NRVO candidate keys remain source positions until Boundary 5
-  publishes declaration identity for block-scope locals. See the
+  lowering; the return site gates the hidden slot on published exit `ExprId`s,
+  and NRVO candidate keys remain source positions until Boundary 5 publishes
+  declaration identity for block-scope locals. See the
   [lowering plan](2026-08-24-front-end-rearchitecture-plan.md#architecture-boundary-9-semantic-ast-to-ir-lowering).
 - **Raw-pointer-keyed semantic tables:** no migration-era table remains; the
   `const void*` inventory ratchets legacy sema, parser, and codegen sites and
