@@ -756,16 +756,23 @@ spelling path.
 
 ## NRVO coverage and exception lifetime
 
-The safe NRVO slice covers top-level named locals in lambda call operators and
-regular functions with constructor-style initialization and one top-level
-identifier return. A candidate is rejected when any other return can execute
-after its declaration, because that exit would have to construct a different
-object over the live local. Returns that precede the declaration, throws, and
-returns inside nested lambdas or local classes do not prevent elision; returns
-inside SEH `__try`/`__except`/`__finally` bodies belong to this function and are
-included in the scan. The following candidate shapes remain unsupported:
-nested-block locals, multiple top-level return statements, conversion-operator
-initialization, and copy-initialization from a function call.
+The safe NRVO slice covers named locals in nested blocks as well as top-level
+locals in lambda call operators and regular functions, and it accepts multiple
+returns. Sema publishes one declaration-keyed NRVO fact per normalized function
+body, and lowering consumes that fact instead of re-deriving identity, return
+ordering, or block ancestry from AST tokens. A candidate is rejected when any
+other return at or after its declaration can execute, because that exit would
+have to construct a different object over the live local. Returns that precede
+the declaration, throws, and returns inside nested lambdas or local classes do
+not prevent elision; returns inside SEH `__try`/`__except`/`__finally` bodies
+belong to this function and are included in the scan. The ordering rule is
+conservative lexical order rather than full reachability, so a return on a
+mutually exclusive branch after the declaration still blocks elision. The exit
+`ExprId`s are published but not yet consumed to gate the return site, which
+still relies on name lookup agreeing with sema's binding. Conversion-operator
+initialization and copy-initialization from a function call remain unsupported;
+small aggregates returned in registers still need an accessible copy or move
+constructor.
 
 Hidden-return calls through free functions, static members, ordinary member
 functions, virtual dispatch, function pointers, function-pointer data members,
