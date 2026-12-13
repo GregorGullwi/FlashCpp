@@ -4177,17 +4177,7 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 	};
 
 	const auto normalize_integral_argument = [](TemplateTypeArg& argument, const TemplateParameterNode& parameter) {
-		if (parameter.kind() != TemplateParameterKind::NonType || !parameter.has_type() || !argument.is_value || argument.is_dependent ||
-			argument.valueIdentity().kind != FlashCpp::NonTypeValueIdentityKind::Integral) {
-			return;
-		}
-		const TypeSpecifierNode& target = parameter.type_specifier_node();
-		if ((!is_integer_type(target.type()) && target.type() != TypeCategory::Bool) || target.runtime_pointer_depth() != 0 ||
-			target.reference_qualifier() != ReferenceQualifier::None) {
-			return;
-		}
-		const auto converted = normalizeIntegralImmediateValue(static_cast<uint64_t>(argument.value), target.type(), get_type_size_bits(target.type()));
-		argument.setIntegralValue(static_cast<int64_t>(converted), target.type_index().is_valid() ? target.type_index() : nativeTypeIndex(target.type()));
+		normalizeClassIntegralArgument(argument, parameter);
 	};
 	size_t arg_index = 0;
 	for (size_t param_index = 0;

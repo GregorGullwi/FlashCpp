@@ -100,6 +100,20 @@ canonical 32-bit range or targets without a published identity. Some qualified,
 data-member, and complex array-element origins still arrive without a target, as
 recorded above.
 
+## Member templates declared in full specializations of a class template still collide
+
+A member template declared inside an explicit full specialization of a class
+template is a distinct declaration, but its static members and member functions
+are still reached through an instantiation name keyed by the member-template
+base name and its own arguments. Two enclosing specializations that each declare
+`Inner` with the same member-template arguments can therefore share one
+`Inner$hash` slot: `Outer<1>::Inner<int>::tag` and `Outer<2>::Inner<int>::tag`
+collapse when both specializations declare `Inner` themselves. The primary
+template's member pattern already keeps enclosing arguments distinct. Fixing
+this needs owner-keyed static-member and member-function lookup in the
+specialization registry, not another spelling suffix; it remains boundary 6
+work.
+
 ## Partial-specialization constraint atoms must be proven before selection
 
 An unknown atomic result is not proof of satisfaction, so a

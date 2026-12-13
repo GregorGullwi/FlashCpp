@@ -1,0 +1,8 @@
+?address_first@abi@@YAXU?$Address@$1?first_target@abi@@3HA@1@@Z
+?address_second@abi@@YAXU?$Address@$1?second_target@abi@@3HA@1@@Z
+?callback_a@abi@@YAHXZ
+?callback_b@abi@@YAHXZ
+?callback_first@abi@@YAXU?$Callback@$1?callback_a@abi@@YAHXZ@1@@Z
+?callback_second@abi@@YAXU?$Callback@$1?callback_b@abi@@YAHXZ@1@@Z
+?converted_literal@abi@@YAXU?$Converted@$06@1@@Z
+?converted_promoted@abi@@YAXU?$Converted@$06@1@@Z

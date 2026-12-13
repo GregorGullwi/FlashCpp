@@ -20,6 +20,10 @@ template<class T, class U> struct Pair { T first; U second; };
 template<class T> using Alias = Box<T>;
 template<int N> struct Indexed { int value; };
 template<unsigned long N> struct Count { int value; };
+template<unsigned long long N> struct Converted { int value; };
+template<int* P> struct Address { int value; };
+int first_target;
+int second_target;
 struct Owner {
 	char small;
 	long long wide;
@@ -39,6 +43,12 @@ void deep_nested(Box<Box<Box<Box<Box<Box<int>>>>>>) {}
 void indexed(Indexed<7>) {}
 void negative(Indexed<-3>) {}
 void count(Count<18446744073709551615UL>) {}
+// A promoted int literal and an unsigned long long literal name one
+// specialization; distinct pointer targets name distinct specializations.
+void converted_literal(Converted<7ULL>) {}
+void converted_promoted(Converted<7>) {}
+void address_first(Address<&first_target>) {}
+void address_second(Address<&second_target>) {}
 }
 void global_box(abi::Box<int>, abi::Box<long>) {}
 EOF
@@ -59,6 +69,10 @@ _ZN3abi7box_ptrEPNS_3BoxItEE
 _ZN3abi7indexedENS_7IndexedILi7EEE
 _ZN3abi8negativeENS_7IndexedILin3EEE
 _ZN3abi9alias_boxENS_3BoxIlEE
+_ZN3abi13address_firstENS_7AddressIXadL_ZNS_12first_targetEEEEE
+_ZN3abi14address_secondENS_7AddressIXadL_ZNS_13second_targetEEEEE
+_ZN3abi17converted_literalENS_9ConvertedILy7EEE
+_ZN3abi18converted_promotedENS_9ConvertedILy7EEE
 EOF
 
 "$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/corpus.cpp" -o "$workdir/flash.o"

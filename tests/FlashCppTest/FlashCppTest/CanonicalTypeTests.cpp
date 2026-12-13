@@ -3463,6 +3463,95 @@ TEST_CASE("Canonical integral arguments use converted value and canonical type i
 	CHECK_THROWS_AS(table.templateSpecialization(TemplateDeclId{9182}, invalid_value), InternalError);
 }
 
+TEST_CASE("Canonical class specialization keys use converted primary arguments") {
+	FrontendContext frontend;
+	CanonicalTypeTable& table = frontend.canonicalTypes();
+	const TemplateDeclId primary{93101};
+	const TemplateDeclId other_primary{93102};
+	TypeSpecifierNode unsigned_type(TypeCategory::UnsignedInt, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	const TemplateParameterNode parameters[] = {
+		TemplateParameterNode(StringTable::getOrInternStringHandle("N"), unsigned_type, Token{})};
+
+	// A forwarded argument still carries the raw signed projection, while the
+	// direct spelling already holds the converted unsigned value.
+	TemplateTypeArg forwarded = TemplateTypeArg::makeValue(-1, nativeTypeIndex(TypeCategory::Int));
+	TemplateTypeArg converted = TemplateTypeArg::makeValue(static_cast<int64_t>(0xffffffffu), nativeTypeIndex(TypeCategory::UnsignedInt));
+	bindClassTemplateValues(parameters, std::span<TemplateTypeArg>(&forwarded, 1));
+	bindClassTemplateValues(parameters, std::span<TemplateTypeArg>(&converted, 1));
+	const auto forwarded_key = tryBuildCanonicalClassSpecializationKey(table, primary, parameters,
+		std::span<const TemplateTypeArg>(&forwarded, 1), TypeId{});
+	const auto converted_key = tryBuildCanonicalClassSpecializationKey(table, primary, parameters,
+		std::span<const TemplateTypeArg>(&converted, 1), TypeId{});
+	REQUIRE(forwarded_key.has_value());
+	REQUIRE(converted_key.has_value());
+	CHECK(*forwarded_key == *converted_key);
+	const TypeId expected_value = table.integralValue(table.builtin(CanonicalBuiltinKind::UnsignedInt), 0xffffffffu);
+	CHECK(table.templateArgumentValue(table.templateSpecializationArguments(*forwarded_key)) == expected_value);
+	const auto different_primary = tryBuildCanonicalClassSpecializationKey(table, other_primary, parameters,
+		std::span<const TemplateTypeArg>(&forwarded, 1), TypeId{});
+	REQUIRE(different_primary.has_value());
+	CHECK(*different_primary != *forwarded_key);
+
+	// Integer zero and a typed null pointer remain distinct values, and two
+	// distinct same-named targets keep distinct specialization identities.
+	TypeSpecifierNode pointer_type(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	pointer_type.add_pointer_level(CVQualifier::None);
+	const TemplateParameterNode pointer_parameters[] = {
+		TemplateParameterNode(StringTable::getOrInternStringHandle("P"), pointer_type, Token{})};
+	TemplateTypeArg integer_zero = TemplateTypeArg::makeValue(0, nativeTypeIndex(TypeCategory::Int));
+	const StringHandle target_name = StringTable::getOrInternStringHandle("target");
+	TemplateTypeArg null_pointer = TemplateTypeArg::makeValueIdentity(
+		FlashCpp::NonTypeValueIdentity::makeObjectPointer(nativeTypeIndex(TypeCategory::Int), target_name, 0));
+	TemplateTypeArg first_target = TemplateTypeArg::makeValueIdentity(
+		FlashCpp::NonTypeValueIdentity::makeObjectPointer(nativeTypeIndex(TypeCategory::Int), target_name, 0, EntityId{93111}));
+	TemplateTypeArg second_target = TemplateTypeArg::makeValueIdentity(
+		FlashCpp::NonTypeValueIdentity::makeObjectPointer(nativeTypeIndex(TypeCategory::Int), target_name, 0, EntityId{93112}));
+	bindClassTemplateValues(pointer_parameters, std::span<TemplateTypeArg>(&integer_zero, 1));
+	bindClassTemplateValues(pointer_parameters, std::span<TemplateTypeArg>(&null_pointer, 1));
+	bindClassTemplateValues(pointer_parameters, std::span<TemplateTypeArg>(&first_target, 1));
+	bindClassTemplateValues(pointer_parameters, std::span<TemplateTypeArg>(&second_target, 1));
+	const auto zero_key = tryBuildCanonicalClassSpecializationKey(table, primary, pointer_parameters,
+		std::span<const TemplateTypeArg>(&integer_zero, 1), TypeId{});
+	const auto null_key = tryBuildCanonicalClassSpecializationKey(table, primary, pointer_parameters,
+		std::span<const TemplateTypeArg>(&null_pointer, 1), TypeId{});
+	const auto first_key = tryBuildCanonicalClassSpecializationKey(table, primary, pointer_parameters,
+		std::span<const TemplateTypeArg>(&first_target, 1), TypeId{});
+	const auto second_key = tryBuildCanonicalClassSpecializationKey(table, primary, pointer_parameters,
+		std::span<const TemplateTypeArg>(&second_target, 1), TypeId{});
+	REQUIRE(zero_key.has_value());
+	REQUIRE(null_key.has_value());
+	REQUIRE(first_key.has_value());
+	REQUIRE(second_key.has_value());
+	CHECK(*zero_key != *null_key);
+	CHECK(*first_key != *second_key);
+	CHECK(*first_key != *zero_key);
+
+	// A member key keeps its owner outside the argument list.
+	const TypeId owner = table.templateSpecialization(TemplateDeclId{93113}, std::span<const TypeId>{});
+	const auto owned_key = tryBuildCanonicalClassSpecializationKey(table, primary, parameters,
+		std::span<const TemplateTypeArg>(&forwarded, 1), owner);
+	REQUIRE(owned_key.has_value());
+	CHECK(table.templateSpecializationOwner(*owned_key) == owner);
+	CHECK(*owned_key != *forwarded_key);
+
+	// Generation checks are lifetime validation: a foreign table cannot resolve
+	// a binding published by this one, and a speculative key rolls back cleanly.
+	CanonicalTypeTable foreign;
+	CHECK_FALSE(tryBuildCanonicalClassSpecializationKey(foreign, primary, parameters,
+		std::span<const TemplateTypeArg>(&forwarded, 1), TypeId{}).has_value());
+	const size_t baseline = table.size();
+	{
+		CanonicalTypeTransaction transaction(table);
+		const auto speculative = tryBuildCanonicalClassSpecializationKey(table, primary, parameters,
+			std::span<const TemplateTypeArg>(&forwarded, 1), TypeId{});
+		REQUIRE(speculative.has_value());
+		CHECK(*speculative == *forwarded_key);
+	}
+	CHECK(table.size() == baseline);
+	CHECK(tryBuildCanonicalClassSpecializationKey(table, primary, parameters,
+		std::span<const TemplateTypeArg>(&forwarded, 1), TypeId{}) == forwarded_key);
+}
+
 TEST_CASE("Canonical integral arguments survive substitution and nested alias rebuilding") {
 	FrontendContext frontend;
 	CanonicalTypeTable& table = frontend.canonicalTypes();
