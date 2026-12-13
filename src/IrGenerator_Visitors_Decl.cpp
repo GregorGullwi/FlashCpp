@@ -1491,7 +1491,7 @@ void AstToIr::visitFunctionDeclarationNode(const FunctionDeclarationNode& node) 
 		FLASH_LOG_FORMAT(Codegen, Debug, "visitFunctionDeclarationNode: processing user-defined body for '{}'", func_decl.identifier_token().value());
 		enterScope();
 		const BlockNode& block = node.get_definition().value().as<BlockNode>();
-		prepareNRVOCandidates(node.get_definition().value(), resolved_ret_type);
+		prepareNRVOCandidates(node.get_definition().value(), resolved_ret_type, func_decl.identifier_token());
 		// Pre-scan: populate label_scope_depth_map_ with the scope depth of every
 		// label in this function body so that goto can emit the correct scope-exit
 		// destructors before the branch (forward and backward gotos both need this).
