@@ -17,6 +17,17 @@ Boundary 4 semantic-result bridges are landing iteratively and must consume
 published result slots. Mangled names must stay
 byte-for-byte clang/MSVC on the pinned corpora and parse-order independent.
 
+**Next step for class-template non-type arguments.** Treat `ClassValueBinding`
+as transitional. Bind concrete arguments against the resolved primary declaration
+and make syntax stamping, materialized types and both ABI encoders consume the
+same converted value. Invalidate and rebind after semantic changes. Verify that
+all paths produce the same canonical ID regardless of parse order, check its
+context and transaction lifetime, and count uses of the
+[unbound integral path](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths)
+until it can be removed. Once publication is complete, migrate specialization
+matching, equality, hashing and instantiation cache keys together and retire
+the parallel binding state.
+
 Conversion planning now consumes the source value category published on
 `SemanticExprInfo`; type-level callers without an expression node pass an explicit
 category after peeling the legacy marker, and no marker stripping remains in the
@@ -126,7 +137,7 @@ published record chains. Class-template specializations contribute the primary
 materialized target and its complete owner chain. The compatibility path
 preserves enclosing classes when splitting off the declaration namespace.
 
-**Class-template value arguments** carry the converted scalar value from
+**Bound class-template value arguments** carry the converted scalar value from
 binding through the template environment to shallow owner composition and
 full type import. Both ABI encoders consume that value without consulting
 the primary parameter list.
