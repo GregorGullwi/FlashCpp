@@ -1181,7 +1181,7 @@ std::optional<Parser::ConstantValue> Parser::tryEvaluateConstantExpression(const
 		if (variable != nullptr && variable->storage_class() == StorageClass::None && !variable->is_thread_local() && !variable->is_constexpr() &&
 			!variable->has_outer_template_bindings() && (variable->linkage() == Linkage::None || variable->linkage() == Linkage::CPlusPlus) &&
 			isArithmeticType(type.category()) && !type.is_const() && !type.is_reference() && !type.is_array() && type.runtime_pointer_depth() == 0) {
-			form = NamespaceObjectForm::Ordinary;
+			form = type.is_volatile() ? NamespaceObjectForm::Volatile : NamespaceObjectForm::Ordinary;
 		}
 		return publishVariableDeclarationIdentity(requireFrontendContext().declarationBuilder(), gSymbolTable, declaration, declaration_scope, OwnerId{}, form);
 	};

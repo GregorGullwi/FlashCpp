@@ -175,8 +175,11 @@ uint8_t DeclarationBuilder::requestFlags(const FunctionDeclRequest& request) {
 
 uint8_t DeclarationBuilder::requestFlags(const ClassDeclRequest& request) {
 	uint8_t flags = 0;
-	if (request.kind == DeclKind::Variable && request.object_form == NamespaceObjectForm::Ordinary && !request.owner_id) {
+	if (request.kind == DeclKind::Variable && request.object_form != NamespaceObjectForm::Unspecified && !request.owner_id) {
 		flags |= DeclarationFlags::IsOrdinaryNamespaceObject;
+		if (request.object_form == NamespaceObjectForm::Volatile) {
+			flags |= DeclarationFlags::IsVolatileObject;
+		}
 	}
 	if (request.is_definition) {
 		flags = static_cast<uint8_t>(flags | DeclarationFlags::IsDefinition);
@@ -675,7 +678,7 @@ PublishResult DeclarationBuilder::commitClassPublication(
 
 	const DeclId decl_id = allocateDeclaration(decl_record);
 	live_entity.latest_decl_id = decl_id;
-	live_entity.flags |= prepared.flags_ & (DeclarationFlags::IsDefinition | DeclarationFlags::IsOrdinaryNamespaceObject);
+	live_entity.flags |= prepared.flags_ & (DeclarationFlags::IsDefinition | DeclarationFlags::IsOrdinaryNamespaceObject | DeclarationFlags::IsVolatileObject);
 
 	return PublishResult{PublishStatus::MergedRedeclaration, decl_id, entity_id};
 }

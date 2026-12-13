@@ -145,7 +145,7 @@ inline FunctionDeclRequest makeFunctionDeclRequest(
 	return request;
 }
 
-enum class NamespaceObjectForm : uint8_t { Unspecified, Ordinary };
+enum class NamespaceObjectForm : uint8_t { Unspecified, Ordinary, Volatile };
 
 struct ClassDeclRequest {
 	ScopeId lexical_scope_id;
@@ -206,6 +206,7 @@ inline constexpr uint8_t IsInline = 1u << 1;
 inline constexpr uint8_t IsConstexpr = 1u << 2;
 inline constexpr uint8_t IsOrdinaryNamespaceObject = 1u << 3;
 inline constexpr uint8_t IsStaticFunction = 1u << 4;
+inline constexpr uint8_t IsVolatileObject = 1u << 5;
 }
 
 class PreparedFunctionPublication {
