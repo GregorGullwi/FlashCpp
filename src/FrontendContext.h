@@ -30,6 +30,15 @@ class Parser;
 class SemanticAnalysis;
 class FrontendContext;
 
+// Measured against the array-alias regressions: the largest alias is
+// Tracked[8] with bound 2 (16 leaves), so 64 leaves per chunk gives headroom
+// for common array aliases while keeping each chunk compact.
+inline constexpr uint32_t kNewExpressionInitializerLeafChunkSize = 64;
+
+// Argument handles per leaf are measured at three or fewer in the alias
+// regressions; 32 per chunk keeps the small-record arena compact.
+inline constexpr uint32_t kNewExpressionInitializerArgumentChunkSize = 32;
+
 template <typename T>
 void journalLegacyAstOwnerRewrite(T& owner);
 
@@ -246,6 +255,8 @@ struct FrontendPublicationJournalMark {
 	size_t legacy_type_registry_depth = 0;
 	size_t scope_count = 0;
 	TransactionalSemanticExpressionResults::Mark semantic_result_count = 0;
+	size_t new_expression_initializer_leaf_count = 0;
+	size_t new_expression_initializer_argument_count = 0;
 	size_t legacy_ast_node_count = 0;
 	size_t legacy_qualified_identifier_rewrite_count = 0;
 	size_t previous_legacy_qualified_identifier_rewrite_segment_start = 0;
@@ -638,6 +649,30 @@ public:
 		return new_expression_facts_;
 	}
 
+	SemanticNewExpressionInitializerFactsTable& newExpressionInitializerFacts() {
+		return new_expression_initializer_facts_;
+	}
+
+	const SemanticNewExpressionInitializerFactsTable& newExpressionInitializerFacts() const {
+		return new_expression_initializer_facts_;
+	}
+
+	ChunkedVector<SemanticNewExpressionInitializerLeaf, kNewExpressionInitializerLeafChunkSize>& newExpressionInitializerLeaves() {
+		return new_expression_initializer_leaves_;
+	}
+
+	const ChunkedVector<SemanticNewExpressionInitializerLeaf, kNewExpressionInitializerLeafChunkSize>& newExpressionInitializerLeaves() const {
+		return new_expression_initializer_leaves_;
+	}
+
+	ChunkedVector<const ASTNode*, kNewExpressionInitializerArgumentChunkSize>& newExpressionInitializerArguments() {
+		return new_expression_initializer_arguments_;
+	}
+
+	const ChunkedVector<const ASTNode*, kNewExpressionInitializerArgumentChunkSize>& newExpressionInitializerArguments() const {
+		return new_expression_initializer_arguments_;
+	}
+
 	TemplateDeclTable& templateDecls() {
 		return template_decls_;
 	}
@@ -958,6 +993,9 @@ private:
 	SemanticBinaryOperationFactsTable binary_operation_facts_;
 	SemanticConstructorSelectionFactsTable constructor_selection_facts_;
 	SemanticNewExpressionFactsTable new_expression_facts_;
+	SemanticNewExpressionInitializerFactsTable new_expression_initializer_facts_;
+	ChunkedVector<SemanticNewExpressionInitializerLeaf, kNewExpressionInitializerLeafChunkSize> new_expression_initializer_leaves_;
+	ChunkedVector<const ASTNode*, kNewExpressionInitializerArgumentChunkSize> new_expression_initializer_arguments_;
 	TemplateDeclTable template_decls_;
 	DeclarationBuilder declaration_builder_{canonical_types_, semantic_accounting_};
 	ChunkedVector<ScopeRecord, kScopeArenaChunkSize> scope_records_;

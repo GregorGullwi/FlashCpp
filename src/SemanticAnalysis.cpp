@@ -44,7 +44,27 @@
 
 namespace {
 SemanticConstructorSelectionDetails detailsFromFact(const SemanticConstructorSelectionFact& fact);
+
+// Point initializer diagnostics at the offending clause, inheriting the first
+// nested token for a braced clause. Iterative so deeply nested braces do not
+// grow the native frame on the normalization path.
+std::optional<Token> newInitializerClauseToken(const ASTNode& clause) {
+	const ASTNode* current = &clause;
+	for (;;) {
+		if (std::optional<Token> token = FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(*current)) {
+			return token;
+		}
+		if (!current->is<InitializerListNode>()) {
+			return std::nullopt;
+		}
+		const std::span<const ASTNode> nested = current->as<InitializerListNode>().initializers();
+		if (nested.empty()) {
+			return std::nullopt;
+		}
+		current = &nested.front();
+	}
 }
+} // namespace
 
 std::optional<size_t> tryGetCanonicalObjectSizeBytes(
 	const CanonicalTypeTable& canonical_types,
@@ -7218,6 +7238,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 			}
 			if (const auto* new_expression = std::get_if<NewExpressionNode>(&expr)) {
 				publishNewExpressionFacts(expr, *new_expression);
+				publishNewExpressionInitializerFacts(expr, *new_expression, ctx);
 			}
 			return result;
 		}
@@ -11455,6 +11476,7 @@ void SemanticAnalysis::invalidatePublishedResultsAfter(ExprId mark) {
 	}
 	requireFrontendContext().constructorSelectionFacts().eraseAfter(mark);
 	requireFrontendContext().newExpressionFacts().eraseAfter(mark);
+	requireFrontendContext().newExpressionInitializerFacts().eraseAfter(mark);
 }
 
 void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
@@ -16461,6 +16483,241 @@ void SemanticAnalysis::publishNewExpressionFacts(const ExpressionNode& node, con
 		fact.flags = fact.flags | SemanticNewExpressionFlags::HasConstantLeafCount;
 	}
 	facts.publish(fact);
+}
+
+const SemanticNewExpressionInitializerFact* SemanticAnalysis::getPublishedNewExpressionInitializerFacts(const ExpressionNode& node) const {
+	const auto slot = getSlot(static_cast<const void*>(&node));
+	if (slot.has_value() && slot->expression_result_id) {
+		return requireFrontendContext().newExpressionInitializerFacts().find(slot->expression_result_id);
+	}
+	return nullptr;
+}
+
+void SemanticAnalysis::publishNewExpressionInitializerFacts(const ExpressionNode& node, const NewExpressionNode& new_expression,
+	const SemanticContext& ctx) {
+	// Unevaluated operands never reach lowering, so they must neither publish a
+	// plan nor run initializer diagnostics such as the constant-bound check.
+	if (hasFlag(ctx.flags, SemanticContextFlags::UnevaluatedOperand)) {
+		return;
+	}
+	const auto slot = getSlot(static_cast<const void*>(&node));
+	if (!slot.has_value() || !slot->expression_result_id) {
+		throw InternalError("new-expression initializer plan: expression has no published ExprId");
+	}
+	const ExprId id = slot->expression_result_id;
+	FrontendContext& context = requireFrontendContext();
+	const SemanticNewExpressionFact* allocation = context.newExpressionFacts().find(id);
+	if (allocation == nullptr) {
+		throw InternalError("new-expression initializer plan: no published allocation fact");
+	}
+	auto& plans = context.newExpressionInitializerFacts();
+	const bool has_initializers = !new_expression.constructor_args().empty() || new_expression.has_value_init() || new_expression.is_brace_init();
+	if (!has_initializers) {
+		// A re-normalization can drop the initializers; a stale plan must not
+		// survive on a slot whose allocation fact is still published.
+		plans.erase(id);
+		return;
+	}
+
+	if (!new_expression.type_node().has_value() || !new_expression.type_node().is<TypeSpecifierNode>()) {
+		throw InternalError("new-expression initializer plan: type node is not a type specifier");
+	}
+	const TypeSpecifierNode& type_spec = new_expression.type_node().as<TypeSpecifierNode>();
+	const Token type_token = type_spec.token();
+	const TypeInfo* allocated_info = tryGetTypeInfo(type_spec.type_index());
+	const StructTypeInfo* struct_info = allocated_info != nullptr ? allocated_info->getStructInfo() : nullptr;
+
+	const bool is_array = allocation->isArray();
+	const uint64_t total_leaves = is_array ? static_cast<uint64_t>(allocation->total_leaf_count) : 1;
+	const uint64_t alias_extent = is_array ? static_cast<uint64_t>(allocation->alias_extent_count) : 1;
+	const bool is_alias = is_array && alias_extent > 1;
+	const bool leaf_bound_known = !is_array || allocation->hasConstantLeafCount();
+	// An alias initializer needs the constant leaf bound so every store can be
+	// checked; lowering rejects the same source form before emitting unchecked
+	// stores. Keep the diagnostic identical in this publication-only slice.
+	if (is_alias && !new_expression.constructor_args().empty() && !leaf_bound_known) {
+		throw CompileError("Brace-initialized array alias in new-expression requires a constant array size to bound initializer stores");
+	}
+
+	std::vector<SemanticNewExpressionInitializerLeaf> planned_leaves;
+	std::vector<const ASTNode*> argument_handles;
+	std::vector<const ASTNode*> clause_arguments;
+	// Argument handles are appended once, after all leaves are planned. Anchor
+	// each leaf's start at the arena's current end so a refreshed plan never
+	// aliases an earlier publication's handle run.
+	const uint32_t argument_base = static_cast<uint32_t>(context.newExpressionInitializerArguments().size());
+	planned_leaves.reserve(static_cast<size_t>(std::min<uint64_t>(total_leaves, 64)));
+	argument_handles.reserve(8);
+	clause_arguments.reserve(8);
+
+	// Reuse sema's published same-type winner first, then the authoritative
+	// overload resolution with canonical argument conversions. This is the same
+	// machinery sema uses for ordinary initializer lists, never the codegen
+	// constructor resolver. A missing winner stays unresolved: lowering still
+	// owns diagnostics and emission in this slice.
+	auto resolveLeafConstructor = [&](std::span<const ASTNode* const> arguments) -> const ConstructorDeclarationNode* {
+		if (arguments.size() == 1 && arguments.front()->is<ExpressionNode>()) {
+			if (const ConstructorDeclarationNode* published = getPublishedInitializerConstructor(*arguments.front())) {
+				return published;
+			}
+		}
+		std::vector<TypeSpecifierNode> argument_types;
+		argument_types.reserve(arguments.size());
+		for (const ASTNode* argument : arguments) {
+			auto argument_type = buildOverloadResolutionArgType(*argument, nullptr);
+			if (!argument_type.has_value()) {
+				return nullptr;
+			}
+			argument_types.push_back(std::move(*argument_type));
+		}
+		const ConstructorOverloadResolutionResult resolution = resolve_constructor_overload_using_conversion(
+			*struct_info, argument_types, ConstructorCandidates::ExcludeImplicitCopyMove, arguments,
+			[this](const TypeSpecifierNode& argument, const TypeSpecifierNode& parameter, const ASTNode* node) {
+				return buildCallArgumentConversion(argument, parameter, node);
+			});
+		return resolution.is_ambiguous ? nullptr : resolution.selected_overload;
+	};
+
+	auto addLeaf = [&](uint32_t leaf_index, std::span<const ASTNode* const> arguments, const Token& token) {
+		SemanticNewExpressionInitializerLeaf leaf;
+		leaf.leaf_index = leaf_index;
+		leaf.source_location = SourceLocation::fromToken(token);
+		leaf.flags = SemanticNewExpressionInitializerFlags::ValueInitialized;
+		if (!arguments.empty()) {
+			leaf.flags = SemanticNewExpressionInitializerFlags::HasExplicitArguments;
+			leaf.argument_start = argument_base + static_cast<uint32_t>(argument_handles.size());
+			for (const ASTNode* argument : arguments) {
+				argument_handles.push_back(argument);
+			}
+			leaf.argument_count = static_cast<uint32_t>(arguments.size());
+			if (struct_info != nullptr) {
+				leaf.constructor = resolveLeafConstructor(arguments);
+				if (leaf.constructor != nullptr) {
+					leaf.flags = leaf.flags | SemanticNewExpressionInitializerFlags::UsesConstructor;
+				}
+			}
+		}
+		planned_leaves.push_back(leaf);
+	};
+
+	auto argumentsForClause = [&](const ASTNode& clause) -> std::span<const ASTNode* const> {
+		clause_arguments.clear();
+		if (clause.is<InitializerListNode>()) {
+			for (const ASTNode& nested : clause.as<InitializerListNode>().initializers()) {
+				clause_arguments.push_back(&nested);
+			}
+		} else {
+			clause_arguments.push_back(&clause);
+		}
+		return std::span<const ASTNode* const>(clause_arguments);
+	};
+
+	const auto throwTooMany = [&](const ASTNode& clause, std::string_view message) {
+		const Token token = newInitializerClauseToken(clause).value_or(type_token);
+		throw makeStructuredCompileError(context_.diagnostics(), DiagnosticId::TooManyInitializers, DiagnosticSeverity::Error,
+			SourceLocation::fromToken(token), message, {});
+	};
+	const auto checkLeafIndex = [&](uint64_t leaf_index, uint64_t offset, const ASTNode& clause) {
+		if (leaf_bound_known && (leaf_index >= total_leaves || offset >= total_leaves - leaf_index)) {
+			throwTooMany(clause, is_alias ? "Too many initializers for array alias" : "Too many initializers for array");
+		}
+	};
+
+	uint64_t leaf_cursor = 0;
+	const auto& array_inits = new_expression.constructor_args();
+	if (!is_array) {
+		// One object: every clause is an argument to that object's constructor.
+		std::vector<const ASTNode*> object_arguments;
+		object_arguments.reserve(array_inits.size());
+		for (const ASTNode& argument : array_inits) {
+			object_arguments.push_back(&argument);
+		}
+		addLeaf(0, std::span<const ASTNode* const>(object_arguments), type_token);
+		leaf_cursor = 1;
+	} else if (is_alias) {
+		// [dcl.init.aggr] brace elision, mirroring the lowering mapping: a braced
+		// clause covers one alias element, unbraced clauses fill successive
+		// leaves, and leaves no clause covers are value-initialized.
+		size_t clause_index = 0;
+		bool elision_active = false;
+		while (clause_index < array_inits.size()) {
+			const ASTNode& clause = array_inits[clause_index];
+			const Token clause_token = newInitializerClauseToken(clause).value_or(type_token);
+			if (!elision_active && clause.is<InitializerListNode>()) {
+				const std::span<const ASTNode> nested = clause.as<InitializerListNode>().initializers();
+				if (static_cast<uint64_t>(nested.size()) > alias_extent) {
+					throwTooMany(nested[static_cast<size_t>(alias_extent)], "Too many initializers for array alias element");
+				}
+				for (size_t j = 0; j < nested.size(); ++j) {
+					checkLeafIndex(leaf_cursor, j, nested[j]);
+					const Token leaf_token = newInitializerClauseToken(nested[j]).value_or(clause_token);
+					addLeaf(static_cast<uint32_t>(leaf_cursor + j), argumentsForClause(nested[j]), leaf_token);
+				}
+				for (uint64_t j = nested.size(); j < alias_extent; ++j) {
+					checkLeafIndex(leaf_cursor, j, clause);
+					addLeaf(static_cast<uint32_t>(leaf_cursor + j), std::span<const ASTNode* const>(), clause_token);
+				}
+				leaf_cursor += alias_extent;
+				++clause_index;
+				elision_active = false;
+				continue;
+			}
+			checkLeafIndex(leaf_cursor, 0, clause);
+			addLeaf(static_cast<uint32_t>(leaf_cursor), argumentsForClause(clause), clause_token);
+			++leaf_cursor;
+			++clause_index;
+			elision_active = (leaf_cursor % alias_extent) != 0;
+		}
+	} else {
+		for (size_t i = 0; i < array_inits.size(); ++i) {
+			const ASTNode& clause = array_inits[i];
+			checkLeafIndex(i, 0, clause);
+			const Token clause_token = newInitializerClauseToken(clause).value_or(type_token);
+			addLeaf(static_cast<uint32_t>(i), argumentsForClause(clause), clause_token);
+		}
+		leaf_cursor = array_inits.size();
+	}
+
+	// Trailing omitted leaves are value-initialized. Keep them as a header range
+	// rather than one record per leaf so a large bound cannot inflate the arena;
+	// lowering emits the same run as a default-constructor loop.
+	const bool has_trailing_value_init = is_array && leaf_bound_known && leaf_cursor < total_leaves;
+	const uint32_t value_initialized_from = static_cast<uint32_t>(leaf_cursor);
+
+	auto& leaves = context.newExpressionInitializerLeaves();
+	const SemanticNewExpressionInitializerFact* prior = plans.find(id);
+	uint32_t leaf_start = 0;
+	if (prior != nullptr && planned_leaves.size() <= prior->leaf_count &&
+		static_cast<size_t>(prior->leaf_start) + planned_leaves.size() <= leaves.size()) {
+		// setSlot deliberately preserves the ExprId, so a re-normalization
+		// refreshes the existing leaf range instead of minting a new key.
+		leaf_start = prior->leaf_start;
+		for (size_t i = 0; i < planned_leaves.size(); ++i) {
+			leaves[leaf_start + i] = planned_leaves[i];
+		}
+	} else {
+		leaf_start = static_cast<uint32_t>(leaves.size());
+		for (const SemanticNewExpressionInitializerLeaf& leaf : planned_leaves) {
+			leaves.push_back(leaf);
+		}
+	}
+	for (const ASTNode* argument : argument_handles) {
+		context.newExpressionInitializerArguments().push_back(argument);
+	}
+
+	SemanticNewExpressionInitializerFact plan;
+	plan.expression = id;
+	plan.leaf_start = leaf_start;
+	plan.leaf_count = static_cast<uint32_t>(planned_leaves.size());
+	plan.total_leaf_count = static_cast<uint32_t>(total_leaves);
+	plan.value_initialized_from = value_initialized_from;
+	if (is_array) {
+		plan.flags = plan.flags | SemanticNewExpressionInitializerPlanFlags::IsArray;
+	}
+	if (has_trailing_value_init) {
+		plan.flags = plan.flags | SemanticNewExpressionInitializerPlanFlags::HasTrailingValueInit;
+	}
+	plans.publish(plan);
 }
 
 // --- Binary operand conversion annotation ---

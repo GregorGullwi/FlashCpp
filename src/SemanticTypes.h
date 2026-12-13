@@ -213,6 +213,75 @@ struct SemanticNewExpressionFact {
 
 static_assert(sizeof(SemanticNewExpressionFact) == 24, "new-expression fact must stay at 24 bytes");
 
+// Per-leaf initializer decisions for a brace/constructor-initialized
+// new-expression. Flags are bitmasks so the record stays tiny and can be copied
+// into a pinned arena by value. ValueInitialized means no clause covered the
+// leaf (value/default initialization); HasExplicitArguments means a clause
+// supplied arguments; UsesConstructor means sema selected a constructor.
+enum class SemanticNewExpressionInitializerFlags : uint8_t {
+	None = 0,
+	ValueInitialized = 1 << 0,
+	HasExplicitArguments = 1 << 1,
+	UsesConstructor = 1 << 2,
+};
+
+inline SemanticNewExpressionInitializerFlags operator|(SemanticNewExpressionInitializerFlags a, SemanticNewExpressionInitializerFlags b) {
+	return static_cast<SemanticNewExpressionInitializerFlags>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
+}
+
+inline bool hasFlag(SemanticNewExpressionInitializerFlags flags, SemanticNewExpressionInitializerFlags flag) {
+	return (static_cast<uint8_t>(flags) & static_cast<uint8_t>(flag)) != 0;
+}
+
+// One flat leaf object of `new Alias[N]{...}`. leaf_index is the ordinal across
+// all alias elements, matching the allocation fact's total_leaf_count stride.
+// argument_start/argument_count address a contiguous run in the
+// FrontendContext-owned argument-handle arena; the constructor is an emission
+// value backed by the canonical arenas, never a lookup key. The plan itself is
+// keyed by ExprId. A value-initialized leaf has argument_count 0 and no
+// constructor.
+struct SemanticNewExpressionInitializerLeaf {
+	const ConstructorDeclarationNode* constructor = nullptr;
+	SourceLocation source_location{};
+	uint32_t leaf_index = 0;
+	uint32_t argument_start = 0;
+	uint32_t argument_count = 0;
+	SemanticNewExpressionInitializerFlags flags = SemanticNewExpressionInitializerFlags::None;
+};
+
+static_assert(sizeof(SemanticNewExpressionInitializerLeaf) == 40, "new-expression initializer leaf must stay at 40 bytes");
+
+enum class SemanticNewExpressionInitializerPlanFlags : uint8_t {
+	None = 0,
+	IsArray = 1 << 0,
+	HasTrailingValueInit = 1 << 1,
+};
+
+inline SemanticNewExpressionInitializerPlanFlags operator|(SemanticNewExpressionInitializerPlanFlags a, SemanticNewExpressionInitializerPlanFlags b) {
+	return static_cast<SemanticNewExpressionInitializerPlanFlags>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
+}
+
+inline bool hasFlag(SemanticNewExpressionInitializerPlanFlags flags, SemanticNewExpressionInitializerPlanFlags flag) {
+	return (static_cast<uint8_t>(flags) & static_cast<uint8_t>(flag)) != 0;
+}
+
+// ExprId-keyed plan published alongside the allocation fact. leaf_start and
+// leaf_count address a contiguous run in the FrontendContext-owned leaf arena;
+// value_initialized_from is the first flat leaf index covered by the trailing
+// omitted-element value-initialization run (the run lowering emits as a loop).
+// Every leaf in [0, total_leaf_count) is therefore described: leaves below
+// leaf_count have an explicit record, the rest are value-initialized.
+struct SemanticNewExpressionInitializerFact {
+	ExprId expression{};
+	uint32_t leaf_start = 0;
+	uint32_t leaf_count = 0;
+	uint32_t total_leaf_count = 0;
+	uint32_t value_initialized_from = 0;
+	SemanticNewExpressionInitializerPlanFlags flags = SemanticNewExpressionInitializerPlanFlags::None;
+};
+
+static_assert(sizeof(SemanticNewExpressionInitializerFact) == 24, "new-expression initializer plan must stay at 24 bytes");
+
 // --- Canonical type descriptor (stored in TypeContext, indexed by CanonicalTypeId) ---
 
 enum class CanonicalTypeFlags : uint8_t {
@@ -629,6 +698,31 @@ public:
 	}
 
 	const SemanticNewExpressionFact* find(ExprId id) const { return findEntry(id); }
+
+	void erase(ExprId id) { eraseEntry(id); }
+
+	void eraseAfter(ExprId mark) { eraseEntriesAfter(mark); }
+
+	size_t size() const { return entryCount(); }
+};
+
+// Sparse ExprId-keyed publication of per-leaf initializer plans. The plan
+// header lives in this pinned sorted table; per-leaf records live in a separate
+// FrontendContext-owned ChunkedVector and are addressed by (leaf_start,
+// leaf_count). Like allocation facts, setSlot deliberately preserves the
+// expression's ExprId when a later slot refresh happens, so publish replaces
+// the record for that ExprId in place instead of minting a new key. Rollback
+// erases entries above the semantic mark and truncates the leaf arena with it.
+class SemanticNewExpressionInitializerFactsTable : public SparseExprFactsTable<SemanticNewExpressionInitializerFact, 64> {
+public:
+	const SemanticNewExpressionInitializerFact& publish(const SemanticNewExpressionInitializerFact& fact) {
+		if (!fact.expression) {
+			throw InternalError("new-expression initializer plan: invalid ExprId");
+		}
+		return publishEntry(fact.expression, fact);
+	}
+
+	const SemanticNewExpressionInitializerFact* find(ExprId id) const { return findEntry(id); }
 
 	void erase(ExprId id) { eraseEntry(id); }
 
