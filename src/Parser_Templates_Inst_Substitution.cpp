@@ -2051,7 +2051,8 @@ TypeSpecifierNode Parser::buildDependentAliasTemplateTypeSpecifier(
 					break;
 				}
 				if (!argument.is_dependent) {
-					const auto value_id = tryConvertClassTemplateValue(requireFrontendContext().canonicalTypes(), alias_params[index], argument);
+					auto& table = requireFrontendContext().canonicalTypes();
+					const auto value_id = table.resolveValue(tryConvertClassTemplateValue(table, {alias_params, template_args, index}));
 					if (value_id.has_value()) {
 						argument_kinds.push_back(SpecTemplateArgKind::Value);
 						nttp_args.emplace_back(*value_id);

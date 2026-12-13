@@ -4,6 +4,7 @@
 ??0?$Mixed@$0A@$0A@$0?0$0A@@@QEAA@XZ
 ??0?$NullPair@$0A@$0A@$0A@@@QEAA@XZ
 ??0?$PolyTag@$0A@@@QEAA@XZ
+??0?$Typed@H$0A@@@QEAA@XZ
 ?construct@@YAXXZ
 ?consume@@YAXAEBU?$DataTag@$0?0@@AEBU?$PolyTag@$0A@@@AEBU?$CallTag@$0A@@@@Z
 ?readLinks@@YAXAEBU?$Links@$0A@$0A@$0A@@@@Z

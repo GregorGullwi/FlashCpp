@@ -94,6 +94,14 @@ public:
 	static constexpr CanonicalValueBinding unsupported() {
 		return CanonicalValueBinding(TypeId{}, 1);
 	}
+	// A missing slot is never resolvable. Only a deferred destination can
+	// become concrete by substituting earlier type arguments.
+	static constexpr CanonicalValueBinding deferred() {
+		return CanonicalValueBinding(TypeId{}, 2);
+	}
+	constexpr bool isDeferred() const {
+		return !id_ && generation_ == 2;
+	}
 	constexpr bool isUnbound() const {
 		return generation_ == 0;
 	}

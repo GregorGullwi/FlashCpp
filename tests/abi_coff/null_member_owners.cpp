@@ -29,7 +29,11 @@ template<const east::Entry* A, west::Entry* const* B, unsigned short** C> struct
 void readLinks(const Links<nullptr, nullptr, nullptr>&) {}
 void readPair(const NullPair<0, nullptr, nullptr>&) {}
 void consume(const DataTag<nullptr>&, const PolyTag<nullptr>&, const CallTag<nullptr>&) {}
+template<class T, T* P> struct Typed {
+	Typed() {}
+};
 void construct() {
+	Typed<int, nullptr> typed;
 	Mixed<0, &Plain::value, nullptr, nullptr> mixed;
 	Links<nullptr, nullptr, nullptr> links;
 	readLinks(links);

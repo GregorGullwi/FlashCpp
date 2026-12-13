@@ -451,6 +451,10 @@ template<int (Slot::*P)()> struct CallTag {
 	CallTag() {}
 	int tag() const { return 14; }
 };
+template<class T, T* P> struct Typed {
+	Typed() {}
+	int tag() const { return 11; }
+};
 // The pointer type comes from the declared parameter, including pointee
 // qualification and the complete function signature. N remains an integer.
 template<int N, const int* P, long long (*F)(short)> struct NullPair {
@@ -480,6 +484,10 @@ int main() {
 	DataTag<&Slot::value> b;
 	CallTag<nullptr> c;
 	CallTag<&Slot::get> d;
+	Typed<int, nullptr> typed;
+	if (typed.tag() != 11) {
+		return 1;
+	}
 	NullPair<0, nullptr, nullptr> pair;
 	Mixed<0, &Slot::value, nullptr, nullptr> mixed;
 	Links<nullptr, nullptr, nullptr> links;
@@ -490,10 +498,10 @@ EOF
 "$CXX" -std=c++20 -c "$workdir/null_member.cpp" -o "$workdir/null_member_clang.o"
 for variant in flash clang; do
 	nm --defined-only "$workdir/null_member_$variant.o" | awk '
-		$3 ~ /^_Z(7consume|8readPair|9readLinks)/ || ($3 ~ /(7DataTag|7CallTag|8NullPair|5Links|5Mixed)/ && $3 ~ /(C[12]Ev|3tagEv)$/) {print $2, $3}
+		$3 ~ /^_Z(7consume|8readPair|9readLinks)/ || ($3 ~ /(7DataTag|7CallTag|8NullPair|5Typed|5Links|5Mixed)/ && $3 ~ /(C[12]Ev|3tagEv)$/) {print $2, $3}
 	' | sort > "$workdir/null_member_$variant.txt"
 done
-test "$(wc -l < "$workdir/null_member_clang.txt")" -eq 17
+test "$(wc -l < "$workdir/null_member_clang.txt")" -eq 19
 diff -u "$workdir/null_member_clang.txt" "$workdir/null_member_flash.txt"
 "$CXX" -no-pie "$workdir/null_member_flash.o" -o "$workdir/null_member"
 "$workdir/null_member"

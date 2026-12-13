@@ -99,9 +99,11 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
 
 ### Plan for dependent destinations
 
-For `template<class T, T* P> struct Box`, binding `Box<T, nullptr>` must wait
-until substitution determines the pointee. Cover this case before removing
-the unbound integral path in step 4.
+For `template<class T, T* P> struct Box`, the binder matches the registered
+type parameter within the same fixed parameter list. It defers a null
+argument while `T` is dependent and applies the pointer declarator once
+`T` is a concrete primitive. Syntax and materialization share this conversion.
+The remaining work covers more complex destinations.
 
 1. Preserve the resolved primary and parameter position, the canonical
    dependent qualifier and member chain, and the argument's source `ExprId`
