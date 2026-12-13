@@ -2376,7 +2376,9 @@ inline std::optional<TypeId> tryImportClassPointerValue(CanonicalTypeTable& tabl
 		if (!type || type->is_reference()) {
 			return std::nullopt;
 		}
-		const bool object_pointer = is_primitive_type(type->category()) && type->runtime_pointer_depth() == 1;
+		const bool record = type->category() == TypeCategory::Struct && !type->has_template_specialization() && resolveNamedTypeEntity(*type);
+		const bool object_pointer = (is_primitive_type(type->category()) || record) && type->runtime_pointer_depth() != 0 &&
+			(!type->has_ordered_declarator() || hasPointerOnlyOrderedDeclarator(*type));
 		if (!object_pointer && !is_member(type->category()) && type->category() != TypeCategory::FunctionPointer) {
 			return std::nullopt;
 		}

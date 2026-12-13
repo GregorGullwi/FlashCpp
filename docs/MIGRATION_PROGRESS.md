@@ -62,6 +62,10 @@ numbered temporaries order-dependent. Remaining gaps are tracked in
 
 ## Boundary 3B implemented coverage
 
+This section tracks supported ABI cases. Closing [Boundary 3B](2026-08-24-front-end-rearchitecture-plan.md#architecture-boundary-3b-abi-conforming-mangling)
+also requires removing proprietary `$hash` names and spelling recovery, then
+verifying parse-order independence and cross-translation-unit identity.
+
 ### COFF callables and special members
 
 Canonical COFF callable and class-template parameter encoders consume published
@@ -136,10 +140,10 @@ owner composition for deep chains and full type import.
   Class-template body substitution preserves the qualified member address
   for field access and method pointer initialization. The ABI corpus checks
   constructors and readers for both field and method addresses.
-- **Null pointers** — the primary parameter supplies the pointer type for
-  builtin objects, ordinary callbacks and members. The Itanium literal keeps
-  pointee cv and function signatures, distinguishing it from integer zero
-  and named members at offset zero.
+- **Null pointers** — both ABIs import the primary parameter's declared
+  type for pointers to builtins and namespace-scope records, including
+  multiple pointer levels, ordinary callbacks and members. Itanium literals
+  preserve pointee and intermediate pointer qualifiers and function signatures.
 
 **Function templates** group arguments by primary parameter, including
 mid-list and trailing packs. Free functions encode canonical types (including

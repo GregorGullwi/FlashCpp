@@ -436,6 +436,8 @@ diff -u "$workdir/member_address_clang.txt" "$workdir/member_address_flash.txt"
 # A null member pointer carries the declared type. It must not alias the
 # first field or an ordinary method with the same stored offset.
 cat > "$workdir/null_member.cpp" <<'EOF'
+namespace east { struct Entry { int value; }; }
+namespace west { struct Entry { short value; }; }
 struct Slot {
 	int value;
 	int get() { return value; }
@@ -455,6 +457,13 @@ template<int N, const int* P, long long (*F)(short)> struct NullPair {
 	NullPair() {}
 	int tag() const { return N + 1; }
 };
+template<const east::Entry* A, west::Entry* const* B, unsigned short** C> struct Links {
+	Links() {}
+	int tag() const { return 23; }
+};
+}
+int readLinks(const Links<nullptr, nullptr, nullptr>& links) {
+	return links.tag();
 }
 int consume(const DataTag<nullptr>& a, const CallTag<nullptr>& b) {
 	return a.tag() + b.tag();
@@ -468,17 +477,18 @@ int main() {
 	CallTag<nullptr> c;
 	CallTag<&Slot::get> d;
 	NullPair<0, nullptr, nullptr> pair;
-	return consume(a, c) + b.tag() + d.tag() == 42 && readPair(pair) == 1 ? 0 : 1;
+	Links<nullptr, nullptr, nullptr> links;
+	return consume(a, c) + b.tag() + d.tag() == 42 && readPair(pair) == 1 && readLinks(links) == 23 ? 0 : 1;
 }
 EOF
 "$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/null_member.cpp" -o "$workdir/null_member_flash.o"
 "$CXX" -std=c++20 -c "$workdir/null_member.cpp" -o "$workdir/null_member_clang.o"
 for variant in flash clang; do
 	nm --defined-only "$workdir/null_member_$variant.o" | awk '
-		$3 ~ /^_Z(7consume|8readPair)/ || ($3 ~ /(7DataTag|7CallTag|8NullPair)/ && $3 ~ /(C[12]Ev|3tagEv)$/) {print $2, $3}
+		$3 ~ /^_Z(7consume|8readPair|9readLinks)/ || ($3 ~ /(7DataTag|7CallTag|8NullPair|5Links)/ && $3 ~ /(C[12]Ev|3tagEv)$/) {print $2, $3}
 	' | sort > "$workdir/null_member_$variant.txt"
 done
-test "$(wc -l < "$workdir/null_member_clang.txt")" -eq 12
+test "$(wc -l < "$workdir/null_member_clang.txt")" -eq 15
 diff -u "$workdir/null_member_clang.txt" "$workdir/null_member_flash.txt"
 "$CXX" -no-pie "$workdir/null_member_flash.o" -o "$workdir/null_member"
 "$workdir/null_member"

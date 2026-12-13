@@ -835,11 +835,12 @@ ParseResult Parser::parse_template_parameter() {
 		}
 	}
 
-	// Create non-type parameter node
-	auto param_node = emplace_node<TemplateParameterNode>(
-		StringTable::getOrInternStringHandle(param_name),
-		nttp_type,
-		param_name_token);
+	// A null pointer has no target declaration. Keep the pointee's published
+	// identity on the parameter alongside the pointer levels and qualifiers.
+	if (nttp_type.category() == TypeCategory::Struct && nttp_type.runtime_pointer_depth() != 0 && !nttp_type.has_template_specialization()) {
+		tryBindPublishedTypeEntity(nttp_type);
+	}
+	auto param_node = emplace_node<TemplateParameterNode>(StringTable::getOrInternStringHandle(param_name), nttp_type, param_name_token);
 
 	// Set variadic flag if this is a parameter pack
 	if (is_variadic) {

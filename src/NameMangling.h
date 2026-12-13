@@ -2517,7 +2517,7 @@ inline bool hasDirectClassMemberParameter(CanonicalTypeTable& table, TypeId spec
 	return resolveMemberClassEntity(*type) == table.recordEntity(owner);
 }
 
-inline std::optional<NamespaceHandle> tryGetTemplateMemberOwnerNamespace(CanonicalTypeTable& table, TypeId owner) {
+inline std::optional<NamespaceHandle> tryGetTemplateRecordNamespace(CanonicalTypeTable& table, TypeId owner) {
 	if (!owner || table.node(owner).kind != CanonicalTypeKind::Record) {
 		return std::nullopt;
 	}
@@ -2539,7 +2539,7 @@ inline std::optional<TemplateAddressTarget> tryGetTemplateMemberAddressTarget(Ca
 	const TypeId owner = method ? unpackMemberFunctionPointerValueDeclaringClass(value.array_extent)
 		: unpackMemberObjectPointerValueDeclaringClass(value.array_extent);
 	// A conversion between declaring and destination classes needs an ABI adjustment path.
-	const auto ns = tryGetTemplateMemberOwnerNamespace(table, owner);
+	const auto ns = tryGetTemplateRecordNamespace(table, owner);
 	if (!ns || table.memberPointerOwner(value.child) != owner) {
 		return std::nullopt;
 	}
@@ -2614,17 +2614,26 @@ inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, Type
 		const auto pointer = table.node(value.child);
 		if (pointer.kind == CanonicalTypeKind::MemberObjectPointer || pointer.kind == CanonicalTypeKind::MemberFunctionPointer) {
 			const TypeId owner = table.memberPointerOwner(value.child);
-			if (!tryGetTemplateMemberOwnerNamespace(table, owner) || !hasDirectClassMemberParameter(table, specialization, index, owner)) {
+			if (!tryGetTemplateRecordNamespace(table, owner) || !hasDirectClassMemberParameter(table, specialization, index, owner)) {
 				return false;
 			}
 		} else if (pointer.kind != CanonicalTypeKind::Pointer) {
 			return false;
 		}
 		const auto pointee = table.node(pointer.child);
-		if (pointee.kind != CanonicalTypeKind::Function) {
+		if (pointee.kind == CanonicalTypeKind::Function) {
+			return isSimpleTemplateCallback(table, pointer.child) && table.node(pointee.child).kind == CanonicalTypeKind::Builtin;
+		}
+		if (pointer.kind == CanonicalTypeKind::MemberObjectPointer) {
 			return table.node(table.withoutTopLevelQualifiers(pointer.child)).kind == CanonicalTypeKind::Builtin;
 		}
-		return isSimpleTemplateCallback(table, pointer.child) && table.node(pointee.child).kind == CanonicalTypeKind::Builtin;
+		// Validate the leaf only. The literal encoder needs the original type,
+		// including cv on intermediate pointers, for substitutions.
+		TypeId leaf = table.withoutTopLevelQualifiers(pointer.child);
+		while (table.node(leaf).kind == CanonicalTypeKind::Pointer) {
+			leaf = table.withoutTopLevelQualifiers(table.node(leaf).child);
+		}
+		return table.node(leaf).kind == CanonicalTypeKind::Builtin || tryGetTemplateRecordNamespace(table, leaf).has_value();
 	}
 	const auto target = tryGetTemplateAddressTarget(table, value);
 	return target && (!target->declaring_class || hasDirectClassMemberParameter(table, specialization, index, target->declaring_class));
