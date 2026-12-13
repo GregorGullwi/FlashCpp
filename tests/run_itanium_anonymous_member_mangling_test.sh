@@ -433,6 +433,46 @@ diff -u "$workdir/member_address_clang.txt" "$workdir/member_address_flash.txt"
 "$CXX" -no-pie "$workdir/member_address_flash.o" -o "$workdir/member_address"
 "$workdir/member_address"
 
+# A null member pointer carries the declared type. It must not alias the
+# first field or an ordinary method with the same stored offset.
+cat > "$workdir/null_member.cpp" <<'EOF'
+struct Slot {
+	int value;
+	int get() { return value; }
+};
+namespace {
+template<int Slot::*P> struct DataTag {
+	DataTag() {}
+	int tag() const { return 7; }
+};
+template<int (Slot::*P)()> struct CallTag {
+	CallTag() {}
+	int tag() const { return 14; }
+};
+}
+int consume(const DataTag<nullptr>& a, const CallTag<nullptr>& b) {
+	return a.tag() + b.tag();
+}
+int main() {
+	DataTag<nullptr> a;
+	DataTag<&Slot::value> b;
+	CallTag<nullptr> c;
+	CallTag<&Slot::get> d;
+	return consume(a, c) + b.tag() + d.tag() == 42 ? 0 : 1;
+}
+EOF
+"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/null_member.cpp" -o "$workdir/null_member_flash.o"
+"$CXX" -std=c++20 -c "$workdir/null_member.cpp" -o "$workdir/null_member_clang.o"
+for variant in flash clang; do
+	nm --defined-only "$workdir/null_member_$variant.o" | awk '
+		$3 ~ /^_Z7consume/ || ($3 ~ /(7DataTag|7CallTag)/ && $3 ~ /(C[12]Ev|3tagEv)$/) {print $2, $3}
+	' | sort > "$workdir/null_member_$variant.txt"
+done
+test "$(wc -l < "$workdir/null_member_clang.txt")" -eq 9
+diff -u "$workdir/null_member_clang.txt" "$workdir/null_member_flash.txt"
+"$CXX" -no-pie "$workdir/null_member_flash.o" -o "$workdir/null_member"
+"$workdir/null_member"
+
 # The member template prefix participates in substitution numbering. Keep
 # the owner fixed while changing U, then change the enclosing specialization.
 cat > "$workdir/member_template.cpp" <<'EOF'

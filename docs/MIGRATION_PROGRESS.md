@@ -73,8 +73,8 @@ integral `auto` values, and `auto` values of type `decltype(nullptr)`. Free and
 member operator templates use MSVC operator codes; conversion templates use
 `?B` with the conversion target in the result type. Free-operator candidate
 selection probes signatures before materializing the selected body.
-Explicitly typed null member-pointer arguments use their canonical declared
-type. Data-member pointers select `-1` or `0` from the owner's published
+Function and class templates share the encoding for explicitly typed null
+member pointers. Data-member pointers select `-1` or `0` from the owner's published
 polymorphism and virtual-base facts; member-function pointers use `0`.
 
 Concrete class-template specializations use canonical COFF owners for
@@ -128,7 +128,9 @@ owner composition for deep chains and full type import.
   the parameter class and the published field type or method signature.
   Class-template body substitution preserves the qualified member address
   for field access and method pointer initialization. The ABI corpus checks
-  constructors and readers for both field and method addresses.
+  constructors and readers for both field and method addresses. Null arguments
+  encode the primary parameter's member-pointer type and zero, preserving the
+  distinction from a named member at offset zero.
 
 **Function templates** group arguments by primary parameter, including
 mid-list and trailing packs. Free functions encode canonical types (including

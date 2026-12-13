@@ -2338,15 +2338,54 @@ inline std::optional<TypeId> tryImportCanonicalPointerIdentityPayload(CanonicalT
 	return table.objectPointerValue(pointer_type, target, offset);
 }
 
-inline std::optional<TypeId> tryImportCanonicalPointerIdentityValue(CanonicalTypeTable& table, const TypeInfo::TemplateArgInfo& argument) {
-	if (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::MemberPointer) {
-		if (!argument.nttp_canonical_member_pointer_value) {
+// A flattened argument index identifies a parameter only up to the first pack.
+inline const TypeSpecifierNode* tryGetClassValueParameterType(TemplateDeclId primary, size_t index) {
+	const auto pattern = requireFrontendContext().templateDecls().primaryClassTemplatePattern(primary);
+	if (!pattern || !pattern->is<TemplateClassDeclarationNode>()) {
+		return nullptr;
+	}
+	const auto& parameters = pattern->as<TemplateClassDeclarationNode>().template_parameters();
+	if (index >= parameters.size() || parameters[index].kind() != TemplateParameterKind::NonType || !parameters[index].has_type()) {
+		return nullptr;
+	}
+	for (size_t i = 0; i <= index; ++i) {
+		if (parameters[i].is_variadic()) {
+			return nullptr;
+		}
+	}
+	return &parameters[index].type_specifier_node();
+}
+
+inline std::optional<TypeId> tryImportClassPointerValue(CanonicalTypeTable& table, const TypeInfo::TemplateArgInfo& arg, TemplateDeclId primary, size_t index) {
+	using Kind = FlashCpp::NonTypeValueIdentityKind;
+	// A named member at offset zero is still a non-null address. Nulls have
+	// no target, so the primary parameter supplies both owner and pointee.
+	const auto is_member = [](TypeCategory category) {
+		return category == TypeCategory::MemberObjectPointer || category == TypeCategory::MemberFunctionPointer;
+	};
+	if (arg.nttp_kind == Kind::Nullptr || (arg.nttp_kind == Kind::MemberPointer && !arg.nttp_member_name.isValid()) ||
+		(arg.nttp_kind == Kind::Integral && is_member(arg.type_index.category()) && arg.intValue() == 0)) {
+		if (!primary || arg.dependent_name.isValid() || arg.dependent_expr().has_value()) {
 			return std::nullopt;
 		}
-		return argument.nttp_canonical_member_pointer_value;
+		const auto* type = tryGetClassValueParameterType(primary, index);
+		if (!type || type->is_reference() || !is_member(type->category())) {
+			return std::nullopt;
+		}
+		const auto imported = importCanonicalType(table, *type);
+		if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
+			return std::nullopt;
+		}
+		return tryImportCanonicalStructuralNullPointer(table, table.withoutTopLevelQualifiers(imported.type));
 	}
-	return tryImportCanonicalPointerIdentityPayload(table, argument.nttp_kind, argument.nttp_object_target, argument.nttp_pointer_offset,
-		argument.nttp_canonical_function_type, argument.type_index, std::nullopt);
+	if (arg.nttp_kind == Kind::MemberPointer) {
+		if (!arg.nttp_canonical_member_pointer_value) {
+			return std::nullopt;
+		}
+		return arg.nttp_canonical_member_pointer_value;
+	}
+	return tryImportCanonicalPointerIdentityPayload(table, arg.nttp_kind, arg.nttp_object_target, arg.nttp_pointer_offset, arg.nttp_canonical_function_type,
+		arg.type_index, std::nullopt);
 }
 
 inline std::optional<TypeId> tryImportCanonicalPointerIdentityValue(CanonicalTypeTable& table,
@@ -3069,7 +3108,7 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 			const size_t argument_index = current.next_argument;
 			const TypeInfo::TemplateArgInfo& argument = source_arguments[argument_index];
 			if (argument.is_value && !argument.is_pack) {
-				const auto value = tryImportCanonicalPointerIdentityValue(table, argument);
+				const auto value = tryImportClassPointerValue(table, argument, current.specialization_owner, argument_index);
 				if (value) {
 					current.arguments.push_back(CanonicalTemplateArgument::makeValue(*value));
 					++current.next_argument;
@@ -3174,11 +3213,9 @@ inline std::optional<TypeId> tryImportShallowSpecializationIdentity(CanonicalTyp
 			if (argument.is_value) {
 				// Never use the integral placeholder for an address. The full import
 				// of a parameter type must compose the same target and offset.
-				std::optional<TypeId> value;
-				if (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::Integral) {
+				auto value = tryImportClassPointerValue(table, argument, frame.primary, frame.next_argument - 1);
+				if (!value && argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::Integral) {
 					value = tryImportCanonicalIntegralValue(table, argument.type_index, argument.intValue());
-				} else {
-					value = tryImportCanonicalPointerIdentityValue(table, argument);
 				}
 				if (!value.has_value()) {
 					return std::nullopt;
