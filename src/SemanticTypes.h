@@ -44,40 +44,19 @@ struct CastInfoIndex {
 	friend constexpr bool operator==(CastInfoIndex, CastInfoIndex) = default;
 };
 
-// --- Semantic slot flags (orthogonal boolean facts) ---
-
-enum class SemanticSlotFlags : uint8_t {
-	None = 0,
-	IsDependent = 1 << 0,
-	IsConstantEvaluated = 1 << 1,
-	IsOverloadSet = 1 << 2,
-};
-
-inline SemanticSlotFlags operator|(SemanticSlotFlags a, SemanticSlotFlags b) {
-	return static_cast<SemanticSlotFlags>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
-}
-inline SemanticSlotFlags operator&(SemanticSlotFlags a, SemanticSlotFlags b) {
-	return static_cast<SemanticSlotFlags>(static_cast<uint8_t>(a) & static_cast<uint8_t>(b));
-}
-inline bool hasFlag(SemanticSlotFlags flags, SemanticSlotFlags flag) {
-	return (static_cast<uint8_t>(flags) & static_cast<uint8_t>(flag)) != 0;
-}
-
 // --- Packed semantic slot stored on expression nodes ---
-// Target: ~8 bytes. Compact handle layer into interning tables.
+// 4 + 2 + 1 bytes, one alignment byte, then the 4-byte ExprId handle.
 
 struct SemanticSlot {
 	CanonicalTypeId type_id{};									// 4 bytes
 	CastInfoIndex cast_info_index{};								 // 2 bytes
 	ValueCategory value_category = ValueCategory::PRValue;		   // 1 byte
-	SemanticSlotFlags flags = SemanticSlotFlags::None;			   // 1 byte
 	// Legacy pointer-keyed bridge to a stable semantic expression result.
 	ExprId expression_result_id{};								   // 4 bytes
 	// Total: 12 bytes
 
 	bool has_cast() const { return static_cast<bool>(cast_info_index); }
 	bool has_type() const { return static_cast<bool>(type_id); }
-	bool is_empty() const { return !has_type() && !has_cast(); }
 };
 
 static_assert(sizeof(SemanticSlot) == 12, "SemanticSlot must be exactly 12 bytes");
@@ -420,14 +399,11 @@ private:
 
 enum class SemanticExprFlags : uint8_t {
 	None = 0,
-	IsDependent = 1 << 0,
-	IsConstantEvaluated = 1 << 1,
-	IsOverloadSet = 1 << 2,
-	IsOperatorResultPublished = 1 << 3,
-	IsResultPublished = 1 << 4,
-	IsInitializerConstructorPublished = 1 << 5,
-	IsAddressabilityPublished = 1 << 6,
-	IsThrowOperandPublished = 1 << 7,
+	IsOperatorResultPublished = 1 << 0,
+	IsResultPublished = 1 << 1,
+	IsInitializerConstructorPublished = 1 << 2,
+	IsAddressabilityPublished = 1 << 3,
+	IsThrowOperandPublished = 1 << 4,
 };
 
 inline SemanticExprFlags operator|(SemanticExprFlags a, SemanticExprFlags b) {

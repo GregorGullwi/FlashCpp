@@ -9,7 +9,10 @@ namespace FlashCpp::Tests {
 class ScratchTransactionParserFixture {
 public:
 	explicit ScratchTransactionParserFixture(FrontendContext& context)
-		: lexer(std::string_view{}), semantic_analysis(compile_context, gSymbolTable), parser(lexer, compile_context, semantic_analysis) {
+		: ScratchTransactionParserFixture(context, std::string_view{}) {}
+
+	ScratchTransactionParserFixture(FrontendContext& context, std::string_view source)
+		: lexer(source), semantic_analysis(compile_context, gSymbolTable), parser(lexer, compile_context, semantic_analysis) {
 		if (FrontendContext::active() != &context) {
 			throw std::logic_error("Scratch parser fixture requires its active frontend context");
 		}
@@ -25,6 +28,15 @@ public:
 
 	void setExpressionResultIdForTest(const void* key, ExprId id) {
 		SemanticSlot slot;
+		slot.expression_result_id = id;
+		semantic_analysis.setSlot(key, slot);
+	}
+
+	void setPublishedExpressionSlotForTest(const void* key, const SemanticExprInfo& published, ExprId id) {
+		SemanticSlot slot;
+		slot.type_id = published.type_id;
+		slot.cast_info_index = published.cast_info_index;
+		slot.value_category = published.value_category;
 		slot.expression_result_id = id;
 		semantic_analysis.setSlot(key, slot);
 	}
