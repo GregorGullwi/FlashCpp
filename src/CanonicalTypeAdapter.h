@@ -2358,18 +2358,26 @@ inline const TypeSpecifierNode* tryGetClassValueParameterType(TemplateDeclId pri
 
 inline std::optional<TypeId> tryImportClassPointerValue(CanonicalTypeTable& table, const TypeInfo::TemplateArgInfo& arg, TemplateDeclId primary, size_t index) {
 	using Kind = FlashCpp::NonTypeValueIdentityKind;
-	// A named member at offset zero is still a non-null address. Nulls have
-	// no target, so the primary parameter supplies both owner and pointee.
+	// Classification can retarget nullptr to a pointer kind. An unpublished
+	// named address or an offset from a target must never become a null.
 	const auto is_member = [](TypeCategory category) {
 		return category == TypeCategory::MemberObjectPointer || category == TypeCategory::MemberFunctionPointer;
 	};
-	if (arg.nttp_kind == Kind::Nullptr || (arg.nttp_kind == Kind::MemberPointer && !arg.nttp_member_name.isValid()) ||
-		(arg.nttp_kind == Kind::Integral && is_member(arg.type_index.category()) && arg.intValue() == 0)) {
+	const bool null_address = (arg.nttp_kind == Kind::ObjectPointer || arg.nttp_kind == Kind::FunctionPointer) && !arg.nttp_object_target &&
+		!arg.nttp_entity_name.isValid() && !arg.nttp_canonical_function_type && arg.nttp_pointer_offset == 0;
+	// A converted null object pointer can carry just the pointee category and
+	// zero. Only the published parameter can distinguish it from integer zero.
+	const bool zero = arg.nttp_kind == Kind::Integral && arg.intValue() == 0;
+	if (arg.nttp_kind == Kind::Nullptr || null_address || zero || (arg.nttp_kind == Kind::MemberPointer && !arg.nttp_member_name.isValid())) {
 		if (!primary || arg.dependent_name.isValid() || arg.dependent_expr().has_value()) {
 			return std::nullopt;
 		}
 		const auto* type = tryGetClassValueParameterType(primary, index);
-		if (!type || type->is_reference() || !is_member(type->category())) {
+		if (!type || type->is_reference()) {
+			return std::nullopt;
+		}
+		const bool object_pointer = is_primitive_type(type->category()) && type->runtime_pointer_depth() == 1;
+		if (!object_pointer && !is_member(type->category()) && type->category() != TypeCategory::FunctionPointer) {
 			return std::nullopt;
 		}
 		const auto imported = importCanonicalType(table, *type);

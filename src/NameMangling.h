@@ -2612,16 +2612,17 @@ inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, Type
 	}
 	if (value.kind == CanonicalTypeKind::NullPointerValue) {
 		const auto pointer = table.node(value.child);
-		if (pointer.kind != CanonicalTypeKind::MemberObjectPointer && pointer.kind != CanonicalTypeKind::MemberFunctionPointer) {
-			return false;
-		}
-		const TypeId owner = table.memberPointerOwner(value.child);
-		if (!tryGetTemplateMemberOwnerNamespace(table, owner) || !hasDirectClassMemberParameter(table, specialization, index, owner)) {
+		if (pointer.kind == CanonicalTypeKind::MemberObjectPointer || pointer.kind == CanonicalTypeKind::MemberFunctionPointer) {
+			const TypeId owner = table.memberPointerOwner(value.child);
+			if (!tryGetTemplateMemberOwnerNamespace(table, owner) || !hasDirectClassMemberParameter(table, specialization, index, owner)) {
+				return false;
+			}
+		} else if (pointer.kind != CanonicalTypeKind::Pointer) {
 			return false;
 		}
 		const auto pointee = table.node(pointer.child);
-		if (pointer.kind == CanonicalTypeKind::MemberObjectPointer) {
-			return pointee.kind == CanonicalTypeKind::Builtin;
+		if (pointee.kind != CanonicalTypeKind::Function) {
+			return table.node(table.withoutTopLevelQualifiers(pointer.child)).kind == CanonicalTypeKind::Builtin;
 		}
 		return isSimpleTemplateCallback(table, pointer.child) && table.node(pointee.child).kind == CanonicalTypeKind::Builtin;
 	}
@@ -5205,22 +5206,21 @@ private:
 		return true;
 	}
 
-	std::optional<int64_t> nullMemberPointerNumber(TypeId type) {
+	std::optional<int64_t> nullPointerNumber(TypeId type) {
 		const CanonicalTypeKind kind = table_.node(type).kind;
-		if (kind != CanonicalTypeKind::MemberObjectPointer && kind != CanonicalTypeKind::MemberFunctionPointer) {
+		if (kind == CanonicalTypeKind::Pointer || kind == CanonicalTypeKind::MemberFunctionPointer) {
+			return 0;
+		}
+		if (kind != CanonicalTypeKind::MemberObjectPointer) {
 			return std::nullopt;
 		}
-		int64_t null_value = 0;
-		if (kind == CanonicalTypeKind::MemberObjectPointer) {
-			const TypeId owner = resolvePublishedCanonicalOwner(table_, table_.memberPointerOwner(type));
-			if (!table_.hasRecordProperties(owner) || !table_.hasVirtualBaseSchema(owner)) {
-				return std::nullopt;
-			}
-			// A vptr or virtual-base representation keeps offset zero distinct from a data member.
-			const auto facts = table_.recordProperties(owner).facts;
-			null_value = hasCanonicalRecordFact(facts, CanonicalRecordFacts::Polymorphic) || table_.virtualBaseCount(owner) != 0 ? 0 : -1;
+		const TypeId owner = resolvePublishedCanonicalOwner(table_, table_.memberPointerOwner(type));
+		if (!table_.hasRecordProperties(owner) || !table_.hasVirtualBaseSchema(owner)) {
+			return std::nullopt;
 		}
-		return null_value;
+		// A vptr or virtual-base representation keeps offset zero distinct from a data member.
+		const auto facts = table_.recordProperties(owner).facts;
+		return hasCanonicalRecordFact(facts, CanonicalRecordFacts::Polymorphic) || table_.virtualBaseCount(owner) != 0 ? 0 : -1;
 	}
 
 	std::optional<int64_t> classTemplateArgumentNumber(TypeId argument) {
@@ -5228,7 +5228,7 @@ private:
 		if (value.kind == CanonicalTypeKind::IntegralValue) {
 			return static_cast<int64_t>(value.array_extent);
 		}
-		return value.kind == CanonicalTypeKind::NullPointerValue ? nullMemberPointerNumber(value.child) : std::nullopt;
+		return value.kind == CanonicalTypeKind::NullPointerValue ? nullPointerNumber(value.child) : std::nullopt;
 	}
 
 	bool canEncodeTemplateAddress(TypeId specialization, size_t index, TypeId argument) {
@@ -5347,7 +5347,7 @@ private:
 				const TypeId unqualified = table_.withoutTopLevelQualifiers(*type);
 				const auto kind = table_.node(unqualified).kind;
 				if (kind == CanonicalTypeKind::MemberObjectPointer || kind == CanonicalTypeKind::MemberFunctionPointer) {
-					return tryAppendTemplateNumber(nullMemberPointerNumber(unqualified));
+					return tryAppendTemplateNumber(nullPointerNumber(unqualified));
 				}
 			}
 		}
