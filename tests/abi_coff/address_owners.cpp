@@ -1,4 +1,5 @@
 volatile short signal = 1;
+short sample = 2;
 namespace east {
 int data = 3;
 int adjust(short n) {
@@ -46,6 +47,8 @@ template<int (Item::*P)()> struct Method {
 void consume(const Object<&east::data>&, const Callback<&west::adjust>&, const Field<&Item::right>&, const Method<&Item::first>&) {}
 void construct() {
 	Signal<&signal> source;
+	// The parameter adds volatile, but the referenced object remains unqualified.
+	Signal<&sample> converted;
 	Object<&east::data> a;
 	Object<&west::data> b;
 	Callback<&east::adjust> c;
