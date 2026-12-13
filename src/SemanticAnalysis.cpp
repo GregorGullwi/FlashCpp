@@ -5064,6 +5064,28 @@ const SemanticNrvoFact* SemanticAnalysis::findNrvoFact(const NrvoFactKey& key) c
 	return requireFrontendContext().nrvoFacts().find(key);
 }
 
+bool SemanticAnalysis::isPublishedNrvoExit(const SemanticNrvoFact* fact, const ASTNode& return_expression) const {
+	if (fact == nullptr || !hasFlag(fact->flags, NrvoFactFlags::Elidable) || !return_expression.is<ExpressionNode>()) {
+		return false;
+	}
+	const std::optional<SemanticSlot> slot = getSlot(static_cast<const void*>(&return_expression.as<ExpressionNode>()));
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return false;
+	}
+	const auto& exits = requireFrontendContext().nrvoExitExprIds();
+	const uint64_t start = fact->exit_start;
+	const uint64_t end = start + fact->exit_count;
+	if (end > exits.size()) {
+		throw InternalError("NRVO exit range exceeds published arena");
+	}
+	for (uint64_t index = start; index < end; ++index) {
+		if (exits[static_cast<size_t>(index)] == slot->expression_result_id) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool SemanticAnalysis::isNrvoCandidateVariable(const VariableDeclarationNode& variable, TypeIndex return_type_index) const {
 	const StorageClass storage = variable.storage_class();
 	if (storage == StorageClass::Static || storage == StorageClass::Extern || variable.is_thread_local() ||
@@ -5158,6 +5180,19 @@ void SemanticAnalysis::publishNrvoFact(const ASTNode& body, const NrvoFactKey& k
 			addBinding(item.scope, token.handle(), candidate_key, is_candidate);
 			if (is_candidate) {
 				candidates.push_back({candidate_key, SourceLocation::fromToken(token), declaration_order++});
+			}
+		} else if (item.node.is<CatchClauseNode>()) {
+			// [except.handle]: the handler parameter denotes a distinct object. Register
+			// it in the handler scope as a non-candidate so a return naming it resolves
+			// away from a same-spelled candidate in an enclosing scope and cannot make
+			// that candidate elidable.
+			const auto& clause = item.node.as<CatchClauseNode>();
+			if (clause.exception_declaration().has_value() && clause.exception_declaration()->is<DeclarationNode>()) {
+				const Token& token = clause.exception_declaration()->as<DeclarationNode>().identifier_token();
+				if (token.line() != 0) {
+					const NrvoCandidateKey declaration{token.file_index(), token.line(), token.column()};
+					addBinding(child_scope, token.handle(), declaration, false);
+				}
 			}
 		} else if (item.node.is<ReturnStatementNode>()) {
 			const auto& statement = item.node.as<ReturnStatementNode>();

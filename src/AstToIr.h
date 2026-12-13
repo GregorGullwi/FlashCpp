@@ -1974,6 +1974,10 @@ private:
 	// already used for frame slots; both state fields are rebuilt per body.
 	std::optional<NRVOCandidateKey> pending_nrvo_candidate_;
 	std::optional<LocalVarId> nrvo_candidate_declarations_;
+	// The elidable sema fact for the current body, cached from the same key-based
+	// lookup that supplies pending_nrvo_candidate_. Its exit ExprIds are the
+	// single authority for gating an NRVO return edge.
+	const SemanticNrvoFact* current_nrvo_fact_ = nullptr;
 	bool emit_return_slot_return_ = false;
 
 	// Track processed TypeInfo pointers to avoid processing the same struct twice

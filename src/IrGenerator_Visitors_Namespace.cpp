@@ -218,12 +218,7 @@ void AstToIr::visitReturnStatementNode(const ReturnStatementNode& node) {
 		assert(expr_opt->is<ExpressionNode>());
 		bool returns_nrvo_candidate = false;
 		if (current_function_has_hidden_return_param_) {
-			const auto* identifier = std::get_if<IdentifierNode>(&expr_opt->as<ExpressionNode>());
-			if (identifier != nullptr) {
-				const std::optional<ASTNode> symbol = lookupSymbol(identifier->nameHandle());
-				const LocalVarId local_id = symbol.has_value() ? localVarIdFor(*symbol, identifier->nameHandle()) : LocalVarId{};
-				returns_nrvo_candidate = local_id.value != 0 && nrvo_candidate_declarations_.has_value() && local_id == *nrvo_candidate_declarations_;
-			}
+			returns_nrvo_candidate = sema_.isPublishedNrvoExit(current_nrvo_fact_, *expr_opt);
 		}
 
 		// The expression that constructs the result gets the hidden return slot as
