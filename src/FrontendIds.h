@@ -66,6 +66,17 @@ struct ExprId {
 	friend constexpr bool operator==(ExprId, ExprId) = default;
 };
 
+// Stable identity of one published NRVO fact. The numeric value is an index
+// into a pinned FrontendContext arena, never a pointer or an AST address.
+struct NrvoFactId {
+	uint32_t value = 0;
+	constexpr NrvoFactId() = default;
+	explicit constexpr NrvoFactId(uint32_t raw_value) : value(raw_value) {}
+	NrvoFactId(const void* pointer_identity) = delete;
+	explicit constexpr operator bool() const { return value != 0; }
+	friend constexpr bool operator==(NrvoFactId, NrvoFactId) = default;
+};
+
 struct TypeId {
 	uint32_t value = 0;
 	constexpr TypeId() = default;

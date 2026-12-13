@@ -39,6 +39,10 @@ inline constexpr uint32_t kNewExpressionInitializerLeafChunkSize = 64;
 // regressions; 32 per chunk keeps the small-record arena compact.
 inline constexpr uint32_t kNewExpressionInitializerArgumentChunkSize = 32;
 
+// Exit ExprIds per NRVO fact: the test corpus maxes at 18 returns in one
+// top-level function body, so 32 per chunk covers that with headroom.
+inline constexpr uint32_t kNrvoExitExprChunkSize = 32;
+
 template <typename T>
 void journalLegacyAstOwnerRewrite(T& owner);
 
@@ -255,6 +259,8 @@ struct FrontendPublicationJournalMark {
 	size_t legacy_type_registry_depth = 0;
 	size_t scope_count = 0;
 	TransactionalSemanticExpressionResults::Mark semantic_result_count = 0;
+	size_t nrvo_fact_count = 0;
+	size_t nrvo_exit_expr_count = 0;
 	size_t new_expression_initializer_leaf_count = 0;
 	size_t new_expression_initializer_argument_count = 0;
 	size_t legacy_ast_node_count = 0;
@@ -649,6 +655,22 @@ public:
 		return new_expression_facts_;
 	}
 
+	SemanticNrvoFactsTable& nrvoFacts() {
+		return nrvo_facts_;
+	}
+
+	const SemanticNrvoFactsTable& nrvoFacts() const {
+		return nrvo_facts_;
+	}
+
+	ChunkedVector<ExprId, kNrvoExitExprChunkSize>& nrvoExitExprIds() {
+		return nrvo_exit_expr_ids_;
+	}
+
+	const ChunkedVector<ExprId, kNrvoExitExprChunkSize>& nrvoExitExprIds() const {
+		return nrvo_exit_expr_ids_;
+	}
+
 	SemanticNewExpressionInitializerFactsTable& newExpressionInitializerFacts() {
 		return new_expression_initializer_facts_;
 	}
@@ -992,6 +1014,8 @@ private:
 	TransactionalSemanticExpressionResults semantic_expression_results_;
 	SemanticBinaryOperationFactsTable binary_operation_facts_;
 	SemanticConstructorSelectionFactsTable constructor_selection_facts_;
+	SemanticNrvoFactsTable nrvo_facts_;
+	ChunkedVector<ExprId, kNrvoExitExprChunkSize> nrvo_exit_expr_ids_;
 	SemanticNewExpressionFactsTable new_expression_facts_;
 	SemanticNewExpressionInitializerFactsTable new_expression_initializer_facts_;
 	ChunkedVector<SemanticNewExpressionInitializerLeaf, kNewExpressionInitializerLeafChunkSize> new_expression_initializer_leaves_;

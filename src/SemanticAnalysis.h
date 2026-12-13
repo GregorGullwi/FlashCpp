@@ -276,6 +276,9 @@ public:
 	// new-expression, keyed by the same ExprId as the allocation fact. Fails
 	// closed (nullptr) when sema published no plan.
 	const SemanticNewExpressionInitializerFact* getPublishedNewExpressionInitializerFacts(const ExpressionNode& node) const;
+	// NRVO fact for a normalized function body. Fails closed (nullptr) when
+	// sema published none for that body/return-type identity.
+	const SemanticNrvoFact* findNrvoFact(const NrvoFactKey& key) const;
 	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultType(const ExpressionNode& expression_node,
 		const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
 	std::optional<TypeSpecifierNode> resolveBuiltinAssignmentOrCommaResultType(const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type,
@@ -1062,6 +1065,11 @@ private:
 	// True when the name resolves to a body local that can be elided on return.
 	// Parameters and captures resolve outside the body scopes and cannot.
 	bool namesNrvoCandidate(const IdentifierNode& identifier) const;
+	// Publish one declaration-keyed NRVO fact for a normalized function body.
+	// Runs after expression results exist so exit ExprIds are stable, and walks
+	// statements with an explicit worklist instead of native recursion.
+	void publishNrvoFact(const ASTNode& body, const NrvoFactKey& key, const NrvoReturnShape& return_shape);
+	bool isNrvoCandidateVariable(const VariableDeclarationNode& variable, TypeIndex return_type_index) const;
 	// True when the identifier names a by-value parameter of the innermost
 	// function, which takes the rvalue-first phase of [class.copy.elision]/3.
 	bool currentFunctionParameterIsByValue(const IdentifierNode& identifier) const;
