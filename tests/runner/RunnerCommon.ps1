@@ -337,6 +337,9 @@ function Get-FlashCppMigrationCounterValues {
 		canonical_type_entity_import_recovery = 'Canonical TypeIndex EntityId import recoveries:\s*(\d+)'
 		partial_pattern_name_fallback = 'Partial-pattern name-lookup fallbacks:\s*(\d+)'
 		canonical_shape_import_gap = 'Canonical shape import gaps:\s*(\d+)'
+		class_integral_declaration = 'Class integral reconstructions declaration:\s*(\d+)'
+		class_integral_type_info = 'Class integral reconstructions type_info:\s*(\d+)'
+		class_integral_member_owner = 'Class integral reconstructions member_owner:\s*(\d+)'
 		canonical_conversion_compatibility_fallback = 'Canonical conversion compatibility fallbacks:\s*(\d+)'
 	}
 	$values = @{}

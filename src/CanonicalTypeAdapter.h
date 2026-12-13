@@ -4,6 +4,7 @@
 #include "CanonicalDefaultFacts.h"
 #include "CanonicalTypes.h"
 #include "FrontendContext.h"
+#include "MigrationStats.h"
 #include "StructHierarchyWalk.h"
 #include "TemplateRegistry_Types.h"
 #include "TypeVisitSets.h"
@@ -2338,13 +2339,17 @@ inline std::optional<TypeId> tryImportCanonicalPointerIdentityPayload(CanonicalT
 	return table.objectPointerValue(pointer_type, target, offset);
 }
 
-inline std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, const TypeInfo::TemplateArgInfo& argument) {
+inline std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, const TypeInfo::TemplateArgInfo& argument, ClassArgumentSource source) {
 	if (!argument.class_value_binding.isUnbound()) {
 		return table.resolveValue(argument.class_value_binding);
 	}
 	// Unbound integral projections also occur in declaration-only imports.
 	if (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::Integral && std::holds_alternative<int64_t>(argument.value)) {
-		return tryImportCanonicalIntegralValue(table, argument.type_index, argument.intValue());
+		const auto value = tryImportCanonicalIntegralValue(table, argument.type_index, argument.intValue());
+		if (value) {
+			recordClassIntegralReconstruction(source);
+		}
+		return value;
 	}
 	return std::nullopt;
 }
@@ -2737,11 +2742,12 @@ inline std::optional<TypeId> tryImportCanonicalStructuralValue(CanonicalTypeTabl
 	throw InternalError("canonical value importer: worklist ended without a result");
 }
 
-inline std::optional<TypeId> tryImportCanonicalTemplateArgInfoValue(CanonicalTypeTable& table, const TypeInfo::TemplateArgInfo& argument) {
+inline std::optional<TypeId> tryImportCanonicalTemplateArgInfoValue(CanonicalTypeTable& table, const TypeInfo::TemplateArgInfo& argument,
+	ClassArgumentSource source) {
 	if (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass) {
 		return tryImportCanonicalStructuralValue(table, argument.structural_value);
 	}
-	return tryImportClassScalarValue(table, argument);
+	return tryImportClassScalarValue(table, argument, source);
 }
 
 inline std::optional<TypeId> tryImportCanonicalValue(CanonicalTypeTable& table, const FlashCpp::NonTypeValueIdentity& value) {
@@ -2795,7 +2801,7 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 		// substitution. The specialization's canonical arguments are the published
 		// primary arguments on the TypeInfo.
 		TemplateArgInfoVector published_arguments;
-		bool use_published_arguments = false;
+		ClassArgumentSource argument_source = ClassArgumentSource::Declaration;
 		// Direct member class templates compose the instantiated enclosing class
 		// with the member's own arguments. The owner is imported before the member
 		// argument list so object identity never depends on import order.
@@ -2840,9 +2846,12 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 		const size_t owner_argument_count = combined_arguments.size() - member_parameter_count;
 		pending.member_owner_arguments.assign(combined_arguments.begin(), combined_arguments.begin() + owner_argument_count);
 		pending.published_arguments.assign(combined_arguments.begin() + owner_argument_count, combined_arguments.end());
-		pending.use_published_arguments = true;
+		pending.argument_source = ClassArgumentSource::MemberOwner;
 		pending.is_member_template = true;
 		return std::nullopt;
+	};
+	const auto specialization_arguments = [](const PendingClassImport& pending) -> const TemplateArgInfoVector& {
+		return pending.argument_source == ClassArgumentSource::Declaration ? pending.declaration->outer_template_args() : pending.published_arguments;
 	};
 	const auto enqueue_source = [&](const TypeInfo* type_info, const StructDeclarationNode* declaration) -> std::optional<CanonicalTypeImport> {
 		if (type_info != nullptr) {
@@ -2941,11 +2950,11 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 				}
 			} else {
 				pending.published_arguments = type_info->templateArgs();
-				pending.use_published_arguments = true;
+				pending.argument_source = ClassArgumentSource::TypeInfo;
 			}
 		}
 		if (!nested_entity) {
-			pending.arguments.reserve(pending.use_published_arguments ? pending.published_arguments.size() : declaration->outer_template_args().size());
+			pending.arguments.reserve(specialization_arguments(pending).size());
 		}
 		worklist.push_back(std::move(pending));
 		return std::nullopt;
@@ -2964,9 +2973,6 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 			return enqueue_source(owner_info, &owner);
 		}
 		return enqueue_source(nullptr, &owner);
-	};
-	const auto specialization_arguments = [](const PendingClassImport& pending) -> const TemplateArgInfoVector& {
-		return pending.use_published_arguments ? pending.published_arguments : pending.declaration->outer_template_args();
 	};
 
 	std::optional<CanonicalTypeImport> completed = enqueue_source(root_type_info, root_declaration);
@@ -3059,7 +3065,7 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 				owner_pending.declaration = &owner_declaration;
 				owner_pending.specialization_owner = current.member_owner_template;
 				owner_pending.published_arguments = current.member_owner_arguments;
-				owner_pending.use_published_arguments = true;
+				owner_pending.argument_source = ClassArgumentSource::MemberOwner;
 				if (const auto failure = configure_member_template_identity(
 					owner_pending, owner_declaration, current.member_owner_template, current.member_owner_arguments, std::nullopt)) {
 					return *failure;
@@ -3075,7 +3081,7 @@ inline CanonicalTypeImport importCanonicalClassSource(CanonicalTypeTable& table,
 		if (current.next_argument < source_arguments.size()) {
 			const TypeInfo::TemplateArgInfo& argument = source_arguments[current.next_argument];
 			if (argument.is_value && !argument.is_pack && !argument.dependent_name.isValid() && !argument.dependent_expr().has_value()) {
-				const auto value_id = tryImportCanonicalTemplateArgInfoValue(table, argument);
+				const auto value_id = tryImportCanonicalTemplateArgInfoValue(table, argument, current.argument_source);
 				if (value_id.has_value()) {
 					current.arguments.push_back(CanonicalTemplateArgument::makeValue(*value_id));
 					++current.next_argument;
@@ -3169,7 +3175,7 @@ inline std::optional<TypeId> tryImportShallowSpecializationIdentity(CanonicalTyp
 			if (argument.is_value) {
 				// Never use the integral placeholder for an address. The full import
 				// of a parameter type must compose the same target and offset.
-				const auto value = tryImportClassScalarValue(table, argument);
+				const auto value = tryImportClassScalarValue(table, argument, ClassArgumentSource::TypeInfo);
 				if (!value.has_value()) {
 					return std::nullopt;
 				}

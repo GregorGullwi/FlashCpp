@@ -211,7 +211,24 @@ else
 	printf 'SKIP: functional multi-TU and PIE checks require clang++ and timeout\n'
 fi
 
-migration_output=$'Diagnostics emitted outside DiagnosticEngine: 1\nToken replays: 2\nPost-parse parser typing queries: 3\nAST-to-IR semantic queries: 4\nCodegen-to-parser callbacks: 5\nTemplateEngine old-engine routes: 6\nDollar identity recoveries: 7\nDeclarationBuilder publishes: 8\nUnscoped-enum TypeIndex fallbacks: 9\nCanonical structural trait fallbacks: 10\nCanonical TypeIndex EntityId import recoveries: 12\nLazy-constraint trait fallbacks: 11\nPartial-pattern name-lookup fallbacks: 13\nCanonical shape import gaps: 0\nCanonical conversion compatibility fallbacks: 14\n'
+migration_output=$'Diagnostics emitted outside DiagnosticEngine: 1\n'
+migration_output+=$'Token replays: 2\n'
+migration_output+=$'Post-parse parser typing queries: 3\n'
+migration_output+=$'AST-to-IR semantic queries: 4\n'
+migration_output+=$'Codegen-to-parser callbacks: 5\n'
+migration_output+=$'TemplateEngine old-engine routes: 6\n'
+migration_output+=$'Dollar identity recoveries: 7\n'
+migration_output+=$'DeclarationBuilder publishes: 8\n'
+migration_output+=$'Unscoped-enum TypeIndex fallbacks: 9\n'
+migration_output+=$'Canonical structural trait fallbacks: 10\n'
+migration_output+=$'Canonical TypeIndex EntityId import recoveries: 12\n'
+migration_output+=$'Lazy-constraint trait fallbacks: 11\n'
+migration_output+=$'Partial-pattern name-lookup fallbacks: 13\n'
+migration_output+=$'Canonical shape import gaps: 0\n'
+migration_output+=$'Canonical conversion compatibility fallbacks: 14\n'
+migration_output+=$'Class integral reconstructions member_owner: 17\n'
+migration_output+=$'Class integral reconstructions type_info: 16\n'
+migration_output+=$'Class integral reconstructions declaration: 15\n'
 declare -A RUNNER_MIGRATION_COUNTER_VALUES=()
 if runner_parse_migration_counter_values "$migration_output" &&
 	[ "${RUNNER_MIGRATION_COUNTER_VALUES[outside_engine]}" = 1 ] &&
@@ -222,6 +239,9 @@ if runner_parse_migration_counter_values "$migration_output" &&
 	[ "${RUNNER_MIGRATION_COUNTER_VALUES[partial_pattern_name_fallback]}" = 13 ] &&
 	[ "${RUNNER_MIGRATION_COUNTER_VALUES[canonical_shape_import_gap]}" = 0 ] &&
 	[ "${RUNNER_MIGRATION_COUNTER_VALUES[canonical_conversion_compatibility_fallback]}" = 14 ] &&
+	[ "${RUNNER_MIGRATION_COUNTER_VALUES[class_integral_declaration]}" = 15 ] &&
+	[ "${RUNNER_MIGRATION_COUNTER_VALUES[class_integral_type_info]}" = 16 ] &&
+	[ "${RUNNER_MIGRATION_COUNTER_VALUES[class_integral_member_owner]}" = 17 ] &&
 	[ "${RUNNER_MIGRATION_COUNTER_VALUES[template_old_engine]}" = 6 ]; then
 	migration_parse_ok=true
 else

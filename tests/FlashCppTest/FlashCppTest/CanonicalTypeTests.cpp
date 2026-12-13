@@ -6145,7 +6145,7 @@ TEST_CASE("Syntax and materialized class arguments agree on converted null point
 		const auto imported = importCanonicalClassTypeInfo(table, info);
 		REQUIRE(imported.status == CanonicalTypeImportStatus::Supported);
 		materialized = imported.type;
-		const auto pointer = tryImportCanonicalTemplateArgInfoValue(table, info.templateArgs()[1]);
+		const auto pointer = tryImportCanonicalTemplateArgInfoValue(table, info.templateArgs()[1], ClassArgumentSource::TypeInfo);
 		REQUIRE(pointer.has_value());
 		CHECK(*pointer == table.nullPointerValue(table.pointer(table.builtin(CanonicalBuiltinKind::Int))));
 	};
@@ -6190,7 +6190,7 @@ TEST_CASE("A dependent class pointer destination binds only after its own type a
 	TemplateTypeArg args[] = {dependent, null};
 	bindClassTemplateValues(parameters, args);
 	REQUIRE(args[1].class_value_binding.isDeferred());
-	CHECK_FALSE(tryImportClassScalarValue(table, toTemplateArgInfo(args[1])).has_value());
+	CHECK_FALSE(tryImportClassScalarValue(table, toTemplateArgInfo(args[1]), ClassArgumentSource::TypeInfo).has_value());
 	const auto deferred = toTemplateTypeArg(toTemplateArgInfo(args[1]));
 	// Top-level parameter lists can carry the registration without the
 	// optional template-body name marker. Only the matching slot may bind.
@@ -6198,7 +6198,8 @@ TEST_CASE("A dependent class pointer destination binds only after its own type a
 	unmarked[1].type_specifier_node().clear_template_parameter_identity();
 	const TemplateTypeArg direct[] = {TemplateTypeArg::makeType(nativeTypeIndex(TypeCategory::Int)), null};
 	const auto bound = collectBoundClassArguments(unmarked, direct);
-	CHECK(tryImportClassScalarValue(table, bound[1]) == table.nullPointerValue(table.pointer(table.builtin(CanonicalBuiltinKind::Int))));
+	const auto expected_null = table.nullPointerValue(table.pointer(table.builtin(CanonicalBuiltinKind::Int)));
+	CHECK(tryImportClassScalarValue(table, bound[1], ClassArgumentSource::TypeInfo) == expected_null);
 	const auto other = gTemplateRegistry.lookupTemplate(StringTable::getOrInternStringHandle("Other"));
 	REQUIRE(other.has_value());
 	const auto& other_parameters = other->as<TemplateClassDeclarationNode>().template_parameters();
@@ -6206,7 +6207,7 @@ TEST_CASE("A dependent class pointer destination binds only after its own type a
 	REQUIRE(other_parameters[0].registered_type_index() != parameters[0].registered_type_index());
 	unmarked[0] = other_parameters[0];
 	const auto mismatched = collectBoundClassArguments(unmarked, direct);
-	CHECK_FALSE(tryImportClassScalarValue(table, mismatched[1]).has_value());
+	CHECK_FALSE(tryImportClassScalarValue(table, mismatched[1], ClassArgumentSource::TypeInfo).has_value());
 	args[0] = TemplateTypeArg::makeType(nativeTypeIndex(TypeCategory::Double));
 	CanonicalValueBinding discarded;
 	{
@@ -6241,7 +6242,7 @@ TEST_CASE("A dependent class pointer destination binds only after its own type a
 		CHECK(syntax.specialization_arg_value(1) == expected);
 		const auto& stored = materialized.resolved_type_info->templateArgs();
 		REQUIRE(stored.size() == 2);
-		CHECK(tryImportClassScalarValue(table, stored[1]) == expected);
+		CHECK(tryImportClassScalarValue(table, stored[1], ClassArgumentSource::TypeInfo) == expected);
 		args[1] = null;
 		bindClassTemplateValues(parameters, args);
 		CHECK(table.resolveValue(args[1].class_value_binding) == expected);
@@ -6253,7 +6254,31 @@ TEST_CASE("A dependent class pointer destination binds only after its own type a
 	args[1] = TemplateTypeArg::makeValue(1, nativeTypeIndex(TypeCategory::Int));
 	bindClassTemplateValues(parameters, args);
 	CHECK_FALSE(args[1].class_value_binding.isDeferred());
-	CHECK_FALSE(tryImportClassScalarValue(table, toTemplateArgInfo(args[1])).has_value());
+	CHECK_FALSE(tryImportClassScalarValue(table, toTemplateArgInfo(args[1]), ClassArgumentSource::TypeInfo).has_value());
+}
+
+TEST_CASE("Only successful unbound class integer reconstructions count against their argument source") {
+	FrontendContext frontend;
+	auto& table = frontend.canonicalTypes();
+	const auto integer = nativeTypeIndex(TypeCategory::Int);
+	const auto raw = toTemplateArgInfo(TemplateTypeArg::makeValue(7, integer));
+	const auto before = gClassIntegralReconstructions;
+	for (const auto source : {ClassArgumentSource::Declaration, ClassArgumentSource::TypeInfo, ClassArgumentSource::MemberOwner}) {
+		const auto previous = gClassIntegralReconstructions[static_cast<size_t>(source)];
+		auto argument = raw;
+		const auto imported = tryImportCanonicalTemplateArgInfoValue(table, argument, source);
+		REQUIRE(imported.has_value());
+		CHECK(gClassIntegralReconstructions[static_cast<size_t>(source)] == previous + FLASHCPP_TRACK_MIGRATION_COUNTERS);
+		argument.class_value_binding = table.publishValue(*imported);
+		CHECK(tryImportClassScalarValue(table, argument, source) == imported);
+		argument.class_value_binding = CanonicalValueBinding::unsupported();
+		CHECK_FALSE(tryImportClassScalarValue(table, argument, source).has_value());
+		argument.class_value_binding = CanonicalValueBinding::deferred();
+		CHECK_FALSE(tryImportClassScalarValue(table, argument, source).has_value());
+	}
+	for (size_t i = 0; i < before.size(); ++i) {
+		CHECK(gClassIntegralReconstructions[i] == before[i] + FLASHCPP_TRACK_MIGRATION_COUNTERS);
+	}
 }
 
 TEST_CASE("Class value binding distinguishes flattened nulls from integers without a primary declaration") {
@@ -6276,14 +6301,14 @@ TEST_CASE("Class value binding distinguishes flattened nulls from integers witho
 	};
 	bindClassTemplateValues(parameters, arguments);
 	const auto stored = toTemplateArgInfoList(arguments);
-	const auto zero = tryImportClassScalarValue(table, stored[0]);
-	const auto address = tryImportClassScalarValue(table, stored[1]);
+	const auto zero = tryImportClassScalarValue(table, stored[0], ClassArgumentSource::TypeInfo);
+	const auto address = tryImportClassScalarValue(table, stored[1], ClassArgumentSource::TypeInfo);
 	REQUIRE(zero.has_value());
 	REQUIRE(address.has_value());
 	CHECK(table.node(*zero).kind == CanonicalTypeKind::IntegralValue);
 	CHECK(table.node(*address).kind == CanonicalTypeKind::NullPointerValue);
-	CHECK_FALSE(tryImportClassScalarValue(table, stored[3]).has_value());
-	CHECK_FALSE(tryImportCanonicalTemplateArgInfoValue(table, stored[3]).has_value());
+	CHECK_FALSE(tryImportClassScalarValue(table, stored[3], ClassArgumentSource::TypeInfo).has_value());
+	CHECK_FALSE(tryImportCanonicalTemplateArgInfoValue(table, stored[3], ClassArgumentSource::TypeInfo).has_value());
 	CHECK(tryImportClassScalarValue(table, {parameters, arguments, 1}) == address);
 	CHECK_FALSE(tryImportClassScalarValue(table, {parameters, arguments, 3}).has_value());
 	// Adding const to the destination changes the null type, leaving the original binding intact.
@@ -6293,21 +6318,25 @@ TEST_CASE("Class value binding distinguishes flattened nulls from integers witho
 	const TemplateTypeArg forwarded[] = {arguments[1]};
 	const auto rebound = collectBoundClassArguments(destination, forwarded);
 	const TypeId const_int = table.qualify(table.builtin(CanonicalBuiltinKind::Int), CVQualifier::Const);
-	CHECK(tryImportCanonicalTemplateArgInfoValue(table, rebound[0]) == table.nullPointerValue(table.pointer(const_int)));
+	CHECK(tryImportCanonicalTemplateArgInfoValue(table, rebound[0], ClassArgumentSource::TypeInfo) == table.nullPointerValue(table.pointer(const_int)));
 	CHECK(table.resolveValue(forwarded[0].class_value_binding) == address);
 	auto normalized = arguments[0];
 	normalized.setIntegralValue(3, nativeTypeIndex(TypeCategory::Short));
 	CHECK(normalized.class_value_binding.isUnbound());
-	const auto changed = tryImportClassScalarValue(table, toTemplateArgInfo(normalized));
+	TypeSpecifierNode small(TypeCategory::Short, TypeQualifier::None, 16, Token{}, CVQualifier::None);
+	const TemplateParameterNode target(parameters[0].nameHandle(), small, Token{});
+	bindClassTemplateValues({&target, 1}, {&normalized, 1});
+	REQUIRE(table.resolveValue(normalized.class_value_binding).has_value());
+	const auto changed = tryImportClassScalarValue(table, toTemplateArgInfo(normalized), ClassArgumentSource::TypeInfo);
 	REQUIRE(changed.has_value());
 	CHECK(*changed == table.integralValue(table.builtin(CanonicalBuiltinKind::Short), 3));
 	CanonicalTypeTable foreign;
-	CHECK_FALSE(tryImportClassScalarValue(foreign, stored[0]).has_value());
+	CHECK_FALSE(tryImportClassScalarValue(foreign, stored[0], ClassArgumentSource::TypeInfo).has_value());
 	CHECK_FALSE(tryImportClassScalarValue(foreign, {destination, forwarded, 0}).has_value());
 	auto restored = toTemplateTypeArg(stored[2]);
 	REQUIRE(restored.has_typed_value_identity);
 	CHECK(restored.valueIdentity().kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer);
-	CHECK(tryImportClassScalarValue(table, toTemplateArgInfo(restored)) == address);
+	CHECK(tryImportClassScalarValue(table, toTemplateArgInfo(restored), ClassArgumentSource::TypeInfo) == address);
 	restored.setValueIdentity(FlashCpp::NonTypeValueIdentity::makeConcrete(9, TypeCategory::Int));
 	CHECK(restored.class_value_binding.isUnbound());
 }

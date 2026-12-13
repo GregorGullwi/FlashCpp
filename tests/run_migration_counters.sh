@@ -82,6 +82,7 @@ if [ "${#entry_paths[@]}" -eq 0 ]; then
 fi
 
 declare -A compiled_values=()
+declare -A integral_totals=([class_integral_declaration]=0 [class_integral_type_info]=0 [class_integral_member_owner]=0)
 declare -a unmeasurable=()
 declare -a regressions=()
 declare -a improvements=()
@@ -102,7 +103,14 @@ for path in $(printf '%s\n' "${!unique_paths[@]}" | sort); do
 	fi
 	for counter in "${!RUNNER_MIGRATION_COUNTER_VALUES[@]}"; do
 		compiled_values["$path"$'\t'"$counter"]="${RUNNER_MIGRATION_COUNTER_VALUES[$counter]}"
+		if [[ "$counter" == class_integral_* && "${RUNNER_MIGRATION_COUNTER_VALUES[$counter]}" != 0 ]]; then
+			integral_totals[$counter]=$((integral_totals[$counter] + RUNNER_MIGRATION_COUNTER_VALUES[$counter]))
+			printf 'Unbound integral reconstruction: %s %s=%s\n' "$path" "$counter" "${RUNNER_MIGRATION_COUNTER_VALUES[$counter]}"
+		fi
 	done
+done
+for counter in "${!integral_totals[@]}"; do
+	printf 'Migration corpus total %s=%s\n' "$counter" "${integral_totals[$counter]}"
 done
 
 for i in "${!entry_paths[@]}"; do
