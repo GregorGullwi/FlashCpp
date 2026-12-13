@@ -81,7 +81,8 @@ def check_guards():
     # Re-projecting source identity here loses the destination of a flattened null.
     for file, functions in (
         ("CanonicalTypeAdapter.h", ("tryImportCanonicalTemplateArgInfoValue",)),
-        ("TemplateEnvironment.cpp", ("tryImportClassScalarValue",)),
+        ("TemplateEnvironment.cpp", ("tryImportClassScalarValue", "tryConvertClassTemplateValue")),
+        ("Parser_Templates_Inst_Substitution.cpp", ("Parser::buildDependentAliasTemplateTypeSpecifier",)),
         ("Parser_TypeSpecifiers.cpp", ("collectClassTemplateArgSpecs",)),
         ("ParserTemplateClassShared.h", ("tryStampMaterializedClassTemplateType", "tryRestampPatternNonTypeArgsFromTypeInfo")),
     ):
@@ -91,6 +92,13 @@ def check_guards():
             body = source[start:source.index("\n}", start)]
             if re.search(r"\btryImportCanonicalValue\s*\(", body):
                 raise RuntimeError(f"{file}: {function} bypasses converted class arguments")
+    # Resolve once before cache lookup. Defaults, partial selection and owner
+    # publication must all use that declaration, even for colliding member names.
+    instantiation = read_text(ROOT / "src/Parser_Templates_Inst_ClassTemplate.cpp")
+    start = instantiation.index("Parser::try_instantiate_class_template_body(")
+    body = instantiation[start:instantiation.index("\n}", start)]
+    if re.search(r"gTemplateRegistry\.lookupTemplate\(\s*template_name\s*\)", body):
+        raise RuntimeError("class binding looks up the primary again by spelling")
     # The native harness links only the canonical table and the adapter. A
     # Parser or SemanticAnalysis member-context dependency would be an
     # unresolved link symbol; keep these textual checks so a future probe

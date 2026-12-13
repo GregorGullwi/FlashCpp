@@ -6194,6 +6194,15 @@ TEST_CASE("Class value binding distinguishes flattened nulls from integers witho
 	CHECK_FALSE(tryImportCanonicalTemplateArgInfoValue(table, stored[3]).has_value());
 	CHECK(tryImportClassScalarValue(table, parameters[1], arguments[1]) == address);
 	CHECK_FALSE(tryImportClassScalarValue(table, parameters[3], arguments[3]).has_value());
+	// Adding const to the destination changes the null type, leaving the original binding intact.
+	TypeSpecifierNode qualified(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::Const);
+	qualified.add_pointer_level(CVQualifier::None);
+	const TemplateParameterNode destination[] = {TemplateParameterNode(parameters[1].nameHandle(), qualified, Token{})};
+	const TemplateTypeArg forwarded[] = {arguments[1]};
+	const auto rebound = collectBoundClassArguments(destination, forwarded);
+	const TypeId const_int = table.qualify(table.builtin(CanonicalBuiltinKind::Int), CVQualifier::Const);
+	CHECK(tryImportCanonicalTemplateArgInfoValue(table, rebound[0]) == table.nullPointerValue(table.pointer(const_int)));
+	CHECK(forwarded[0].bound_class_value == *address);
 	auto restored = toTemplateTypeArg(stored[2]);
 	REQUIRE(restored.has_typed_value_identity);
 	CHECK(restored.valueIdentity().kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer);

@@ -73,10 +73,11 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    specialization restamping consume the published value. The regression
    checks that both orders yield the same specialization ID in one context
    and that integer zero and a typed null pointer remain distinct.
-2. [ ] **Centralize binding.** Use the resolved primary declaration for
-   defaults, full and partial specializations, substitution, aliases and
-   enclosing arguments. Every supported path must publish the converted
-   value before use, including same-named primaries in different scopes.
+2. [x] **Centralize binding.** Class instantiation shares one resolved primary
+   across defaults, partial specialization selection and owner publication.
+   Full specializations preserve their declared arguments. Aliases, construction
+   placeholders and substituted arguments use the same destination conversion.
+   Enclosing class environments use the published primary ID when available.
 3. [ ] **Enforce invalidation and lifetime.** Rebind after semantic changes,
    including `normalize_integral_argument`. Prove that mutation, transaction
    rollback and context changes cannot expose a stale or foreign value.
