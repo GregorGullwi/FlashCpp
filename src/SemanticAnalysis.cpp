@@ -40,6 +40,7 @@
 #include "StructHierarchyWalk.h"
 #include "StructInfoSet.h"
 #include "TypeVisitSets.h"
+#include "TypeSizeQuery.h"
 
 namespace {
 SemanticConstructorSelectionDetails detailsFromFact(const SemanticConstructorSelectionFact& fact);
@@ -6602,7 +6603,8 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 		return std::holds_alternative<IdentifierNode>(expr) || std::holds_alternative<QualifiedIdentifierNode>(expr) ||
 			std::holds_alternative<StringLiteralNode>(expr) || std::holds_alternative<NumericLiteralNode>(expr) ||
 			std::holds_alternative<BoolLiteralNode>(expr) || std::holds_alternative<BinaryOperatorNode>(expr) ||
-			std::holds_alternative<UnaryOperatorNode>(expr) || std::holds_alternative<TernaryOperatorNode>(expr);
+			std::holds_alternative<UnaryOperatorNode>(expr) || std::holds_alternative<TernaryOperatorNode>(expr) ||
+			std::holds_alternative<NewExpressionNode>(expr);
 	};
 	stats_.expressions_visited++;
 
@@ -7213,6 +7215,9 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 			if (const auto* binary_expression = std::get_if<BinaryOperatorNode>(&expr)) {
 				publishBinaryOperationFacts(expr, *binary_expression);
 				publishResolvedBinaryOperatorResult(expr, *binary_expression);
+			}
+			if (const auto* new_expression = std::get_if<NewExpressionNode>(&expr)) {
+				publishNewExpressionFacts(expr, *new_expression);
 			}
 			return result;
 		}
@@ -11449,6 +11454,7 @@ void SemanticAnalysis::invalidatePublishedResultsAfter(ExprId mark) {
 		clear_stale(entry.second.addressability_result_id);
 	}
 	requireFrontendContext().constructorSelectionFacts().eraseAfter(mark);
+	requireFrontendContext().newExpressionFacts().eraseAfter(mark);
 }
 
 void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
@@ -11485,6 +11491,10 @@ void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
 			published->initializer_constructor_cast_info_index = {};
 			published->throw_operand_type_id = {};
 			requireFrontendContext().constructorSelectionFacts().erase(stored.expression_result_id);
+			// Allocation facts describe the new-expression's own allocated object,
+			// not its converted result: a later cast or value-category refresh must
+			// not drop them. Rollback and re-normalization are the invalidation
+			// points for this table.
 		}
 	}
 	semantic_slots_[key] = stored;
@@ -16348,6 +16358,109 @@ std::optional<SemanticBinaryOperationFacts> SemanticAnalysis::getPublishedBinary
 		return resolveBinaryOperationFacts(*bin_op, known_id, *known_desc, *known_desc);
 	}
 	return resolveBinaryOperationFacts(*bin_op, inferred_lhs_id, *lhs_desc, *rhs_desc);
+}
+
+const SemanticNewExpressionFact* SemanticAnalysis::getPublishedNewExpressionFacts(const ExpressionNode& node) const {
+	const auto slot = getSlot(static_cast<const void*>(&node));
+	if (slot.has_value() && slot->expression_result_id) {
+		return requireFrontendContext().newExpressionFacts().find(slot->expression_result_id);
+	}
+	return nullptr;
+}
+
+void SemanticAnalysis::publishNewExpressionFacts(const ExpressionNode& node, const NewExpressionNode& new_expression) {
+	const auto slot = getSlot(static_cast<const void*>(&node));
+	if (!slot.has_value() || !slot->expression_result_id) {
+		throw InternalError("new-expression fact: expression has no published ExprId");
+	}
+	const ExprId id = slot->expression_result_id;
+	auto& facts = requireFrontendContext().newExpressionFacts();
+	facts.erase(id);
+
+	if (!new_expression.type_node().has_value() || !new_expression.type_node().is<TypeSpecifierNode>()) {
+		throw InternalError("new-expression fact: type node is not a type specifier");
+	}
+	const CanonicalTypeId base_id = canonicalizeType(new_expression.type_node().as<TypeSpecifierNode>());
+	if (!base_id) {
+		throw InternalError("new-expression fact: allocated type has no canonical identity");
+	}
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	const TypeId allocated_type = resolveUnaryOperandStructuralType(type_context_.get(base_id));
+	if (!allocated_type) {
+		throw InternalError("new-expression fact: allocated type has no structural identity");
+	}
+	const TypeId object_type = canonicalReferentType(table, allocated_type);
+
+	TypeId leaf_type = object_type;
+	for (;;) {
+		const CanonicalTypeNode current = table.node(leaf_type);
+		if (current.child && (current.kind == CanonicalTypeKind::Qualified || current.kind == CanonicalTypeKind::Array)) {
+			leaf_type = current.child;
+			continue;
+		}
+		break;
+	}
+
+	uint64_t extent_product = 1;
+	if (table.node(shapeAfterTopCvAndReference(table, object_type)).kind == CanonicalTypeKind::Array) {
+		const CanonicalArrayExtents extents = requireCanonicalArrayExtents(table, object_type);
+		for (const size_t extent : extents.view()) {
+			if (extent == 0) {
+				throw InternalError("new-expression fact: array alias extent is not a constant");
+			}
+			if (extent_product > std::numeric_limits<uint32_t>::max() / extent) {
+				throw InternalError("new-expression fact: array alias extent is not representable");
+			}
+			extent_product *= extent;
+		}
+	}
+
+	std::optional<size_t> leaf_bytes = tryGetCanonicalObjectSizeBytes(table, leaf_type);
+	if (!leaf_bytes.has_value()) {
+		// A class-template specialization has no canonical Record entity, so the
+		// canonical size query cannot read its layout. The instantiated class's
+		// TypeInfo is the layout authority for that shape; use the shared
+		// alias-resolving size query on the new-type-id. This is a size-only
+		// bridge: array extents still come from the canonical spine above.
+		const TypeSpecifierNode& syntax = new_expression.type_node().as<TypeSpecifierNode>();
+		if (!syntax.has_ordered_declarator()) {
+			const int syntax_size_bits = queryConcreteAliasResolvedTypeSizeBits(syntax).size_bits;
+			if (syntax_size_bits > 0) {
+				leaf_bytes = static_cast<size_t>(syntax_size_bits) / 8;
+			}
+		}
+	}
+	if (!leaf_bytes.has_value() || *leaf_bytes == 0 || *leaf_bytes > std::numeric_limits<uint32_t>::max() / 8) {
+		throw InternalError("new-expression fact: leaf object size is not representable");
+	}
+	const uint32_t leaf_size_bits = static_cast<uint32_t>(*leaf_bytes) * 8;
+	if (leaf_size_bits > static_cast<uint32_t>(std::numeric_limits<int>::max()) / static_cast<uint32_t>(extent_product)) {
+		throw InternalError("new-expression fact: allocated object size is not representable");
+	}
+
+	SemanticNewExpressionFact fact;
+	fact.expression = id;
+	fact.leaf_type_id = leaf_type;
+	fact.leaf_size_bits = leaf_size_bits;
+	fact.alias_extent_count = static_cast<uint32_t>(extent_product);
+	if (new_expression.is_array()) {
+		fact.flags = fact.flags | SemanticNewExpressionFlags::IsArray;
+		if (new_expression.size_expr().has_value()) {
+			ConstExpr::EvaluationContext eval_ctx(symbols_, *this);
+			const ConstExpr::EvalResult bound = ConstExpr::Evaluator::evaluate(*new_expression.size_expr(), eval_ctx);
+			if (bound.success() && bound.as_int() > 0) {
+				const uint64_t outer_bound = static_cast<uint64_t>(bound.as_int());
+				if (outer_bound <= std::numeric_limits<uint32_t>::max() / extent_product) {
+					fact.total_leaf_count = static_cast<uint32_t>(outer_bound * extent_product);
+					fact.flags = fact.flags | SemanticNewExpressionFlags::HasConstantLeafCount;
+				}
+			}
+		}
+	} else if (extent_product > 1) {
+		fact.total_leaf_count = static_cast<uint32_t>(extent_product);
+		fact.flags = fact.flags | SemanticNewExpressionFlags::HasConstantLeafCount;
+	}
+	facts.publish(fact);
 }
 
 // --- Binary operand conversion annotation ---

@@ -176,6 +176,11 @@ void dumpPublishedFacts(const FrontendContext& context, const SemanticAnalysis& 
 		if (const SemanticConstructorSelectionFact* fact = context.constructorSelectionFacts().find(ExprId{raw})) {
 			printConstructorSelectionFact(sema, *fact);
 		}
+		if (const SemanticNewExpressionFact* fact = context.newExpressionFacts().find(ExprId{raw})) {
+			FLASH_LOG_FORMAT(General, Info, "  new-expr leaf_type={} leaf_bits={} extents={} leaves={} array={} constant={}",
+				fact->leaf_type_id.value, fact->leaf_size_bits, fact->alias_extent_count, fact->total_leaf_count,
+				fact->isArray(), fact->hasConstantLeafCount());
+		}
 	}
 	FLASH_LOG(General, Info, "=== End semantic facts ===");
 }

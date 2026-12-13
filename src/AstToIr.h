@@ -708,7 +708,7 @@ private:
 	bool isFundamentalType(TypeCategory type) const;
 	bool shouldDeferImplicitConstructorCodegen(const ConstructorDeclarationNode& ctor) const;
 	ExprResult generateTypeTraitIr(const TypeTraitExprNode& traitNode);
-	ExprResult generateNewExpressionIr(const NewExpressionNode& newExpr);
+	ExprResult generateNewExpressionIr(const ExpressionNode& node, const NewExpressionNode& newExpr);
 	ExprResult generateDeleteExpressionIr(const DeleteExpressionNode& deleteExpr);
 	bool requestImplicitDestructor(const StructTypeInfo& record);
 	bool needsDestructorCleanup(const StructTypeInfo& record);

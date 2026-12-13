@@ -230,7 +230,7 @@ ExprResult AstToIr::visitExpressionNode(const ExpressionNode& exprNode,
 		} else if constexpr (std::is_same_v<T, TypeTraitExprNode>) {
 			return generateTypeTraitIr(expr);
 		} else if constexpr (std::is_same_v<T, NewExpressionNode>) {
-			return generateNewExpressionIr(expr);
+			return generateNewExpressionIr(exprNode, expr);
 		} else if constexpr (std::is_same_v<T, DeleteExpressionNode>) {
 			return generateDeleteExpressionIr(expr);
 		} else if constexpr (std::is_same_v<T, StaticCastNode>) {
