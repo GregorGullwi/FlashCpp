@@ -155,7 +155,9 @@ vtable entries, and secondary adjustor thunks use `??4`. Constructor templates
 encode type and integral-like arguments, integral and nullptr `auto` values,
 explicitly typed null member pointers, and a single deduced type or value pack.
 Snapshot bindings preserve the pack's parameter kind and empty-pack marker
-independently of enclosing class arguments.
+independently of enclosing class arguments. For class owners with a trailing
+integral pack, each expanded argument has its own published value. COFF uses
+these values in constructors, parameter types and call relocations.
 Constructors with virtual bases emit one `??0` symbol with the hidden
 most-derived initialization flag.
 

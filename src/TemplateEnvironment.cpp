@@ -109,20 +109,44 @@ static bool needsClassPointerSubstitution(const TypeSpecifierNode& type) {
 		!type.has_dependent_name_type() && !type.has_template_specialization();
 }
 
+// Only the parameter index repeats. Each expanded argument still owns its
+// value, expression and lifetime. Keep unresolved expansions unbound.
+static const TemplateParameterNode* classValueParameter(ClassValueSite site) {
+	if (site.parameters.empty() || site.index >= site.arguments.size() || !isConcreteClassValueArgument(site.arguments[site.index])) {
+		return nullptr;
+	}
+	const size_t index = std::min(site.index, site.parameters.size() - 1);
+	const auto& parameter = site.parameters[index];
+	if (parameter.kind() != TemplateParameterKind::NonType || !parameter.has_type()) {
+		return nullptr;
+	}
+	if (!parameter.is_variadic()) {
+		return index == site.index ? &parameter : nullptr;
+	}
+	const auto& type = parameter.type_specifier_node();
+	if (index + 1 != site.parameters.size() || (!is_integer_type(type.category()) && type.category() != TypeCategory::Bool) ||
+		type.runtime_pointer_depth() != 0 || type.is_reference() || type.has_function_signature()) {
+		return nullptr;
+	}
+	return &parameter;
+}
+
 CanonicalValueBinding tryConvertClassTemplateValue(CanonicalTypeTable& table, ClassValueSite site) {
-	if (site.index >= site.parameters.size() || site.index >= site.arguments.size()) {
+	const auto* parameter = classValueParameter(site);
+	if (!parameter) {
 		return {};
 	}
-	const auto& parameter = site.parameters[site.index];
 	const auto& argument = site.arguments[site.index];
-	if (!isConcreteClassValueArgument(argument) || parameter.kind() != TemplateParameterKind::NonType || parameter.is_variadic() || !parameter.has_type()) {
-		return {};
-	}
 	const auto prior = argument.class_value_binding;
 	if (!prior.isUnbound() && !prior.isDeferred() && !table.resolveValue(prior)) {
 		return CanonicalValueBinding::unsupported();
 	}
-	const auto& type = parameter.type_specifier_node();
+	const auto& type = parameter->type_specifier_node();
+	// The parser normalizes each element against its integral parameter.
+	// Reject an unconverted projection instead of publishing its source type.
+	if (parameter->is_variadic() && (argument.has_typed_value_identity || argument.type_index.category() != type.category())) {
+		return CanonicalValueBinding::unsupported();
+	}
 	TypeId base;
 	if (needsClassPointerSubstitution(type)) {
 		// Match the parser registration within this parameter list. A type
@@ -166,28 +190,31 @@ CanonicalValueBinding tryConvertClassTemplateValue(CanonicalTypeTable& table, Cl
 // Syntax may precede materialization. A deferred destination needs the
 // current argument list even when the value expression itself is concrete.
 std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, ClassValueSite site) {
-	if (site.index >= site.parameters.size() || site.index >= site.arguments.size() || !isConcreteClassValueArgument(site.arguments[site.index])) {
+	const auto* parameter = classValueParameter(site);
+	if (!parameter) {
 		return std::nullopt;
 	}
 	const auto binding = site.arguments[site.index].class_value_binding;
-	const auto& parameter = site.parameters[site.index];
-	if (binding.isUnbound() || binding.isDeferred() || (parameter.has_type() && needsClassPointerSubstitution(parameter.type_specifier_node()))) {
+	if (binding.isUnbound() || binding.isDeferred() || needsClassPointerSubstitution(parameter->type_specifier_node())) {
 		return table.resolveValue(tryConvertClassTemplateValue(table, site));
 	}
 	return table.resolveValue(binding);
 }
 
-// A flat index identifies a parameter only before the first pack.
-static std::span<const TemplateParameterNode> fixedClassParameters(std::span<const TemplateParameterNode> parameters) {
+// A nonterminal pack makes its own extent and the following positions ambiguous.
+static std::span<const TemplateParameterNode> unambiguousClassParameters(std::span<const TemplateParameterNode> parameters) {
 	const auto pack = std::find_if(parameters.begin(), parameters.end(), [](const auto& parameter) {
 		return parameter.is_variadic();
 	});
+	if (pack == parameters.end() || pack + 1 == parameters.end()) {
+		return parameters;
+	}
 	return parameters.first(static_cast<size_t>(pack - parameters.begin()));
 }
 
 static CanonicalValueBinding bindClassValue(ClassValueSite site) {
 	const auto& argument = site.arguments[site.index];
-	if (site.index >= site.parameters.size() || !isConcreteClassValueArgument(argument)) {
+	if (!isConcreteClassValueArgument(argument)) {
 		return {};
 	}
 	if (argument.class_value_binding.isUnbound()) {
@@ -200,7 +227,7 @@ static CanonicalValueBinding bindClassValue(ClassValueSite site) {
 }
 
 void bindClassTemplateValues(std::span<const TemplateParameterNode> parameters, std::span<TemplateTypeArg> arguments) {
-	parameters = fixedClassParameters(parameters);
+	parameters = unambiguousClassParameters(parameters);
 	for (size_t i = 0; i < arguments.size(); ++i) {
 		auto& argument = arguments[i];
 		argument.class_value_binding = bindClassValue({parameters, arguments, i});
@@ -208,7 +235,7 @@ void bindClassTemplateValues(std::span<const TemplateParameterNode> parameters, 
 }
 
 TemplateArgInfoVector collectBoundClassArguments(std::span<const TemplateParameterNode> parameters, std::span<const TemplateTypeArg> arguments) {
-	parameters = fixedClassParameters(parameters);
+	parameters = unambiguousClassParameters(parameters);
 	TemplateArgInfoVector result;
 	result.reserve(arguments.size());
 	for (size_t i = 0; i < arguments.size(); ++i) {
