@@ -472,7 +472,6 @@ void copyTemplateArgInfoScalarFields(TypeInfo::TemplateArgInfo& dst, const TypeI
 	dst.nttp_entity_name = src.nttp_entity_name;
 	dst.nttp_object_target = src.nttp_object_target;
 	dst.nttp_address_source = src.nttp_address_source;
-	dst.nttp_bound_value = src.nttp_bound_value;
 	dst.nttp_member_name = src.nttp_member_name;
 	dst.nttp_pointer_offset = src.nttp_pointer_offset;
 	dst.structural_value = src.structural_value;
@@ -495,7 +494,6 @@ TypeInfo::TemplateArgInfo::TemplateArgInfo()
 	  member_pointer_kind(MemberPointerKind::None),
 	  member_class_name(),
 	  injected_class_declaration(nullptr),
-	  nttp_kind(FlashCpp::NonTypeValueIdentityKind::Integral),
 	  nttp_pointer_offset(0) {}
 
 TypeInfo::TemplateArgInfo::TemplateArgInfo(const TemplateArgInfo& other)
@@ -510,6 +508,7 @@ TypeInfo::TemplateArgInfo::TemplateArgInfo(const TemplateArgInfo& other)
 	  is_array(other.is_array),
 	  pointee_array_declarator(other.pointee_array_declarator),
 	  has_unsized_outer_array_dimension(other.has_unsized_outer_array_dimension),
+	  nttp_kind(other.nttp_kind),
 	  array_dimensions(other.array_dimensions),
 	  array_dimension_parameter_names(other.array_dimension_parameter_names),
 	  ordered_declarator(other.ordered_declarator),
@@ -519,12 +518,10 @@ TypeInfo::TemplateArgInfo::TemplateArgInfo(const TemplateArgInfo& other)
 	  member_pointer_kind(other.member_pointer_kind),
 	  member_class_name(other.member_class_name),
 	  injected_class_declaration(other.injected_class_declaration),
-	  nttp_kind(other.nttp_kind),
 	  class_value_binding(other.class_value_binding),
 	  nttp_entity_name(other.nttp_entity_name),
 	  nttp_object_target(other.nttp_object_target),
 	  nttp_address_source(other.nttp_address_source),
-	  nttp_bound_value(other.nttp_bound_value),
 	  nttp_member_name(other.nttp_member_name),
 	  nttp_pointer_offset(other.nttp_pointer_offset),
 	  structural_value(other.structural_value),
@@ -543,6 +540,7 @@ TypeInfo::TemplateArgInfo::TemplateArgInfo(TemplateArgInfo&& other) noexcept
 	  is_array(other.is_array),
 	  pointee_array_declarator(other.pointee_array_declarator),
 	  has_unsized_outer_array_dimension(other.has_unsized_outer_array_dimension),
+	  nttp_kind(other.nttp_kind),
 	  array_dimensions(std::move(other.array_dimensions)),
 	  array_dimension_parameter_names(std::move(other.array_dimension_parameter_names)),
 	  ordered_declarator(std::move(other.ordered_declarator)),
@@ -552,12 +550,10 @@ TypeInfo::TemplateArgInfo::TemplateArgInfo(TemplateArgInfo&& other) noexcept
 	  member_pointer_kind(other.member_pointer_kind),
 	  member_class_name(other.member_class_name),
 	  injected_class_declaration(other.injected_class_declaration),
-	  nttp_kind(other.nttp_kind),
 	  class_value_binding(other.class_value_binding),
 	  nttp_entity_name(other.nttp_entity_name),
 	  nttp_object_target(other.nttp_object_target),
 	  nttp_address_source(other.nttp_address_source),
-	  nttp_bound_value(other.nttp_bound_value),
 	  nttp_member_name(other.nttp_member_name),
 	  nttp_pointer_offset(other.nttp_pointer_offset),
 	  structural_value(std::move(other.structural_value)),

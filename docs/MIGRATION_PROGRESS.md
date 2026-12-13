@@ -78,9 +78,10 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    Full specializations preserve their declared arguments. Aliases, construction
    placeholders and substituted arguments use the same destination conversion.
    Enclosing class environments use the published primary ID when available.
-3. [ ] **Enforce invalidation and lifetime.** Rebind after semantic changes,
-   including `normalize_integral_argument`. Prove that mutation, transaction
-   rollback and context changes cannot expose a stale or foreign value.
+3. [x] **Enforce invalidation and lifetime.** Normalization and substitution
+   clear the old binding when replacing a value. The canonical table checks
+   each published value's index and generation. Rollback preserves earlier
+   bindings and invalidates the discarded suffix, even after slot reuse.
 4. [ ] **Remove the [unbound integral path](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).**
    Count reconstructions by producer and migrate each caller. Delete the
    fallback once the regression suite records zero uses. Unsupported pointer
@@ -88,13 +89,35 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
 5. [ ] **Migrate specialization keys together.** Matching, equality, hashing
    and instantiation caches must agree. Equivalent converted arguments must
    reuse one specialization. Distinct declaration targets must stay separate.
-6. [ ] **Retire transitional storage.** Remove `ClassValueBinding` and
-   redundant value fields. Verify that no consumer reconstructs identity
-   from source spelling or a flattened type index.
+6. [ ] **Retire transitional storage.** Remove redundant source projections
+   once canonical arguments own identity. Verify that no consumer reconstructs
+   identity from source spelling or a flattened type index.
 7. [ ] **Guard each change.** Add regressions before implementation. Verify
    that deliberately bypassing publication or invalidation fails the
    architecture checks. Compare Itanium and COFF symbols and call relocations
    with Clang in the existing ABI suites, including reversed declaration order.
+
+### Plan for dependent destinations
+
+For `template<class T, T* P> struct Box`, binding `Box<T, nullptr>` must wait
+until substitution determines the pointee. Cover this case before removing
+the unbound integral path in step 4.
+
+1. Preserve the resolved primary and parameter position, the canonical
+   dependent qualifier and member chain, and the argument's source `ExprId`
+   in its defining environment. Keep pack elements grouped by parameter.
+2. On substitution, resolve the owner and aliases, then convert the argument
+   against the concrete destination. If it still depends on a parameter,
+   retain the dependent form. Report failed conversions through the caller's
+   substitution or diagnostic path. Never substitute integer zero for a
+   missing binding.
+3. Publish the converted value in the consuming context. Only that table
+   can resolve its handle. Use the resulting canonical value for concrete
+   identity and ABI encoding. Keep generation numbers out of keys and names.
+4. Compare direct and deferred instantiations in both orders. Require equal
+   canonical IDs within a context, distinct pointer types for different
+   pointees, and matching symbols on each ABI. Include an invalid conversion
+   and a speculative substitution that rolls back before retry.
 
 ## Boundary 3B implemented coverage
 

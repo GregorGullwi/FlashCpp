@@ -217,6 +217,51 @@ inline void rejects(Action action) {
 	require(rejected);
 }
 
+inline void checkPublishedValueLifetime() {
+	CanonicalTypeTable table;
+	const auto integer = table.builtin(CanonicalBuiltinKind::Int);
+	const auto zero = table.integralValue(integer, 0);
+	const auto stable = table.publishValue(zero);
+	CanonicalTypeTable foreign;
+	const auto other = foreign.integralValue(foreign.builtin(CanonicalBuiltinKind::Int), 1);
+	require(other == zero);
+	const auto other_binding = foreign.publishValue(other);
+	require(!foreign.resolveValue(stable));
+	require(!table.resolveValue(other_binding));
+	rejects([&] { (void)table.publishValue(integer); });
+	CanonicalValueBinding discarded;
+	TypeId temporary;
+	{
+		CanonicalTypeTransaction outer(table);
+		CanonicalTypeTransaction inner(table);
+		temporary = table.integralValue(integer, 2);
+		discarded = table.publishValue(temporary);
+		inner.commit();
+		require(table.resolveValue(discarded) == temporary);
+		outer.rollback();
+	}
+	require(!table.resolveValue(discarded));
+	const auto replacement = table.integralValue(integer, 3);
+	require(replacement == temporary);
+	const auto current = table.publishValue(replacement);
+	require(!table.resolveValue(discarded));
+	require(table.resolveValue(current) == replacement);
+	require(table.resolveValue(stable) == zero);
+	// Warm up one cut through a live range and one fully discarded range.
+	uint64_t reserved = 0;
+	for (int i = 0; i < 128; ++i) {
+		if (i == 2) {
+			reserved = table.arenaStats().reserved_bytes;
+		}
+		CanonicalTypeTransaction probe(table);
+		const auto transient = table.publishValue(table.integralValue(integer, 4));
+		probe.rollback();
+		require(!table.resolveValue(transient));
+		require(table.resolveValue(current) == replacement);
+	}
+	require(table.arenaStats().reserved_bytes == reserved);
+}
+
 inline void checkTransactions() {
 	SemanticArenaAccounting accounting;
 	CanonicalTypeTable table(accounting);
@@ -5011,6 +5056,7 @@ inline int run() {
 	checkMemberAliasOwnerEnvironmentFailClosed();
 	checkMemberAliasUseAutoRedirect();
 	checkTransactions();
+	checkPublishedValueLifetime();
 	checkAdapter();
 	checkTemplateDeclPublication();
 	static_assert(!std::is_copy_constructible_v<CanonicalTypeTable>);

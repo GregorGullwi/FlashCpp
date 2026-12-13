@@ -384,10 +384,8 @@ TemplateTypeArg templateTypeArgFromEvalResult(
 	if (!target_type_index.is_valid()) {
 		target_type_index = TypeIndex{0, target_category};
 	}
-	if (isIntegralType(target_category)) {
-		arg.value = convertIntegralTemplateValueToType(arg.value, target_category);
-	}
-	arg.type_index = TemplateTypeArg::makeTypeIndex(target_type_index);
+	const auto converted = isIntegralType(target_category) ? convertIntegralTemplateValueToType(arg.value, target_category) : arg.value;
+	arg.setIntegralValue(converted, TemplateTypeArg::makeTypeIndex(target_type_index));
 	return arg;
 }
 
@@ -600,12 +598,12 @@ namespace {
 				identity.function_signature = target_type->function_signature();
 				return TemplateTypeArg::makeValueIdentity(identity);
 			}
-			if (coerced_default.is_value && isIntegralType(target_category)) {
-				coerced_default.value = convertIntegralTemplateValueToType(
-					coerced_default.value,
-					target_category);
+			if (coerced_default.is_value && !coerced_default.has_typed_value_identity && isIntegralType(target_category)) {
+				coerced_default.setIntegralValue(convertIntegralTemplateValueToType(coerced_default.value, target_category), target_type_index);
+			} else {
+				coerced_default.class_value_binding = {};
+				coerced_default.type_index = TemplateTypeArg::makeTypeIndex(target_type_index);
 			}
-			coerced_default.type_index = TemplateTypeArg::makeTypeIndex(target_type_index);
 			return coerced_default;
 		}
 	}
@@ -4400,10 +4398,7 @@ const TypeInfo* Parser::tryMaterializeMemberAliasTemplateSpecialization(
 							if (evaluated_arg.has_typed_value_identity) {
 								concrete_arg = makeConcreteNttpArg(evaluated_arg.valueIdentity(), concrete_arg);
 							} else {
-								concrete_arg.value = eval_result.as_int();
-								concrete_arg.is_dependent = false;
-								concrete_arg.dependent_name = StringHandle{};
-								concrete_arg.dependent_expr.reset();
+								concrete_arg.setIntegralValue(eval_result.as_int(), concrete_arg.type_index);
 							}
 						}
 					}
