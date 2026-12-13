@@ -7,6 +7,7 @@
 ??0?$Object@$1?data@east@@3HA@@QEAA@XZ
 ??0?$Object@$1?data@west@@3HA@@QEAA@XZ
 ??0?$Pair@$1?data@east@@3HA$1?adjust@2@YAHF@Z@@QEAA@XZ
+??0?$Signal@$1?sample@@3FA@@QEAA@XZ
 ??0?$Signal@$1?signal@@3FC@@QEAA@XZ
 ?adjust@east@@YAHF@Z
 ?adjust@west@@YAHF@Z

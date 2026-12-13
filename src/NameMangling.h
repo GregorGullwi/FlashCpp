@@ -5226,6 +5226,12 @@ private:
 		return value.kind == CanonicalTypeKind::NullPointerValue ? nullPointerNumber(value.child) : std::nullopt;
 	}
 
+	// The parameter can add qualifiers. The decorated object name uses the
+	// builtin type and the cv qualifiers of the published target declaration.
+	TypeId unqualifiedTemplateObjectType(TypeId pointer) {
+		return table_.withoutTopLevelQualifiers(table_.node(pointer).child);
+	}
+
 	bool canEncodeTemplateAddress(TypeId argument) {
 		const auto value = table_.node(table_.templateArgumentValue(argument));
 		const auto target = tryGetTemplateAddressTarget(table_, value);
@@ -5240,7 +5246,7 @@ private:
 		}
 		const TypeId owner = target->declaring_class;
 		if (!owner) {
-			return target->function || table_.node(table_.node(value.child).child).kind == CanonicalTypeKind::Builtin;
+			return target->function || table_.node(unqualifiedTemplateObjectType(value.child)).kind == CanonicalTypeKind::Builtin;
 		}
 		// Inheritance and virtual dispatch may require adjustment fields or a thunk.
 		const StructTypeInfo* record = tryResolveCanonicalMemberPointerOwnerRecord(table_, owner);
@@ -5280,7 +5286,7 @@ private:
 			scheduleFunction(pending, target->function, static_cast<bool>(target->declaring_class));
 		} else {
 			out() += '3';
-			appendBuiltin(table_.node(table_.node(value.child).child).builtin);
+			appendBuiltin(table_.node(unqualifiedTemplateObjectType(value.child)).builtin);
 			appendCVQualifier(out(), target->object_cv);
 		}
 	}
