@@ -158,13 +158,6 @@ inline void normalizeSubstitutedTypeSpec(TypeSpecifierNode& type_spec) {
 	}
 }
 
-// Keep the large TemplateTypeArg projection off the stamping frame. Non-type
-// argument identity comes from the published argument facts, never a spelling.
-inline std::optional<TypeId> tryImportCanonicalTemplateArgInfoValue(CanonicalTypeTable& table, const TypeInfo::TemplateArgInfo& argument) {
-	const TemplateTypeArg value = toTemplateTypeArg(argument);
-	return tryImportCanonicalValue(table, value.valueIdentity());
-}
-
 // Stamp already-materialized type arguments from their published primary and
 // owned argument facts. Dependent pack syntax stays unpublished until expansion.
 // Concrete non-type arguments are permitted only when the caller opts in: their
@@ -264,14 +257,11 @@ inline bool tryRestampPatternNonTypeArgsFromTypeInfo(TypeSpecifierNode& syntax, 
 		if (syntax.specialization_arg_is_template(index) || syntax.specialization_arg_is_dependent_template(index)) return false;
 		const TypeInfo::TemplateArgInfo& argument = resolved.templateArgs()[index];
 		if (!argument.is_value || argument.dependent_name.isValid() || argument.dependent_expr().has_value()) return false;
-		if (!std::holds_alternative<int64_t>(argument.value)) return false;
-		TypeIndex value_type = nativeTypeIndex(argument.category());
-		if (!value_type.is_valid()) value_type = TypeIndex{0, argument.category()};
-		const FlashCpp::NonTypeValueIdentity identity = FlashCpp::NonTypeValueIdentity::makeConcrete(
-			std::get<int64_t>(argument.value), value_type.withCategory(argument.category()));
 		CanonicalTypeTransaction transaction(context.canonicalTypes());
-		const std::optional<TypeId> value = tryImportCanonicalValue(context.canonicalTypes(), identity);
-		if (!value.has_value()) return false;
+		const auto value = tryImportCanonicalTemplateArgInfoValue(context.canonicalTypes(), argument);
+		if (!value) {
+			return false;
+		}
 		transaction.commit();
 		argument_kinds.push_back(SpecTemplateArgKind::Value);
 		values.emplace_back(*value);

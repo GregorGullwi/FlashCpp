@@ -534,7 +534,10 @@ std::optional<ClassTemplateArgSpecs> collectClassTemplateArgSpecs(
 			continue;
 		}
 		if (arg.is_value && !arg.is_dependent) {
-			const auto value_id = tryImportCanonicalValue(requireFrontendContext().canonicalTypes(), arg.valueIdentity());
+			auto& table = requireFrontendContext().canonicalTypes();
+			const auto* identity = arg.typedValueIdentity();
+			const auto value_id = identity && identity->kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass
+				? tryImportCanonicalStructuralValue(table, identity->structural_value) : tryImportClassScalarValue(table, param, arg);
 			if (value_id.has_value()) {
 				collected.args.push_back(*value_id);
 				continue;

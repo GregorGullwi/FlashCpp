@@ -79,6 +79,35 @@ static std::optional<TypeId> bindClassPointerValue(CanonicalTypeTable& table, co
 	return tryImportCanonicalPointerIdentityValue(table, *source, destination);
 }
 
+static bool isConcreteClassValueArgument(const TemplateTypeArg& argument) {
+	return argument.is_value && !argument.is_dependent && !argument.is_pack && !argument.dependent_name.isValid() && !argument.dependent_expr.has_value();
+}
+
+// Declarator syntax can precede materialization. Use the same parameter
+// conversion as class binding without mutating or copying the source argument.
+std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, const TemplateParameterNode& parameter, const TemplateTypeArg& argument) {
+	using Binding = FlashCpp::ClassValueBinding;
+	if (!isConcreteClassValueArgument(argument) || parameter.kind() != TemplateParameterKind::NonType || parameter.is_variadic() || !parameter.has_type()) {
+		return std::nullopt;
+	}
+	if (argument.class_value_binding == Binding::Converted) {
+		return argument.bound_class_value;
+	}
+	const auto& type = parameter.type_specifier_node();
+	if (argument.class_value_binding == Binding::Unsupported || type.is_reference()) {
+		return std::nullopt;
+	}
+	const auto category = type.category();
+	if (category == TypeCategory::MemberObjectPointer || category == TypeCategory::MemberFunctionPointer || category == TypeCategory::FunctionPointer ||
+		type.runtime_pointer_depth() != 0) {
+		return bindClassPointerValue(table, type, argument);
+	}
+	if (argument.has_typed_value_identity) {
+		return std::nullopt;
+	}
+	return tryImportCanonicalIntegralValue(table, argument.type_index, argument.value);
+}
+
 void bindClassTemplateValues(std::span<const TemplateParameterNode> parameters, std::span<TemplateTypeArg> arguments) {
 	using Binding = FlashCpp::ClassValueBinding;
 	auto& table = requireFrontendContext().canonicalTypes();
@@ -91,24 +120,14 @@ void bindClassTemplateValues(std::span<const TemplateParameterNode> parameters, 
 			parameters = {};
 			continue;
 		}
-		const auto& parameter = parameters[i];
-		if (!argument.is_value || argument.is_dependent || argument.is_pack || argument.dependent_name.isValid() || argument.dependent_expr.has_value() ||
-			parameter.kind() != TemplateParameterKind::NonType || !parameter.has_type()) {
+		if (!isConcreteClassValueArgument(argument)) {
 			continue;
 		}
-		const auto& type = parameter.type_specifier_node();
-		if (type.is_reference()) {
+		const auto* identity = argument.typedValueIdentity();
+		if (identity && identity->kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass) {
 			continue;
 		}
-		const auto category = type.category();
-		if (category == TypeCategory::MemberObjectPointer || category == TypeCategory::MemberFunctionPointer || category == TypeCategory::FunctionPointer ||
-			type.runtime_pointer_depth() != 0) {
-			argument.bound_class_value = bindClassPointerValue(table, type, argument).value_or(TypeId{});
-		} else if (!argument.has_typed_value_identity) {
-			argument.bound_class_value = tryImportCanonicalIntegralValue(table, argument.type_index, argument.value).value_or(TypeId{});
-		} else {
-			continue;
-		}
+		argument.bound_class_value = tryImportClassScalarValue(table, parameters[i], argument).value_or(TypeId{});
 		argument.class_value_binding = argument.bound_class_value ? Binding::Converted : Binding::Unsupported;
 	}
 }

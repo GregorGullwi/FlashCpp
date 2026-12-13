@@ -6109,6 +6109,61 @@ TEST_CASE("Canonical adapter keys an explicit specialization by its primary temp
 	CHECK(imported.type == table.templateSpecialization(primary_decl, std::span<const TypeId>{}));
 }
 
+TEST_CASE("Syntax and materialized class arguments agree on converted null pointers in either order") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear();
+	gConceptRegistry.clear();
+	gSymbolTable.clear();
+	FrontendContext frontend;
+	CompileContext context;
+	context.setInputFile("class_value_stamping.cpp");
+	Lexer lexer("template<int N, int* P> struct ValueOwner {};");
+	SemanticAnalysis sema(context, gSymbolTable);
+	Parser parser(lexer, context, sema);
+	TemplateEngine engine;
+	parser.attachTemplateEngine(engine);
+	REQUIRE(!parser.parse().is_error());
+	auto& table = frontend.canonicalTypes();
+	const StringHandle name = StringTable::getOrInternStringHandle("ValueOwner");
+	// Both values can be flat zero after explicit argument classification.
+	const auto zero = TemplateTypeArg::makeValue(0, nativeTypeIndex(TypeCategory::Int));
+	const TemplateTypeArg args[] = {zero, zero};
+	TypeSpecifierNode syntax(TypeCategory::Struct, TypeQualifier::None, 0, Token{}, CVQualifier::None);
+	const auto stamp = [&]() {
+		FlashCpp::Tests::ScratchTransactionParserFixture::stampClassArguments(parser, syntax, name, args);
+		REQUIRE(syntax.has_template_specialization());
+		REQUIRE(syntax.specialization_arg_count() == 2);
+		REQUIRE(syntax.specialization_arg_is_value(0));
+		REQUIRE(syntax.specialization_arg_is_value(1));
+	};
+	TypeId materialized{};
+	const auto instantiate = [&]() {
+		const auto result = engine.materializeTemplateInstantiationForLookup("ValueOwner", args);
+		REQUIRE(result.resolved_type_info != nullptr);
+		const auto& info = *result.resolved_type_info;
+		REQUIRE(info.templateArgs().size() == 2);
+		const auto imported = importCanonicalClassTypeInfo(table, info);
+		REQUIRE(imported.status == CanonicalTypeImportStatus::Supported);
+		materialized = imported.type;
+		const auto pointer = tryImportCanonicalTemplateArgInfoValue(table, info.templateArgs()[1]);
+		REQUIRE(pointer.has_value());
+		CHECK(*pointer == table.nullPointerValue(table.pointer(table.builtin(CanonicalBuiltinKind::Int))));
+	};
+	SUBCASE("syntax first") {
+		stamp();
+		instantiate();
+	}
+	SUBCASE("materialization first") {
+		instantiate();
+		stamp();
+	}
+	const auto imported = importCanonicalType(table, syntax);
+	REQUIRE(imported.status == CanonicalTypeImportStatus::Supported);
+	CHECK(imported.type == materialized);
+	CHECK(table.node(syntax.specialization_arg_value(0)).kind == CanonicalTypeKind::IntegralValue);
+	CHECK(table.node(syntax.specialization_arg_value(1)).kind == CanonicalTypeKind::NullPointerValue);
+}
+
 TEST_CASE("Class value binding distinguishes flattened nulls from integers without a primary declaration") {
 	FrontendContext frontend;
 	auto& table = frontend.canonicalTypes();
@@ -6136,6 +6191,9 @@ TEST_CASE("Class value binding distinguishes flattened nulls from integers witho
 	CHECK(table.node(*zero).kind == CanonicalTypeKind::IntegralValue);
 	CHECK(table.node(*address).kind == CanonicalTypeKind::NullPointerValue);
 	CHECK_FALSE(tryImportClassScalarValue(table, stored[3]).has_value());
+	CHECK_FALSE(tryImportCanonicalTemplateArgInfoValue(table, stored[3]).has_value());
+	CHECK(tryImportClassScalarValue(table, parameters[1], arguments[1]) == address);
+	CHECK_FALSE(tryImportClassScalarValue(table, parameters[3], arguments[3]).has_value());
 	auto restored = toTemplateTypeArg(stored[2]);
 	REQUIRE(restored.has_typed_value_identity);
 	CHECK(restored.valueIdentity().kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer);
