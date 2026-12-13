@@ -272,6 +272,10 @@ public:
 	// Allocation facts for a sema-normalized new-expression, keyed by the
 	// expression slot's ExprId. Fails closed (nullptr) when sema published none.
 	const SemanticNewExpressionFact* getPublishedNewExpressionFacts(const ExpressionNode& node) const;
+	// Per-leaf initializer plan for a brace/constructor-initialized
+	// new-expression, keyed by the same ExprId as the allocation fact. Fails
+	// closed (nullptr) when sema published no plan.
+	const SemanticNewExpressionInitializerFact* getPublishedNewExpressionInitializerFacts(const ExpressionNode& node) const;
 	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultType(const ExpressionNode& expression_node,
 		const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
 	std::optional<TypeSpecifierNode> resolveBuiltinAssignmentOrCommaResultType(const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type,
@@ -847,6 +851,11 @@ private:
 	// from canonical array shapes. Fails closed when no structural identity or
 	// representable leaf size exists; the slot must carry its ExprId by then.
 	void publishNewExpressionFacts(const ExpressionNode& node, const NewExpressionNode& new_expression);
+	// Publish the per-leaf initializer decisions beside the allocation fact.
+	// Mirrors [dcl.init.aggr] brace elision from the published leaf count/extent
+	// and uses the authoritative constructor-selection helpers; it does not
+	// change lowering, which still owns emission in this slice.
+	void publishNewExpressionInitializerFacts(const ExpressionNode& node, const NewExpressionNode& new_expression, const SemanticContext& ctx);
 	// One policy for the operation types of a binary expression: the
 	// [expr.arith.conv] type, the independent [expr.shift] RHS promotion, the
 	// [expr.ass]/7 compound back-conversion, and the composite pointer type of

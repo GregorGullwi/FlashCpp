@@ -1,5 +1,7 @@
 #pragma once
 
+#include "TemplateConstraintSubsumption.h"
+
 // Opt-in diagnostic view of the facts semantic analysis actually published.
 // The winner, ICS, flags, and use site come from the ExprId-keyed fact arena.
 // Candidate ranks are recomputed from the current AST; they are not stored in
@@ -180,6 +182,29 @@ void dumpPublishedFacts(const FrontendContext& context, const SemanticAnalysis& 
 			FLASH_LOG_FORMAT(General, Info, "  new-expr leaf_type={} leaf_bits={} extents={} leaves={} array={} constant={}",
 				fact->leaf_type_id.value, fact->leaf_size_bits, fact->alias_extent_count, fact->total_leaf_count,
 				fact->isArray(), fact->hasConstantLeafCount());
+		}
+		if (const SemanticNewExpressionInitializerFact* plan = context.newExpressionInitializerFacts().find(ExprId{raw})) {
+			FLASH_LOG_FORMAT(General, Info, "  new-expr-init expr={} records={} total={} value_init_from={} array={} trailing={}",
+				plan->expression.value, plan->leaf_count, plan->total_leaf_count, plan->value_initialized_from,
+				hasFlag(plan->flags, SemanticNewExpressionInitializerPlanFlags::IsArray),
+				hasFlag(plan->flags, SemanticNewExpressionInitializerPlanFlags::HasTrailingValueInit));
+			const auto& leaves = context.newExpressionInitializerLeaves();
+			const auto& arguments = context.newExpressionInitializerArguments();
+			for (uint32_t i = 0; i < plan->leaf_count; ++i) {
+				const SemanticNewExpressionInitializerLeaf& leaf = leaves[plan->leaf_start + i];
+				const std::string_view ctor_name = leaf.constructor != nullptr ? StringTable::getStringView(leaf.constructor->name()) : std::string_view{};
+				FLASH_LOG_FORMAT(General, Info, "    init-leaf idx={} value={} explicit={} ctor_selected={} ctor='{}' args={} line={}:{}",
+					leaf.leaf_index, hasFlag(leaf.flags, SemanticNewExpressionInitializerFlags::ValueInitialized),
+					hasFlag(leaf.flags, SemanticNewExpressionInitializerFlags::HasExplicitArguments),
+					hasFlag(leaf.flags, SemanticNewExpressionInitializerFlags::UsesConstructor), ctor_name, leaf.argument_count,
+					leaf.source_location.line, leaf.source_location.column);
+				for (uint32_t arg = 0; arg < leaf.argument_count; ++arg) {
+					const ASTNode* handle = arguments[leaf.argument_start + arg];
+					const std::optional<Token> token = FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(*handle);
+					const SourceLocation location = token.has_value() ? SourceLocation::fromToken(*token) : SourceLocation{};
+					FLASH_LOG_FORMAT(General, Info, "      init-arg idx={} token_line={} token_col={}", arg, location.line, location.column);
+				}
+			}
 		}
 	}
 	FLASH_LOG(General, Info, "=== End semantic facts ===");
