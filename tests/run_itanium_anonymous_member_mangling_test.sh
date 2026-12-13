@@ -393,6 +393,7 @@ template<int Item::*P> struct Field {
 }
 namespace control {
 template<int (Item::*P)()> struct Method {
+	Method() {}
 	int read() const {
 		Item item{17, 25};
 		int (Item::*pointer)() = P;
@@ -411,11 +412,23 @@ EOF
 "$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/member_address.cpp" -o "$workdir/member_address_flash.o"
 "$CXX" -std=c++20 -c "$workdir/member_address.cpp" -o "$workdir/member_address_clang.o"
 for variant in flash clang; do
-	nm --defined-only "$workdir/member_address_$variant.o" | awk '
-		$3 ~ /(5Field|6Method)/ && $3 ~ /(C[12]Ev|4readEv)$/ {print ($2 == "t" ? "local" : "external"), $3}
+	# Named inline constructors use C1 in FlashCpp and C2 in Clang. Check
+	# the variant before comparing the owner bytes. Field stays local C2.
+	nm --defined-only "$workdir/member_address_$variant.o" | awk -v compiler="$variant" '
+		$3 ~ /(5Field|6Method)/ && $3 ~ /(C[12]Ev|4readEv)$/ {
+			if ($3 ~ /6Method/ && $3 ~ /C[12]Ev$/) {
+				expected = compiler == "flash" ? "C1Ev" : "C2Ev"
+				if (substr($3, length($3) - 3) != expected) {
+					print "Unexpected " compiler " constructor: " $3 > "/dev/stderr"
+					exit 1
+				}
+				sub(/C2Ev$/, "C1Ev", $3)
+			}
+			print ($2 == "t" ? "local" : "external"), $3
+		}
 	' | sort > "$workdir/member_address_$variant.txt"
 done
-test "$(wc -l < "$workdir/member_address_clang.txt")" -eq 6
+test "$(wc -l < "$workdir/member_address_clang.txt")" -eq 8
 diff -u "$workdir/member_address_clang.txt" "$workdir/member_address_flash.txt"
 "$CXX" -no-pie "$workdir/member_address_flash.o" -o "$workdir/member_address"
 "$workdir/member_address"
