@@ -126,6 +126,8 @@ owner composition for deep chains and full type import.
 - **Members** — direct fields and ordinary unqualified methods of namespace-scope
   records. The encoder checks the declaring class and member ordinal against
   the parameter class and the published field type or method signature.
+  Class-template body substitution preserves the qualified member address
+  for field access and method pointer initialization.
 
 **Function templates** group arguments by primary parameter, including
 mid-list and trailing packs. Free functions encode canonical types (including
