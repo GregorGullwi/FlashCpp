@@ -279,6 +279,10 @@ public:
 	// NRVO fact for a normalized function body. Fails closed (nullptr) when
 	// sema published none for that body/return-type identity.
 	const SemanticNrvoFact* findNrvoFact(const NrvoFactKey& key) const;
+	// True when the return expression's published slot ExprId is one of the exit
+	// ExprIds sema published for this elidable fact. Fails closed for a missing
+	// fact, a non-elidable fact, or an expression without a published slot.
+	bool isPublishedNrvoExit(const SemanticNrvoFact* fact, const ASTNode& return_expression) const;
 	std::optional<TypeSpecifierNode> resolveBinaryOperatorOverloadResultType(const ExpressionNode& expression_node,
 		const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type, const TypeSpecifierNode* rhs_type) const;
 	std::optional<TypeSpecifierNode> resolveBuiltinAssignmentOrCommaResultType(const BinaryOperatorNode& binary, const TypeSpecifierNode* lhs_type,

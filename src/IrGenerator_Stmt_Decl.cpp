@@ -483,6 +483,7 @@ std::optional<AstToIr::NRVOCandidateKey> AstToIr::tryNRVOCandidateKey(const Decl
 void AstToIr::prepareNRVOCandidates(const ASTNode& body, const TypeSpecifierNode& return_type, const Token& owner_token) {
 	pending_nrvo_candidate_.reset();
 	nrvo_candidate_declarations_.reset();
+	current_nrvo_fact_ = nullptr;
 	if (!current_function_has_hidden_return_param_ || return_type.category() != TypeCategory::Struct ||
 		return_type.is_reference() || return_type.is_rvalue_reference() || !body.is<BlockNode>()) {
 		return;
@@ -496,6 +497,7 @@ void AstToIr::prepareNRVOCandidates(const ASTNode& body, const TypeSpecifierNode
 	if (fact == nullptr || !hasFlag(fact->flags, NrvoFactFlags::Elidable) || fact->candidate.line == 0) {
 		return;
 	}
+	current_nrvo_fact_ = fact;
 	pending_nrvo_candidate_ = NRVOCandidateKey{fact->candidate.file_index, fact->candidate.line, fact->candidate.column};
 	FLASH_LOG_FORMAT(Codegen, Debug,
 					 "NRVO fact for '{}' selects declaration at {}:{}:{} with {} exit expressions",
