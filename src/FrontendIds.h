@@ -86,6 +86,24 @@ struct TypeId {
 	friend constexpr bool operator==(TypeId, TypeId) = default;
 };
 
+// Only the issuing table can turn a published binding back into a TypeId.
+// An empty binding can still be converted. A rejected one must stay rejected.
+class CanonicalValueBinding {
+public:
+	constexpr CanonicalValueBinding() = default;
+	static constexpr CanonicalValueBinding unsupported() {
+		return CanonicalValueBinding(TypeId{}, 1);
+	}
+	constexpr bool isUnbound() const {
+		return generation_ == 0;
+	}
+private:
+	friend class CanonicalTypeTable;
+	constexpr CanonicalValueBinding(TypeId id, uint32_t generation) : id_(id), generation_(generation) {}
+	TypeId id_{};
+	uint32_t generation_ = 0;
+};
+
 namespace std {
 template <>
 struct hash<TypeId> {

@@ -4186,15 +4186,8 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 			target.reference_qualifier() != ReferenceQualifier::None) {
 			return;
 		}
-		argument.value = static_cast<int64_t>(normalizeIntegralImmediateValue(static_cast<uint64_t>(argument.value), target.type(),
-			get_type_size_bits(target.type())));
-		argument.type_index = target.type_index().is_valid() ? target.type_index() : nativeTypeIndex(target.type());
-		if (argument.has_typed_value_identity) {
-			argument.updateTypedValueIdentity([&](FlashCpp::NonTypeValueIdentity& identity) {
-				identity.value = argument.value;
-				identity.value_type_index = argument.type_index;
-			});
-		}
+		const auto converted = normalizeIntegralImmediateValue(static_cast<uint64_t>(argument.value), target.type(), get_type_size_bits(target.type()));
+		argument.setIntegralValue(static_cast<int64_t>(converted), target.type_index().is_valid() ? target.type_index() : nativeTypeIndex(target.type()));
 	};
 	size_t arg_index = 0;
 	for (size_t param_index = 0;

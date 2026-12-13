@@ -87,6 +87,9 @@ std::optional<TypeId> tryConvertClassTemplateValue(CanonicalTypeTable& table, co
 	if (!isConcreteClassValueArgument(argument) || parameter.kind() != TemplateParameterKind::NonType || parameter.is_variadic() || !parameter.has_type()) {
 		return std::nullopt;
 	}
+	if (!argument.class_value_binding.isUnbound() && !table.resolveValue(argument.class_value_binding)) {
+		return std::nullopt;
+	}
 	const auto* identity = argument.typedValueIdentity();
 	if (identity && identity->kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass) {
 		return tryImportCanonicalStructuralValue(table, identity->structural_value);
@@ -109,11 +112,11 @@ std::optional<TypeId> tryConvertClassTemplateValue(CanonicalTypeTable& table, co
 // Syntax may precede materialization. A new binding always converts against
 // its own parameter, even when the argument came from another specialization.
 std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, const TemplateParameterNode& parameter, const TemplateTypeArg& argument) {
-	if (!isConcreteClassValueArgument(argument) || argument.class_value_binding == FlashCpp::ClassValueBinding::Unsupported) {
+	if (!isConcreteClassValueArgument(argument)) {
 		return std::nullopt;
 	}
-	if (argument.class_value_binding == FlashCpp::ClassValueBinding::Converted) {
-		return argument.bound_class_value;
+	if (!argument.class_value_binding.isUnbound()) {
+		return table.resolveValue(argument.class_value_binding);
 	}
 	return tryConvertClassTemplateValue(table, parameter, argument);
 }
@@ -126,26 +129,26 @@ static std::span<const TemplateParameterNode> fixedClassParameters(std::span<con
 	return parameters.first(static_cast<size_t>(pack - parameters.begin()));
 }
 
-static void bindClassValue(const TemplateParameterNode* parameter, const TemplateTypeArg& argument, TypeId& value, FlashCpp::ClassValueBinding& binding) {
-	using Binding = FlashCpp::ClassValueBinding;
-	value = {};
-	binding = Binding::Unbound;
+static CanonicalValueBinding bindClassValue(const TemplateParameterNode* parameter, const TemplateTypeArg& argument) {
 	if (!parameter || !isConcreteClassValueArgument(argument)) {
-		return;
+		return {};
 	}
-	const auto* identity = argument.typedValueIdentity();
-	if (identity && identity->kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass) {
-		return;
+	if (argument.class_value_binding.isUnbound()) {
+		const auto* identity = argument.typedValueIdentity();
+		if (identity && identity->kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass) {
+			return {};
+		}
 	}
-	value = tryConvertClassTemplateValue(requireFrontendContext().canonicalTypes(), *parameter, argument).value_or(TypeId{});
-	binding = value ? Binding::Converted : Binding::Unsupported;
+	auto& table = requireFrontendContext().canonicalTypes();
+	const auto value = tryConvertClassTemplateValue(table, *parameter, argument);
+	return value ? table.publishValue(*value) : CanonicalValueBinding::unsupported();
 }
 
 void bindClassTemplateValues(std::span<const TemplateParameterNode> parameters, std::span<TemplateTypeArg> arguments) {
 	parameters = fixedClassParameters(parameters);
 	for (size_t i = 0; i < arguments.size(); ++i) {
 		auto& argument = arguments[i];
-		bindClassValue(i < parameters.size() ? &parameters[i] : nullptr, argument, argument.bound_class_value, argument.class_value_binding);
+		argument.class_value_binding = bindClassValue(i < parameters.size() ? &parameters[i] : nullptr, argument);
 	}
 }
 
@@ -156,7 +159,7 @@ TemplateArgInfoVector collectBoundClassArguments(std::span<const TemplateParamet
 	for (size_t i = 0; i < arguments.size(); ++i) {
 		result.push_back(toTemplateArgInfo(arguments[i]));
 		auto& info = result.back();
-		bindClassValue(i < parameters.size() ? &parameters[i] : nullptr, arguments[i], info.nttp_bound_value, info.class_value_binding);
+		info.class_value_binding = bindClassValue(i < parameters.size() ? &parameters[i] : nullptr, arguments[i]);
 	}
 	return result;
 }
@@ -191,7 +194,6 @@ TypeInfo::TemplateArgInfo toTemplateArgInfo(const TemplateTypeArg& arg) {
 	// dedicated fields so the roundtrip through toTemplateTypeArg is lossless.
 	info.value = arg.value;
 	info.nttp_expr = arg.nttp_expr;
-	info.nttp_bound_value = arg.bound_class_value;
 	info.class_value_binding = arg.class_value_binding;
 	if (arg.has_typed_value_identity) {
 		const auto& id = *arg.typedValueIdentity();
@@ -296,7 +298,6 @@ TemplateTypeArg toTemplateTypeArg(const TypeInfo::TemplateArgInfo& arg) {
 			ta.value = arg.intValue();
 		}
 	}
-	ta.bound_class_value = arg.nttp_bound_value;
 	ta.class_value_binding = arg.class_value_binding;
 	return ta;
 }

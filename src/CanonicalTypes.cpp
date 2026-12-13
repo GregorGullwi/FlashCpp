@@ -1,3 +1,5 @@
+#include <atomic>
+
 #include "CanonicalTypes.h"
 
 // --- CanonicalTypeTransaction ---
@@ -23,6 +25,46 @@ void CanonicalTypeTransaction::validateCompletion() const {
 }
 
 // --- CanonicalTypeTable ---
+
+CanonicalValueBinding CanonicalTypeTable::publishValue(TypeId value) {
+	std::lock_guard lock(mutex_);
+	checkTransactionThread();
+	if (!isValueKind(nodeUnlocked(value).kind)) {
+		throw InternalError("canonical value binding requires a value node");
+	}
+	const auto range = std::ranges::lower_bound(value_ranges_, value.value, {}, &ValueRange::last);
+	if (range != value_ranges_.end()) {
+		return CanonicalValueBinding(value, range->generation);
+	}
+	if (value_ranges_.empty() || value_range_sealed_) {
+		// Generation numbers are process-wide so a new context cannot accept an
+		// old binding, even if the table address and numeric slot both recur.
+		static std::atomic<uint64_t> next_generation{1};
+		const uint64_t generation = next_generation.fetch_add(1, std::memory_order_relaxed);
+		if (generation > std::numeric_limits<uint32_t>::max()) {
+			throw InternalError("canonical value generation space exhausted");
+		}
+		value_ranges_.push_back({value.value, static_cast<uint32_t>(generation)});
+		value_range_sealed_ = false;
+		noteArenaBytes();
+	} else {
+		value_ranges_.back().last = value.value;
+	}
+	return CanonicalValueBinding(value, value_ranges_.back().generation);
+}
+
+std::optional<TypeId> CanonicalTypeTable::resolveValue(CanonicalValueBinding binding) const {
+	std::lock_guard lock(mutex_);
+	checkTransactionThread();
+	if (!binding.id_ || binding.id_.value > live_count_) {
+		return std::nullopt;
+	}
+	const auto range = std::ranges::lower_bound(value_ranges_, binding.id_.value, {}, &ValueRange::last);
+	if (range == value_ranges_.end() || range->generation != binding.generation_) {
+		return std::nullopt;
+	}
+	return binding.id_;
+}
 
 TypeId CanonicalTypeTable::builtin(CanonicalBuiltinKind kind) {
 	std::lock_guard lock(mutex_);
@@ -4051,7 +4093,7 @@ TypeId CanonicalTypeTable::tryResolveDependentTipUnlocked(TypeId type) {
 }
 
 uint64_t CanonicalTypeTable::usedBytesUnlocked() const {
-	return static_cast<uint64_t>(live_count_) * sizeof(CanonicalTypeNode) +
+	return static_cast<uint64_t>(live_count_) * sizeof(CanonicalTypeNode) + value_ranges_.size() * sizeof(ValueRange) +
 		static_cast<uint64_t>(live_record_layout_count_) * sizeof(CanonicalRecordLayout) +
 		static_cast<uint64_t>(live_record_property_count_) * sizeof(CanonicalRecordProperties) +
 		static_cast<uint64_t>(live_enum_layout_count_) * sizeof(CanonicalEnumLayout) +
@@ -4081,7 +4123,7 @@ uint64_t CanonicalTypeTable::usedBytesUnlocked() const {
 }
 
 uint64_t CanonicalTypeTable::reservedBytesUnlocked() const {
-	return nodes_.reservedBytes() + record_layouts_.reservedBytes() +
+	return nodes_.reservedBytes() + value_ranges_.capacity() * sizeof(ValueRange) + record_layouts_.reservedBytes() +
 		record_properties_.reservedBytes() +
 		enum_layouts_.reservedBytes() + record_field_schema_headers_.reservedBytes() +
 		record_members_.reservedBytes() + record_bases_.reservedBytes() +
@@ -4150,6 +4192,19 @@ void CanonicalTypeTable::finishTransaction(size_t depth, bool commit) {
 				enum_layout_update_history_.back();
 			enum_layouts_[update.index] = update.previous;
 			enum_layout_update_history_.pop_back();
+		}
+		// Keep surviving publications valid. Reusing the discarded suffix must
+		// start a new generation, including after an inner transaction committed.
+		if (!value_ranges_.empty() && value_ranges_.back().last > mark.node_count) {
+			while (value_ranges_.size() > 1 && value_ranges_[value_ranges_.size() - 2].last >= mark.node_count) {
+				value_ranges_.pop_back();
+			}
+			if (mark.node_count == 0) {
+				value_ranges_.clear();
+			} else {
+				value_ranges_.back().last = static_cast<uint32_t>(mark.node_count);
+			}
+			value_range_sealed_ = true;
 		}
 		while (live_count_ > mark.node_count) {
 			ids_.erase(nodes_[live_count_ - 1]);

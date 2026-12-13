@@ -1211,6 +1211,9 @@ public:
 	// leaves the tip unchanged. No StringHandle identity and no SymbolTable.
 	TypeId tryResolveDependentTip(TypeId type);
 
+	CanonicalValueBinding publishValue(TypeId value);
+	std::optional<TypeId> resolveValue(CanonicalValueBinding binding) const;
+
 	size_t size() const;
 
 	CanonicalTypeArenaStats arenaStats() const;
@@ -1560,6 +1563,13 @@ private:
 	size_t live_record_member_property_schema_count_ = 0;
 	size_t live_record_member_property_count_ = 0;
 	SemanticArenaAccounting* accounting_ = nullptr;
+	// Adjacent published slots share a generation until rollback cuts the range.
+	struct ValueRange {
+		uint32_t last;
+		uint32_t generation;
+	};
+	std::vector<ValueRange> value_ranges_;
+	bool value_range_sealed_ = false;
 	std::vector<TransactionMark> transaction_marks_;
 	std::vector<CanonicalEnumLayoutUpdate> enum_layout_update_history_;
 	std::thread::id transaction_owner_;

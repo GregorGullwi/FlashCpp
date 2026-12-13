@@ -1245,6 +1245,7 @@ struct TypeInfo {
 		// [dcl.array]/1: an omitted outermost bound (T[][N]) is not a missing
 		// extent. The known inner extents stay in array_dimensions.
 		bool has_unsized_outer_array_dimension = false;
+		FlashCpp::NonTypeValueIdentityKind nttp_kind = FlashCpp::NonTypeValueIdentityKind::Integral;
 		TemplateVector<size_t, 2> array_dimensions;  // All dimension sizes (e.g., {3, 4} for T[3][4])
 		TemplateVector<StringHandle, 2> array_dimension_parameter_names; // Direct dependent bound for each dimension, if any
 		std::vector<DeclaratorComponent> ordered_declarator;
@@ -1257,12 +1258,10 @@ struct TypeInfo {
 		// Explicit NTTP identity fields — keep the TemplateTypeArg↔TemplateArgInfo roundtrip
 		// lossless without inferring the kind from TypeCategory or ref_qualifier.
 		// Only meaningful when is_value == true.
-		FlashCpp::NonTypeValueIdentityKind nttp_kind;  // Kind of the NTTP value identity
-		FlashCpp::ClassValueBinding class_value_binding = FlashCpp::ClassValueBinding::Unbound;
+		CanonicalValueBinding class_value_binding{};
 		StringHandle nttp_entity_name;                 // Entity name for pointer/reference/function-pointer NTTPs
 		EntityId nttp_object_target{};                 // Published target identity for non-null object pointers
 		TypeId nttp_address_source{};          // Target function type or source member pointer value, selected by nttp_kind
-		TypeId nttp_bound_value{};             // Converted value published by class template binding
 		StringHandle nttp_member_name;                 // Member name for member-pointer NTTPs
 		int64_t nttp_pointer_offset;                   // Object-pointer element offset or member-pointer value offset
 		FlashCpp::StructuralClassValue* structural_value = nullptr;

@@ -2339,12 +2339,11 @@ inline std::optional<TypeId> tryImportCanonicalPointerIdentityPayload(CanonicalT
 }
 
 inline std::optional<TypeId> tryImportClassScalarValue(CanonicalTypeTable& table, const TypeInfo::TemplateArgInfo& argument) {
-	if (argument.class_value_binding == FlashCpp::ClassValueBinding::Converted) {
-		return argument.nttp_bound_value;
+	if (!argument.class_value_binding.isUnbound()) {
+		return table.resolveValue(argument.class_value_binding);
 	}
 	// Unbound integral projections also occur in declaration-only imports.
-	if (argument.class_value_binding == FlashCpp::ClassValueBinding::Unbound && argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::Integral &&
-		std::holds_alternative<int64_t>(argument.value)) {
+	if (argument.nttp_kind == FlashCpp::NonTypeValueIdentityKind::Integral && std::holds_alternative<int64_t>(argument.value)) {
 		return tryImportCanonicalIntegralValue(table, argument.type_index, argument.intValue());
 	}
 	return std::nullopt;

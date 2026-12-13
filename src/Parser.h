@@ -3059,6 +3059,17 @@ std::optional<CallArgDeductionInfo> buildDeductionMapFromCallArgs(
 			return StringTable::getOrInternStringHandle(instantiated_nested_name);
 		};
 
+		const auto apply_constant = [](TemplateTypeArg& argument, const ConstantValue& constant, TypeIndex declared) {
+			if (declared.category() == TypeCategory::Invalid || declared.category() == TypeCategory::Auto || declared.category() == TypeCategory::DeclTypeAuto) {
+				declared = constant.type_index;
+			}
+			if (constant.identity.kind == FlashCpp::NonTypeValueIdentityKind::Integral) {
+				argument.setIntegralValue(constant.value, declared);
+			} else {
+				argument.setValueIdentity(constant.identity);
+			}
+		};
+
 		for (auto& concrete_arg : concrete_args) {
 			if (!concrete_arg.dependent_name.isValid()) {
 				continue;
@@ -3086,11 +3097,7 @@ std::optional<CallArgDeductionInfo> buildDeductionMapFromCallArgs(
 			ExpressionNode& member_expr =
 				gChunkedAnyStorage.emplace_back<ExpressionNode>(member_qual_id);
 			if (auto value = tryEvaluateConstantExpression(ASTNode(&member_expr), ConstantEvaluationMode::Speculative)) {
-				concrete_arg.is_value = true;
-				concrete_arg.is_dependent = false;
-				concrete_arg.dependent_name = {};
-				concrete_arg.type_index = value->type_index;
-				concrete_arg.value = value->value;
+				apply_constant(concrete_arg, *value, value->type_index);
 				continue;
 			}
 
@@ -3124,16 +3131,7 @@ std::optional<CallArgDeductionInfo> buildDeductionMapFromCallArgs(
 								continue;
 							}
 							if (auto value = tryEvaluateConstantExpression(*static_member_decl.initializer, ConstantEvaluationMode::Speculative)) {
-								concrete_arg.is_value = true;
-								concrete_arg.is_dependent = false;
-								concrete_arg.dependent_name = {};
-								concrete_arg.type_index = static_member_decl.type_index;
-								if (concrete_arg.type_index.category() == TypeCategory::Invalid ||
-									concrete_arg.type_index.category() == TypeCategory::Auto ||
-									concrete_arg.type_index.category() == TypeCategory::DeclTypeAuto) {
-									concrete_arg.type_index = value->type_index;
-								}
-								concrete_arg.value = value->value;
+								apply_constant(concrete_arg, *value, static_member_decl.type_index);
 								break;
 							}
 						}
@@ -3155,16 +3153,7 @@ std::optional<CallArgDeductionInfo> buildDeductionMapFromCallArgs(
 				continue;
 			}
 			if (auto value = tryEvaluateConstantExpression(*static_member->initializer, ConstantEvaluationMode::Speculative)) {
-				concrete_arg.is_value = true;
-				concrete_arg.is_dependent = false;
-				concrete_arg.dependent_name = {};
-				concrete_arg.type_index = static_member->type_index;
-				if (concrete_arg.type_index.category() == TypeCategory::Invalid ||
-					concrete_arg.type_index.category() == TypeCategory::Auto ||
-					concrete_arg.type_index.category() == TypeCategory::DeclTypeAuto) {
-					concrete_arg.type_index = value->type_index;
-				}
-				concrete_arg.value = value->value;
+				apply_constant(concrete_arg, *value, static_member->type_index);
 			}
 		}
 

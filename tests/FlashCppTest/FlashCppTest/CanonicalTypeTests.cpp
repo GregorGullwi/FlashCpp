@@ -6202,14 +6202,22 @@ TEST_CASE("Class value binding distinguishes flattened nulls from integers witho
 	const auto rebound = collectBoundClassArguments(destination, forwarded);
 	const TypeId const_int = table.qualify(table.builtin(CanonicalBuiltinKind::Int), CVQualifier::Const);
 	CHECK(tryImportCanonicalTemplateArgInfoValue(table, rebound[0]) == table.nullPointerValue(table.pointer(const_int)));
-	CHECK(forwarded[0].bound_class_value == *address);
+	CHECK(table.resolveValue(forwarded[0].class_value_binding) == address);
+	auto normalized = arguments[0];
+	normalized.setIntegralValue(3, nativeTypeIndex(TypeCategory::Short));
+	CHECK(normalized.class_value_binding.isUnbound());
+	const auto changed = tryImportClassScalarValue(table, toTemplateArgInfo(normalized));
+	REQUIRE(changed.has_value());
+	CHECK(*changed == table.integralValue(table.builtin(CanonicalBuiltinKind::Short), 3));
+	CanonicalTypeTable foreign;
+	CHECK_FALSE(tryImportClassScalarValue(foreign, stored[0]).has_value());
+	CHECK_FALSE(tryImportClassScalarValue(foreign, parameters[1], forwarded[0]).has_value());
 	auto restored = toTemplateTypeArg(stored[2]);
 	REQUIRE(restored.has_typed_value_identity);
 	CHECK(restored.valueIdentity().kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer);
 	CHECK(tryImportClassScalarValue(table, toTemplateArgInfo(restored)) == address);
 	restored.setValueIdentity(FlashCpp::NonTypeValueIdentity::makeConcrete(9, TypeCategory::Int));
-	CHECK_FALSE(static_cast<bool>(restored.bound_class_value));
-	CHECK(restored.class_value_binding == FlashCpp::ClassValueBinding::Unbound);
+	CHECK(restored.class_value_binding.isUnbound());
 }
 
 TEST_CASE("Concrete NTTP reconstruction preserves its source expression identity") {
