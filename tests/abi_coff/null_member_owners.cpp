@@ -19,6 +19,9 @@ template<int (Plain::*P)(short)> struct CallTag {
 template<int N, const int* P, long long (*F)(short)> struct NullPair {
 	NullPair() {}
 };
+template<int N, int Plain::*A, int Plain::*B, const int* C> struct Mixed {
+	Mixed() {}
+};
 template<const east::Entry* A, west::Entry* const* B, unsigned short** C> struct Links {
 	Links() {}
 };
@@ -27,6 +30,7 @@ void readLinks(const Links<nullptr, nullptr, nullptr>&) {}
 void readPair(const NullPair<0, nullptr, nullptr>&) {}
 void consume(const DataTag<nullptr>&, const PolyTag<nullptr>&, const CallTag<nullptr>&) {}
 void construct() {
+	Mixed<0, &Plain::value, nullptr, nullptr> mixed;
 	Links<nullptr, nullptr, nullptr> links;
 	readLinks(links);
 	NullPair<0, nullptr, nullptr> pair;

@@ -2364,6 +2364,9 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				template_args_opt = parse_explicit_template_arguments(
 					class_template_opt->as<TemplateClassDeclarationNode>().template_parameters(),
 					&template_arg_syntax_nodes);
+				if (template_args_opt) {
+					bindClassTemplateValues(class_template_opt->as<TemplateClassDeclarationNode>().template_parameters(), *template_args_opt);
+				}
 			} else {
 				template_args_opt = parse_explicit_template_arguments();
 			}

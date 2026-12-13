@@ -3462,7 +3462,10 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			}
 
 			// Store template instantiation metadata for O(1) lookup (Phase 6)
-			auto template_args_info = toTemplateArgInfoList(template_args);
+			if (auto primary = gTemplateRegistry.lookupTemplate(template_name); primary && primary->is<TemplateClassDeclarationNode>()) {
+				bindClassTemplateValues(primary->as<TemplateClassDeclarationNode>().template_parameters(), filled_args_for_pattern_match);
+			}
+			auto template_args_info = toTemplateArgInfoList(filled_args_for_pattern_match);
 			struct_type_info.setTemplateInstantiationInfo(
 				QualifiedIdentifier::fromQualifiedName(template_name, spec_decl_ns),
 				template_args_info);
@@ -7242,9 +7245,10 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	for (const TemplateParameterNode& template_param : template_params) {
 		effective_template_params.push_back(template_param);
 	}
-	if (outer_binding != nullptr &&
-		template_params_already_include_outer_prefix &&
-		template_args_to_use.size() + outer_prefix_count == template_params.size()) {
+	const bool omitted_outer = outer_binding && template_params_already_include_outer_prefix &&
+		template_args_to_use.size() + outer_prefix_count == template_params.size();
+	bindClassTemplateValues(std::span<const TemplateParameterNode>(template_params).subspan(omitted_outer ? outer_prefix_count : 0), filled_template_args);
+	if (omitted_outer) {
 		const auto& outer_args = outer_binding->bindings.empty() && outer_binding->all_args.empty()
 			? outer_binding->param_args : outer_binding->all_args;
 		effective_template_args.insert(effective_template_args.end(), outer_args.begin(), outer_args.end());

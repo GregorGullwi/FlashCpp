@@ -202,10 +202,9 @@ struct TemplateTypeArg {
 
 	// For function pointer types: stores the full function signature
 	FlashCpp::TemplateFunctionSignatureHandle function_signature_handle;
-	// Canonical target type/value metadata for pointer-to-member and function
-	// pointer NTTPs. Not part of template-argument equivalence.
-	TypeId canonical_function_type{};
-	TypeId canonical_member_pointer_value{};
+	// Publication metadata only. The source address stays in the typed identity.
+	TypeId bound_class_value{};
+	FlashCpp::ClassValueBinding class_value_binding = FlashCpp::ClassValueBinding::Unbound;
 
 	// --- Accessors ---
 	// Returns the TypeCategory embedded in type_index.
@@ -263,6 +262,8 @@ struct TemplateTypeArg {
 	}
 
 	void setTypedValueIdentity(const FlashCpp::NonTypeValueIdentity& identity) {
+		bound_class_value = {};
+		class_value_binding = FlashCpp::ClassValueBinding::Unbound;
 		has_typed_value_identity = identity.kind != FlashCpp::NonTypeValueIdentityKind::Integral;
 		if (has_typed_value_identity) {
 			typed_value_identity_handle = FlashCpp::storeTemplateValueIdentity(identity);
