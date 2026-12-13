@@ -4696,6 +4696,20 @@ ASTNode Parser::buildTemplateCallbackCall(const FlashCpp::NonTypeValueIdentity& 
 	return result;
 }
 
+ASTNode Parser::buildTemplateMemberPointerExpression(StringHandle owner, StringHandle member, const Token& source) {
+	// Rebuild the qualified address expression for the legacy AST. The ABI
+	// encoder uses the canonical member pointer stored on the argument.
+	const auto components = splitQualifiedNamespace(owner.view());
+	const NamespaceHandle scope = gNamespaceRegistry.getOrCreatePath(NamespaceRegistry::GLOBAL_NAMESPACE, components);
+	if (!scope.isValid() || scope.isGlobal()) {
+		throw InternalError("Member pointer template argument has no class scope");
+	}
+	Token member_token(Token::Type::Identifier, member.view(), source.line(), source.column(), source.file_index());
+	Token amp_token(Token::Type::Operator, "&"sv, source.line(), source.column(), source.file_index());
+	ASTNode qualified_member = emplace_node<ExpressionNode>(QualifiedIdentifierNode(scope, member_token));
+	return emplace_node<ExpressionNode>(UnaryOperatorNode(amp_token, qualified_member, true));
+}
+
 bool Parser::trySubstituteValueTemplateParameterExpression(
 	StringHandle param_name,
 	const Token& source_token,
@@ -4742,42 +4756,9 @@ bool Parser::trySubstituteValueTemplateParameterExpression(
 					"' with &", entity_name_view);
 				return true;
 			}
-			if (kind == FlashCpp::NonTypeValueIdentityKind::MemberPointer &&
-				identity.member_name.isValid() &&
-				identity.member_class_name.isValid()) {
-				std::vector<std::string_view> owner_components =
-					splitQualifiedNamespace(
-						StringTable::getStringView(identity.member_class_name));
-				NamespaceHandle owner_scope = owner_components.empty()
-					? NamespaceRegistry::GLOBAL_NAMESPACE
-					: gNamespaceRegistry.getOrCreatePath(
-						NamespaceRegistry::GLOBAL_NAMESPACE,
-						std::span<const std::string_view>(
-							owner_components.data(),
-							owner_components.size()));
-				if (owner_scope.isValid() && !owner_scope.isGlobal()) {
-					std::string_view member_name_view = StringTable::getStringView(identity.member_name);
-					Token member_token(Token::Type::Identifier, member_name_view,
-						source_token.line(), source_token.column(),
-						source_token.file_index());
-					Token amp_token(Token::Type::Operator, "&"sv,
-						source_token.line(), source_token.column(),
-						source_token.file_index());
-					ASTNode qualified_member = emplace_node<ExpressionNode>(
-						QualifiedIdentifierNode(owner_scope, member_token));
-					result = emplace_node<ExpressionNode>(
-						UnaryOperatorNode(amp_token, qualified_member, true));
-					FLASH_LOG(
-						Templates,
-						Debug,
-						"Substituted MemberPointer NTTP '",
-						param_name,
-						"' with &",
-						StringTable::getStringView(identity.member_class_name),
-						"::",
-						member_name_view);
-					return true;
-				}
+			if (kind == FlashCpp::NonTypeValueIdentityKind::MemberPointer && identity.member_name.isValid() && identity.member_class_name.isValid()) {
+				result = buildTemplateMemberPointerExpression(identity.member_class_name, identity.member_name, source_token);
+				return true;
 			}
 		}
 		StringBuilder value_str;

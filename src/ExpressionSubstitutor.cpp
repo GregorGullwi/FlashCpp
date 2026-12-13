@@ -4419,7 +4419,11 @@ ASTNode ExpressionSubstitutor::substituteIdentifier(const IdentifierNode& id) {
 				ExpressionNode& expr = gChunkedAnyStorage.emplace_back<ExpressionNode>(id);
 				return ASTNode(&expr);
 			}
-			if (arg.valueIdentity().kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass) {
+			const auto identity = arg.valueIdentity();
+			if (identity.kind == FlashCpp::NonTypeValueIdentityKind::MemberPointer && identity.member_name.isValid() && identity.member_class_name.isValid()) {
+				return parser_.buildTemplateMemberPointerExpression(identity.member_class_name, identity.member_name, id.identifier_token());
+			}
+			if (identity.kind == FlashCpp::NonTypeValueIdentityKind::StructuralClass) {
 				// Keep structural class values as identifiers so member access can be
 				// evaluated from the aggregate value bound in the constexpr context.
 				ExpressionNode& expr = gChunkedAnyStorage.emplace_back<ExpressionNode>(id);
