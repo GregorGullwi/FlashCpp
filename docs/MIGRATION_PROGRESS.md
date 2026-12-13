@@ -17,16 +17,7 @@ Boundary 4 semantic-result bridges are landing iteratively and must consume
 published result slots. Mangled names must stay
 byte-for-byte clang/MSVC on the pinned corpora and parse-order independent.
 
-**Next step for class-template non-type arguments.** Treat `ClassValueBinding`
-as transitional. Bind concrete arguments against the resolved primary declaration
-and make syntax stamping, materialized types and both ABI encoders consume the
-same converted value. Invalidate and rebind after semantic changes. Verify that
-all paths produce the same canonical ID regardless of parse order, check its
-context and transaction lifetime, and count uses of the
-[unbound integral path](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths)
-until it can be removed. Once publication is complete, migrate specialization
-matching, equality, hashing and instantiation cache keys together and retire
-the parallel binding state.
+Start with step 1 of the [class-template value checklist](#class-template-value-checklist).
 
 Conversion planning now consumes the source value category published on
 `SemanticExprInfo`; type-level callers without an expression node pass an explicit
@@ -70,6 +61,39 @@ from an empty `TempVar` metadata map instead of inheriting the last lowered
 function's entries, which previously made earlier functions' identically
 numbered temporaries order-dependent. Remaining gaps are tracked in
 [known issues](KNOWN_ISSUES.md).
+
+## Class-template value checklist
+
+Steps 1–3 establish a single converted value for Boundary 3B. Steps 4–6
+complete the handoff to [Boundary 6](2026-08-24-front-end-rearchitecture-plan.md#architecture-boundary-6-template-identity-arguments-and-environments).
+Apply step 7 throughout. Check off each step when its exit criterion holds.
+
+1. [ ] **Unify scalar imports.** Route `collectClassTemplateArgSpecs` and
+   `tryImportCanonicalTemplateArgInfoValue` through the same published value
+   as `tryImportClassScalarValue`. Syntax stamping and materialization must
+   yield the same canonical ID within one context in either parse order.
+   Verify that integer zero and a typed null pointer remain distinct.
+2. [ ] **Centralize binding.** Use the resolved primary declaration for
+   defaults, full and partial specializations, substitution, aliases and
+   enclosing arguments. Every supported path must publish the converted
+   value before use, including same-named primaries in different scopes.
+3. [ ] **Enforce invalidation and lifetime.** Rebind after semantic changes,
+   including `normalize_integral_argument`. Prove that mutation, transaction
+   rollback and context changes cannot expose a stale or foreign value.
+4. [ ] **Remove the [unbound integral path](KNOWN_ISSUES.md#remaining-boundary-3b-mangling-paths).**
+   Count reconstructions by producer and migrate each caller. Delete the
+   fallback once the regression suite records zero uses. Unsupported pointer
+   conversions must never produce integral values.
+5. [ ] **Migrate specialization keys together.** Matching, equality, hashing
+   and instantiation caches must agree. Equivalent converted arguments must
+   reuse one specialization. Distinct declaration targets must stay separate.
+6. [ ] **Retire transitional storage.** Remove `ClassValueBinding` and
+   redundant value fields. Verify that no consumer reconstructs identity
+   from source spelling or a flattened type index.
+7. [ ] **Guard each change.** Add regressions before implementation. Verify
+   that deliberately bypassing publication or invalidation fails the
+   architecture checks. Compare Itanium and COFF symbols and call relocations
+   with Clang in the existing ABI suites, including reversed declaration order.
 
 ## Boundary 3B implemented coverage
 
