@@ -982,6 +982,7 @@ ParseResult Parser::parse_declaration_or_function_definition() {
 			func_node.set_is_constinit(is_constinit);
 			func_node.set_is_consteval(is_consteval);
 			func_node.set_is_inline(is_inline);
+			func_node.set_is_static(specs.storage_class == StorageClass::Static);
 			if (specs.is_noreturn) {
 				func_node.set_is_noreturn(true);
 			}
