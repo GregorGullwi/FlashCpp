@@ -77,6 +77,12 @@ Function and class templates share the encoding for explicitly typed null
 member pointers. Data-member pointers select `-1` or `0` from the owner's published
 polymorphism and virtual-base facts; member-function pointers use `0`.
 
+COFF class-template owners use the same published targets as Itanium for
+direct address arguments. Ordinary namespace objects and functions and public
+non-virtual methods embed a decorated name in the template-id's back-reference
+scope. Data-member arguments use the published field's byte offset. The COFF
+corpus pins constructor names, parameter types and call relocations.
+
 Concrete class-template specializations use canonical COFF owners for
 constructors, destructors, and assignments. Virtual assignment definitions,
 vtable entries, and secondary adjustor thunks use `??4`. Constructor templates

@@ -1405,9 +1405,11 @@ Gate 1 remains open on these active gaps:
   nested or specialized declaring classes, deduced or packed parameters,
   operators, and cv/ref-qualified, variadic or non-builtin-parameter methods.
   A missing member ordinal prevents encoding a non-null address.
-- COFF class-template owners still lack canonical encodings for non-null
-  object, function and member addresses. Null data-member pointers need
-  published class properties and virtual-base layout to select the MSVC value.
+- COFF class-template addresses still use compatibility paths for targets in
+  anonymous namespaces, member pointers involving inheritance, virtual or
+  non-public methods, and callbacks with non-builtin results or parameters,
+  qualifiers or `noexcept`. Null data-member pointers need published class
+  properties and virtual-base layout to select the MSVC value.
 - Out-of-line member definitions of a class template are sometimes not emitted
   (a constructor definition can be missing and the link fails), out-of-line
   definitions of a nested class fail to parse, and function-local classes still

@@ -1,0 +1,14 @@
+??0?$Callback@$1?adjust@east@@YAHF@Z@@QEAA@XZ
+??0?$Callback@$1?adjust@west@@YAHF@Z@@QEAA@XZ
+??0?$Field@$03@@QEAA@XZ
+??0?$Field@$07@@QEAA@XZ
+??0?$Method@$1?first@Item@@QEAAHXZ@@QEAA@XZ
+??0?$Method@$1?second@Item@@QEAAHXZ@@QEAA@XZ
+??0?$Object@$1?data@east@@3HA@@QEAA@XZ
+??0?$Object@$1?data@west@@3HA@@QEAA@XZ
+??0?$Pair@$1?data@east@@3HA$1?adjust@2@YAHF@Z@@QEAA@XZ
+??0?$Signal@$1?signal@@3FC@@QEAA@XZ
+?adjust@east@@YAHF@Z
+?adjust@west@@YAHF@Z
+?construct@@YAXXZ
+?consume@@YAXAEBU?$Object@$1?data@east@@3HA@@AEBU?$Callback@$1?adjust@west@@YAHF@Z@@AEBU?$Field@$07@@AEBU?$Method@$1?first@Item@@QEAAHXZ@@@Z
