@@ -1482,7 +1482,12 @@ same-type prvalue new-expression such as `new Payload(Payload(21))` performs one
 redundant copy. Both behaviors predate initializer-constructor publication and
 remain open; the reduced regression uses other cases and does not pin either.
 
-## Windows COFF emits an implicit constructor for a class-template object
+## Extra implicit constructors for class-template objects
+
+On ELF, default-initializing an empty class-template specialization with a
+member-function pointer argument emits a synthetic trivial constructor.
+Clang omits it. The difference occurs when an object is constructed, unlike
+the unused-specialization case on Windows.
 
 A class-template specialization that enters COFF codegen emits a synthetic
 trivial constructor such as `??0?$Box@_K@...` even when no object is constructed;
