@@ -767,10 +767,12 @@ the declaration, throws, and returns inside nested lambdas or local classes do
 not prevent elision; returns inside SEH `__try`/`__except`/`__finally` bodies
 belong to this function and are included in the scan. The ordering rule is
 conservative lexical order rather than full reachability, so a return on a
-mutually exclusive branch after the declaration still blocks elision. The exit
-`ExprId`s are published but not yet consumed to gate the return site, which
-still relies on name lookup agreeing with sema's binding. Conversion-operator
-initialization and copy-initialization from a function call remain unsupported;
+mutually exclusive branch after the declaration still blocks elision. The return
+site claims the hidden slot only when the expression's published `ExprId` is in
+the fact's exit set; a conflicting exit such as a return of a catch handler
+parameter blocks elision for the whole body, including other returns of the
+candidate. Conversion-operator initialization and copy-initialization from a
+function call remain unsupported;
 small aggregates returned in registers still need an accessible copy or move
 constructor.
 

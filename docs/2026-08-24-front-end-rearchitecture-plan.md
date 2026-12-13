@@ -1251,10 +1251,10 @@ expression result and the per-consumer address materialization is deleted.
 New-expression and return-value initialization follow this contract today:
 sema publishes the allocated object's leaf type, size, alias extents and leaf
 count, a per-leaf initializer plan, and a declaration-keyed NRVO eligibility
-fact; lowering emits from those facts and fails closed when a normalized body
-has none. The remaining bridges are the return site's use of name lookup instead
-of the published exit `ExprId`s, and source-position NRVO keys until Boundary 5
-publishes declaration identity for block-scope locals.
+fact; the return site claims the hidden slot only for a published exit `ExprId`,
+and lowering fails closed when a normalized body has none. The remaining bridge
+is source-position NRVO keys until Boundary 5 publishes declaration identity for
+block-scope locals.
 
 Implements: [stmt.ranged], [class.temporary], [class.copy.elision],
 [class.conv], [dcl.init], [over.match.list], [over.match.copy],
