@@ -6109,6 +6109,42 @@ TEST_CASE("Canonical adapter keys an explicit specialization by its primary temp
 	CHECK(imported.type == table.templateSpecialization(primary_decl, std::span<const TypeId>{}));
 }
 
+TEST_CASE("Class value binding distinguishes flattened nulls from integers without a primary declaration") {
+	FrontendContext frontend;
+	auto& table = frontend.canonicalTypes();
+	TypeSpecifierNode integer(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	TypeSpecifierNode pointer = integer;
+	pointer.add_pointer_level(CVQualifier::None);
+	const TemplateParameterNode parameters[] = {
+		TemplateParameterNode(StringTable::getOrInternStringHandle("N"), integer, Token{}),
+		TemplateParameterNode(StringTable::getOrInternStringHandle("P"), pointer, Token{}),
+		TemplateParameterNode(StringTable::getOrInternStringHandle("Q"), pointer, Token{}),
+		TemplateParameterNode(StringTable::getOrInternStringHandle("Invalid"), pointer, Token{})
+	};
+	const TypeIndex int_type = nativeTypeIndex(TypeCategory::Int);
+	const auto null_object = FlashCpp::NonTypeValueIdentity::makeObjectPointer(int_type, StringHandle{}, 0);
+	TemplateTypeArg arguments[] = {
+		TemplateTypeArg::makeValue(0, int_type), TemplateTypeArg::makeValue(0, int_type),
+		TemplateTypeArg::makeValueIdentity(null_object), TemplateTypeArg::makeValue(1, int_type)
+	};
+	bindClassTemplateValues(parameters, arguments);
+	const auto stored = toTemplateArgInfoList(arguments);
+	const auto zero = tryImportClassScalarValue(table, stored[0]);
+	const auto address = tryImportClassScalarValue(table, stored[1]);
+	REQUIRE(zero.has_value());
+	REQUIRE(address.has_value());
+	CHECK(table.node(*zero).kind == CanonicalTypeKind::IntegralValue);
+	CHECK(table.node(*address).kind == CanonicalTypeKind::NullPointerValue);
+	CHECK_FALSE(tryImportClassScalarValue(table, stored[3]).has_value());
+	auto restored = toTemplateTypeArg(stored[2]);
+	REQUIRE(restored.has_typed_value_identity);
+	CHECK(restored.valueIdentity().kind == FlashCpp::NonTypeValueIdentityKind::ObjectPointer);
+	CHECK(tryImportClassScalarValue(table, toTemplateArgInfo(restored)) == address);
+	restored.setValueIdentity(FlashCpp::NonTypeValueIdentity::makeConcrete(9, TypeCategory::Int));
+	CHECK_FALSE(static_cast<bool>(restored.bound_class_value));
+	CHECK(restored.class_value_binding == FlashCpp::ClassValueBinding::Unbound);
+}
+
 TEST_CASE("Concrete NTTP reconstruction preserves its source expression identity") {
 	TemplateTypeArg source = TemplateTypeArg::makeDependentValue(StringTable::getOrInternStringHandle("N"), TypeCategory::Int, 0);
 	source.is_pack = true;

@@ -56,6 +56,13 @@ enum class MemberPointerKind : uint8_t {
 };
 
 namespace FlashCpp {
+// A failed destination conversion must not expose an integral placeholder.
+enum class ClassValueBinding : uint8_t {
+	Unbound,
+	Converted,
+	Unsupported
+};
+
 // Non-type template parameter value identity kind.
 // Defined here (in the shared type-system header) so that TypeInfo::TemplateArgInfo
 // can store it directly, making the TemplateTypeArg↔TemplateArgInfo roundtrip lossless.

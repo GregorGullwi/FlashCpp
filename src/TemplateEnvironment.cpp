@@ -1,6 +1,7 @@
 #include "AstNodeTypes.h"
 #include "TemplateEnvironment.h"
 
+#include "CanonicalTypeAdapter.h"
 #include "ChunkedAnyVector.h"
 #include "CompileError.h"
 #include "TemplateRegistry_Pattern.h"
@@ -41,6 +42,77 @@ void TemplateEnvironment::overlayBindings(const TemplateEnvironment& source) {
 	}
 }
 
+static std::optional<TypeId> bindClassPointerValue(CanonicalTypeTable& table, const TypeSpecifierNode& type, const TemplateTypeArg& argument) {
+	using Kind = FlashCpp::NonTypeValueIdentityKind;
+	const auto category = type.category();
+	const bool member = category == TypeCategory::MemberObjectPointer || category == TypeCategory::MemberFunctionPointer;
+	if (!member && category != TypeCategory::FunctionPointer) {
+		const bool record = category == TypeCategory::Struct && !type.has_template_specialization() && resolveNamedTypeEntity(type);
+		if ((!is_primitive_type(category) && !record) || (type.has_ordered_declarator() && !hasPointerOnlyOrderedDeclarator(type))) {
+			return std::nullopt;
+		}
+	}
+	const auto* source = argument.typedValueIdentity();
+	const auto imported = importCanonicalType(table, type);
+	if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
+		return std::nullopt;
+	}
+	const TypeId destination = table.withoutTopLevelQualifiers(imported.type);
+	// A converted null may already be classified by its destination, or flattened
+	// to zero. A named address without a published target is never a null.
+	if (!source) {
+		return argument.value == 0 ? tryImportCanonicalStructuralNullPointer(table, destination) : std::nullopt;
+	}
+	if (source->kind == Kind::MemberPointer && source->canonical_member_pointer_value) {
+		const TypeId value = source->canonical_member_pointer_value;
+		// Owner adjustments and signature conversions need explicit conversion support.
+		if (table.node(value).child != destination) {
+			return std::nullopt;
+		}
+		return value;
+	}
+	const bool null_address = (source->kind == Kind::ObjectPointer || source->kind == Kind::FunctionPointer) && !source->object_target &&
+		!source->entity_name.isValid() && !source->canonical_function_type && source->pointer_offset == 0;
+	if (source->kind == Kind::Nullptr || null_address || (source->kind == Kind::MemberPointer && !source->member_name.isValid())) {
+		return tryImportCanonicalStructuralNullPointer(table, destination);
+	}
+	return tryImportCanonicalPointerIdentityValue(table, *source, destination);
+}
+
+void bindClassTemplateValues(std::span<const TemplateParameterNode> parameters, std::span<TemplateTypeArg> arguments) {
+	using Binding = FlashCpp::ClassValueBinding;
+	auto& table = requireFrontendContext().canonicalTypes();
+	// A flattened argument index only identifies its parameter before the first pack.
+	for (size_t i = 0; i < arguments.size(); ++i) {
+		auto& argument = arguments[i];
+		argument.bound_class_value = {};
+		argument.class_value_binding = Binding::Unbound;
+		if (i >= parameters.size() || parameters[i].is_variadic()) {
+			parameters = {};
+			continue;
+		}
+		const auto& parameter = parameters[i];
+		if (!argument.is_value || argument.is_dependent || argument.is_pack || argument.dependent_name.isValid() || argument.dependent_expr.has_value() ||
+			parameter.kind() != TemplateParameterKind::NonType || !parameter.has_type()) {
+			continue;
+		}
+		const auto& type = parameter.type_specifier_node();
+		if (type.is_reference()) {
+			continue;
+		}
+		const auto category = type.category();
+		if (category == TypeCategory::MemberObjectPointer || category == TypeCategory::MemberFunctionPointer || category == TypeCategory::FunctionPointer ||
+			type.runtime_pointer_depth() != 0) {
+			argument.bound_class_value = bindClassPointerValue(table, type, argument).value_or(TypeId{});
+		} else if (!argument.has_typed_value_identity) {
+			argument.bound_class_value = tryImportCanonicalIntegralValue(table, argument.type_index, argument.value).value_or(TypeId{});
+		} else {
+			continue;
+		}
+		argument.class_value_binding = argument.bound_class_value ? Binding::Converted : Binding::Unsupported;
+	}
+}
+
 TypeInfo::TemplateArgInfo toTemplateArgInfo(const TemplateTypeArg& arg) {
 	TypeInfo::TemplateArgInfo info;
 	info.type_index = arg.type_index; // carries both index and TypeCategory
@@ -71,8 +143,8 @@ TypeInfo::TemplateArgInfo toTemplateArgInfo(const TemplateTypeArg& arg) {
 	// dedicated fields so the roundtrip through toTemplateTypeArg is lossless.
 	info.value = arg.value;
 	info.nttp_expr = arg.nttp_expr;
-	info.nttp_canonical_function_type = arg.canonical_function_type;
-	info.nttp_canonical_member_pointer_value = arg.canonical_member_pointer_value;
+	info.nttp_bound_value = arg.bound_class_value;
+	info.class_value_binding = arg.class_value_binding;
 	if (arg.has_typed_value_identity) {
 		const auto& id = *arg.typedValueIdentity();
 		info.nttp_kind = id.kind;
@@ -80,8 +152,7 @@ TypeInfo::TemplateArgInfo toTemplateArgInfo(const TemplateTypeArg& arg) {
 			info.nttp_entity_name = id.entity_name;
 		}
 		info.nttp_object_target = id.object_target;
-		info.nttp_canonical_function_type = id.canonical_function_type;
-		info.nttp_canonical_member_pointer_value = id.canonical_member_pointer_value;
+		info.nttp_address_source = id.kind == FlashCpp::NonTypeValueIdentityKind::MemberPointer ? id.canonical_member_pointer_value : id.canonical_function_type;
 		if (id.member_name.isValid()) {
 			info.nttp_member_name = id.member_name;
 		}
@@ -123,29 +194,23 @@ TemplateTypeArg toTemplateTypeArg(const TypeInfo::TemplateArgInfo& arg) {
 	ta.member_class_name = arg.member_class_name;
 	ta.injected_class_declaration = arg.injected_class_declaration;
 	ta.nttp_expr = arg.nttp_expr;
-	ta.canonical_function_type = arg.nttp_canonical_function_type;
-	ta.canonical_member_pointer_value = arg.nttp_canonical_member_pointer_value;
 	if (arg.is_value) {
 		const bool has_explicit_nttp_identity =
 			arg.nttp_kind != FlashCpp::NonTypeValueIdentityKind::Integral ||
 			arg.nttp_entity_name.isValid() ||
 			arg.nttp_object_target ||
-			arg.nttp_canonical_function_type ||
-			arg.nttp_canonical_member_pointer_value ||
+			arg.nttp_address_source ||
 			arg.nttp_member_name.isValid() ||
 			arg.nttp_pointer_offset != 0;
 		if (has_explicit_nttp_identity) {
 			// Restore typed NTTP identity using the explicitly stored fields — no inference needed.
 			switch (arg.nttp_kind) {
-			case FlashCpp::NonTypeValueIdentityKind::FunctionPointer:
-				if (arg.nttp_entity_name.isValid()) {
-					auto identity = FlashCpp::NonTypeValueIdentity::makeFunctionPointer(arg.type_index, arg.nttp_entity_name, arg.nttp_object_target);
-					identity.canonical_function_type = arg.nttp_canonical_function_type;
-					ta.setValueIdentity(identity);
-				} else {
-					ta.value = arg.intValue();
-				}
+			case FlashCpp::NonTypeValueIdentityKind::FunctionPointer: {
+				auto identity = FlashCpp::NonTypeValueIdentity::makeFunctionPointer(arg.type_index, arg.nttp_entity_name, arg.nttp_object_target);
+				identity.canonical_function_type = arg.nttp_address_source;
+				ta.setValueIdentity(identity);
 				break;
+			}
 			case FlashCpp::NonTypeValueIdentityKind::Reference:
 				if (arg.nttp_entity_name.isValid()) {
 					ta.setValueIdentity(FlashCpp::NonTypeValueIdentity::makeReference(arg.type_index, arg.nttp_entity_name));
@@ -154,12 +219,8 @@ TemplateTypeArg toTemplateTypeArg(const TypeInfo::TemplateArgInfo& arg) {
 				}
 				break;
 			case FlashCpp::NonTypeValueIdentityKind::ObjectPointer:
-				if (arg.nttp_entity_name.isValid()) {
-					ta.setValueIdentity(FlashCpp::NonTypeValueIdentity::makeObjectPointer(
-						arg.type_index, arg.nttp_entity_name, arg.nttp_pointer_offset, arg.nttp_object_target));
-				} else {
-					ta.value = arg.intValue();
-				}
+				ta.setValueIdentity(FlashCpp::NonTypeValueIdentity::makeObjectPointer(arg.type_index, arg.nttp_entity_name, arg.nttp_pointer_offset,
+					arg.nttp_object_target));
 				break;
 			case FlashCpp::NonTypeValueIdentityKind::MemberPointer: {
 				FlashCpp::NonTypeValueIdentity identity = FlashCpp::NonTypeValueIdentity::makeMemberPointer(
@@ -167,7 +228,7 @@ TemplateTypeArg toTemplateTypeArg(const TypeInfo::TemplateArgInfo& arg) {
 					arg.nttp_member_name,
 					arg.nttp_pointer_offset,
 					arg.member_class_name);
-				identity.canonical_member_pointer_value = arg.nttp_canonical_member_pointer_value;
+				identity.canonical_member_pointer_value = arg.nttp_address_source;
 				ta.setValueIdentity(identity);
 				break;
 			}
@@ -187,6 +248,8 @@ TemplateTypeArg toTemplateTypeArg(const TypeInfo::TemplateArgInfo& arg) {
 			ta.value = arg.intValue();
 		}
 	}
+	ta.bound_class_value = arg.nttp_bound_value;
+	ta.class_value_binding = arg.class_value_binding;
 	return ta;
 }
 

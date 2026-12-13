@@ -126,8 +126,10 @@ published record chains. Class-template specializations contribute the primary
 materialized target and its complete owner chain. The compatibility path
 preserves enclosing classes when splitting off the declaration namespace.
 
-**Class-template address arguments** share a canonical value between shallow
-owner composition for deep chains and full type import.
+**Class-template value arguments** carry the converted scalar value from
+binding through the template environment to shallow owner composition and
+full type import. Both ABI encoders consume that value without consulting
+the primary parameter list.
 
 - **Objects** — direct, zero-offset addresses of non-const namespace-scope
   arithmetic variables, identified by their published declarations.
@@ -135,13 +137,13 @@ owner composition for deep chains and full type import.
   The selected `EntityId` and signature distinguish same-named callbacks across
   namespaces during comparison, hashing, mangling and invocation.
 - **Members** — direct fields and ordinary unqualified methods of namespace-scope
-  records. The encoder checks the declaring class and member ordinal against
-  the parameter class and the published field type or method signature.
+  records. Binding checks the destination member pointer type. The encoder
+  validates the ordinal against the published field type or method signature.
   Class-template body substitution preserves the qualified member address
   for field access and method pointer initialization. The ABI corpus checks
   constructors and readers for both field and method addresses.
-- **Null pointers** — both ABIs import the primary parameter's declared
-  type for pointers to builtins and namespace-scope records, including
+- **Null pointers** — binding preserves the declared type for pointers to builtins
+  and namespace-scope records, including
   multiple pointer levels, ordinary callbacks and members. Itanium literals
   preserve pointee and intermediate pointer qualifiers and function signatures.
 

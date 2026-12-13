@@ -2506,17 +2506,6 @@ struct TemplateAddressTarget {
 
 // The stored value describes the source expression. A concrete template
 // parameter can require a different class, even for an unadjusted source.
-inline bool hasDirectClassMemberParameter(CanonicalTypeTable& table, TypeId specialization, size_t index, TypeId owner) {
-	const auto* type = tryGetClassValueParameterType(table.templateSpecializationDecl(specialization), index);
-	if (!type) {
-		return false;
-	}
-	if (type->has_member_class_type_id()) {
-		return type->member_class_type_id() == owner;
-	}
-	return resolveMemberClassEntity(*type) == table.recordEntity(owner);
-}
-
 inline std::optional<NamespaceHandle> tryGetTemplateRecordNamespace(CanonicalTypeTable& table, TypeId owner) {
 	if (!owner || table.node(owner).kind != CanonicalTypeKind::Record) {
 		return std::nullopt;
@@ -2605,7 +2594,7 @@ inline std::optional<TemplateAddressTarget> tryGetTemplateAddressTarget(Canonica
 	return TemplateAddressTarget{ns, entity.name, {}, {}, cv};
 }
 
-inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, TypeId specialization, size_t index, TypeId id) {
+inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, TypeId id) {
 	const CanonicalTypeNode value = table.node(id);
 	if (value.kind == CanonicalTypeKind::IntegralValue) {
 		return value.child && table.node(value.child).kind == CanonicalTypeKind::Builtin;
@@ -2614,7 +2603,7 @@ inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, Type
 		const auto pointer = table.node(value.child);
 		if (pointer.kind == CanonicalTypeKind::MemberObjectPointer || pointer.kind == CanonicalTypeKind::MemberFunctionPointer) {
 			const TypeId owner = table.memberPointerOwner(value.child);
-			if (!tryGetTemplateRecordNamespace(table, owner) || !hasDirectClassMemberParameter(table, specialization, index, owner)) {
+			if (!tryGetTemplateRecordNamespace(table, owner)) {
 				return false;
 			}
 		} else if (pointer.kind != CanonicalTypeKind::Pointer) {
@@ -2635,8 +2624,7 @@ inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, Type
 		}
 		return table.node(leaf).kind == CanonicalTypeKind::Builtin || tryGetTemplateRecordNamespace(table, leaf).has_value();
 	}
-	const auto target = tryGetTemplateAddressTarget(table, value);
-	return target && (!target->declaring_class || hasDirectClassMemberParameter(table, specialization, index, target->declaring_class));
+	return tryGetTemplateAddressTarget(table, value).has_value();
 }
 
 // Namespace-scope and directly member-owned canonical class-template
@@ -2646,8 +2634,7 @@ inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, Type
 inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId type) {
 	std::vector<TypeId> pending;
 	const auto validate_arguments = [&](TypeId specialization) {
-		size_t index = 0;
-		for (TypeId link = table.templateSpecializationArguments(specialization); link; link = table.templateArgumentNext(link), ++index) {
+		for (TypeId link = table.templateSpecializationArguments(specialization); link; link = table.templateArgumentNext(link)) {
 			switch (table.templateArgumentKind(link)) {
 			case CanonicalTemplateArgKind::Type: {
 				const TypeId argument = table.templateArgumentType(link);
@@ -2657,7 +2644,7 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 				break;
 			}
 			case CanonicalTemplateArgKind::Value: {
-				if (!isEncodableItaniumClassTemplateValue(table, specialization, index, table.templateArgumentValue(link))) {
+				if (!isEncodableItaniumClassTemplateValue(table, table.templateArgumentValue(link))) {
 					return false;
 				}
 				break;
@@ -2719,8 +2706,7 @@ inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, Type
 	if (tryGetCanonicalTemplatePrimaryName(table, type).empty()) {
 		return false;
 	}
-	size_t index = 0;
-	for (TypeId link = table.templateSpecializationArguments(type); link; link = table.templateArgumentNext(link), ++index) {
+	for (TypeId link = table.templateSpecializationArguments(type); link; link = table.templateArgumentNext(link)) {
 		if (table.templateArgumentKind(link) == CanonicalTemplateArgKind::Type) {
 			if (table.hasDependentTypeComponents(table.templateArgumentType(link))) {
 				return false;
@@ -2730,7 +2716,7 @@ inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, Type
 		if (table.templateArgumentKind(link) != CanonicalTemplateArgKind::Value) {
 			return false;
 		}
-		if (!isEncodableItaniumClassTemplateValue(table, type, index, table.templateArgumentValue(link))) {
+		if (!isEncodableItaniumClassTemplateValue(table, table.templateArgumentValue(link))) {
 			return false;
 		}
 	}
@@ -5240,14 +5226,10 @@ private:
 		return value.kind == CanonicalTypeKind::NullPointerValue ? nullPointerNumber(value.child) : std::nullopt;
 	}
 
-	bool canEncodeTemplateAddress(TypeId specialization, size_t index, TypeId argument) {
+	bool canEncodeTemplateAddress(TypeId argument) {
 		const auto value = table_.node(table_.templateArgumentValue(argument));
 		const auto target = tryGetTemplateAddressTarget(table_, value);
 		if (!target || hasAnonymousNamespaceComponent(target->ns)) {
-			return false;
-		}
-		const auto* parameter = tryGetClassValueParameterType(table_.templateSpecializationDecl(specialization), index);
-		if (!parameter || parameter->is_reference() || parameter->category() == TypeCategory::Auto || parameter->category() == TypeCategory::DeclTypeAuto) {
 			return false;
 		}
 		if (target->function) {
@@ -5262,7 +5244,7 @@ private:
 		}
 		// Inheritance and virtual dispatch may require adjustment fields or a thunk.
 		const StructTypeInfo* record = tryResolveCanonicalMemberPointerOwnerRecord(table_, owner);
-		if (!hasDirectClassMemberParameter(table_, specialization, index, owner) || !record || !record->base_classes.empty()) {
+		if (!record || !record->base_classes.empty()) {
 			return false;
 		}
 		if (target->function) {
@@ -5597,12 +5579,11 @@ private:
 				} else if (!templateNamespace(current).isValid()) {
 					return false;
 				}
-				size_t index = 0;
-				for (TypeId arg = table_.templateSpecializationArguments(current); arg; arg = table_.templateArgumentNext(arg), ++index) {
+				for (TypeId arg = table_.templateSpecializationArguments(current); arg; arg = table_.templateArgumentNext(arg)) {
 					const auto kind = table_.templateArgumentKind(arg);
 					if (kind == CanonicalTemplateArgKind::Type) {
 						pending.push_back(table_.templateArgumentType(arg));
-					} else if (kind != CanonicalTemplateArgKind::Value || (!classTemplateArgumentNumber(arg) && !canEncodeTemplateAddress(current, index, arg))) {
+					} else if (kind != CanonicalTemplateArgKind::Value || (!classTemplateArgumentNumber(arg) && !canEncodeTemplateAddress(arg))) {
 						return false;
 					}
 				}

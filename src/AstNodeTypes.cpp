@@ -468,10 +468,11 @@ void copyTemplateArgInfoScalarFields(TypeInfo::TemplateArgInfo& dst, const TypeI
 	dst.member_class_name = src.member_class_name;
 	dst.injected_class_declaration = src.injected_class_declaration;
 	dst.nttp_kind = src.nttp_kind;
+	dst.class_value_binding = src.class_value_binding;
 	dst.nttp_entity_name = src.nttp_entity_name;
 	dst.nttp_object_target = src.nttp_object_target;
-	dst.nttp_canonical_function_type = src.nttp_canonical_function_type;
-	dst.nttp_canonical_member_pointer_value = src.nttp_canonical_member_pointer_value;
+	dst.nttp_address_source = src.nttp_address_source;
+	dst.nttp_bound_value = src.nttp_bound_value;
 	dst.nttp_member_name = src.nttp_member_name;
 	dst.nttp_pointer_offset = src.nttp_pointer_offset;
 	dst.structural_value = src.structural_value;
@@ -519,10 +520,11 @@ TypeInfo::TemplateArgInfo::TemplateArgInfo(const TemplateArgInfo& other)
 	  member_class_name(other.member_class_name),
 	  injected_class_declaration(other.injected_class_declaration),
 	  nttp_kind(other.nttp_kind),
+	  class_value_binding(other.class_value_binding),
 	  nttp_entity_name(other.nttp_entity_name),
 	  nttp_object_target(other.nttp_object_target),
-	  nttp_canonical_function_type(other.nttp_canonical_function_type),
-	  nttp_canonical_member_pointer_value(other.nttp_canonical_member_pointer_value),
+	  nttp_address_source(other.nttp_address_source),
+	  nttp_bound_value(other.nttp_bound_value),
 	  nttp_member_name(other.nttp_member_name),
 	  nttp_pointer_offset(other.nttp_pointer_offset),
 	  structural_value(other.structural_value),
@@ -551,10 +553,11 @@ TypeInfo::TemplateArgInfo::TemplateArgInfo(TemplateArgInfo&& other) noexcept
 	  member_class_name(other.member_class_name),
 	  injected_class_declaration(other.injected_class_declaration),
 	  nttp_kind(other.nttp_kind),
+	  class_value_binding(other.class_value_binding),
 	  nttp_entity_name(other.nttp_entity_name),
 	  nttp_object_target(other.nttp_object_target),
-	  nttp_canonical_function_type(other.nttp_canonical_function_type),
-	  nttp_canonical_member_pointer_value(other.nttp_canonical_member_pointer_value),
+	  nttp_address_source(other.nttp_address_source),
+	  nttp_bound_value(other.nttp_bound_value),
 	  nttp_member_name(other.nttp_member_name),
 	  nttp_pointer_offset(other.nttp_pointer_offset),
 	  structural_value(std::move(other.structural_value)),

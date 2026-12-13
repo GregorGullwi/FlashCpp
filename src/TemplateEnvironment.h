@@ -104,6 +104,7 @@ struct TemplateInstantiationContext {
 	}
 };
 
+void bindClassTemplateValues(std::span<const TemplateParameterNode> parameters, std::span<TemplateTypeArg> arguments);
 TypeInfo::TemplateArgInfo toTemplateArgInfo(const TemplateTypeArg& arg);
 TemplateTypeArg toTemplateTypeArg(const TypeInfo::TemplateArgInfo& arg);
 TemplateArgInfoVector toTemplateArgInfoList(std::span<const TemplateTypeArg> args);
