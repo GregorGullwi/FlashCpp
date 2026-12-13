@@ -60,6 +60,18 @@ class FlatReaderPathTests(unittest.TestCase):
 		self.assertEqual(len(reads), 1)
 		self.assertIn("type_spec->array_dimensions()", reads[0][1])
 
+	def test_declarator_exclusion_moves_with_function(self) -> None:
+		source = (
+			"spec.set_array_dimensions(type.array_dimensions);\n"
+			"static std::string readableFunctionDeclarator(const TypeSpecifierNode& node) {\n"
+			"\t(void)node.pointer_levels();\n"
+			"}\n"
+			"spec.set_pointee_array_dimensions(type.array_dimensions);\n"
+		)
+		for offset in (0, 2269, 2400):
+			reads = reader.collect_projection_reads("src/AstNodeTypes.cpp", "\n" * offset + source)
+			self.assertEqual([line for line, _, _ in reads], [offset + 1, offset + 5])
+
 	def test_new_read_on_migrated_path_fails(self) -> None:
 		(self.root / "src" / "CanonicalShapeQueries.h").write_text(COMPAT_SOURCE, encoding="utf-8")
 		result, output = self.run_check()
