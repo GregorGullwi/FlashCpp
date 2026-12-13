@@ -25,6 +25,20 @@ inline std::string formatTokenLocationSuffix(const Token& token) {
 	return " at " + std::to_string(token.line()) + ":" + std::to_string(token.column());
 }
 
+// Constructor arguments arrive either as AST values or as handles into a
+// FrontendContext-owned arena. Adapting both here keeps emission shared without
+// copying nodes (copies would lose their sema slots).
+inline const ASTNode& derefAstArgument(const ASTNode& argument) {
+	return argument;
+}
+
+inline const ASTNode& derefAstArgument(const ASTNode* argument) {
+	if (argument == nullptr) {
+		throw InternalError("constructor argument handle is null");
+	}
+	return *argument;
+}
+
 // A published canonical shape is the authority for a compatibility reader's
 // pointee. Bind a declaration entity when the syntax has not been stamped yet:
 // that is published declaration identity, not a spelling lookup. Only nominal
@@ -1298,8 +1312,9 @@ private:
 		ctor_op.resolved_constructor = resolved_ctor;
 		const std::span<const ASTNode> ctor_params = resolved_ctor ? resolved_ctor->parameter_nodes() : std::span<const ASTNode>();
 		size_t arg_index = 0;
-		for (const auto& arg : args) {
-			if (!arg.template is<ExpressionNode>()) {
+		for (const auto& arg_handle : args) {
+			const ASTNode& arg = derefAstArgument(arg_handle);
+			if (!arg.is<ExpressionNode>()) {
 				throw InternalError(std::string("Constructor argument is not an expression at index ") + std::to_string(arg_index));
 			}
 
@@ -1317,7 +1332,7 @@ private:
 				if (param_type && (param_type->is_reference() || param_type->is_rvalue_reference())) {
 					arg_context = ExpressionContext::LValueAddress;
 				}
-				ExprResult argument_result = visitExpressionNode(arg.template as<ExpressionNode>(), arg_context);
+				ExprResult argument_result = visitExpressionNode(arg.as<ExpressionNode>(), arg_context);
 				if (param_type) {
 					const TypeCategory param_base_type = param_type->type();
 					if (resolved_ctor && param_type->pointer_depth() == 0 &&

@@ -16,7 +16,7 @@ constexpr bool isIntegralConversionType(TypeCategory category) {
 
 [[noreturn]] void throwNarrowingNewBraceInitDiagnostic(
 	CompileContext& context,
-	const Token& token,
+	const SourceLocation& location,
 	TypeCategory source,
 	TypeCategory target) {
 	std::string_view source_name = getTypeName(source);
@@ -39,7 +39,7 @@ constexpr bool isIntegralConversionType(TypeCategory category) {
 		context.diagnostics(),
 		DiagnosticId::NarrowingConversionInListInitialization,
 		DiagnosticSeverity::Error,
-		SourceLocation::fromToken(token),
+		location,
 		message,
 		{});
 }
@@ -51,31 +51,57 @@ bool heapArrayNeedsCookie(const StructTypeInfo& record) {
 	return (record.has_vtable && hasStructVirtualDestructor(&record)) || (record.hasDestructor() && !hasStructTrivialDestructor(&record));
 }
 
-// Point initializer diagnostics at the clause that triggered them when the AST
-// kept a token; a braced clause inherits the token of its first nested clause.
-std::optional<Token> initializerClauseToken(const ASTNode& clause) {
-	if (clause.is<ExpressionNode>()) {
-		const ExpressionNode& expression = clause.as<ExpressionNode>();
-		if (const auto* numeric = std::get_if<NumericLiteralNode>(&expression)) {
-			return numeric->source_token();
+// The plan is an ExprId-keyed view over two FrontendContext-owned arenas. Every
+// index it publishes is checked before lowering touches an arena, so a stale or
+// malformed publication fails closed instead of reading unrelated objects.
+template <typename LeafArena, typename ArgumentArena>
+void validateNewExpressionInitializerPlan(const SemanticNewExpressionFact& allocation,
+	const SemanticNewExpressionInitializerFact& plan, const LeafArena& leaves, const ArgumentArena& arguments, bool is_array) {
+	if (plan.expression != allocation.expression) {
+		throw InternalError("new-expression initializer plan has a different ExprId than the allocation fact");
+	}
+	if (hasFlag(plan.flags, SemanticNewExpressionInitializerPlanFlags::IsArray) != is_array) {
+		throw InternalError("new-expression initializer plan array form does not match the syntax");
+	}
+	const uint64_t leaf_end = static_cast<uint64_t>(plan.leaf_start) + plan.leaf_count;
+	if (leaf_end > leaves.size()) {
+		throw InternalError("new-expression initializer plan leaf range is outside the arena");
+	}
+	const bool bound_known = !is_array || allocation.hasConstantLeafCount();
+	if (bound_known) {
+		const uint64_t expected_total = is_array ? static_cast<uint64_t>(allocation.total_leaf_count) : 1;
+		if (plan.total_leaf_count != expected_total) {
+			throw InternalError("new-expression initializer plan total leaf count does not match the allocation fact");
 		}
-		if (const auto* identifier = std::get_if<IdentifierNode>(&expression)) {
-			return identifier->identifier_token();
+	} else if (plan.total_leaf_count != 0) {
+		throw InternalError("new-expression initializer plan has a leaf count without a constant bound");
+	}
+	if (plan.value_initialized_from < plan.leaf_count ||
+		(bound_known && plan.value_initialized_from > plan.total_leaf_count)) {
+		throw InternalError("new-expression initializer plan trailing run overlaps explicit leaves");
+	}
+	if (hasFlag(plan.flags, SemanticNewExpressionInitializerPlanFlags::HasTrailingValueInit) &&
+		(!is_array || !bound_known || plan.value_initialized_from >= plan.total_leaf_count)) {
+		throw InternalError("new-expression initializer plan trailing run is empty");
+	}
+	for (uint32_t index = 0; index < plan.leaf_count; ++index) {
+		const SemanticNewExpressionInitializerLeaf& leaf = leaves[plan.leaf_start + index];
+		if (leaf.leaf_index != index || (bound_known && leaf.leaf_index >= plan.total_leaf_count)) {
+			throw InternalError("new-expression initializer leaf index is out of range");
 		}
-		if (const auto* string_literal = std::get_if<StringLiteralNode>(&expression)) {
-			return string_literal->source_token();
+		const uint64_t argument_end = static_cast<uint64_t>(leaf.argument_start) + leaf.argument_count;
+		if (argument_end > arguments.size()) {
+			throw InternalError("new-expression initializer argument range is outside the arena");
 		}
-		if (const auto* constructor_call = std::get_if<ConstructorCallNode>(&expression)) {
-			return constructor_call->called_from();
+		const bool value_initialized = hasFlag(leaf.flags, SemanticNewExpressionInitializerFlags::ValueInitialized);
+		const bool explicit_arguments = hasFlag(leaf.flags, SemanticNewExpressionInitializerFlags::HasExplicitArguments);
+		const bool uses_constructor = hasFlag(leaf.flags, SemanticNewExpressionInitializerFlags::UsesConstructor);
+		if ((value_initialized && (explicit_arguments || uses_constructor)) ||
+			explicit_arguments != (leaf.argument_count != 0) ||
+			uses_constructor != (leaf.constructor != nullptr)) {
+			throw InternalError("new-expression initializer leaf flags disagree with its payload");
 		}
 	}
-	if (clause.is<InitializerListNode>()) {
-		const std::span<const ASTNode> nested = clause.as<InitializerListNode>().initializers();
-		if (!nested.empty()) {
-			return initializerClauseToken(nested.front());
-		}
-	}
-	return std::nullopt;
 }
 
 } // namespace
@@ -105,30 +131,186 @@ ExprResult AstToIr::generateNewExpressionIr(const ExpressionNode& node, const Ne
 	}
 	const int size_in_bits = static_cast<int>(allocation_fact->leaf_size_bits * allocation_fact->alias_extent_count);
 	const bool constructs_record = type_spec.category() == TypeCategory::Struct && pointer_depth == 0;
+	const SourceLocation type_location = SourceLocation::fromToken(type_spec.token());
+	const size_t leaf_stride = static_cast<size_t>(allocation_fact->leaf_size_bits / 8);
+	const bool has_initializers = !newExpr.constructor_args().empty() || newExpr.has_value_init() || newExpr.is_brace_init();
+	const TypeInfo* allocated_info = constructs_record ? tryGetTypeInfo(type_spec.type_index()) : nullptr;
+	const StructTypeInfo* record_info = allocated_info != nullptr ? allocated_info->getStructInfo() : nullptr;
+
+	FrontendContext& frontend_context = requireFrontendContext();
+	const auto& leaves = frontend_context.newExpressionInitializerLeaves();
+	const auto& argument_handles = frontend_context.newExpressionInitializerArguments();
+	const SemanticNewExpressionInitializerFact* plan = nullptr;
+	if (has_initializers) {
+		plan = sema_.getPublishedNewExpressionInitializerFacts(node);
+		if (plan == nullptr) {
+			throw InternalError("sema-normalized new-expression with initializers has no published initializer plan");
+		}
+		validateNewExpressionInitializerPlan(*allocation_fact, *plan, leaves, argument_handles, newExpr.is_array());
+	}
 
 	// Create a temporary variable for the result (pointer to allocated memory)
 	TempVar result_var = var_counter.next();
-	auto emit_scalar_new_initializer = [&](TempVar pointer_var) {
+
+	// The plan's argument handles index a pinned, non-contiguous arena, so copy
+	// the small per-leaf handle run before handing it to the shared emitters.
+	auto collectPlanArguments = [&](const SemanticNewExpressionInitializerLeaf& leaf) {
+		std::vector<const ASTNode*> result;
+		result.reserve(leaf.argument_count);
+		for (uint32_t index = 0; index < leaf.argument_count; ++index) {
+			result.push_back(argument_handles[leaf.argument_start + index]);
+		}
+		return result;
+	};
+
+	auto emitLeafPointer = [&](TempVar base_ptr, uint64_t leaf_index) {
+		if (leaf_index == 0) {
+			return base_ptr;
+		}
+		TempVar element_ptr = var_counter.next();
+		BinaryOp offset_op{
+			.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, base_ptr),
+			.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, leaf_index * static_cast<uint64_t>(leaf_stride)),
+			.result = element_ptr,
+		};
+		ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(offset_op), Token()));
+		return element_ptr;
+	};
+
+	auto emitDefaultConstructorAt = [&](TempVar object_ptr, const StructTypeInfo& struct_info) {
+		ConstructorCallOp ctor_op;
+		ctor_op.object = object_ptr;
+		ctor_op.is_heap_allocated = true;
+		fillInDefaultConstructorArguments(ctor_op, struct_info);
+		finalizeConstructorCallOp(ctor_op, struct_info, Token());
+		ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
+	};
+
+	auto emitAggregateLeafStores = [&](TempVar object_ptr, const StructTypeInfo& struct_info,
+		const std::vector<const ASTNode*>& arguments, const SourceLocation& location) {
+		if (arguments.size() > struct_info.members.size()) {
+			throw makeStructuredCompileError(context_->diagnostics(), DiagnosticId::TooManyInitializers, DiagnosticSeverity::Error,
+				location, "Too many initializers for aggregate type in new-expression", {});
+		}
+		InitializerListNode aggregate_init_list;
+		for (const ASTNode* argument : arguments) {
+			if (!argument->is<ExpressionNode>() && !argument->is<InitializerListNode>()) {
+				throw InternalError("Unsupported aggregate new initializer shape");
+			}
+			aggregate_init_list.add_initializer(*argument);
+		}
+		generateNestedMemberStores(struct_info, aggregate_init_list, std::variant<StringHandle, TempVar, LocalVarId>{object_ptr}, 0, true, Token());
+	};
+
+	auto emitArrayDefaultCtorLoop = [&](TempVar base_ptr, const TypedValue& start_index, const IrValue& end_index,
+		const StructTypeInfo& struct_info) {
+		static size_t new_array_counter = 0;
+		size_t loop_id = new_array_counter++;
+		auto loop_start = StringTable::createStringHandle(StringBuilder().append("new_arr_start_").append(loop_id));
+		auto loop_end = StringTable::createStringHandle(StringBuilder().append("new_arr_end_").append(loop_id));
+
+		TempVar i_var = var_counter.next();
+		ir_.addInstruction(IrInstruction(IrOpcode::Assignment, AssignmentOp{
+																			   .result = i_var,
+																			   .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
+																			   .rhs = start_index,
+																		   },
+												 Token()));
+
+		ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_start}, Token()));
+
+		TempVar cmp_var = var_counter.next();
+		ir_.addInstruction(IrInstruction(IrOpcode::UnsignedLessThan, BinaryOp{
+																					 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
+																					 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, end_index),
+																					 .result = cmp_var,
+																				 },
+												 Token()));
+
+		CondBranchOp cond;
+		cond.label_false = loop_end;
+		cond.condition = makeTypedValue(TypeCategory::Bool, SizeInBits{1}, cmp_var);
+		auto loop_body = StringTable::createStringHandle(StringBuilder().append("new_arr_body_").append(loop_id));
+		cond.label_true = loop_body;
+		ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(cond), Token()));
+
+		ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_body}, Token()));
+
+		TempVar offset_var = var_counter.next();
+		ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{
+																		 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
+																		 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(leaf_stride)),
+																		 .result = offset_var,
+																	 },
+												 Token()));
+
+		TempVar elem_ptr = var_counter.next();
+		ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
+																	.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, base_ptr),
+																	.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, offset_var),
+																	.result = elem_ptr,
+																},
+												 Token()));
+
+		emitDefaultConstructorAt(elem_ptr, struct_info);
+
+		ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
+																	.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
+																	.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 1ULL),
+																	.result = i_var,
+																},
+												 Token()));
+
+		ir_.addInstruction(IrInstruction(IrOpcode::Branch, BranchOp{.target_label = loop_start}, Token()));
+		ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_end}, Token()));
+	};
+
+	auto preparePublishedConstructor = [&](const ConstructorDeclarationNode* selected,
+		const std::vector<const ASTNode*>& arguments, const StructTypeInfo& struct_info) {
+		if (selected == nullptr) {
+			return static_cast<const ConstructorDeclarationNode*>(nullptr);
+		}
+		const ConstructorDeclarationNode* resolved = selected;
+		if (selected->has_template_parameters()) {
+			std::vector<TypeSpecifierNode> argument_types;
+			argument_types.reserve(arguments.size());
+			for (const ASTNode* argument : arguments) {
+				std::optional<TypeSpecifierNode> argument_type = buildCodegenOverloadResolutionArgType(*argument);
+				if (!argument_type.has_value()) {
+					throw InternalError("Published new-expression constructor template has an untyped argument");
+				}
+				argument_types.push_back(std::move(*argument_type));
+			}
+			bool ambiguous = false;
+			resolved = parser_.templateEngine().materializeMatchingConstructorTemplate(struct_info.name, struct_info, argument_types,
+				selected, ambiguous, TemplateEngine::ConstructorArgumentValidation::Validate);
+			if (ambiguous || resolved == nullptr) {
+				throw InternalError("Published new-expression constructor template could not be materialized");
+			}
+		}
+		if (!resolved->has_template_parameters() && resolved->is_materialized()) {
+			queueDeferredMemberFunctionFromNode(struct_info.name, ASTNode(resolved), struct_info.namespace_handle);
+		}
+		return resolved;
+	};
+
+	auto emitScalarLeaf = [&](TempVar object_ptr, const SemanticNewExpressionInitializerLeaf& leaf,
+		const std::vector<const ASTNode*>& arguments, const SourceLocation& location) {
 		if (constructs_record) {
 			return;
 		}
-
-		const auto& ctor_args = newExpr.constructor_args();
-		if (ctor_args.empty()) {
-			if (!newExpr.has_value_init()) {
-				return;
+		if (arguments.empty()) {
+			if (!hasFlag(leaf.flags, SemanticNewExpressionInitializerFlags::ValueInitialized)) {
+				throw InternalError("Published scalar new-expression leaf has no arguments and is not value-initialized");
 			}
-
 			TypedValue zero_init = makeTypedValue(allocated_type_enum, SizeInBits{size_in_bits}, 0ULL);
-			emitDereferenceStore(zero_init, allocated_type_enum, size_in_bits, pointer_var, Token());
+			emitDereferenceStore(zero_init, allocated_type_enum, size_in_bits, object_ptr, Token());
 			return;
 		}
-
-		if (ctor_args.size() > 1) {
+		if (arguments.size() > 1) {
 			FLASH_LOG(Codegen, Warning, "Scalar new initializer has extra arguments; using first");
 		}
-
-		ExprResult init_operands = visitExpressionNode(ctor_args[0].as<ExpressionNode>());
+		ExprResult init_operands = visitExpressionNode(arguments.front()->as<ExpressionNode>());
 		if (newExpr.is_brace_init()) {
 			std::optional<ConstExpr::EvalResult> constant_value;
 			ConstExpr::EvaluationContext ctx = makeEvalContext(symbol_table);
@@ -142,7 +324,7 @@ ExprResult AstToIr::generateNewExpressionIr(const ExpressionNode& node, const Ne
 					ctx.struct_info = struct_type_info->getStructInfo();
 				}
 			}
-			if (ConstExpr::EvalResult eval_result = ConstExpr::Evaluator::evaluate(ctor_args[0], ctx);
+			if (ConstExpr::EvalResult eval_result = ConstExpr::Evaluator::evaluate(*arguments.front(), ctx);
 				eval_result.success()) {
 				constant_value = std::move(eval_result);
 			}
@@ -150,110 +332,53 @@ ExprResult AstToIr::generateNewExpressionIr(const ExpressionNode& node, const Ne
 			TypeCategory source_category = BuiltinListInitNarrowing::effectiveScalarCategory(init_operands.category(), init_operands.type_index);
 			TypeCategory target_category = BuiltinListInitNarrowing::effectiveScalarCategory(type_spec.category(), type_spec.type_index());
 			if (BuiltinListInitNarrowing::isNarrowingConversion(source_category, target_category, constant_value)) {
-				throwNarrowingNewBraceInitDiagnostic(*context_, type_spec.token(), source_category, target_category);
+				throwNarrowingNewBraceInitDiagnostic(*context_, location, source_category, target_category);
 			}
 		}
 		init_operands = generateTypeConversion(init_operands, init_operands.category(), allocated_type_enum, Token());
 		TypedValue init_value = toTypedValue(init_operands);
-		emitDereferenceStore(init_value, allocated_type_enum, size_in_bits, pointer_var, Token());
+		emitDereferenceStore(init_value, allocated_type_enum, size_in_bits, object_ptr, Token());
 	};
-	auto is_aggregate_for_new_initialization = [](const StructTypeInfo& struct_info) {
-		for (const auto& func : struct_info.member_functions) {
-			if (func.is_constructor &&
-				func.function_decl.is<ConstructorDeclarationNode>() &&
-				!func.function_decl.as<ConstructorDeclarationNode>().is_implicit()) {
-				return false;
+
+	auto emitStructLeaf = [&](TempVar object_ptr, const SemanticNewExpressionInitializerLeaf& leaf,
+		const std::vector<const ASTNode*>& arguments, const SourceLocation& location, const StructTypeInfo& struct_info,
+		const void* binding_key) {
+		if (hasFlag(leaf.flags, SemanticNewExpressionInitializerFlags::ValueInitialized)) {
+			if (struct_info.hasAnyConstructor()) {
+				emitDefaultConstructorAt(object_ptr, struct_info);
+			}
+			return;
+		}
+		const ConstructorDeclarationNode* selected = leaf.constructor;
+		if (selected == nullptr && arguments.size() == 1 && arguments.front()->is<ExpressionNode>()) {
+			// Sema omits implicit copy/move winners from the plan by design. The
+			// class-level same-type query is sema-owned too, so use it only for a
+			// same-type source rather than re-running lowering-side resolution.
+			std::optional<TypeSpecifierNode> argument_type = tryBuildCodegenOverloadResolutionArgType(*arguments.front());
+			if (argument_type.has_value() && struct_info.isOwnTypeIndex(argument_type->type_index()) &&
+				argument_type->runtime_pointer_depth() == 0 && !argument_type->is_array()) {
+				SemanticConstructorSelectionDetails details;
+				selected = sema_.selectSameTypeConstructorForInitializer(*arguments.front(), struct_info,
+					sema_.expressionSourceValueCategory(*arguments.front()), CVQualifier::None, Token(), details);
 			}
 		}
-		return true;
-	};
-	auto emit_new_aggregate_member_stores = [&](TempVar pointer_var, const StructTypeInfo& struct_info) -> bool {
-		const auto& ctor_args = newExpr.constructor_args();
-		if (ctor_args.empty() ||
-			!is_aggregate_for_new_initialization(struct_info)) {
-			return false;
-		}
-		if (ctor_args.size() > struct_info.members.size()) {
-			throw makeStructuredCompileError(
-				context_->diagnostics(),
-				DiagnosticId::TooManyInitializers,
-				DiagnosticSeverity::Error,
-				SourceLocation::fromToken(type_spec.token()),
-				"Too many initializers for aggregate type in new-expression",
-				{});
-		}
-
-		InitializerListNode aggregate_init_list;
-		for (size_t member_idx = 0; member_idx < ctor_args.size(); ++member_idx) {
-			const ASTNode& argument = ctor_args[member_idx];
-			const StructMember& member = struct_info.members[member_idx];
-			if (!argument.is<ExpressionNode>() && !argument.is<InitializerListNode>()) {
-				throw InternalError("Unsupported aggregate new initializer shape for member '" +
-								   std::string(StringTable::getStringView(member.getName())) + "'");
-			}
-			aggregate_init_list.add_initializer(argument);
-		}
-		generateNestedMemberStores(
-			struct_info,
-			aggregate_init_list,
-			std::variant<StringHandle, TempVar, LocalVarId>{pointer_var},
-			0,
-			true,
-			Token());
-
-		return true;
-	};
-	auto emit_struct_new_initializer = [&](TempVar pointer_var, const StructTypeInfo& struct_info) {
-		const auto& ctor_args = newExpr.constructor_args();
-		if (ctor_args.empty()) {
-			if (!struct_info.hasAnyConstructor()) {
-				return;
-			}
-
+		if (selected != nullptr) {
+			const ConstructorDeclarationNode* resolved = preparePublishedConstructor(selected, arguments, struct_info);
 			ConstructorCallOp ctor_op;
-			ctor_op.object = pointer_var;
+			ctor_op.object = object_ptr;
 			ctor_op.is_heap_allocated = true;
-			fillInDefaultConstructorArguments(ctor_op, struct_info);
+			ctor_op.resolved_constructor = resolved;
+			appendConstructorCallArguments(ctor_op, resolved, std::span<const ASTNode* const>(arguments.data(), arguments.size()), Token(), binding_key);
 			finalizeConstructorCallOp(ctor_op, struct_info, Token());
 			ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
 			return;
 		}
-
 		if (!struct_info.hasUserDefinedConstructor()) {
-			if (emit_new_aggregate_member_stores(pointer_var, struct_info)) {
-				return;
-			}
-		}
-
-		const ConstructorDeclarationNode* resolved_ctor = nullptr;
-		if (ctor_args.size() == 1 && ctor_args[0].is<ExpressionNode>()) {
-			resolved_ctor = sema_.getPublishedInitializerConstructor(ctor_args[0]);
-		}
-		if (!resolved_ctor) {
-			resolved_ctor = resolveCodegenConstructorFromArgs(struct_info, ctor_args);
-		}
-		if (resolved_ctor) {
-			ConstructorCallOp ctor_op;
-			ctor_op.object = pointer_var;
-			ctor_op.is_heap_allocated = true;
-			ctor_op.resolved_constructor = resolved_ctor;
-			appendConstructorCallArguments(ctor_op, resolved_ctor, ctor_args, Token(), &newExpr);
-			finalizeConstructorCallOp(ctor_op, struct_info, Token());
-			ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
+			emitAggregateLeafStores(object_ptr, struct_info, arguments, location);
 			return;
 		}
-
-		if (emit_new_aggregate_member_stores(pointer_var, struct_info)) {
-			return;
-		}
-
-		throw makeStructuredCompileError(
-			context_->diagnostics(),
-			DiagnosticId::NoMatchingConstructor,
-			DiagnosticSeverity::Error,
-			SourceLocation::fromToken(type_spec.token()),
-			"No matching constructor found for new-expression",
-			{});
+		throw makeStructuredCompileError(context_->diagnostics(), DiagnosticId::NoMatchingConstructor, DiagnosticSeverity::Error,
+			location, "No matching constructor found for new-expression", {});
 	};
 
 	// Check if this is an array allocation (with or without placement)
@@ -270,464 +395,101 @@ ExprResult AstToIr::generateNewExpressionIr(const ExpressionNode& node, const Ne
 		}
 
 		ExprResult size_operands = visitExpressionNode(newExpr.size_expr()->as<ExpressionNode>());
+		const auto count = generateTypeConversion(size_operands, size_operands.category(), TypeCategory::UnsignedLongLong, Token());
+		IrValue count_value = toIrValue(count.value);
+		IrValue leaf_count_value = count_value;
+		const unsigned long long alias_extent_count = constructs_record ? allocation_fact->alias_extent_count : 1;
+		if (alias_extent_count > 1) {
+			const TempVar leaf_count = var_counter.next();
+			ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{
+				.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, count_value),
+				.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, alias_extent_count),
+				.result = leaf_count,
+			}, Token()));
+			leaf_count_value = leaf_count;
+		}
 
-		// Check if this is placement array new
 		if (newExpr.placement_address().has_value()) {
 			// Placement array new: new (address) Type[size]
-			// Check that placement_address is an ExpressionNode
 			if (!newExpr.placement_address()->is<ExpressionNode>()) {
 				FLASH_LOG(Codegen, Error, "Placement address is not an ExpressionNode");
 				return ExprResult{};
 			}
-
 			ExprResult address_operands = visitExpressionNode(newExpr.placement_address()->as<ExpressionNode>());
-
-			// Create PlacementNewOp for array
 			PlacementNewOp op;
 			op.result = result_var;
 			op.type_index = TypeIndex(type_spec.type_index().index(), allocated_type_enum);
 			op.size_in_bytes = size_in_bits / 8;
 			op.pointer_depth = PointerDepth{pointer_depth};
-			// Convert IrOperand to IrValue
 			op.address = toIrValue(address_operands.value);
-
 			ir_.addInstruction(IrInstruction(IrOpcode::PlacementNew, std::move(op), Token()));
-
-			// Handle array initializers for placement new arrays
-			// Initialize each array element with the provided initializers
-			const auto& array_inits = newExpr.constructor_args();
-			if (array_inits.size() > 0) {
-				// For struct types, call constructor for each element
-				if (constructs_record) {
-					TypeIndex type_index = type_spec.type_index();
-					if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
-						if (type_info->getStructInfo()) {
-							const StructTypeInfo* struct_info = type_info->getStructInfo();
-							size_t element_size = toSizeT(struct_info->sizeInBytes());
-
-							// Generate initialization for each element
-							for (size_t i = 0; i < array_inits.size(); ++i) {
-								const ASTNode& init = array_inits[i];
-
-								// Skip if the initializer is not supported
-								if (!init.is<InitializerListNode>() && !init.is<ExpressionNode>()) {
-									FLASH_LOG(Codegen, Warning, "Unsupported array initializer type, skipping element ", i);
-									continue;
-								}
-
-								// Calculate offset for this element: base_pointer + i * element_size
-								TempVar element_ptr = var_counter.next();
-
-								// Generate: element_ptr = result_var + (i * element_size)
-								BinaryOp offset_op{
-									.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, result_var),
-									.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(i * element_size)),
-									.result = element_ptr,
-								};
-								ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(offset_op), Token()));
-
-								// Check if initializer is a brace initializer list
-								if (init.is<InitializerListNode>()) {
-									const InitializerListNode& init_list = init.as<InitializerListNode>();
-
-									// If struct has a constructor, call it with initializer list elements
-									if (struct_info->hasAnyConstructor()) {
-										ConstructorCallOp ctor_op;
-										ctor_op.object = element_ptr;
-										ctor_op.is_heap_allocated = true;
-										if (init_list.initializers().empty()) {
-											fillInDefaultConstructorArguments(ctor_op, *struct_info);
-										} else {
-											const ConstructorDeclarationNode* resolved_ctor =
-												resolveCodegenConstructorFromArgs(*struct_info, init_list.initializers());
-											appendConstructorCallArguments(ctor_op, resolved_ctor, init_list.initializers(), Token());
-										}
-										finalizeConstructorCallOp(ctor_op, *struct_info, Token());
-
-										ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
-									}
-								} else if (init.is<ExpressionNode>()) {
-									// Handle direct expression initializer
-									FLASH_LOG(Codegen, Warning, "Array element initialized with expression, not initializer list");
-								} else {
-									FLASH_LOG(Codegen, Warning, "Unexpected array initializer type");
-								}
-							}
-						}
-					}
-				} else {
-					// For primitive types, initialize each element
-					size_t element_size = size_in_bits / 8;
-
-					for (size_t i = 0; i < array_inits.size(); ++i) {
-						const ASTNode& init = array_inits[i];
-
-						if (init.is<ExpressionNode>()) {
-							// Calculate offset for this element
-							TempVar element_ptr = var_counter.next();
-
-							// Generate: element_ptr = result_var + (i * element_size)
-							BinaryOp offset_op{
-								.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, result_var),
-								.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(i * element_size)),
-								.result = element_ptr,
-							};
-							ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(offset_op), Token()));
-
-							// Evaluate the initializer expression
-							ExprResult init_operands = visitExpressionNode(init.as<ExpressionNode>());
-							TypedValue init_value = toTypedValue(init_operands);
-							emitDereferenceStore(init_value, allocated_type_enum, size_in_bits, element_ptr, Token());
-						}
-					}
-				}
-			}
 		} else {
-			// Regular heap-allocated array: new Type[size]
-			// Emit a default-constructor loop over [start_index, end_index) with the
-			// given stride. The no-initializer path uses start_index == 0; the
-			// alias initializer path uses the number of leaves already initialized.
-			auto emit_array_default_ctor_loop = [&](TempVar base_ptr, const TypedValue& start_index, const IrValue& end_index, size_t element_size,
-				const StructTypeInfo& struct_info) {
-				static size_t new_array_counter = 0;
-				size_t loop_id = new_array_counter++;
-				auto loop_start = StringTable::createStringHandle(StringBuilder().append("new_arr_start_").append(loop_id));
-				auto loop_end = StringTable::createStringHandle(StringBuilder().append("new_arr_end_").append(loop_id));
-
-				TempVar i_var = var_counter.next();
-				ir_.addInstruction(IrInstruction(IrOpcode::Assignment, AssignmentOp{
-																			   .result = i_var,
-																			   .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																			   .rhs = start_index,
-																		   },
-												 Token()));
-
-				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_start}, Token()));
-
-				TempVar cmp_var = var_counter.next();
-				ir_.addInstruction(IrInstruction(IrOpcode::UnsignedLessThan, BinaryOp{
-																					 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																					 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, end_index),
-																					 .result = cmp_var,
-																				 },
-												 Token()));
-
-				CondBranchOp cond;
-				cond.label_true = loop_start;
-				cond.label_false = loop_end;
-				cond.condition = makeTypedValue(TypeCategory::Bool, SizeInBits{1}, cmp_var);
-				auto loop_body = StringTable::createStringHandle(StringBuilder().append("new_arr_body_").append(loop_id));
-				cond.label_true = loop_body;
-				ir_.addInstruction(IrInstruction(IrOpcode::ConditionalBranch, std::move(cond), Token()));
-
-				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_body}, Token()));
-
-				TempVar offset_var = var_counter.next();
-				ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{
-																		 .lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																		 .rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(element_size)),
-																		 .result = offset_var,
-																	 },
-												 Token()));
-
-				TempVar elem_ptr = var_counter.next();
-				ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
-																	.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, base_ptr),
-																	.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, offset_var),
-																	.result = elem_ptr,
-																},
-												 Token()));
-
-				ConstructorCallOp ctor_op;
-				ctor_op.object = elem_ptr;
-				ctor_op.is_heap_allocated = true;
-				fillInDefaultConstructorArguments(ctor_op, struct_info);
-				finalizeConstructorCallOp(ctor_op, struct_info, Token());
-				ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
-
-				ir_.addInstruction(IrInstruction(IrOpcode::Add, BinaryOp{
-																	.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, i_var),
-																	.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 1ULL),
-																	.result = i_var,
-																},
-												 Token()));
-
-				ir_.addInstruction(IrInstruction(IrOpcode::Branch, BranchOp{.target_label = loop_start}, Token()));
-				ir_.addInstruction(IrInstruction(IrOpcode::Label, LabelOp{.label_name = loop_end}, Token()));
-			};
-
-			// Construct one leaf at leaf_index with the supplied constructor arguments.
-			// An empty argument span value-initializes the leaf with its default ctor.
-			// Aggregate leaves without a constructor are left alone, matching the
-			// non-alias path, instead of finalizing an op with a null ctor.
-			auto emit_array_alias_leaf_ctor = [&](TempVar base_ptr, unsigned long long leaf_index, std::span<const ASTNode> ctor_args, size_t leaf_size,
-				const StructTypeInfo& struct_info, const Token& source_token) {
-				if (!struct_info.hasAnyConstructor()) {
-					return;
-				}
-				TempVar element_ptr = var_counter.next();
-				BinaryOp offset_op{
-					.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, base_ptr),
-					.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, leaf_index * static_cast<unsigned long long>(leaf_size)),
-					.result = element_ptr,
-				};
-				ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(offset_op), Token()));
-
-				ConstructorCallOp ctor_op;
-				ctor_op.object = element_ptr;
-				ctor_op.is_heap_allocated = true;
-				if (ctor_args.empty()) {
-					fillInDefaultConstructorArguments(ctor_op, struct_info);
-				} else {
-					const ConstructorDeclarationNode* resolved_ctor = resolveCodegenConstructorFromArgs(struct_info, ctor_args);
-					if (!resolved_ctor) {
-						return;
-					}
-					appendConstructorCallArguments(ctor_op, resolved_ctor, ctor_args, source_token);
-				}
-				finalizeConstructorCallOp(ctor_op, struct_info, source_token);
-				ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), source_token));
-			};
-
-			// Create HeapAllocArrayOp
 			HeapAllocArrayOp op;
 			op.result = result_var;
 			op.type_index = TypeIndex(type_spec.type_index().index(), allocated_type_enum);
 			op.size_in_bytes = size_in_bits / 8;
 			op.pointer_depth = PointerDepth{pointer_depth};
-			// Convert IrOperand to IrValue for count
-			const auto count = generateTypeConversion(size_operands, size_operands.category(), TypeCategory::UnsignedLongLong, Token());
-			IrValue count_value = op.count = toIrValue(count.value);
-
-			// The constant outer bound is a sema-owned fact. Lowering does not
-			// re-evaluate the size expression for the initializer leaf bound.
-
-			// Check if struct type needs a cookie (has destructor)
-			bool needs_ctor_loop = false;
-			const StructTypeInfo* array_struct_info = nullptr;
-			if (constructs_record) {
-				TypeIndex type_index = type_spec.type_index();
-				if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
-					if (const auto* record = type_info->getStructInfo()) {
-						array_struct_info = record;
-						needs_ctor_loop = record->hasAnyConstructor();
-						op.needs_cookie = heapArrayNeedsCookie(*record) || requestImplicitDestructor(*record);
-					}
-				}
-			}
-
-			const auto& array_inits = newExpr.constructor_args();
-			// A class-type array alias denotes N arrays of E leaf objects. Keep the
-			// allocation bytes unchanged but describe them as N*E leaf elements so
-			// the constructor loop, the delete[] cookie and the sized delete all
-			// walk the same objects with the leaf stride. Initializer clauses are
-			// mapped to those leaves below, so every leaf is constructed exactly
-			// once and the cookie never outlives the objects it destroys.
-			IrValue element_count_value = count_value;
-			const unsigned long long alias_extent_count = constructs_record ? allocation_fact->alias_extent_count : 1;
+			op.count = leaf_count_value;
 			if (alias_extent_count > 1) {
-				const TempVar element_count = var_counter.next();
-				ir_.addInstruction(IrInstruction(IrOpcode::Multiply, BinaryOp{
-					.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, count_value),
-					.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, alias_extent_count),
-					.result = element_count,
-				}, Token()));
-				element_count_value = element_count;
-				op.count = element_count_value;
 				op.size_in_bytes = static_cast<int>(allocation_fact->leaf_size_bits / 8);
 			}
-
-			ir_.addInstruction(IrInstruction(IrOpcode::HeapAllocArray, std::move(op), Token()));
-
-			// Handle array initializers for heap-allocated arrays
-			if (array_inits.size() > 0) {
-				// For struct types, call constructor for each element
-				if (constructs_record) {
-					TypeIndex type_index = type_spec.type_index();
-					if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
-						if (type_info->getStructInfo()) {
-							const StructTypeInfo* struct_info = type_info->getStructInfo();
-							size_t element_size = toSizeT(struct_info->sizeInBytes());
-
-							if (alias_extent_count > 1) {
-								// [dcl.init.aggr] brace elision: a braced clause explicitly initializes
-								// one A = T[E] element, while an unbraced expression initializes one leaf
-								// and later unbraced clauses keep filling that element's leaves. Leaves a
-								// clause does not cover are value-initialized; the trailing loop fills any
-								// alias element left without a clause. The leaf bound is sema-owned.
-								if (!allocation_fact->hasConstantLeafCount()) {
-									throw CompileError("Brace-initialized array alias in new-expression requires a constant array size to bound initializer stores");
-								}
-								const unsigned long long total_leaves = allocation_fact->total_leaf_count;
-								const auto throwTooManyInitializers = [&](const ASTNode& clause, std::string_view message) {
-									const Token token = initializerClauseToken(clause).value_or(type_spec.token());
-									throw makeStructuredCompileError(
-										context_->diagnostics(),
-										DiagnosticId::TooManyInitializers,
-										DiagnosticSeverity::Error,
-										SourceLocation::fromToken(token),
-										message,
-										{});
-								};
-								// Check every leaf index before emitting its store. This covers both
-								// excessive alias elements and brace-elided leaves past N*E.
-								const auto checkLeafIndex = [&](unsigned long long leaf_index, unsigned long long offset, const ASTNode& clause) {
-									if (leaf_index >= total_leaves || offset >= total_leaves - leaf_index) {
-										throwTooManyInitializers(clause, "Too many initializers for array alias");
-									}
-								};
-								unsigned long long leaf_cursor = 0;
-								size_t clause_index = 0;
-								bool elision_active = false;
-								while (clause_index < array_inits.size()) {
-									const ASTNode& clause = array_inits[clause_index];
-									const Token clause_token = initializerClauseToken(clause).value_or(type_spec.token());
-									if (!elision_active && clause.is<InitializerListNode>()) {
-										const std::span<const ASTNode> nested = clause.as<InitializerListNode>().initializers();
-										if (static_cast<unsigned long long>(nested.size()) > alias_extent_count) {
-											throwTooManyInitializers(nested[static_cast<size_t>(alias_extent_count)], "Too many initializers for array alias element");
-										}
-										for (size_t j = 0; j < nested.size(); ++j) {
-											checkLeafIndex(leaf_cursor, j, nested[j]);
-											const ASTNode& leaf_init = nested[j];
-											const Token leaf_token = initializerClauseToken(leaf_init).value_or(clause_token);
-											if (leaf_init.is<InitializerListNode>()) {
-												emit_array_alias_leaf_ctor(result_var, leaf_cursor + j, leaf_init.as<InitializerListNode>().initializers(),
-													element_size, *struct_info, leaf_token);
-											} else if (leaf_init.is<ExpressionNode>()) {
-												emit_array_alias_leaf_ctor(result_var, leaf_cursor + j, std::span<const ASTNode>(&leaf_init, 1),
-													element_size, *struct_info, leaf_token);
-											} else {
-												throw InternalError("Unsupported array alias element initializer");
-											}
-										}
-										for (size_t j = nested.size(); static_cast<unsigned long long>(j) < alias_extent_count; ++j) {
-											checkLeafIndex(leaf_cursor, j, clause);
-											emit_array_alias_leaf_ctor(result_var, leaf_cursor + j, std::span<const ASTNode>(), element_size, *struct_info, clause_token);
-										}
-										leaf_cursor += alias_extent_count;
-										++clause_index;
-										elision_active = false;
-										continue;
-									}
-									// Brace elision: this clause initializes exactly one leaf.
-									checkLeafIndex(leaf_cursor, 0, clause);
-									if (clause.is<InitializerListNode>()) {
-										emit_array_alias_leaf_ctor(result_var, leaf_cursor, clause.as<InitializerListNode>().initializers(),
-											element_size, *struct_info, clause_token);
-									} else if (clause.is<ExpressionNode>()) {
-										emit_array_alias_leaf_ctor(result_var, leaf_cursor, std::span<const ASTNode>(&clause, 1), element_size, *struct_info, clause_token);
-									} else {
-										throw InternalError("Unsupported array alias initializer");
-									}
-									++leaf_cursor;
-									++clause_index;
-									elision_active = (leaf_cursor % alias_extent_count) != 0;
-								}
-								emit_array_default_ctor_loop(result_var, makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, leaf_cursor),
-									element_count_value, element_size, *struct_info);
-							} else {
-								for (size_t i = 0; i < array_inits.size(); ++i) {
-									const ASTNode& init = array_inits[i];
-
-									// Skip if the initializer is not supported
-									if (!init.is<InitializerListNode>() && !init.is<ExpressionNode>()) {
-										FLASH_LOG(Codegen, Warning, "Unsupported array initializer type in heap array, skipping element ", i);
-										continue;
-									}
-
-									TempVar element_ptr = var_counter.next();
-									BinaryOp offset_op{
-										.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, result_var),
-										.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(i * element_size)),
-										.result = element_ptr,
-									};
-									ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(offset_op), Token()));
-
-									if (init.is<InitializerListNode>() && struct_info->hasAnyConstructor()) {
-										const InitializerListNode& init_list = init.as<InitializerListNode>();
-										ConstructorCallOp ctor_op;
-										ctor_op.object = element_ptr;
-										ctor_op.is_heap_allocated = true;
-										if (init_list.initializers().empty()) {
-											fillInDefaultConstructorArguments(ctor_op, *struct_info);
-										} else {
-											const ConstructorDeclarationNode* resolved_ctor =
-												resolveCodegenConstructorFromArgs(*struct_info, init_list.initializers());
-											appendConstructorCallArguments(ctor_op, resolved_ctor, init_list.initializers(), Token());
-										}
-										finalizeConstructorCallOp(ctor_op, *struct_info, Token());
-
-										ir_.addInstruction(IrInstruction(IrOpcode::ConstructorCall, std::move(ctor_op), Token()));
-									}
-								}
-							}
-						}
-					}
-				} else {
-					// For primitive types, initialize each element
-					size_t element_size = size_in_bits / 8;
-					for (size_t i = 0; i < array_inits.size(); ++i) {
-						const ASTNode& init = array_inits[i];
-						if (init.is<ExpressionNode>()) {
-							TempVar element_ptr = var_counter.next();
-							BinaryOp offset_op{
-								.lhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, result_var),
-								.rhs = makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, static_cast<unsigned long long>(i * element_size)),
-								.result = element_ptr,
-							};
-							ir_.addInstruction(IrInstruction(IrOpcode::Add, std::move(offset_op), Token()));
-
-							ExprResult init_operands = visitExpressionNode(init.as<ExpressionNode>());
-							TypedValue init_value = toTypedValue(init_operands);
-							emitDereferenceStore(init_value, allocated_type_enum, size_in_bits, element_ptr, Token());
-						}
-					}
-				}
-			} else if (needs_ctor_loop && array_struct_info) {
-				// No explicit initializers: emit a loop calling the default constructor for each element
-				emit_array_default_ctor_loop(result_var, makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, 0ULL),
-					element_count_value, toSizeT(array_struct_info->sizeInBytes()), *array_struct_info);
+			if (record_info != nullptr) {
+				op.needs_cookie = heapArrayNeedsCookie(*record_info) || requestImplicitDestructor(*record_info);
 			}
+			ir_.addInstruction(IrInstruction(IrOpcode::HeapAllocArray, std::move(op), Token()));
+		}
+
+		// Sema's plan describes every leaf that has an initializer clause, plus
+		// the start of the trailing value-initialization run. Lowering emits the
+		// stores and constructor calls; it no longer maps clauses to leaves.
+		if (plan != nullptr) {
+			for (uint32_t index = 0; index < plan->leaf_count; ++index) {
+				const SemanticNewExpressionInitializerLeaf& leaf = leaves[plan->leaf_start + index];
+				const std::vector<const ASTNode*> arguments = collectPlanArguments(leaf);
+				const SourceLocation location = leaf.source_location.is_valid() ? leaf.source_location : type_location;
+				const TempVar object_ptr = emitLeafPointer(result_var, leaf.leaf_index);
+				if (constructs_record && record_info != nullptr) {
+					emitStructLeaf(object_ptr, leaf, arguments, location, *record_info, nullptr);
+				} else if (!constructs_record) {
+					emitScalarLeaf(object_ptr, leaf, arguments, location);
+				}
+			}
+		}
+		const bool emit_trailing = record_info != nullptr && record_info->hasAnyConstructor() &&
+			(plan == nullptr || hasFlag(plan->flags, SemanticNewExpressionInitializerPlanFlags::HasTrailingValueInit));
+		if (emit_trailing) {
+			const uint64_t trailing_from = plan != nullptr ? plan->value_initialized_from : 0;
+			emitArrayDefaultCtorLoop(result_var, makeTypedValue(TypeCategory::UnsignedLongLong, SizeInBits{64}, trailing_from),
+				leaf_count_value, *record_info);
 		}
 	} else if (newExpr.placement_address().has_value()) {
 		// Single object placement new: new (address) Type or new (address) Type(args)
-		// Evaluate the placement address expression
 		ExprResult address_operands = visitExpressionNode(newExpr.placement_address()->as<ExpressionNode>());
-
-		// Create PlacementNewOp
 		PlacementNewOp op;
 		op.result = result_var;
 		op.type_index = TypeIndex(type_spec.type_index().index(), allocated_type_enum);
 		op.size_in_bytes = size_in_bits / 8;
 		op.pointer_depth = PointerDepth{pointer_depth};
-		// Convert IrOperand to IrValue
 		op.address = toIrValue(address_operands.value);
-
 		ir_.addInstruction(IrInstruction(IrOpcode::PlacementNew, std::move(op), Token()));
 
-		// If this is a struct type with a constructor, generate constructor call
-		if (constructs_record) {
-			TypeIndex type_index = type_spec.type_index();
-			if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
-					if (type_info->getStructInfo()) {
-					// Check if this is an abstract class
-					if (type_info->getStructInfo()->is_abstract) {
-						throw makeStructuredCompileError(
-							context_->diagnostics(),
-							DiagnosticId::AbstractClassInstantiation,
-							DiagnosticSeverity::Error,
-							SourceLocation::fromToken(type_spec.token()),
-							std::string("Cannot instantiate abstract class '") + std::string(StringTable::getStringView(type_info->name())) + "'",
-							{});
-					}
-
-					emit_struct_new_initializer(result_var, *type_info->getStructInfo());
-				}
-			}
+		if (record_info != nullptr && record_info->is_abstract) {
+			throw makeStructuredCompileError(context_->diagnostics(), DiagnosticId::AbstractClassInstantiation, DiagnosticSeverity::Error,
+				type_location, StringBuilder().append("Cannot instantiate abstract class '")
+					.append(StringTable::getStringView(allocated_info->name())).append("'").commit(), {});
 		}
-
-		emit_scalar_new_initializer(result_var);
+		if (plan != nullptr) {
+			const SemanticNewExpressionInitializerLeaf& leaf = leaves[plan->leaf_start];
+			const std::vector<const ASTNode*> arguments = collectPlanArguments(leaf);
+			const SourceLocation location = leaf.source_location.is_valid() ? leaf.source_location : type_location;
+			if (constructs_record && record_info != nullptr) {
+				emitStructLeaf(result_var, leaf, arguments, location, *record_info, &newExpr);
+			} else if (!constructs_record) {
+				emitScalarLeaf(result_var, leaf, arguments, location);
+			}
+		} else if (record_info != nullptr && record_info->hasAnyConstructor()) {
+			emitDefaultConstructorAt(result_var, *record_info);
+		}
 	} else {
 		// Single object allocation: new Type or new Type(args)
 		HeapAllocOp op;
@@ -735,31 +497,25 @@ ExprResult AstToIr::generateNewExpressionIr(const ExpressionNode& node, const Ne
 		op.type_index = TypeIndex(type_spec.type_index().index(), allocated_type_enum);
 		op.size_in_bytes = size_in_bits / 8;
 		op.pointer_depth = PointerDepth{pointer_depth};
-
 		ir_.addInstruction(IrInstruction(IrOpcode::HeapAlloc, std::move(op), Token()));
 
-		// If this is a struct type with a constructor, generate constructor call
-		if (constructs_record) {
-			TypeIndex type_index = type_spec.type_index();
-			if (const TypeInfo* type_info = tryGetTypeInfo(type_index)) {
-				if (type_info->getStructInfo()) {
-					// Check if this is an abstract class
-					if (type_info->getStructInfo()->is_abstract) {
-						throw makeStructuredCompileError(
-							context_->diagnostics(),
-							DiagnosticId::AbstractClassInstantiation,
-							DiagnosticSeverity::Error,
-							SourceLocation::fromToken(type_spec.token()),
-							std::string("Cannot instantiate abstract class '") + std::string(StringTable::getStringView(type_info->name())) + "'",
-							{});
-					}
-
-					emit_struct_new_initializer(result_var, *type_info->getStructInfo());
-				}
-			}
+		if (record_info != nullptr && record_info->is_abstract) {
+			throw makeStructuredCompileError(context_->diagnostics(), DiagnosticId::AbstractClassInstantiation, DiagnosticSeverity::Error,
+				type_location, StringBuilder().append("Cannot instantiate abstract class '")
+					.append(StringTable::getStringView(allocated_info->name())).append("'").commit(), {});
 		}
-
-		emit_scalar_new_initializer(result_var);
+		if (plan != nullptr) {
+			const SemanticNewExpressionInitializerLeaf& leaf = leaves[plan->leaf_start];
+			const std::vector<const ASTNode*> arguments = collectPlanArguments(leaf);
+			const SourceLocation location = leaf.source_location.is_valid() ? leaf.source_location : type_location;
+			if (constructs_record && record_info != nullptr) {
+				emitStructLeaf(result_var, leaf, arguments, location, *record_info, &newExpr);
+			} else if (!constructs_record) {
+				emitScalarLeaf(result_var, leaf, arguments, location);
+			}
+		} else if (record_info != nullptr && record_info->hasAnyConstructor()) {
+			emitDefaultConstructorAt(result_var, *record_info);
+		}
 	}
 
 	// Return the pointer value produced by operator new / placement new.
