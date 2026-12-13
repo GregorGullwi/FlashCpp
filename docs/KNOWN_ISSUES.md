@@ -1399,11 +1399,15 @@ Gate 1 remains open on these active gaps:
   select the first lookup result. Callback arguments without a published
   target can still be rebound by name during template body replay.
 - Itanium class-template arguments that point to members still need
-  conversion-path identity for base-to-derived adjustments. Null values,
+  conversion-path identity for base-to-derived adjustments. Null arguments
+  with non-builtin field or return types remain on compatibility paths.
+  Other unsupported shapes include
   nested or specialized declaring classes, deduced or packed parameters,
-  operators, and cv/ref-qualified, variadic or non-builtin-parameter methods
-  remain on compatibility paths. A missing member ordinal or declaring
-  class identity also prevents canonical encoding.
+  operators, and cv/ref-qualified, variadic or non-builtin-parameter methods.
+  A missing member ordinal prevents encoding a non-null address.
+- COFF class-template owners still lack canonical encodings for non-null
+  object, function and member addresses. Null data-member pointers need
+  published class properties and virtual-base layout to select the MSVC value.
 - Out-of-line member definitions of a class template are sometimes not emitted
   (a constructor definition can be missing and the link fails), out-of-line
   definitions of a nested class fail to parse, and function-local classes still

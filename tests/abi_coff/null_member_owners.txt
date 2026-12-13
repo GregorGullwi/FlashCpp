@@ -1,0 +1,5 @@
+??0?$CallTag@$0A@@@QEAA@XZ
+??0?$DataTag@$0?0@@QEAA@XZ
+??0?$PolyTag@$0A@@@QEAA@XZ
+?construct@@YAXXZ
+?consume@@YAXAEBU?$DataTag@$0?0@@AEBU?$PolyTag@$0A@@@AEBU?$CallTag@$0A@@@@Z
