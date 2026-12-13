@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include "InlineVector.h"
@@ -24,6 +26,15 @@ inline uint64_t gCanonicalTypeEntityImportRecoveryCount = 0;
 inline uint64_t gPartialPatternNameFallbackCount = 0;
 inline uint64_t gCanonicalShapeImportGapCount = 0;
 inline uint64_t gCanonicalConversionCompatibilityFallbackCount = 0;
+
+// Boundary 3B. Count successful reconstructions by the argument list
+// that supplied the unbound value. Remove with the integral compatibility path.
+enum class ClassArgumentSource : uint8_t { Declaration, TypeInfo, MemberOwner, Count };
+inline std::array<uint64_t, static_cast<size_t>(ClassArgumentSource::Count)> gClassIntegralReconstructions{};
+
+inline void recordClassIntegralReconstruction([[maybe_unused]] ClassArgumentSource source) {
+	FLASHCPP_MIGRATION_COUNTER_BODY(++gClassIntegralReconstructions[static_cast<size_t>(source)]);
+}
 
 inline void recordTokenReplay() {
 	FLASHCPP_MIGRATION_COUNTER_BODY(++gTokenReplayCount);
@@ -161,6 +172,10 @@ inline void printMigrationTelemetry() {
 	FLASH_LOG(General, Info, "Partial-pattern name-lookup fallbacks: ", gPartialPatternNameFallbackCount);
 	FLASH_LOG(General, Info, "Canonical shape import gaps: ", gCanonicalShapeImportGapCount);
 	FLASH_LOG(General, Info, "Canonical conversion compatibility fallbacks: ", gCanonicalConversionCompatibilityFallbackCount);
+	const auto& counts = gClassIntegralReconstructions;
+	FLASH_LOG(General, Info, "Class integral reconstructions declaration: ", counts[static_cast<size_t>(ClassArgumentSource::Declaration)]);
+	FLASH_LOG(General, Info, "Class integral reconstructions type_info: ", counts[static_cast<size_t>(ClassArgumentSource::TypeInfo)]);
+	FLASH_LOG(General, Info, "Class integral reconstructions member_owner: ", counts[static_cast<size_t>(ClassArgumentSource::MemberOwner)]);
 	FLASH_LOG(General, Info, "InlineVector spill events: ", FlashCpp::inlineVectorSpillCount());
 	for (std::size_t index = 0; index < static_cast<std::size_t>(FlashCpp::InlineVectorSpillFamily::Count); ++index) {
 		const uint64_t count =

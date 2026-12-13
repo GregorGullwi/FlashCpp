@@ -4896,19 +4896,20 @@ ParseResult Parser::parse_type_specifier() {
 
 					// Set template instantiation metadata so isTemplateInstantiation() returns true
 					// This is needed for deferred alias template detection
-					auto template_args_info = convertToTemplateArgInfo(template_args.value());
+					// Keep the explicit argument list for replay. A dependent sibling
+					// does not prevent binding a concrete value to its primary parameter.
+					TemplateArgInfoVector template_args_info;
 					TemplateParamNameVector placeholder_param_names;
-					if (auto placeholder_template_opt = findClassTemplatePatternBySpelling(type_name);
-						placeholder_template_opt.has_value() && placeholder_template_opt->is<TemplateClassDeclarationNode>()) {
-						const auto& placeholder_params = placeholder_template_opt->as<TemplateClassDeclarationNode>().template_parameters();
-						size_t count = std::min(placeholder_params.size(), template_args->size());
+					if (template_opt.has_value() && template_opt->is<TemplateClassDeclarationNode>()) {
+						const auto& parameters = template_opt->as<TemplateClassDeclarationNode>().template_parameters();
+						template_args_info = collectBoundClassArguments(parameters, *template_args);
+						const size_t count = std::min(parameters.size(), template_args->size());
 						placeholder_param_names.reserve(count);
 						for (size_t i = 0; i < count; ++i) {
-							if (const TemplateParameterNode* placeholder_param = tryGetTemplateParameterNode(placeholder_params[i]);
-								placeholder_param != nullptr) {
-								placeholder_param_names.push_back(placeholder_param->nameHandle());
-							}
+							placeholder_param_names.push_back(parameters[i].nameHandle());
 						}
+					} else {
+						template_args_info = convertToTemplateArgInfo(*template_args);
 					}
 					type_info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName(type_name, gSymbolTable.get_current_namespace_handle()), template_args_info);
 					type_info.setInstantiationContext(

@@ -104,6 +104,9 @@ try {
 		"Canonical TypeIndex EntityId import recoveries: 12",
 		"Partial-pattern name-lookup fallbacks: 13",
 		"Canonical shape import gaps: 0",
+		"Class integral reconstructions declaration: 15",
+		"Class integral reconstructions type_info: 16",
+		"Class integral reconstructions member_owner: 17",
 		"Canonical conversion compatibility fallbacks: 14"
 	) -join "`n"
 	$migrationValues = Get-FlashCppMigrationCounterValues -CompilerOutput $migrationOutput
@@ -116,6 +119,9 @@ try {
 	Assert-Runner ($migrationValues.partial_pattern_name_fallback -eq 13) "migration telemetry parses partial-pattern fallback count"
 	Assert-Runner ($migrationValues.canonical_shape_import_gap -eq 0) "migration telemetry parses canonical shape import gap count"
 	Assert-Runner ($migrationValues.canonical_conversion_compatibility_fallback -eq 14) "migration telemetry parses conversion compatibility fallback count"
+	Assert-Runner ($migrationValues.class_integral_declaration -eq 15) "migration telemetry parses declaration reconstructions"
+	Assert-Runner ($migrationValues.class_integral_type_info -eq 16) "migration telemetry parses type_info reconstructions"
+	Assert-Runner ($migrationValues.class_integral_member_owner -eq 17) "migration telemetry parses member_owner reconstructions"
 	$missingMigration = Get-FlashCppMigrationCounterValues -CompilerOutput "compiler crashed without telemetry"
 	Assert-Runner ($null -eq $missingMigration) "output missing migration telemetry yields no values"
 

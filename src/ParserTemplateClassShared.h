@@ -191,7 +191,7 @@ inline bool tryStampMaterializedClassTemplateType(TypeSpecifierNode& syntax, con
 		if (argument.is_pack || argument.is_template_template_arg || argument.dependent_name.isValid() || argument.dependent_expr().has_value()) return false;
 		if (argument.is_value) {
 			if (!allow_value_arguments) return false;
-			const std::optional<TypeId> value_type = tryImportCanonicalTemplateArgInfoValue(context.canonicalTypes(), argument);
+			const std::optional<TypeId> value_type = tryImportCanonicalTemplateArgInfoValue(context.canonicalTypes(), argument, ClassArgumentSource::TypeInfo);
 			if (!value_type.has_value()) return false;
 			argument_kinds.push_back(SpecTemplateArgKind::Value);
 			value_arguments.emplace_back(*value_type);
@@ -258,7 +258,7 @@ inline bool tryRestampPatternNonTypeArgsFromTypeInfo(TypeSpecifierNode& syntax, 
 		const TypeInfo::TemplateArgInfo& argument = resolved.templateArgs()[index];
 		if (!argument.is_value || argument.dependent_name.isValid() || argument.dependent_expr().has_value()) return false;
 		CanonicalTypeTransaction transaction(context.canonicalTypes());
-		const auto value = tryImportCanonicalTemplateArgInfoValue(context.canonicalTypes(), argument);
+		const auto value = tryImportCanonicalTemplateArgInfoValue(context.canonicalTypes(), argument, ClassArgumentSource::TypeInfo);
 		if (!value) {
 			return false;
 		}

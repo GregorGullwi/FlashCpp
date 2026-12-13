@@ -99,6 +99,11 @@ def check_guards():
     body = instantiation[start:instantiation.index("\n}", start)]
     if re.search(r"gTemplateRegistry\.lookupTemplate\(\s*template_name\s*\)", body):
         raise RuntimeError("class binding looks up the primary again by spelling")
+    specifiers = read_text(ROOT / "src/Parser_TypeSpecifiers.cpp")
+    start = specifiers.index("const StringHandle primary_template_handle =")
+    placeholder = specifiers[start:specifiers.index("type_info.setTemplateInstantiationInfo(", start)]
+    if "collectBoundClassArguments(" not in placeholder or "findClassTemplatePatternBySpelling(" in placeholder:
+        raise RuntimeError("dependent class placeholders must bind against the primary already used for defaults")
     normalization = read_text(ROOT / "src/Parser_Templates_Params.cpp")
     start = normalization.index("const auto normalize_integral_argument =")
     body = normalization[start:normalization.index("\n\t};", start)]
