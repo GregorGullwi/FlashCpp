@@ -651,24 +651,26 @@ control, not a C++20 conformance check. Member and free `operator,` overloads
 are now parsed and lowered as calls, so their selected return type and value
 category are authoritative again.
 
-## Resolved operator result publication still has orphaned records
+## Published expression result validity
 
 `decltype` calls `SemanticAnalysis::resolveBinaryOperatorOverloadResultType`, and
 normalization exports sema's already-inferred member/free operator result into
 the `ExprId` result arena with an `IsOperatorResultPublished` flag. Losing the
-overload or its type clears that flag, and `setSlot` refreshes the published
-general fact and clears the flag whenever a slot mutation changes type, value
-category, or cast info. A separate `IsResultPublished` flag marks every published
-expression result; it is cleared when the slot loses its type and is checked by
-the general type query and `expressionSemantics`. The decltype result query keeps
-the selected declaration's spelling and reference shape; it does not compare
-against the published canonical type because alias, auto-return, and owner-based
-self-reference paths legitimately produce different canonical shapes.
+overload or its type clears that flag. A separate `IsResultPublished` flag marks
+every published expression result; it is cleared when the slot loses its type
+and is checked by the general type query and `expressionSemantics`. The decltype
+result query keeps the selected declaration's spelling and reference shape; it
+does not compare against the published canonical type because alias, auto-return,
+and owner-based self-reference paths legitimately produce different canonical
+shapes.
 
-Fresh-slot conversion annotations can still orphan the slot that carries the
-`ExprId`, leaving an unreachable arena record. Extend the validity model to that
-path before treating the record as the single authority and deleting the
-declaration-based fallback.
+A slot refresh reuses the `ExprId` it already carries, so a conversion annotation
+cannot orphan its arena record; a refresh that changes type, category, or cast
+also clears the specialized authority flags. When a slot is genuinely replaced by
+a different result id, the old record's authority flags and dependent
+ExprId-keyed facts are retired before the slot stops reaching it. The
+declaration-based fallback is still retained for parser-only shapes whose
+expressions were never normalized.
 
 A slot can also carry an `ExprId` or `CanonicalTypeId` minted by a different
 semantic arena during template replay or speculative parsing. Queries validate

@@ -366,6 +366,10 @@ public:
 	// Clear every stored published ID above mark before a scratch rollback
 	// truncates the result arena and reuses those IDs for unrelated expressions.
 	void invalidatePublishedResultsAfter(ExprId mark);
+	// Retire a live ExprId record when its slot is genuinely replaced: drop every
+	// authority flag and the ExprId-keyed facts that depended on it. The record
+	// stays in the append-only arena as an inert shell; queries must fail closed.
+	void retirePublishedResult(ExprId id);
 	TypeSpecifierQueryResult getExpressionTypeQuery(const ASTNode& node) const;
 	// Validated IsResultPublished type only. Unlike the general query this
 	// never falls back to a legacy slot or parser-inferred type.
