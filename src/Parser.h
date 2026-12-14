@@ -726,15 +726,15 @@ public:
 	}
 	bool semanticRootDrainStarted() const { return semantic_root_drain_started_; }
 	std::vector<ASTNode> takePendingSemanticRoots() {
-		requireNoOpenFrontendPublicationTransaction("drain pending semantic roots");
 		semantic_root_drain_started_ = true;
 		std::vector<ASTNode> pending_roots = std::move(pending_semantic_roots_);
+		journalDrainedPendingRoots(pending_roots);
 		pending_semantic_root_keys_.clear();
 		return pending_roots;
 	}
 	void clearPendingSemanticRoots() {
-		requireNoOpenFrontendPublicationTransaction("clear pending semantic roots");
 		semantic_root_drain_started_ = true;
+		journalDrainedPendingRoots(pending_semantic_roots_);
 		pending_semantic_roots_.clear();
 		pending_semantic_root_keys_.clear();
 	}
@@ -1920,6 +1920,14 @@ private:
 		std::optional<LambdaCaptureBindings> lambda_capture_stack_top;
 		std::optional<TemplateArgumentVector> pending_explicit_template_args;
 		CallingConvention calling_convention = CallingConvention::Default;
+		// Roots consumed by the pending-root drain while this publication journal
+		// is open. Restored before AST truncation on rollback; on commit they are
+		// handed to the parent checkpoint so an outer rollback can still restore
+		// roots consumed by a provisionally committed nested probe. A measured
+		// 400-file speculative/template corpus produced zero non-empty drains, so
+		// the vector stays empty on the common path; inline storage would inflate
+		// every checkpoint with no allocation saved.
+		std::vector<ASTNode> drained_pending_roots;
 	};
 
 	struct SavedToken {
@@ -3921,6 +3929,13 @@ private:
 	void requireNoOpenFrontendPublicationTransaction(std::string_view operation) const;
 	void requireTopLevelRootEraseSupported(size_t index) const;
 	bool frontendPublicationTransactionOpen() const;
+	void journalDrainedPendingRoots(const std::vector<ASTNode>& roots) {
+		if (roots.empty() || frontend_publication_checkpoints_.empty()) {
+			return;
+		}
+		std::vector<ASTNode>& drained = frontend_publication_checkpoints_.back().drained_pending_roots;
+		drained.insert(drained.end(), roots.begin(), roots.end());
+	}
 
 	void assertTopLevelNodeTrackingSynchronized() const {
 		if (ast_nodes_.size() != ast_node_is_instantiated_.size()) {

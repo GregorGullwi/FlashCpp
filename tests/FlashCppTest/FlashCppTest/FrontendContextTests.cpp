@@ -74,6 +74,60 @@ private:
 using FlashCpp::Tests::ScratchTransactionParserFixture;
 
 TEST_SUITE("FrontendContext") {
+	TEST_CASE("Speculative decltype reparse journals alias-driven pending-root drains") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source = "struct Box { using type = long; static const int present = 3; }; "
+			"template<class T> using Pick = typename T::type; "
+			"template<class T, class U = decltype(Pick<T>::missing)> int ambiguous(T) { return 1; } "
+			"int ambiguous(Box) { return 7; } "
+			"int main() { Box box{}; return ambiguous(box) == 7 ? 42 : 1; }";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		fixture.semantic_analysis.run();
+		CHECK(context.semanticExpressionResults().size() == 8);
+		CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == 8);
+	}
+
+	TEST_CASE("Speculative decltype reparse commits a successful alias materialization") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source = "struct Box { using type = long; static const int present = 3; }; "
+			"template<class T> using Pick = typename T::type; "
+			"template<class T, class U = decltype(Pick<T>{})> int ambiguous(T) { return 1; } "
+			"int ambiguous(Box) { return 7; } "
+			"int main() { Box box{}; return ambiguous(box) == 7 ? 42 : 1; }";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		fixture.semantic_analysis.run();
+		CHECK(context.semanticExpressionResults().size() == 9);
+		CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == 9);
+	}
+
 	TEST_CASE("Constexpr evaluation handles a manually built 64-level binary expression") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();

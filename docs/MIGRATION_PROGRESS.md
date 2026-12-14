@@ -284,8 +284,9 @@ The rollup counts these completed criteria:
   - IDs cannot be constructed from pointers;
   - discarded scratch bytes are bounded and measured;
   - leaving scope preserves lookup information;
-  - a failed `decltype` default-argument reparse rolls back through a frontend
-    scratch transaction without changing committed registries;
+  - a failed `decltype` default-argument reparse, including pending-root
+    re-entry, rolls back through a frontend scratch transaction without
+    changing committed registries;
   - no new semantic table is keyed by `const void*`;
   - initial declaration-merge regressions pass;
   - the legacy allocation guard rejects non-legacy semantic nodes;

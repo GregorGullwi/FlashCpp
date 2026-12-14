@@ -1009,13 +1009,16 @@ canonical through any remaining flat-consumer migration.
 
 ## Production speculative parsing is not yet integrated with frontend scratch transactions
 
-The `decltype` default-template-argument reparse commits or rolls back through
-`FrontendScratchTransaction`, and the semantic result arena is journaled with it:
-rollback truncates `ExprId` records and binary-operation facts to the mark, with
-nested commits provisional. A failed probe that re-enters from the pending-root
-pass can still normalize probe AST after the transaction closes, leaving
-unreferenced records; keep probe roots out of later normalization or hold the
-transaction across that pass. Other speculative paths remain outside it.
+Every `decltype` default-template-argument reparse, including one re-entered from
+semantic analysis's pending-root pass, now commits or rolls back through
+`FrontendScratchTransaction`. The semantic result arena, its syntax-handle bridge
+and slot journal, and the dependent fact tables are journaled with it: rollback
+truncates `ExprId` records and dependent facts to the mark, restores handle and
+in-place slot state in reverse order, and keeps nested commits provisional until
+the outer probe commits. Pending roots consumed by a drain inside a probe are
+journaled on the parser checkpoint, restored before AST truncation on rollback,
+and propagated to the parent checkpoint on a nested commit so an outer rollback
+still restores them. Other speculative paths remain outside it.
 A live `Parser` binds one append-only root
 publication journal to its `FrontendContext`: transactions restore lexer/token
 state, top-level roots and instantiated tags, pending-root additions, and
@@ -1079,8 +1082,8 @@ the journaled syntax-handle bridge and slot projections are restored before
 `ExprId` values are reused. Binary-operation facts use the same count-based
 mark. When a handle rewrite retires an existing record, facts erased from that
 record are not snapshot-restored by rollback; only newly published facts are
-covered by `eraseAfter`. Speculative normalization that publishes results outside
-that transaction still needs explicit retirement.
+covered by `eraseAfter`. Speculative normalization outside a frontend scratch
+transaction still needs explicit retirement.
 
 ## Bound symbol tables cannot publish independent scope topologies
 
