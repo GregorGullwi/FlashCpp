@@ -3824,6 +3824,33 @@ TEST_CASE("Context-owned instantiation cache keys by canonical specialization id
 	CHECK(isolated.specializationIdentities().instantiationCount() == 0);
 }
 
+TEST_CASE("A canonical class cache miss cannot borrow or replace a conflicting flat entry") {
+	FrontendContext frontend;
+	gTemplateRegistry.clear();
+	auto& table = frontend.canonicalTypes();
+	const auto key = table.templateSpecialization(TemplateDeclId{94103}, std::span<const CanonicalTemplateArgument>{});
+	const auto name = StringTable::getOrInternStringHandle("CacheCollision");
+	const FlashCpp::TemplateInstantiationKey flat(name);
+	TypeSpecifierNode first(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	TypeSpecifierNode second(TypeCategory::Short, TypeQualifier::None, 16, Token{}, CVQualifier::None);
+	const TypeIndex first_type{111, TypeCategory::Struct};
+	const TypeIndex second_type{112, TypeCategory::Struct};
+	ClassInstantiationCache legacy{std::nullopt, flat};
+	ClassInstantiationCache canonical{key, flat};
+	legacy.publish(ASTNode(&first), first_type);
+	CHECK_FALSE(canonical.find().has_value());
+	const auto mark = frontend.specializationIdentities().beginTransaction();
+	canonical.publish(ASTNode(&second), second_type);
+	REQUIRE(canonical.find().has_value());
+	CHECK(canonical.find()->class_type == second_type);
+	REQUIRE(legacy.find().has_value());
+	CHECK(legacy.find()->class_type == first_type);
+	frontend.specializationIdentities().rollbackTransaction(mark);
+	CHECK_FALSE(canonical.find().has_value());
+	CHECK(legacy.find()->class_type == first_type);
+	gTemplateRegistry.clear();
+}
+
 TEST_CASE("Template declaration reverse lookups are independent of publication order") {
 	const StringHandle alpha = StringTable::getOrInternStringHandle("Alpha");
 	const StringHandle beta = StringTable::getOrInternStringHandle("Beta");

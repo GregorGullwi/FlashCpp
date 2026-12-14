@@ -272,7 +272,7 @@ private:
 // Shared handling for the three type-map hits: locate the existing entry by
 // name, reuse or upgrade the cached declaration, and emit each site's trace.
 bool Parser::reuseExistingClassTemplateInstantiation(StringHandle instantiated_name, StringHandle alias_source_name,
-	const FlashCpp::TemplateInstantiationKey& cache_key, bool current_wants_full,
+	const ClassInstantiationCache& cache, bool current_wants_full,
 	TypeIndex& class_result_type, const ClassTemplateReuseTrace& trace) {
 	auto existing = getTypesByNameMap().find(instantiated_name);
 	if (existing == getTypesByNameMap().end()) {
@@ -281,16 +281,19 @@ bool Parser::reuseExistingClassTemplateInstantiation(StringHandle instantiated_n
 	// The alias insertion below can rehash the name map and invalidate `existing`,
 	// so keep the pointed-to row before inserting and use the copy afterwards.
 	TypeInfo* const existing_type = existing->second;
+	if (!existing_type || !cache.matches(*existing_type)) {
+		return false;
+	}
 	if (alias_source_name.isValid() && alias_source_name != instantiated_name) {
 		getTypesByNameMap()[alias_source_name] = existing_type;
 	}
-	auto cached_reg = gTemplateRegistry.getInstantiation(cache_key);
-	const ASTNode* cached_node = cached_reg.has_value() ? &cached_reg.value() : nullptr;
+	const auto cached_reg = cache.find();
+	const ASTNode* cached_node = cached_reg ? &cached_reg->declaration : nullptr;
 	auto trace_message = [&](std::string_view message) {
 		FLASH_LOG(Templates, Trace, message, StringTable::getStringView(instantiated_name));
 	};
 	const StructDeclarationNode* cached_struct = getCachedTemplateStructDecl(cached_node);
-	if (existing_type != nullptr && existing_type->needsClassTemplateLayoutCompletion()) {
+	if (existing_type->needsClassTemplateLayoutCompletion()) {
 		trace_message(trace.complete_layout);
 		return false;
 	}
@@ -298,7 +301,7 @@ bool Parser::reuseExistingClassTemplateInstantiation(StringHandle instantiated_n
 		trace_message(trace.upgrade_shape_only);
 		return false;
 	}
-	class_result_type = existing_type != nullptr ? existing_type->registeredTypeIndex() : TypeIndex{};
+	class_result_type = existing_type->registeredTypeIndex();
 	promoteCachedClassTemplateInstantiationForCurrentUse(class_result_type, cached_node);
 	trace_message(trace.reuse);
 	return true;
@@ -1907,63 +1910,55 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	}
 	const std::span<const TemplateTypeArg> lookup_args(converted_arguments.data(), converted_arguments.size());
 
-	// The context-owned instantiation cache is keyed by the canonical specialization
-	// identity of this request: the resolved primary's published TemplateDeclId and
-	// its converted argument links, never the flat spelling key. It is only used for
-	// concrete, non-template-owned requests where canonical identity can publish; the
-	// process-global flat key stays as a compatibility path for the remaining shapes.
-	// Because the key is a context-local TypeId it never enters process-global state.
-	const bool canonical_args_keyable = std::none_of(lookup_args.begin(), lookup_args.end(), [](const TemplateTypeArg& arg) {
-		return !arg.is_value && templateTypeArgHasUnkeyableDeclarator(arg);
-	});
-	const std::optional<TypeId> canonical_instantiation_key =
-		canonical_args_keyable && !template_args_are_unresolved() && resolved_primary != nullptr && !hasTemplatedClassOwner(template_name)
-		? tryBuildRequestClassSpecializationKeyWithOwner(requireFrontendContext().canonicalTypes(), *resolved_primary, lookup_args, TypeId{})
-		: std::nullopt;
-
-	// Completed cache hits are not new instantiation work; return them before
-	// consuming parser instantiation depth.  The name is fully resolved above.
-	{
-		std::string_view normalized_template_name = getClassTemplateInstanceKeyStem(template_name);
-		bool has_templated_class_owner = hasTemplatedClassOwner(template_name);
-		bool can_use_raw_cache_key = !template_args_are_unresolved() &&
-			canUseRawClassTemplateCacheKey(resolved_primary, template_args.size(), has_templated_class_owner);
-		if (can_use_raw_cache_key) {
-			bool current_wants_full = (template_instantiation_mode_ != TemplateInstantiationMode::ShapeOnly);
-			if (canonical_instantiation_key.has_value()) {
-				const auto cached = requireFrontendContext().specializationIdentities().findInstantiation(*canonical_instantiation_key);
-				if (cached.has_value()) {
-					const ClassTemplateCacheReuse reuse = classifyClassTemplateCacheReuse(
-						&cached->declaration, current_wants_full, cached->class_type);
-					if (reuse.reusable) {
+	const bool has_templated_class_owner = hasTemplatedClassOwner(template_name);
+	const bool unresolved = template_args_are_unresolved();
+	const bool current_wants_full = template_instantiation_mode_ != TemplateInstantiationMode::ShapeOnly;
+	const bool can_use_raw_cache_key = !unresolved && canUseRawClassTemplateCacheKey(resolved_primary, template_args.size(), has_templated_class_owner);
+	const bool needs_defaults = resolved_primary && template_args.size() < resolved_primary->template_parameters().size() &&
+		!resolved_primary->template_parameters()[template_args.size()].is_variadic();
+	ClassInstantiationCache cache{};
+	if (!unresolved) {
+		cache.identity = tryClassInstantiationIdentity(resolved_primary, converted_arguments, has_templated_class_owner);
+	}
+	StringHandle template_name_handle;
+	if (!cache.identity) {
+		template_name_handle = StringTable::getOrInternStringHandle(getClassTemplateInstanceKeyStem(template_name));
+		cache.flat = FlashCpp::makeInstantiationKey(template_name_handle, lookup_args);
+	}
+	const auto unfilled_cache_key = cache.flat;
+	const auto reuse_cached = [&]() -> std::optional<ClassInstantiationResult> {
+		const auto cached = cache.find();
+		if (!cached || !getCachedTemplateStructDecl(&cached->declaration)) {
+			return std::nullopt;
+		}
+		const auto reuse = classifyClassTemplateCacheReuse(&cached->declaration, current_wants_full, cached->class_type);
+		if (!reuse.reusable) {
+			return std::nullopt;
+		}
 #if WITH_PARSER_RUNTIME_STATS
-						if (runtime_stats_enabled_) {
-							++runtime_stats_.class_template_instantiation_cache_hits;
-						}
+		if (runtime_stats_enabled_) {
+			++runtime_stats_.class_template_instantiation_cache_hits;
+		}
 #endif
-						FLASH_LOG_FORMAT(Templates, Debug, "Early canonical cache hit for '{}' with {} args", template_name, template_args.size());
-						if (reuse.return_declaration) {
-							return cached->declaration;
-						}
-						class_result_type = reuse.class_type;
-						promoteCachedClassTemplateInstantiationForCurrentUse(reuse.class_type, &cached->declaration);
-						return std::nullopt;
-					}
-				}
-			}
-			if (!canonical_instantiation_key.has_value()) {
-				// A canonical miss is authoritative for a keyable request: a
-				// process-global spelling/TypeIndex entry from another context or
-				// another primary must not supply its declaration.
-				StringHandle template_name_handle = StringTable::getOrInternStringHandle(normalized_template_name);
-				FlashCpp::TemplateInstantiationKey cache_key =
-					FlashCpp::makeInstantiationKey(template_name_handle, lookup_args);
-				const ClassTemplateFlatCacheResult cached = reuseFlatCachedClassTemplateInstantiation(
-					cache_key, current_wants_full, class_result_type, template_name, template_args.size(), "Early cache hit", false);
-				if (cached.reusable) {
-					return cached.return_declaration ? cached.declaration : std::optional<ASTNode>{};
-				}
-			}
+		if (reuse.return_declaration) {
+			return ClassInstantiationResult{cached->declaration, reuse.class_type};
+		}
+		promoteCachedClassTemplateInstantiationForCurrentUse(reuse.class_type, &cached->declaration);
+		return ClassInstantiationResult{std::nullopt, reuse.class_type};
+	};
+	const auto publish_cached = [&](ASTNode declaration, TypeIndex type) {
+		cache.publish(declaration, type);
+		if (!cache.identity && can_use_raw_cache_key && unfilled_cache_key != cache.flat) {
+			gTemplateRegistry.registerClassInstantiation(unfilled_cache_key, declaration, type);
+		}
+	};
+
+	// Completed hits do not consume instantiation depth. Default arguments
+	// must be filled before there is a complete specialization identity.
+	if (can_use_raw_cache_key && !needs_defaults) {
+		if (auto hit = reuse_cached()) {
+			class_result_type = hit->class_type;
+			return hit->declaration;
 		}
 	}
 
@@ -2132,58 +2127,20 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		}
 	}
 
-	// Check TypeIndex-based instantiation cache for O(1) lookup
-	// This uses TypeIndex instead of string keys to avoid ambiguity with type names containing underscores
-	std::string_view normalized_template_name = getClassTemplateInstanceKeyStem(template_name);
-	bool has_templated_class_owner = hasTemplatedClassOwner(template_name);
-	StringHandle template_name_handle = StringTable::getOrInternStringHandle(normalized_template_name);
-	FlashCpp::TemplateInstantiationKey cache_key =
-		FlashCpp::makeInstantiationKey(template_name_handle, lookup_args);
-	const FlashCpp::TemplateInstantiationKey unfilled_cache_key = cache_key;
-	bool current_wants_full = (template_instantiation_mode_ != TemplateInstantiationMode::ShapeOnly);
-	bool can_use_raw_cache_key = !template_args_are_unresolved() &&
-		canUseRawClassTemplateCacheKey(resolved_primary, template_args.size(), has_templated_class_owner);
-	if (can_use_raw_cache_key) {
-		if (canonical_instantiation_key.has_value()) {
-			const auto cached = requireFrontendContext().specializationIdentities().findInstantiation(*canonical_instantiation_key);
-			if (cached.has_value()) {
-				const ClassTemplateCacheReuse reuse = classifyClassTemplateCacheReuse(
-					&cached->declaration, current_wants_full, cached->class_type);
-				if (reuse.reusable) {
-#if WITH_PARSER_RUNTIME_STATS
-					if (runtime_stats_enabled_) {
-						++runtime_stats_.class_template_instantiation_cache_hits;
-					}
-#endif
-					FLASH_LOG_FORMAT(Templates, Debug, "Canonical cache hit for '{}' with {} args", template_name, template_args.size());
-					if (reuse.return_declaration) {
-						return cached->declaration;
-					}
-					class_result_type = reuse.class_type;
-					promoteCachedClassTemplateInstantiationForCurrentUse(reuse.class_type, &cached->declaration);
-					return std::nullopt;
-				}
-			}
-		}
-		if (!canonical_instantiation_key.has_value()) {
-			// The canonical miss above is authoritative for keyable requests. The
-			// shared helper re-enters instantiation for a ShapeOnly hit under a full
-			// request and emits that site's trace; it never runs for keyable requests.
-			const ClassTemplateFlatCacheResult cached = reuseFlatCachedClassTemplateInstantiation(
-				cache_key, current_wants_full, class_result_type, template_name, template_args.size(), "Cache hit", true);
-			if (cached.reusable) {
-				return cached.return_declaration ? cached.declaration : std::optional<ASTNode>{};
-			}
+	// Resolving aliases and exact specializations may have populated the cache.
+	if (can_use_raw_cache_key && !needs_defaults) {
+		if (auto hit = reuse_cached()) {
+			class_result_type = hit->class_type;
+			return hit->declaration;
 		}
 	}
 
 	// Cycle detection uses the canonical specialization identity when the
-	// request can publish one. The process-global flat key is built only for the
+	// request can publish one. The process-global flat key is used only on the
 	// compatibility path so a context-local TypeId never reaches global state.
-	FlashCpp::InstantiationKey inst_key = canonical_instantiation_key.has_value()
-		? FlashCpp::InstantiationKey{}
+	FlashCpp::InstantiationKey inst_key = cache.identity ? FlashCpp::InstantiationKey{}
 		: FlashCpp::InstantiationQueue::makeKey(template_name, lookup_args);
-	ScopedClassTemplateInstantiationCycle cycle_guard(canonical_instantiation_key, std::move(inst_key));
+	ScopedClassTemplateInstantiationCycle cycle_guard(cache.identity, std::move(inst_key));
 	if (!cycle_guard.active()) {
 		FLASH_LOG_FORMAT(Templates, Warning, "Class template instantiation cycle detected for '{}'", template_name);
 		// Re-entering the same specialization while its outer instantiation is still
@@ -3118,7 +3075,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		"Type-map hit is an incomplete class-template placeholder — completing layout for ",
 		"Type-map hit is backed by a ShapeOnly instantiation — re-entering full instantiation for ",
 		"Reusing cached class-template instantiation for "};
-	if (reuseExistingClassTemplateInstantiation(instantiated_name, {}, cache_key, current_wants_full, class_result_type, reuse_trace)) {
+	if (!needs_defaults && reuseExistingClassTemplateInstantiation(instantiated_name, {}, cache, current_wants_full, class_result_type, reuse_trace)) {
 		PROFILE_TEMPLATE_CACHE_HIT(instantiated_name);
 		return std::nullopt;
 	}
@@ -3394,6 +3351,15 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	// This is needed when defaults are dependent types that get resolved (e.g., typename wrapper<T>::type -> int)
 	StringHandle name_before_default_fill = instantiated_name;
 	if (filled_args_for_pattern_match.size() > template_args.size()) {
+		if (!unresolved) {
+			cache.identity = tryClassInstantiationIdentity(resolved_primary, filled_args_for_pattern_match, has_templated_class_owner);
+			if (cache.identity) {
+				if (auto hit = reuse_cached()) {
+					class_result_type = hit->class_type;
+					return hit->declaration;
+				}
+			}
+		}
 		instantiated_name = StringTable::getOrInternStringHandle(get_instantiated_class_name(template_name, filled_args_for_pattern_match));
 		FLASH_LOG(Templates, Trace, "Regenerated instantiated name with defaults: ", StringTable::getStringView(instantiated_name));
 
@@ -3402,7 +3368,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			"Found incomplete class-template placeholder with filled-in defaults; completing layout for ",
 			"Found ShapeOnly instantiation with filled-in defaults; re-entering full instantiation for ",
 			"Found existing instantiation with filled-in defaults for "};
-		if (reuseExistingClassTemplateInstantiation(instantiated_name, name_before_default_fill, cache_key, current_wants_full, class_result_type,
+		if (reuseExistingClassTemplateInstantiation(instantiated_name, name_before_default_fill, cache, current_wants_full, class_result_type,
 			defaults_reuse_trace)) {
 			return std::nullopt;
 		}
@@ -3516,7 +3482,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			}
 
 			// Create struct type info first
-			TypeInfo& struct_type_info = add_struct_type(instantiated_name, spec_decl_ns);
+			TypeInfo& struct_type_info = cache.typeForDefinition(instantiated_name, spec_decl_ns);
 			if (name_before_default_fill != instantiated_name) {
 				getTypesByNameMap()[name_before_default_fill] = &struct_type_info;
 			}
@@ -6387,18 +6353,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				}
 			}
 
-			// Register in cache for O(1) lookup on future instantiations. The
-			// canonical, context-owned entry is the identity authority for requests
-			// that can publish one; the flat registry stays as a compatibility path.
 			class_result_type = struct_type_info.registeredTypeIndex();
-			if (canonical_instantiation_key.has_value()) {
-				requireFrontendContext().specializationIdentities().publishInstantiation(
-					*canonical_instantiation_key, instantiated_struct, class_result_type);
-			}
-			gTemplateRegistry.registerClassInstantiation(cache_key, instantiated_struct, class_result_type);
-			if (can_use_raw_cache_key && unfilled_cache_key != cache_key) {
-				gTemplateRegistry.registerClassInstantiation(unfilled_cache_key, instantiated_struct, class_result_type);
-			}
+			publish_cached(instantiated_struct, class_result_type);
 
 			return instantiated_struct; // Return the struct node for code generation
 		}
@@ -7309,23 +7265,21 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	std::vector<TemplateTypeArg> effective_template_args_vector(
 		effective_template_args.begin(),
 		effective_template_args.end());
-	auto normalized_cache_key = FlashCpp::makeInstantiationKey(
-		template_name_handle,
-		std::span<const TemplateTypeArg>(
-			effective_template_args_vector.data(),
-			effective_template_args_vector.size()));
-	cache_key = normalized_cache_key;
-	if (!can_use_raw_cache_key) {
-		TypeIndex normalized_type;
-		if (auto cached = gTemplateRegistry.getInstantiation(normalized_cache_key, normalized_type); cached.has_value()) {
-			const StructDeclarationNode* declaration = getCachedTemplateStructDecl(&*cached);
-			if (declaration && !declaration->needs_shape_only_upgrade(current_wants_full)) {
-				if (declaration->is_shape_only() || declaration->is_failed_substitution()) {
-					return cached;
-				}
-				class_result_type = normalized_type;
-				promoteCachedClassTemplateInstantiationForCurrentUse(normalized_type, &*cached);
-				return std::nullopt;
+	if (!cache.identity && !unresolved) {
+		cache.identity = tryClassInstantiationIdentity(resolved_primary, filled_template_args, has_templated_class_owner);
+		if (cache.identity) {
+			if (auto hit = reuse_cached()) {
+				class_result_type = hit->class_type;
+				return hit->declaration;
+			}
+		}
+	}
+	if (!cache.identity) {
+		cache.flat = FlashCpp::makeInstantiationKey(template_name_handle, effective_template_args_vector);
+		if (!can_use_raw_cache_key || needs_defaults) {
+			if (auto hit = reuse_cached()) {
+				class_result_type = hit->class_type;
+				return hit->declaration;
 			}
 		}
 	}
@@ -7468,7 +7422,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		"Type already exists as incomplete class-template placeholder, completing layout for ",
 		"Type already exists from ShapeOnly instantiation, continuing to upgrade for ",
 		"Type already exists, reusing for "};
-	if (reuseExistingClassTemplateInstantiation(instantiated_name, {}, cache_key, current_wants_full, class_result_type, filled_reuse_trace)) {
+	if (reuseExistingClassTemplateInstantiation(instantiated_name, {}, cache, current_wants_full, class_result_type, filled_reuse_trace)) {
 		return std::nullopt;
 	}
 
@@ -7490,7 +7444,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	}
 
 	// Create a new struct type for the instantiation (but don't create AST node for template instantiations)
-	TypeInfo& struct_type_info = add_struct_type(instantiated_name, decl_ns);
+	TypeInfo& struct_type_info = cache.typeForDefinition(instantiated_name, decl_ns);
 
 	// Store template instantiation metadata for O(1) lookup (Phase 6)
 	// This allows us to check if a type is a template instantiation without parsing the name
@@ -15097,18 +15051,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		}
 	}
 
-	// Register in cache for O(1) lookup on future instantiations. The
-	// canonical, context-owned entry is the identity authority for requests
-	// that can publish one; the flat registry stays as a compatibility path.
 	class_result_type = struct_type_info.registeredTypeIndex();
-	if (canonical_instantiation_key.has_value()) {
-		requireFrontendContext().specializationIdentities().publishInstantiation(
-			*canonical_instantiation_key, instantiated_struct, class_result_type);
-	}
-	gTemplateRegistry.registerClassInstantiation(cache_key, instantiated_struct, class_result_type);
-	if (can_use_raw_cache_key && unfilled_cache_key != cache_key) {
-		gTemplateRegistry.registerClassInstantiation(unfilled_cache_key, instantiated_struct, class_result_type);
-	}
+	publish_cached(instantiated_struct, class_result_type);
 
 	// Return the instantiated struct node for code generation
 	return instantiated_struct;

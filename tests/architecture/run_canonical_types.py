@@ -173,24 +173,26 @@ def check_guards():
     body = instantiation[start:instantiation.index("canonical_transaction.commit();", start)]
     if re.search(r"\bvalueIdentity\s*\(|argument\.template_name_handle|\bmakeInstantiationKey\s*\(", body):
         raise RuntimeError("class instantiation cache rebuilds identity from projections")
-    # The class instantiation cache prefers a context-owned entry keyed by the
-    # canonical specialization TypeId. A spelling, a generated name, an AST
-    # address or a flattened projection must not enter that key, and the flat
-    # process-global key may only remain as a documented compatibility path.
-    inst_body = re.sub(r"//[^\n]*", "", instantiation)
-    start = inst_body.index("const std::optional<TypeId> canonical_instantiation_key =")
-    gate_start = inst_body.index("const bool canonical_args_keyable =")
-    gate_body = inst_body[gate_start:inst_body.index(";", gate_start)]
-    if "templateTypeArgHasUnkeyableDeclarator" not in gate_body or "std::none_of" not in gate_body:
-        raise RuntimeError("canonical cache key must fail closed for structurally modified argument declarators")
-    key_body = inst_body[start:inst_body.index(";", inst_body.index("tryBuildRequestClassSpecializationKeyWithOwner", start))]
-    if "canonical_args_keyable" not in key_body:
-        raise RuntimeError("canonical cache key must require every argument to be faithfully keyable")
+    # A canonical miss must stay a miss even when the flat registry has an entry.
+    helper = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/ParserTemplateClassShared.h"))
+    start = helper.index("inline std::optional<TypeId> tryClassInstantiationIdentity(")
+    key_body = helper[start:helper.index("\n}", start)]
+    for required in ("std::none_of", "templateTypeArgHasUnkeyableDeclarator", "!canonical_args_keyable",
+                     "bindClassTemplateValues", "tryBuildRequestClassSpecializationKeyWithOwner"):
+        if required not in key_body:
+            raise RuntimeError("class cache key lost its eligibility or conversion check: " + required)
     if re.search(r"StringHandle|TypeIndex|valueIdentity|\$hash|raw_pointer|makeInstantiationKey", key_body):
         raise RuntimeError("canonical instantiation identity must be built from the published primary and converted arguments")
-    if inst_body.count(".findInstantiation(*canonical_instantiation_key)") != 2 or inst_body.count("publishInstantiation(\n") != 2:
-        raise RuntimeError("class instantiation cache must read and publish context-owned canonical identity")
-    helper = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/ParserTemplateClassShared.h"))
+    start = helper.index("struct ClassInstantiationCache {")
+    routing = helper[start:helper.index("\n};", start)]
+    if not re.search(r"if \(identity\) \{\s*return [^\n]+\.findInstantiation\(\*identity\);", routing):
+        raise RuntimeError("a canonical cache miss must bypass the flat registry")
+    if not re.search(r"if \(identity\) \{\s*[^\n]+\.publishInstantiation\(\*identity, node, type\);\s*return;", routing):
+        raise RuntimeError("canonical instantiations must bypass flat publication")
+    if "tryImportShallowSpecializationIdentity(table, candidate) == identity" not in routing:
+        raise RuntimeError("generated names cannot prove specialization identity")
+    if "gTemplateRegistry.getInstantiation(" in instantiation or instantiation.count("publish_cached(instantiated_struct, class_result_type)") != 2:
+        raise RuntimeError("primary and partial instantiations must share the cache policy")
     start = helper.index("inline bool templateTypeArgHasUnkeyableDeclarator(")
     body = helper[start:helper.index("\n}", start)]
     for field in ("pointer_depth", "pointer_cv_qualifiers", "ref_qualifier", "is_array", "pointee_array_declarator",

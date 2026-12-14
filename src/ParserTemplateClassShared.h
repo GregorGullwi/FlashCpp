@@ -560,6 +560,74 @@ inline std::optional<TypeId> tryBuildRequestClassSpecializationKey(CanonicalType
 	return tryBuildRequestClassSpecializationKeyWithOwner(table, primary, arguments, TypeId{});
 }
 
+// A request chooses one cache. In particular a canonical miss cannot read
+// an unrelated process-global entry left by a different primary or context.
+struct ClassInstantiationCache {
+	std::optional<TypeId> identity;
+	FlashCpp::TemplateInstantiationKey flat;
+
+	std::optional<ContextSpecializationRegistry::CachedInstantiation> find() const {
+		if (identity) {
+			return requireFrontendContext().specializationIdentities().findInstantiation(*identity);
+		}
+		TypeIndex type;
+		const auto node = gTemplateRegistry.getInstantiation(flat, type);
+		if (!node) {
+			return std::nullopt;
+		}
+		return ContextSpecializationRegistry::CachedInstantiation{*node, type};
+	}
+
+	void publish(ASTNode node, TypeIndex type) const {
+		if (identity) {
+			requireFrontendContext().specializationIdentities().publishInstantiation(*identity, node, type);
+			return;
+		}
+		gTemplateRegistry.registerClassInstantiation(flat, node, type);
+	}
+
+	bool matches(const TypeInfo& candidate) const {
+		if (!identity) {
+			return true;
+		}
+		if (const auto cached = find()) {
+			return cached->class_type.is_valid() && cached->class_type == candidate.registeredTypeIndex();
+		}
+		auto& table = requireFrontendContext().canonicalTypes();
+		return tryImportShallowSpecializationIdentity(table, candidate) == identity;
+	}
+
+	TypeInfo& typeForDefinition(StringHandle name, NamespaceHandle ns) const {
+		// add_struct_type upgrades an existing row in place. A colliding
+		// completed specialization must keep its own layout and declaration.
+		if (const auto* existing = findTypeByName(name); identity && existing && !existing->needsClassTemplateLayoutCompletion() && !matches(*existing)) {
+			TypeInfo& fresh = add_instantiated_type(name, TypeCategory::Struct, 0);
+			fresh.setNamespaceHandle(ns);
+			getTypesByNameMap()[name] = &fresh;
+			return fresh;
+		}
+		return add_struct_type(name, ns);
+	}
+};
+
+inline std::optional<TypeId> tryClassInstantiationIdentity(const TemplateClassDeclarationNode* primary, std::span<TemplateTypeArg> arguments,
+	bool has_templated_owner) {
+	if (!primary || has_templated_owner || arguments.size() != primary->template_parameters().size()) {
+		return std::nullopt;
+	}
+	const bool canonical_args_keyable = std::none_of(arguments.begin(), arguments.end(), [](const TemplateTypeArg& arg) {
+		return arg.is_dependent || arg.is_pack || (!arg.is_value && templateTypeArgHasUnkeyableDeclarator(arg));
+	});
+	if (!canonical_args_keyable || std::ranges::any_of(primary->template_parameters(), [](const auto& parameter) {
+		return parameter.is_variadic();
+	})) {
+		return std::nullopt;
+	}
+	normalizeClassIntegralArguments(arguments, primary->template_parameters());
+	bindClassTemplateValues(primary->template_parameters(), arguments);
+	return tryBuildRequestClassSpecializationKeyWithOwner(requireFrontendContext().canonicalTypes(), *primary, arguments, TypeId{});
+}
+
 // Selection gates receive either a top-level specialization struct or a member
 // template class node wrapping one. Both cases resolve to the same declaration
 // unwrap so the exact and partial gates cannot drift apart.
