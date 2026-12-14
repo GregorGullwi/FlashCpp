@@ -3171,6 +3171,9 @@ inline std::optional<TypeId> tryImportShallowSpecializationIdentity(CanonicalTyp
 				frame.arguments.push_back(CanonicalTemplateArgument::makeValue(*value));
 				continue;
 			}
+			if (argument.ordered_declarator.empty() && argument.pointer_cv_qualifiers.size() > argument.pointer_depth) {
+				return std::nullopt;
+			}
 			const TypeInfo* const argument_info = tryGetTypeInfo(argument.type_index);
 			if (argument_info != nullptr) {
 				const TemplateDeclId argument_primary = publishedClassTemplatePrimary(*argument_info);
@@ -3197,7 +3200,15 @@ inline std::optional<TypeId> tryImportShallowSpecializationIdentity(CanonicalTyp
 			transaction.commit();
 			return completed;
 		}
-		worklist.back().arguments.push_back(CanonicalTemplateArgument::makeType(completed));
+		// The child supplies the base type. Its enclosing argument owns the
+		// declarator, so Box<Leaf<T>*> must apply the pointer after Leaf<T>.
+		Frame& parent = worklist.back();
+		const auto& argument = parent.info->templateArgs()[parent.next_argument - 1];
+		const CanonicalTypeImport shaped = shapeCanonicalTemplateTypeArgument(table, argument, completed);
+		if (shaped.status != CanonicalTypeImportStatus::Supported) {
+			return std::nullopt;
+		}
+		parent.arguments.push_back(CanonicalTemplateArgument::makeType(shaped.type));
 	}
 	throw InternalError("canonical type adapter: shallow specialization worklist ended early");
 }

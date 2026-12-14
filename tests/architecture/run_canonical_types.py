@@ -197,7 +197,9 @@ def check_guards():
         raise RuntimeError("primary and partial instantiations must share the cache policy")
     start = helper.index("inline bool templateTypeArgHasUnkeyableDeclarator(")
     body = helper[start:helper.index("\n}", start)]
-    for field in ("pointer_depth", "pointer_cv_qualifiers", "ref_qualifier", "is_array", "pointee_array_declarator",
+    if "argument.pointer_cv_qualifiers.size() > argument.pointer_depth" not in body:
+        raise RuntimeError("class cache must reject pointer qualifiers without a corresponding level")
+    for field in ("ref_qualifier", "is_array", "pointee_array_declarator",
                   "ordered_declarator", "member_pointer_kind", "cv_qualifier", "hasFunctionSignature"):
         if field not in body:
             raise RuntimeError("unkeyable declarator guard lost a structural field: " + field)

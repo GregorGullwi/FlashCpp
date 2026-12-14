@@ -3552,6 +3552,94 @@ TEST_CASE("Canonical class specialization keys use converted primary arguments")
 		std::span<const TemplateTypeArg>(&forwarded, 1), TypeId{}) == forwarded_key);
 }
 
+TEST_CASE("Class cache keys preserve pointer depth and the position of pointer qualifiers") {
+	FrontendContext frontend;
+	auto& table = frontend.canonicalTypes();
+	TemplateParameterVector parameters;
+	parameters.push_back(TemplateParameterNode(StringTable::getOrInternStringHandle("T"), Token{}));
+	TemplateParamNameViewVector names;
+	names.push_back("T");
+	const TemplateDeclId primary{93112};
+	StructDeclarationNode pattern(StringTable::getOrInternStringHandle("PointerKey"), false, false);
+	TemplateClassDeclarationNode declaration(parameters, names, ASTNode(&pattern));
+	declaration.set_template_decl_id(primary);
+	TemplateTypeArg argument;
+	argument.type_index = nativeTypeIndex(TypeCategory::Int);
+	const auto request = [&]() {
+		return tryClassInstantiationIdentity(&declaration, std::span<TemplateTypeArg>(&argument, 1), false);
+	};
+	const auto expected = [&](TypeId type) {
+		return table.templateSpecialization(primary, std::span<const TypeId>(&type, 1));
+	};
+	const TypeId pointer = table.pointer(table.builtin(CanonicalBuiltinKind::Int));
+	argument.pointer_depth = 1;
+	const auto key = request();
+	REQUIRE(key == expected(pointer));
+	ClassInstantiationCache cache{key, {}};
+	const TypeIndex result{118, TypeCategory::Struct};
+	cache.publish(ASTNode(&pattern), result);
+	argument.pointer_depth = 2;
+	const auto double_pointer = request();
+	REQUIRE(double_pointer == expected(table.pointer(pointer)));
+	CHECK_FALSE(frontend.specializationIdentities().findInstantiation(*double_pointer).has_value());
+	argument.pointer_cv_qualifiers.push_back(CVQualifier::Const);
+	CHECK(request() == expected(table.pointer(table.qualify(pointer, CVQualifier::Const))));
+	argument.pointer_cv_qualifiers[0] = CVQualifier::None;
+	argument.pointer_cv_qualifiers.push_back(CVQualifier::Const);
+	CHECK(request() == expected(table.qualify(table.pointer(pointer), CVQualifier::Const)));
+	argument.pointer_depth = 1;
+	CHECK_FALSE(request().has_value());
+	argument.pointer_cv_qualifiers.clear();
+	argument.pointer_cv_qualifiers.push_back(CVQualifier::None);
+	const ClassInstantiationCache repeated{request(), {}};
+	REQUIRE(repeated.identity == key);
+	const auto hit = repeated.find();
+	REQUIRE(hit.has_value());
+	CHECK(hit->class_type == result);
+	argument.ref_qualifier = ReferenceQualifier::LValueReference;
+	CHECK_FALSE(request().has_value());
+	argument.ref_qualifier = ReferenceQualifier::None;
+	argument.cv_qualifier = CVQualifier::Const;
+	CHECK_FALSE(request().has_value());
+	argument.cv_qualifier = CVQualifier::None;
+	argument.pointee_array_declarator = true;
+	CHECK_FALSE(request().has_value());
+}
+
+TEST_CASE("Generated-name validation retains pointers to nested template specializations") {
+	clearLegacyTypeTablesForTesting();
+	FrontendContext frontend;
+	initialize_native_types();
+	auto& table = frontend.canonicalTypes();
+	const auto publish = [&](const char* name, TemplateDeclId primary, TypeIndex type, uint8_t depth) -> TypeInfo& {
+		const auto handle = StringTable::getOrInternStringHandle(name);
+		const auto created = add_struct_type(handle, NamespaceRegistry::GLOBAL_NAMESPACE);
+		TypeInfo::TemplateArgInfo argument;
+		argument.type_index = type;
+		argument.pointer_depth = depth;
+		TypeInfo::TemplateArgInfoVector arguments;
+		arguments.push_back(argument);
+		created.info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName(name, NamespaceRegistry::GLOBAL_NAMESPACE), arguments);
+		auto node = ASTNode::emplace_node<StructDeclarationNode>(handle, false, false);
+		auto& declaration = node.as<StructDeclarationNode>();
+		declaration.set_canonical_specialization_owner_template_decl_id(primary);
+		auto& record = created.info.createStructInfo(handle, AccessSpecifier::Public, false, NamespaceRegistry::GLOBAL_NAMESPACE);
+		record.declaration_node = &declaration;
+		return created.info;
+	};
+	const TemplateDeclId inner{93113};
+	const TemplateDeclId outer{93114};
+	const auto& leaf = publish("PointerLeaf", inner, nativeTypeIndex(TypeCategory::Short), 0);
+	const auto& root = publish("PointerRoot", outer, leaf.registeredTypeIndex(), 2);
+	const auto element = table.builtin(CanonicalBuiltinKind::Short);
+	const auto specialization = table.templateSpecialization(inner, std::span<const TypeId>(&element, 1));
+	const auto pointer = table.pointer(table.pointer(specialization));
+	const ClassInstantiationCache correct{table.templateSpecialization(outer, std::span<const TypeId>(&pointer, 1)), {}};
+	const ClassInstantiationCache bare{table.templateSpecialization(outer, std::span<const TypeId>(&specialization, 1)), {}};
+	CHECK(correct.matches(root));
+	CHECK_FALSE(bare.matches(root));
+}
+
 TEST_CASE("Class specialization keys preserve unqualified pointer levels from resolved alias arguments") {
 	FrontendContext frontend;
 	CanonicalTypeTable& table = frontend.canonicalTypes();
