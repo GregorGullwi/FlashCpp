@@ -564,11 +564,6 @@ equivalent to the corresponding C-style cast, which may perform a const_cast.
 The direct `StringHandle` global-return path and other name-based load and
 assignment LEA sites still require migration to published declaration identity.
 
-## Binary expression results still share the pointer-keyed slot table
-
-The `SemanticExprInfo` result arena is not yet the sole authority for
-expression results; the pointer-keyed `semantic_slots_` side table remains.
-
 ## Native doctest target is not covered by the primary CI
 
 The host-native unit tests in `tests/FlashCppTest/FlashCppTest.vcxproj` call
@@ -1032,12 +1027,12 @@ isolated: rolling back the owning context can undo global registry writes whose
 symbol-table writes belong to another. Keep publication work within one context
 until registry ownership or journal enlistment moves to a shared coordinator.
 
-The semantic expression result arena in `FrontendContext` is append-only and not
-enlisted in `FrontendScratchTransaction`. Rollback restores the pointer-keyed slot
-that carries the `ExprId`, so a rolled-back publication leaves an unreferenced
-result record rather than restoring the arena mark. Journal the result arena and
-its ID cursor before using these results on speculative paths that require
-reclamation.
+The semantic expression result arena in `FrontendContext` is journaled in
+`FrontendScratchTransaction`: records are truncated to the mark on rollback, and
+the journaled syntax-handle bridge and slot projections are restored before
+`ExprId` values are reused. Binary-operation facts use the same count-based
+mark. Speculative normalization that publishes results outside that transaction
+still needs explicit retirement.
 
 ## Bound symbol tables cannot publish independent scope topologies
 
