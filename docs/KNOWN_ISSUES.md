@@ -1724,3 +1724,14 @@ Itanium function-template corpus still instantiates the symbol, and
 `tests/test_itanium_function_template_ids_ret0.cpp` keeps the enum body from
 reading `E`, so this regression is unavoidable only in the body-substitution
 path until the enum terminal publishes a canonical entity there.
+
+## Modular build misses a unity-only normalization helper
+
+The modular target fails to compile `src/Parser_Templates_Params.cpp`: the
+lambda at line 4180 calls `normalizeClassIntegralArgument`, which is currently
+defined only in `ParserTemplateClassShared.h` and reaches other translation
+units through the unity include path. The break is pre-existing and also
+reproduces on unmodified `origin/main`. Fix it by making the shared helper
+visible to that translation unit (direct include or a lower-level shared
+header) and keep the modular `-std=c++20 -Wall -Wextra -Wshadow -Werror
+-Wno-missing-braces` build green.
