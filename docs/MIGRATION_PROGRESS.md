@@ -38,7 +38,9 @@ result arena is the sole authority for expression type, category, cast,
 addressability, and published facts. The arena and its slot journal are enlisted
 in `FrontendScratchTransaction`, with count-based rollback for records, handle
 rewrites, in-place slot refreshes, and binary-operation facts. Speculative
-normalization outside that transaction is tracked in
+constant-expression probes issued by template substitution and the pending-root
+normalization they trigger are now enlisted in that transaction; the remaining
+speculative normalization paths are tracked in
 [known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
 Throw operands publish their canonical type before lowering.
 
@@ -287,6 +289,9 @@ The rollup counts these completed criteria:
   - a failed `decltype` default-argument reparse, including pending-root
     re-entry, rolls back through a frontend scratch transaction without
     changing committed registries;
+  - a failed template-substitution speculative constant-expression probe
+    likewise rolls back its published expression results, handles, slots, facts,
+    and AST roots through a frontend scratch transaction;
   - no new semantic table is keyed by `const void*`;
   - initial declaration-merge regressions pass;
   - the legacy allocation guard rejects non-legacy semantic nodes;
@@ -563,8 +568,10 @@ These seed adjacent slices; the authoritative inventory is
   declaration snapshots. Scope creation, cursor movement, and `ScopeRecord`
   publication roll back together after symbol-map undo; nested commits stay
   provisional until the outer transaction commits. The `decltype` default-argument
-  reparse is integrated with frontend scratch transactions; other speculative
-  paths remain. The namespace and type-registry journals remain
+  reparse and template-substitution speculative constant-expression probes,
+  including the pending-root normalization those probes trigger, are integrated
+  with frontend scratch transactions; other speculative paths remain. The
+  namespace and type-registry journals remain
   process-global: overlapping frontend transactions from different contexts are
   rejected, but ordinary writes from another context are not isolated. See
   [known issues](KNOWN_ISSUES.md).

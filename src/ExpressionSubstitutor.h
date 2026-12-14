@@ -231,6 +231,11 @@ private:
 		int depth);
 
 	bool templateArgsStillDependent(std::span<const TemplateTypeArg> args) const;
+	// Runs a speculative constant-expression probe inside a frontend scratch
+	// transaction so expression results, handles, slots, facts, and instantiated
+	// roots published by the probe (including pending-root normalization the
+	// evaluator triggers) roll back together when the probe fails.
+	std::optional<Parser::ConstantValue> tryEvaluateSpeculativeConstant(const ASTNode& expr);
 	Parser::AliasTemplateMaterializationResult materializeDependentQualifiedRecordOwner(
 		const TypeInfo::DependentQualifiedNameRecord& dependent_name,
 		int depth,
