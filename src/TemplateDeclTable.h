@@ -53,12 +53,11 @@ public:
 	// identifies a non-template enclosing class EntityId.
 	std::optional<OwnerId> primaryClassTemplateOwner(TemplateDeclId id) const {
 		if (!id) return std::nullopt;
-		for (const auto& [key, candidate] : ids_by_key_) {
-			if (candidate == id && key.kind == DeclarationKind::Class) {
-				return OwnerId{key.owner_value};
-			}
+		const auto found = keys_by_id_.find(id.value);
+		if (found == keys_by_id_.end() || found->second.kind != DeclarationKind::Class) {
+			return std::nullopt;
 		}
-		return std::nullopt;
+		return OwnerId{found->second.owner_value};
 	}
 
 	// Recover the primary published by a class-partial environment id. The
@@ -66,26 +65,22 @@ public:
 	// published declaration identity carries it without consulting a spelling.
 	std::optional<TemplateDeclId> classPartialEnvironmentPrimary(TemplateDeclId environment) const {
 		if (!environment) return std::nullopt;
-		for (const auto& [key, candidate] : ids_by_key_) {
-			if (candidate == environment && key.kind == DeclarationKind::ClassPartialEnvironment) {
-				const TemplateDeclId primary = templateDeclFromOwnerId(OwnerId{key.owner_value});
-				if (primary) return primary;
-				return std::nullopt;
-			}
+		const auto found = keys_by_id_.find(environment.value);
+		if (found == keys_by_id_.end() || found->second.kind != DeclarationKind::ClassPartialEnvironment) {
+			return std::nullopt;
 		}
-		return std::nullopt;
+		return templateDeclFromOwnerId(OwnerId{found->second.owner_value});
 	}
 
 	// Namespace or class owner under which an alias primary was published.
 	// Alias primaries have no overloads, so the key carries no signature index.
 	std::optional<OwnerId> primaryAliasTemplateOwner(TemplateDeclId id) const {
 		if (!id) return std::nullopt;
-		for (const auto& [key, candidate] : ids_by_key_) {
-			if (candidate == id && key.kind == DeclarationKind::Alias) {
-				return OwnerId{key.owner_value};
-			}
+		const auto found = keys_by_id_.find(id.value);
+		if (found == keys_by_id_.end() || found->second.kind != DeclarationKind::Alias) {
+			return std::nullopt;
 		}
-		return std::nullopt;
+		return OwnerId{found->second.owner_value};
 	}
 
 	// A partial owns its parameter environment, while instantiated class identity
@@ -97,9 +92,10 @@ public:
 	TemplateDeclId publishClassPartialEnvironment(TemplateDeclId primary, TypeId normalized_pattern, StringHandle declaration_identity) {
 		if (!primary || !normalized_pattern) throw InternalError("template decl: invalid partial environment key");
 		if (!primary_class_patterns_.contains(primary.value)) {
-			bool class_primary = false;
-			for (const auto& [key, id] : ids_by_key_) class_primary |= id == primary && key.kind == DeclarationKind::Class;
-			if (!class_primary) throw InternalError("template decl: partial environment requires a published class primary");
+			const auto published = keys_by_id_.find(primary.value);
+			if (published == keys_by_id_.end() || published->second.kind != DeclarationKind::Class) {
+				throw InternalError("template decl: partial environment requires a published class primary");
+			}
 		}
 		return publishDeclaration(
 			ownerIdFromTemplateDecl(primary),
@@ -432,6 +428,7 @@ private:
 			transaction_log_.push_back(std::move(mutation));
 		}
 		ids_by_key_.emplace(key, id);
+		keys_by_id_.emplace(raw, key);
 		published_ids_.insert(raw);
 		return id;
 	}
@@ -490,6 +487,7 @@ private:
 		switch (mutation.kind) {
 		case MutationKind::PrimaryInsertion:
 			ids_by_key_.erase(mutation.key);
+			keys_by_id_.erase(mutation.id);
 			published_ids_.erase(mutation.id);
 			break;
 		case MutationKind::ClassPattern:
@@ -537,6 +535,7 @@ private:
 	}
 
 	std::unordered_map<Key, TemplateDeclId, KeyHash> ids_by_key_;
+	std::unordered_map<uint32_t, Key> keys_by_id_;
 	std::unordered_set<uint32_t> published_ids_;
 	std::unordered_map<uint32_t, ASTNode> primary_class_patterns_;
 	std::unordered_map<uint32_t, ASTNode> primary_alias_patterns_;

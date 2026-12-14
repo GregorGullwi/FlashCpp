@@ -6517,6 +6517,14 @@ std::optional<ASTNode> Parser::instantiate_full_specialization(std::string_view 
 			const StringHandle short_name = StringTable::getOrInternStringHandle(template_name.substr(last_colon + 2));
 			gTemplateRegistry.registerClassInstantiation(FlashCpp::makeInstantiationKey(short_name, template_args), spec_node, class_result_type);
 		}
+		// The exact specialization publishes the same canonical identity that the
+		// request side interns, so a later request reuses this declaration through
+		// context-owned storage instead of the flat spelling key.
+		FrontendContext& context = requireFrontendContext();
+		const std::optional<TypeId> identity = tryGetPublishedSpecializationIdentity(context.canonicalTypes(), spec_node);
+		if (identity.has_value()) {
+			context.specializationIdentities().publishInstantiation(*identity, spec_node, class_result_type);
+		}
 	};
 
 	// Helper lambda to register type aliases with qualified names

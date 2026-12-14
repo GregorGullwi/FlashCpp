@@ -346,6 +346,23 @@ inline const TemplateTypeArg* findTemplateArgByRegisteredTypeIndex(
 	return matched_arg;
 }
 
+// A type argument whose modifiers are carried only by a flattened type-index
+// projection is not safe as a context-owned cache key: the same canonical link
+// can be reused for different source shapes. Concrete template requests with
+// any structural modifier therefore keep the flat compatibility cache key until
+// the argument's canonical import preserves its declarator identity.
+inline bool templateTypeArgHasUnkeyableDeclarator(const TemplateTypeArg& argument) {
+	return argument.pointer_depth != 0 ||
+		!argument.pointer_cv_qualifiers.empty() ||
+		argument.ref_qualifier != ReferenceQualifier::None ||
+		argument.is_array ||
+		argument.pointee_array_declarator ||
+		!argument.ordered_declarator.empty() ||
+		argument.member_pointer_kind != MemberPointerKind::None ||
+		argument.cv_qualifier != CVQualifier::None ||
+		argument.hasFunctionSignature();
+}
+
 inline std::optional<TypeId> tryImportCanonicalTemplateTypeArgument(CanonicalTypeTable& table, const TemplateTypeArg& argument) {
 	if (!argument.isTypeArgument() || argument.is_pack) {
 		return std::nullopt;
@@ -584,17 +601,7 @@ inline bool specializationSelectionAllowedByCanonicalIdentity(CanonicalTypeTable
 	if (!declaration_key.has_value() || !request_key) {
 		return true;
 	}
-	const CanonicalTypeKind request_kind = table.node(request_key).kind;
-	const CanonicalTypeKind declaration_kind = table.node(*declaration_key).kind;
-	if (request_kind != declaration_kind || request_kind != CanonicalTypeKind::TemplateSpecialization) {
-		return true;
-	}
-	const bool request_has_owner = static_cast<bool>(table.templateSpecializationOwner(request_key));
-	const bool declaration_has_owner = static_cast<bool>(table.templateSpecializationOwner(*declaration_key));
-	if (request_has_owner != declaration_has_owner) {
-		return true;
-	}
-	return canonicalSpecializationSelectionAllowed(request_key, *declaration_key);
+	return canonicalSpecializationOwnerShapeAllows(table, request_key, *declaration_key);
 }
 
 // Combined exact-selection gate: build the request identity from the resolved
@@ -623,6 +630,16 @@ inline void publishExactClassSpecializationIdentity(FrontendContext& context, co
 		return;
 	}
 	context.specializationIdentities().publish(*key, declaration);
+}
+
+// One registration step for a full class specialization. The flat registry keeps
+// its spelling key only as a compatibility path; the context-owned identity is
+// published from the same resolved primary and arguments so the two cannot drift
+// when a forward declaration and a full definition both register the declaration.
+inline void registerExactClassSpecializationWithIdentity(FrontendContext& context, QualifiedIdentifier qualified_name,
+	const TemplateClassDeclarationNode* primary, std::span<const TemplateTypeArg> arguments, ASTNode declaration) {
+	gTemplateRegistry.registerSpecialization(qualified_name, arguments, declaration);
+	publishExactClassSpecializationIdentity(context, primary, arguments, TypeId{}, declaration);
 }
 
 // Second lookup after the flat match failed the selection gate. The request

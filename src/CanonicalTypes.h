@@ -1654,6 +1654,30 @@ inline bool isCanonicalMemberObjectPointerType(const CanonicalTypeTable& table, 
 	return table.node(table.withoutTopLevelQualifiers(type_id)).kind == CanonicalTypeKind::MemberObjectPointer;
 }
 
+// Owner-shape half of the class-specialization selection gate. A plain
+// specialization is comparable only with another plain one and a member
+// specialization only with another member specialization; incomparable shapes
+// and unpublishable sides leave the flat registry match authoritative. Kept
+// here so the comparison is a context-owned, natively testable decision rather
+// than an inline branch in the parser wrapper, and no spelling, generated name,
+// AST address or flattened projection can enter it.
+inline bool canonicalSpecializationOwnerShapeAllows(CanonicalTypeTable& table, TypeId request_key, TypeId declaration_key) {
+	if (!request_key || !declaration_key) {
+		return true;
+	}
+	const CanonicalTypeKind request_kind = table.node(request_key).kind;
+	const CanonicalTypeKind declaration_kind = table.node(declaration_key).kind;
+	if (request_kind != declaration_kind || request_kind != CanonicalTypeKind::TemplateSpecialization) {
+		return true;
+	}
+	const bool request_has_owner = static_cast<bool>(table.templateSpecializationOwner(request_key));
+	const bool declaration_has_owner = static_cast<bool>(table.templateSpecializationOwner(declaration_key));
+	if (request_has_owner != declaration_has_owner) {
+		return true;
+	}
+	return canonicalSpecializationSelectionAllowed(request_key, declaration_key);
+}
+
 // Checkpoints publish only when the surrounding transaction commits. Nested
 // commit preserves the outer checkpoint; outer rollback discards both scopes.
 // IDs from a discarded probe must not escape it, as with declaration IDs.

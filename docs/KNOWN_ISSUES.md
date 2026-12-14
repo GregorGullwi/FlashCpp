@@ -108,9 +108,16 @@ publish one, and a rejected flat exact match is replaced by a context-owned
 identity-keyed lookup (`ContextSpecializationRegistry`). The process-global
 `gTemplateRegistry` still stores `SpecializationKey` by spelling and flat
 argument projections; it never holds a context-local `TypeId`. The context-owned
-replacement covers exact-selection only. The remaining boundary-6 work is to key
-`TemplateRegistry::specializations_`, `instantiations_`, `InstantiationQueue`, and
-`TemplateDeclTable` by published `TemplateDeclId` in a context-owned registry.
+replacement covers exact-selection only. The class-template instantiation cache
+now also reads and publishes a context-owned entry keyed by the canonical
+specialization `TypeId` before consulting the flat key, so concrete requests
+reuse their declaration by published `TemplateDeclId` and converted arguments
+rather than by spelling; the flat process-global entry is retained only for
+shapes that cannot publish a canonical key. The remaining boundary-6 work is to
+key `TemplateRegistry::specializations_`, `instantiations_`, `InstantiationQueue`,
+and `TemplateDeclTable` by published `TemplateDeclId` in a context-owned registry
+without a flat compatibility path, and to retire the generated `$hash`/`$pattern`
+names that can still collide for same-spelled, same-argument specializations.
 
 Bounded gaps that remain:
 
@@ -132,47 +139,43 @@ Bounded gaps that remain:
   enclosing owner at the class-instantiation call site. Member owner shapes are
   compared separately by the selector, but a gated-out member match whose owner
   cannot be published here still falls through to the primary.
-- Mutation builds still exercise only the leaf canonical comparator and the
-  adapter, so they do not behaviorally mutate the wrapper gates, the owner-shape
-  branch, or the partial-environment branch. Textual architecture guards now
-  require the identity fallback in `lookupGatedExactClassSpecialization`, the
-  `classPartialEnvironmentPrimary` recovery in
-  `specializationPatternMatchesCanonicalPrimary`, the namespace-resolved primary
-  at full-specialization stamping, and the global-namespace primary path; those
-  guards reject source deletions but not behavioral rewrites that keep the
-  tokens. New end-to-end regressions do not yet cover owner-shape mismatch, two
-  member specializations under one owner, or a partial under a different
-  primary.
+- The generic wrapper gates and the partial-environment branch are guarded
+  textually (they cannot be linked into the native harness because they need AST
+  nodes), not by behavioral mutation builds. The owner-shape decision is now a
+  native `canonicalSpecializationOwnerShapeAllows` helper with its own mutation
+  builds, and end-to-end regressions cover plain-versus-member shapes, two
+  member specializations under one owner, partials under different primaries,
+  and reversed use order. Behavioral mutation of the AST-dependent wrappers
+  themselves remains open.
 
 ## Specialization identity registry follow-ups
 
-Three low-priority follow-ups remain after the identity registry slice:
+The registry journal and reverse-lookup follow-ups from the previous slice are
+closed. `ContextSpecializationRegistry` now uses depth-based marks with a
+nesting check and clears the journal at the outermost commit, so a stale mark
+cannot undo a committed prefix. The two full-specialization publication sites
+share `registerExactClassSpecializationWithIdentity`, and
+`TemplateDeclTable` keeps `keys_by_id_` for O(1) owner/environment reverse
+lookups with rollback erasure.
 
-- `ContextSpecializationRegistry::commitTransaction(size_t)` is a no-op and
-  `journal_` is never cleared on commit. A later rollback to an outer mark can
-  therefore revert entries that an inner transaction committed.
-  `validateTransactionDepth` only checks `mark > journal_.size()`, so a stale or
-  reordered mark whose numeric value is still within the journal is accepted.
-  Commit needs to seal or discard the committed journal prefix and marks need a
-  generation/depth check before the registry is used across speculative paths;
-  current callers only nest rollback and commit-then-discard, which the unit
-  tests cover.
-- Documentation claims must stay narrower than the committed artifacts. No
-  committed stack-usage artifact supports a largest-changed-frame figure for
-  this slice, so none may be asserted; the `-fstack-usage` evidence is only
-  collected for changed recursive frames under identical flags. The earlier
-  "no wrapper guards" wording is obsolete: wrapper gates now have textual
-  guards, but no mutation build. Wording about native unit coverage must name
-  the exact cases (canonical keys, registry rollback/isolation, and stamped
-  primary selection), not imply that every parser path is covered.
-- The `gTemplateRegistry.registerSpecialization(...)` plus
-  `publishExactClassSpecializationIdentity(...)` pair is duplicated at the
-  forward-declaration and full-definition publication sites in
-  `Parser_Templates_Class.cpp`; extract one helper so they cannot drift.
-  `TemplateDeclTable::primaryClassTemplateOwner`,
-  `classPartialEnvironmentPrimary` and `primaryAliasTemplateOwner` scan
-  `ids_by_key_` linearly per lookup; add an id-to-key index before these lookups
-  sit on a hot path.
+Remaining low-priority follow-ups:
+
+- Documentation claims must stay narrower than the committed artifacts. Native
+  unit coverage names exact cases (canonical keys, registry rollback/isolation,
+  instantiation cache rollback/isolation, stamped primary selection and
+  publication-order-independent reverse lookups), not every parser path. The
+  AST-dependent wrapper gates keep textual guards rather than mutation builds.
+- The canonical instantiation cache is preferred only for concrete,
+  non-template-owned class-template requests whose type arguments have no
+  flattened declarator projection (pointer, reference, array, cv, member-pointer
+  or ordered-declarator shapes fail closed). Requests with unresolved arguments,
+  template-owned names, structurally modified arguments, or concrete values
+  without a published binding still use the process-global flat key. Trusting a
+  flattened argument projection as a canonical key collapsed `identity<int*>`
+  onto `identity<int>` and broke the member-alias pointer regression; the
+  fail-closed guard is architecture-checked. Migrating those shapes and
+  retiring the flat `TemplateRegistry::instantiations_` / `InstantiationQueue`
+  storage entirely remains boundary-6 work.
 
 ## Member templates declared in full specializations of a class template still collide
 
