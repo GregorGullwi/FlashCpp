@@ -3598,10 +3598,84 @@ TEST_CASE("Context-owned specialization identity registry keys by published decl
 	registry.publish(owned_retry, first_declaration);
 	CHECK(registry.find(owned_retry)->raw_pointer() == first_declaration.raw_pointer());
 
+	// Overwriting a published key journals the previous declaration, so a
+	// rollback restores it instead of erasing the entry.
+	registry.publish(one_key, first_declaration);
+	const size_t overwrite = registry.beginTransaction();
+	registry.publish(one_key, second_declaration);
+	REQUIRE(registry.find(one_key).has_value());
+	CHECK(registry.find(one_key)->raw_pointer() == second_declaration.raw_pointer());
+	registry.rollbackTransaction(overwrite);
+	REQUIRE(registry.find(one_key).has_value());
+	CHECK(registry.find(one_key)->raw_pointer() == first_declaration.raw_pointer());
+
+	// Nested rollback only discards the inner suffix; the outer entry stays.
+	ContextSpecializationRegistry nested;
+	const size_t outer = nested.beginTransaction();
+	nested.publish(one_key, first_declaration);
+	const size_t inner = nested.beginTransaction();
+	nested.publish(two_key, second_declaration);
+	CHECK(nested.find(two_key)->raw_pointer() == second_declaration.raw_pointer());
+	nested.rollbackTransaction(inner);
+	CHECK_FALSE(nested.find(two_key).has_value());
+	CHECK(nested.find(one_key)->raw_pointer() == first_declaration.raw_pointer());
+	nested.rollbackTransaction(outer);
+	CHECK_FALSE(nested.find(one_key).has_value());
+
+	// A committed publication survives a later speculative overwrite rollback,
+	// and a different registry never sees this registry's keys.
+	ContextSpecializationRegistry committed;
+	const size_t commit_mark = committed.beginTransaction();
+	committed.publish(one_key, first_declaration);
+	committed.commitTransaction(commit_mark);
+	REQUIRE(committed.find(one_key).has_value());
+	const size_t speculative = committed.beginTransaction();
+	committed.publish(one_key, second_declaration);
+	committed.rollbackTransaction(speculative);
+	CHECK(committed.find(one_key)->raw_pointer() == first_declaration.raw_pointer());
+	CHECK_FALSE(committed.find(two_key).has_value());
+
 	// Storage is context-owned: another context never sees this context's keys.
 	FrontendContext isolated;
 	CHECK_FALSE(isolated.specializationIdentities().find(one_key).has_value());
 	CHECK(isolated.specializationIdentities().size() == 0);
+}
+
+TEST_CASE("Full specialization selection uses the stamped resolved primary") {
+	FrontendContext frontend;
+	CanonicalTypeTable& table = frontend.canonicalTypes();
+	const TemplateDeclId primary{94201};
+	const TemplateDeclId other_primary{94202};
+	TypeSpecifierNode unsigned_type(TypeCategory::UnsignedInt, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	const TemplateParameterNode parameters[] = {
+		TemplateParameterNode(StringTable::getOrInternStringHandle("N"), unsigned_type, Token{})};
+	TemplateTypeArg argument = TemplateTypeArg::makeValue(0xffffffffu, nativeTypeIndex(TypeCategory::UnsignedInt));
+	bindClassTemplateValues(parameters, std::span<TemplateTypeArg>(&argument, 1));
+	TemplateParamNameVector names;
+	names.push_back(parameters[0].nameHandle());
+	TemplateParamNameViewVector view_names;
+	view_names.push_back(StringTable::getStringView(parameters[0].nameHandle()));
+
+	StructDeclarationNode primary_pattern(StringTable::getOrInternStringHandle("Primary"), false, false);
+	TemplateClassDeclarationNode resolved(parameters, view_names, ASTNode(&primary_pattern));
+	resolved.set_template_decl_id(primary);
+	StructDeclarationNode other_pattern(StringTable::getOrInternStringHandle("Other"), false, false);
+	TemplateClassDeclarationNode unrelated(parameters, view_names, ASTNode(&other_pattern));
+	unrelated.set_template_decl_id(other_primary);
+
+	StructDeclarationNode declaration(StringTable::getOrInternStringHandle("Specialization"), false, false);
+	declaration.set_canonical_specialization_owner_template_decl_id(primary);
+	declaration.set_outer_template_bindings(names, std::span<TemplateTypeArg>(&argument, 1));
+	const ASTNode selected(&declaration);
+	const auto published = tryGetPublishedSpecializationIdentity(table, selected);
+	REQUIRE(published.has_value());
+	const auto request = tryBuildRequestClassSpecializationKey(table, resolved, std::span<const TemplateTypeArg>(&argument, 1));
+	REQUIRE(request.has_value());
+	CHECK(*published == *request);
+	CHECK(specializationSelectionAllowedByCanonicalIdentity(table, *request, selected));
+	const auto wrong_request = tryBuildRequestClassSpecializationKey(table, unrelated, std::span<const TemplateTypeArg>(&argument, 1));
+	REQUIRE(wrong_request.has_value());
+	CHECK_FALSE(specializationSelectionAllowedByCanonicalIdentity(table, *wrong_request, selected));
 }
 
 TEST_CASE("Canonical specialization request keys require a published value binding") {

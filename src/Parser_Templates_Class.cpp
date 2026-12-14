@@ -2353,11 +2353,20 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			std::string_view template_name = class_name_token.value();
 			advance();
 
+			// Resolve the owner once from the declaring namespace. The flat
+			// unqualified registry lookup returns whichever same-spelled primary
+			// was seen first, so it cannot key this specialization's published
+			// identity. Fall back to that lookup only when identity cannot answer.
+			const QualifiedIdentifier specialization_qi = QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle());
+			const auto* primary = findPrimaryForSpecializationIdentity(specialization_qi);
+			if (primary == nullptr) {
+				primary = findPrimaryClassTemplateForStamping(class_name_token.handle());
+			}
+			const auto* primary_class_declaration = primary ? &primary->class_decl_node() : nullptr;
+
 			// Parse template arguments: <int>, <float>, etc.
 			std::optional<TemplateArgumentVector> template_args_opt;
 			std::vector<ASTNode> template_arg_syntax_nodes;
-			const auto* primary = findPrimaryClassTemplateForStamping(class_name_token.handle());
-			const auto* primary_class_declaration = primary ? &primary->class_decl_node() : nullptr;
 			if (primary) {
 				template_args_opt = parse_explicit_template_arguments(primary->template_parameters(), &template_arg_syntax_nodes);
 			} else {
@@ -2467,11 +2476,9 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				struct_type_info.setInstantiationContext({}, template_args_info, nullptr);
 
 				// Register the specialization with the template registry and publish its
-				// context-owned identity under the resolved primary, not the flat spelling.
-				const QualifiedIdentifier forward_spec_qi = QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle());
-				gTemplateRegistry.registerSpecialization(forward_spec_qi, template_args.toVector(), struct_node);
-				publishExactClassSpecializationIdentity(requireFrontendContext(), findPrimaryForSpecializationIdentity(forward_spec_qi),
-					template_args, TypeId{}, struct_node);
+				// context-owned identity under the same resolved primary used for stamping.
+				gTemplateRegistry.registerSpecialization(specialization_qi, template_args.toVector(), struct_node);
+				publishExactClassSpecializationIdentity(requireFrontendContext(), primary, template_args, TypeId{}, struct_node);
 
 				FLASH_LOG_FORMAT(Templates, Trace, "Registered forward declaration for specialization: {}",
 								 StringTable::getStringView(instantiated_name));
@@ -3727,12 +3734,10 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			//     registerSpecializationPattern().
 			if (template_param_nodes.empty()) {
 				// Full specialization: exact match on concrete arguments. Publish the
-				// context-owned identity from the resolved primary so a gated-out flat
-				// match can be replaced by this declaration.
-				const QualifiedIdentifier full_spec_qi = QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle());
-				gTemplateRegistry.registerSpecialization(full_spec_qi, template_args.toVector(), struct_node);
-				publishExactClassSpecializationIdentity(requireFrontendContext(), findPrimaryForSpecializationIdentity(full_spec_qi),
-					template_args, TypeId{}, struct_node);
+				// context-owned identity from the same resolved primary used for stamping,
+				// so a gated-out flat match can be replaced by this declaration.
+				gTemplateRegistry.registerSpecialization(specialization_qi, template_args.toVector(), struct_node);
+				publishExactClassSpecializationIdentity(requireFrontendContext(), primary, template_args, TypeId{}, struct_node);
 			} else {
 				// Partial specialization: register as a pattern for matching
 				gTemplateRegistry.registerSpecializationPattern(
@@ -6173,8 +6178,21 @@ const TemplateClassDeclarationNode* Parser::findPrimaryClassTemplateForStamping(
 }
 
 const TemplateClassDeclarationNode* Parser::findPrimaryForSpecializationIdentity(QualifiedIdentifier qi) {
+	FrontendContext& front_end = requireFrontendContext();
 	if (!qi.hasNamespace()) {
-		return nullptr;
+		// A global primary is published under the global namespace owner and its
+		// unqualified name. Resolve it by that identity instead of the flat
+		// spelling, which collides with same-named primaries in named namespaces.
+		const NamespaceHandle ns = qi.namespace_handle.isValid() ? qi.namespace_handle : NamespaceRegistry::GLOBAL_NAMESPACE;
+		const std::optional<TemplateDeclId> primary_decl = front_end.templateDecls().findPrimaryClassTemplate(ownerIdFromNamespaceHandle(ns), qi.identifier_handle);
+		if (!primary_decl.has_value()) {
+			return nullptr;
+		}
+		const std::optional<ASTNode> pattern = front_end.templateDecls().primaryClassTemplatePattern(*primary_decl);
+		if (!pattern.has_value() || !pattern->is<TemplateClassDeclarationNode>()) {
+			return nullptr;
+		}
+		return &pattern->as<TemplateClassDeclarationNode>();
 	}
 	const StringHandle qualified = gNamespaceRegistry.buildQualifiedIdentifier(qi.namespace_handle, qi.identifier_handle);
 	const std::optional<ASTNode> pattern = findClassTemplatePatternBySpelling(StringTable::getStringView(qualified));
