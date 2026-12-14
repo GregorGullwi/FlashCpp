@@ -4392,8 +4392,8 @@ Parser::AliasTemplateMaterializationResult Parser::materializePrimaryTemplateOwn
 
 		AliasTemplateMaterializationResult result;
 		std::vector<TemplateTypeArg> completed_args(template_args.begin(), template_args.end());
-		const auto& template_params =
-			template_entry->as<TemplateClassDeclarationNode>().template_parameters();
+		const auto& candidate_primary = template_entry->as<TemplateClassDeclarationNode>();
+		const auto& template_params = candidate_primary.template_parameters();
 		const std::vector<std::string_view> template_param_names =
 			buildTemplateParamNames(template_params);
 		for (size_t param_idx = completed_args.size(); param_idx < template_params.size(); ++param_idx) {
@@ -4445,26 +4445,30 @@ Parser::AliasTemplateMaterializationResult Parser::materializePrimaryTemplateOwn
 		if (!predicted_instantiated_name.empty()) {
 			StringHandle predicted_handle =
 				StringTable::getOrInternStringHandle(predicted_instantiated_name);
-			if (const TypeInfo* existing_type = findTypeByName(predicted_handle);
-				existing_type != nullptr) {
+			ClassInstantiationCache candidate_cache{};
+			candidate_cache.identity = tryClassInstantiationIdentity(&candidate_primary, completed_args, hasTemplatedClassOwner(candidate_name));
+			if (const TypeInfo* existing_type = findTypeByName(predicted_handle); existing_type && candidate_cache.matches(*existing_type)) {
 				result.instantiated_name = predicted_instantiated_name;
 				result.resolved_type_info = existing_type;
-				const StringHandle cache_template_name = StringTable::getOrInternStringHandle(getClassTemplateInstanceKeyStem(candidate_name));
-				const FlashCpp::TemplateInstantiationKey cache_key =
-					FlashCpp::makeInstantiationKey(cache_template_name, completed_args);
-				std::optional<ASTNode> cached_instantiation = gTemplateRegistry.getInstantiation(cache_key);
-				if (template_instantiation_mode_ != TemplateInstantiationMode::ShapeOnly &&
-					cached_instantiation.has_value() &&
-					cached_instantiation->is<StructDeclarationNode>() &&
-					cached_instantiation->as<StructDeclarationNode>().is_shape_only()) {
-					cached_instantiation = try_instantiate_class_template(candidate_name, completed_args, false).declaration;
-					if (!cached_instantiation.has_value()) {
-						cached_instantiation = gTemplateRegistry.getInstantiation(cache_key);
+				if (!candidate_cache.identity) {
+					const auto stem = StringTable::getOrInternStringHandle(getClassTemplateInstanceKeyStem(candidate_name));
+					candidate_cache.flat = FlashCpp::makeInstantiationKey(stem, completed_args);
+				}
+				const auto cached = candidate_cache.find();
+				if (template_instantiation_mode_ != TemplateInstantiationMode::ShapeOnly && cached && cached->declaration.is<StructDeclarationNode>() &&
+					cached->declaration.as<StructDeclarationNode>().is_shape_only()) {
+					const auto upgraded = try_instantiate_class_template(candidate_name, completed_args, false);
+					auto declaration = upgraded.declaration;
+					if (!declaration) {
+						if (const auto refreshed = candidate_cache.find()) {
+							declaration = refreshed->declaration;
+						}
 					}
-					if (cached_instantiation.has_value() &&
-						cached_instantiation->is<StructDeclarationNode>() &&
-						!cached_instantiation->as<StructDeclarationNode>().is_shape_only()) {
-						result.instantiated_struct_node = cached_instantiation;
+					if (declaration && declaration->is<StructDeclarationNode>() && !declaration->as<StructDeclarationNode>().is_shape_only()) {
+						result.instantiated_struct_node = declaration;
+					}
+					if (upgraded.typeInfo()) {
+						result.resolved_type_info = upgraded.typeInfo();
 					}
 				}
 				return result;

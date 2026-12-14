@@ -5,6 +5,13 @@ This is the implementation plan for
 item 5. It records the audit result and the ordered work. Compiler sources are
 changed only after this list is written.
 
+## Authoritative instantiation cache
+
+- [x] Exercise a conflicting flat entry, a missing canonical entry and reversed namespace order.
+- [x] Route reads and writes through one cache choice, including exact specializations and normalized arguments.
+- [x] Validate generated-name candidates before reuse, aliasing or upgrading a layout.
+- [x] Preserve the resolved type through lookup and cover the routing policy with architecture checks.
+
 ## Semantic identity contract
 
 One specialization of one declared primary template is identified by:
@@ -170,9 +177,10 @@ rollback, and context isolation; the `_ret0` regression covers the same source
 shapes. Architecture guards reject spelling, projection, and `$hash` keys in the
 new lookup and registry code.
 
-The class-template instantiation cache now reads and publishes a context-owned
-entry keyed by the canonical specialization `TypeId` before the flat key, for
-concrete requests whose primary publishes identity. The registry journals a
+Concrete, fixed-arity requests with supported declarators and no templated
+owner use the canonical specialization TypeId exclusively when available.
+Generated-name candidates must agree with the cached result or independently
+publish the same identity. The registry journals a
 declaration or instantiation only while a transaction is open, and marks carry
 both a nesting depth and a monotonically increasing generation, so ordinary
 parsing does not grow the journal and a stale mark from a committed outermost

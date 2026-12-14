@@ -567,6 +567,8 @@ namespace FlashCpp::Tests {
 class ScratchTransactionParserFixture;
 }
 
+struct ClassInstantiationCache;
+
 class Parser {
 	friend void throwAmbiguousClassTemplatePartialSpecialization(Parser& parser, std::string_view template_name);
 	// Friend classes that need access to private members
@@ -3517,7 +3519,7 @@ std::optional<CallArgDeductionInfo> buildDeductionMapFromCallArgs(
 		bool current_wants_full, TypeIndex& class_result_type, std::string_view template_name, size_t argument_count,
 		std::string_view hit_label, bool log_shape_only_reentry);
 	bool reuseExistingClassTemplateInstantiation(StringHandle instantiated_name, StringHandle alias_source_name,
-		const FlashCpp::TemplateInstantiationKey& cache_key, bool current_wants_full,
+		const ClassInstantiationCache& cache, bool current_wants_full,
 		TypeIndex& class_result_type, const ClassTemplateReuseTrace& trace);
 	bool isHardUseLikeInstantiationMode() const;
 	bool isTemplateInstantiationFailureProbeMode() const;

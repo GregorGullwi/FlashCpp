@@ -98,12 +98,12 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    Exact and partial selection gate a flat match on the context-owned canonical
    identity when both sides publish one, and a rejected exact match now has a
    context-owned identity-keyed replacement lookup. The class-template
-   instantiation cache now prefers a context-owned entry keyed by the canonical
-   specialization `TypeId` (published `TemplateDeclId` plus converted argument
-   links) for concrete, non-template-owned requests; the flat process-global key
-   is a documented compatibility path for unresolved primaries, packs, dependent
-   arguments, template-owned names, unbound values and structurally modified
-   declarators. Type arguments now import with their full pointer depth, so the
+   instantiation cache uses only the canonical specialization TypeId when a
+   concrete request has a supported key. Primary, partial and exact results
+   bypass flat publication on that path. Generated-name candidates are checked
+   against the cached result or their published identity. Regressions cover
+   conflicting flat entries, rollback and same-named primaries in both orders.
+   Type arguments now import with their full pointer depth, so the
    declaration registry keeps `identity<int*>` distinct from `identity<int>`.
    Exact lookup now consults the context-owned identity registry before the flat
    specialization map, a canonical cache miss is authoritative for keyable

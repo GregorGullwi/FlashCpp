@@ -3502,9 +3502,9 @@ Parser::AliasTemplateMaterializationResult Parser::materializeTemplateInstantiat
 	}
 
 	AliasTemplateMaterializationResult result;
-	std::string_view template_name_to_instantiate = template_name;
-	result.instantiated_name =
-		instantiate_and_register_base_template(template_name_to_instantiate, template_args);
+	const BaseClassTarget target = instantiateBaseTemplate(template_name, template_args);
+	result.instantiated_name = target.name;
+	result.resolved_type_info = target.type;
 	if (!result.instantiated_name.empty()) {
 		normalizePendingSemanticRoots();
 	} else {
@@ -3521,9 +3521,8 @@ Parser::AliasTemplateMaterializationResult Parser::materializeTemplateInstantiat
 		}
 	}
 
-	if (!result.instantiated_name.empty()) {
-		result.resolved_type_info =
-			findTypeByName(StringTable::getOrInternStringHandle(result.instantiated_name));
+	if (!result.resolved_type_info && !result.instantiated_name.empty()) {
+		result.resolved_type_info = findTypeByName(StringTable::getOrInternStringHandle(result.instantiated_name));
 	}
 	return result;
 }
@@ -6510,20 +6509,18 @@ std::optional<ASTNode> Parser::instantiate_full_specialization(std::string_view 
 
 	StructDeclarationNode& spec_struct = spec_node.as<StructDeclarationNode>();
 	TemplateParameterVector no_template_params;
+	ClassInstantiationCache exact_cache{};
+	exact_cache.identity = tryGetPublishedSpecializationIdentity(requireFrontendContext().canonicalTypes(), spec_node);
 	auto register_exact_specialization_instantiation = [&]() {
+		if (exact_cache.identity) {
+			exact_cache.publish(spec_node, class_result_type);
+			return;
+		}
 		const StringHandle qualified_template_name = StringTable::getOrInternStringHandle(template_name);
 		gTemplateRegistry.registerClassInstantiation(FlashCpp::makeInstantiationKey(qualified_template_name, template_args), spec_node, class_result_type);
 		if (size_t last_colon = template_name.rfind("::"); last_colon != std::string_view::npos) {
 			const StringHandle short_name = StringTable::getOrInternStringHandle(template_name.substr(last_colon + 2));
 			gTemplateRegistry.registerClassInstantiation(FlashCpp::makeInstantiationKey(short_name, template_args), spec_node, class_result_type);
-		}
-		// The exact specialization publishes the same canonical identity that the
-		// request side interns, so a later request reuses this declaration through
-		// context-owned storage instead of the flat spelling key.
-		FrontendContext& context = requireFrontendContext();
-		const std::optional<TypeId> identity = tryGetPublishedSpecializationIdentity(context.canonicalTypes(), spec_node);
-		if (identity.has_value()) {
-			context.specializationIdentities().publishInstantiation(*identity, spec_node, class_result_type);
 		}
 	};
 
@@ -6765,7 +6762,7 @@ std::optional<ASTNode> Parser::instantiate_full_specialization(std::string_view 
 
 	// Check if we already have this instantiation
 	auto existing_type = getTypesByNameMap().find(StringTable::getOrInternStringHandle(instantiated_name));
-	if (existing_type != getTypesByNameMap().end() && existing_type->second != nullptr) {
+	if (existing_type != getTypesByNameMap().end() && existing_type->second && exact_cache.matches(*existing_type->second)) {
 		class_result_type = existing_type->second->registeredTypeIndex();
 		FLASH_LOG(Templates, Trace, "Full spec already instantiated: ", instantiated_name);
 
@@ -6803,7 +6800,7 @@ std::optional<ASTNode> Parser::instantiate_full_specialization(std::string_view 
 	}
 
 	// Create TypeInfo for the specialization
-	TypeInfo& struct_type_info = add_struct_type(StringTable::getOrInternStringHandle(instantiated_name), decl_ns);
+	TypeInfo& struct_type_info = exact_cache.typeForDefinition(StringTable::getOrInternStringHandle(instantiated_name), decl_ns);
 
 	// A full specialization owns its converted primary arguments. The lookup
 	// arguments can be fresh, unbound projections of the same specialization.
