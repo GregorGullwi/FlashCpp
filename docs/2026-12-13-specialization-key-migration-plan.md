@@ -119,20 +119,20 @@ Concrete disagreements:
 - [x] Normalize forwarded integral arguments to the resolved primary's declared
       destination before exact-specialization lookup, cycle keys and cache
       keys, so matching and cache-key identity agree with binding.
-- [ ] Gate exact-specialization and partial-specialization selection results on
+- [x] Gate exact-specialization and partial-specialization selection results on
       a canonical identity when both request and declaration publish one. The
-      request side publishes one, and both class-template selection sites now
-      reject a flat match whose declaration identity disagrees; a partial
-      pattern is gated on its published primary. The process-global registry
-      still stores and compares the flat `SpecializationKey`, so a rejected
-      match has no identity-keyed replacement lookup. A context-owned
-      `TemplateDeclId` registry (boundary 6) is still needed; remaining gaps
-      are in [KNOWN_ISSUES](../KNOWN_ISSUES.md).
+      request side publishes one, both class-template selection sites reject a
+      flat match whose declaration identity disagrees, a partial pattern is
+      gated on its published primary, and a rejected flat match is replaced by
+      a context-owned identity-keyed lookup. The process-global registry keeps
+      its flat `SpecializationKey`; the context-owned replacement stays outside
+      it so no context-local `TypeId` leaks into process-global state. Remaining
+      boundary-6 cache work is in [KNOWN_ISSUES](../KNOWN_ISSUES.md).
 - [x] Prove equality/hash/cache agreement with the unit and architecture
       regressions; equality was not migrated without the matching hash and
       cache-key change.
 
-### Selection-gate slice (implemented, item not yet complete)
+### Identity-keyed replacement slice (implemented, item not yet complete)
 
 The gate is a caller-side validation because the process-global registry cannot
 hold a context-local `TypeId`. `canonicalSpecializationSelectionAllowed`
@@ -151,14 +151,32 @@ harness. The `_ret0` regression covers distinct cv-qualified arguments,
 converted/forwarded equivalence, pointer and struct arguments, and partial
 patterns. The defaulted-NTTP selector regression was reduced to a conforming
 form because `Trait<const T>` no longer reuses `Trait<T>` through the exact cv
-fallback.
+fallback. The partial gate now recovers a source partial's primary from its
+published class-partial environment rather than the injected class pattern,
+which only instantiated nodes carry; the partial environment is stamped from
+the namespace-resolved primary at declaration time.
 
-Remaining: the registry still has only a flat key, so when the gate rejects a
-selection there is no second identity-keyed lookup. Same-named templates under
-distinct namespaces still collide there and selection falls through to the
-primary; see [KNOWN_ISSUES](../KNOWN_ISSUES.md). `TemplateRegistry::specializations_`
-and `instantiations_`, `InstantiationQueue`, and `TemplateDeclTable` need the
-context-owned `TemplateDeclId` registry before item 5 can be checked off.
+A gated-out flat match now gets a second lookup in `ContextSpecializationRegistry`,
+owned by `FrontendContext` and keyed by the same canonical specialization `TypeId`
+the request side interns from the published primary `TemplateDeclId` and its
+converted argument links. Exact specializations are published there at registration
+from the namespace-resolved primary. The registry has journaled rollback and is
+reclaimed with the context; it never stores a spelling, a generated `$hash` name,
+an AST address, a flattened `TypeIndex`, or a context-local `TypeId` in
+process-global state. The request key also fails closed when a concrete value has
+no published binding, matching the declaration side. Native unit tests cover
+namespace-distinct primaries, owner distinction, converted/forwarded equivalence,
+rollback, and context isolation; the `_ret0` regression covers the same source
+shapes. Architecture guards reject spelling, projection, and `$hash` keys in the
+new lookup and registry code.
+
+Remaining: `TemplateRegistry::specializations_`, `instantiations_`,
+`InstantiationQueue`, and `TemplateDeclTable` are still process-global and flat;
+the new context-owned registry covers only exact-selection replacement. Generated
+`$hash` and `$pattern` names still collide when two distinct specializations use
+the same unqualified spelling and arguments, which can mask a correct selection;
+see [KNOWN_ISSUES](../KNOWN_ISSUES.md). Item 5 stays unchecked until those caches
+migrate.
 
 ### Remaining work explicitly out of this slice
 

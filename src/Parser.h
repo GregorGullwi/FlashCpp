@@ -3793,6 +3793,12 @@ public:
 	const TemplateClassDeclarationNode* findPrimaryClassTemplateForStamping(
 		StringHandle primary_template_name);
 
+	// Resolve the primary that owns a specialization from its published
+	// qualified identity. The unqualified spelling collides across namespaces and
+	// must not key the context-owned specialization identity registry.
+	const TemplateClassDeclarationNode* findPrimaryForSpecializationIdentity(
+		QualifiedIdentifier qi);
+
 	// ====================================================================
 
 	/// Append a user-written (non-instantiated) top-level AST node. Maintains

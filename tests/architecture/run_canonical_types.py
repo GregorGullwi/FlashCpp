@@ -134,6 +134,27 @@ def check_guards():
     body = gate[start:gate.index("\n}", start)]
     if "template_decl_id()" not in body or re.search(r"StringHandle|valueIdentity|TypeIndex", body):
         raise RuntimeError("pattern selection gate must compare published primary ids")
+    # The identity fallback and its publication must key on a canonical TypeId
+    # built from the published primary and converted arguments. A spelling, a
+    # generated `$hash` name, a flat TypeIndex projection or an AST address must
+    # not re-enter as a replacement lookup key.
+    code = re.sub(r"//[^\n]*", "", gate)
+    for function in ("tryBuildRequestClassSpecializationKeyWithOwner", "publishExactClassSpecializationIdentity",
+                     "lookupExactClassSpecializationByIdentity"):
+        start = code.index(function + "(")
+        body = code[start:code.index("\n}", start)]
+        if re.search(r"StringHandle|valueIdentity|TypeIndex|template_name|\$hash|raw_pointer", body):
+            raise RuntimeError("specialization identity lookup must use canonical ids: " + function)
+    registry = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/FrontendContext.h"))
+    start = registry.index("class ContextSpecializationRegistry {")
+    body = registry[start:registry.index("\n};", start)]
+    if "TypeId key" not in body or re.search(r"StringHandle|TypeIndex|raw_pointer|\$hash", body):
+        raise RuntimeError("context specialization registry must key by canonical TypeId")
+    decls = read_text(ROOT / "src/TemplateDeclTable.h")
+    start = decls.index("std::optional<TemplateDeclId> classPartialEnvironmentPrimary(")
+    body = decls[start:decls.index("\n\t}", start)]
+    if "ClassPartialEnvironment" not in body or "templateDeclFromOwnerId" not in body:
+        raise RuntimeError("partial environment primary must come from published declaration identity")
     # The native harness links only the canonical table and the adapter. A
     # Parser or SemanticAnalysis member-context dependency would be an
     # unresolved link symbol; keep these textual checks so a future probe
