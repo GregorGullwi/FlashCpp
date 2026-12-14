@@ -1011,8 +1011,8 @@ canonical through any remaining flat-consumer migration.
 
 Every `decltype` default-template-argument reparse, including one re-entered from
 semantic analysis's pending-root pass, and every speculative constant-expression
-probe issued by template substitution (`ExpressionSubstitutor`) now commits or
-rolls back through `FrontendScratchTransaction`. The probe transaction stays open
+probe issued by template substitution (`ExpressionSubstitutor`) with an active
+`FrontendContext` now commits or rolls back through `FrontendScratchTransaction`. The probe transaction stays open
 across constant-expression evaluation and the pending-root normalization that
 evaluation triggers: a failed probe rolls back its expression results, syntax
 handles, slot projections, dependent facts, and instantiated AST roots, and

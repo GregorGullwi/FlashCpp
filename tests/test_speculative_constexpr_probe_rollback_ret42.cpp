@@ -3,6 +3,7 @@
 // facts, or instantiated roots that survive a rejected probe. Mixed native
 // widths and two declaration orders exercise the same cleanup path with
 // different parse orders; the committed results must remain usable afterwards.
+// This is behavioral coverage; the journal-count regression is in FrontendContextTests.
 
 template<class T, int N>
 using ArrayRef = T (&)[N];
