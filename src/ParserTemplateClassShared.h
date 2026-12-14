@@ -353,9 +353,7 @@ inline bool templateTypeArgHasUnkeyableDeclarator(const TemplateTypeArg& argumen
 	return argument.pointer_cv_qualifiers.size() > argument.pointer_depth ||
 		(argument.pointer_depth != 0 && !argument.isTypeArgument()) ||
 		argument.ref_qualifier != ReferenceQualifier::None ||
-		argument.is_array || argument.has_unsized_outer_array_dimension || !argument.array_dimensions.empty() ||
-		argument.pointee_array_declarator ||
-		!argument.ordered_declarator.empty() ||
+		argument.is_array || argument.has_unsized_outer_array_dimension || argument.pointee_array_declarator || !argument.ordered_declarator.empty() ||
 		argument.member_pointer_kind != MemberPointerKind::None ||
 		argument.cv_qualifier != CVQualifier::None ||
 		argument.hasFunctionSignature();

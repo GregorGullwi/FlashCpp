@@ -3603,6 +3603,14 @@ TEST_CASE("Class cache keys preserve pointer depth and the position of pointer q
 	CHECK_FALSE(request().has_value());
 	argument.cv_qualifier = CVQualifier::None;
 	argument.pointee_array_declarator = true;
+	argument.array_dimensions.push_back(3);
+	CHECK_FALSE(request().has_value());
+	argument.pointee_array_declarator = false;
+	argument.is_array = true;
+	CHECK_FALSE(request().has_value());
+	argument.pointer_depth = 0;
+	argument.array_dimensions.clear();
+	argument.has_unsized_outer_array_dimension = true;
 	CHECK_FALSE(request().has_value());
 }
 
