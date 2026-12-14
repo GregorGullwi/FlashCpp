@@ -802,6 +802,60 @@ inline bool restoreOrderedTemplateArgDeclarator(TypeSpecifierNode& spec, const s
 	return true;
 }
 
+// Divergences between the three non-ordered rebuild sites. Passed explicitly so
+// each site keeps its existing behavior; cv and reference qualifiers are set by
+// the caller's constructor (or explicit setter), not by the shared rebuild.
+struct ProjectableTemplateArgOptions {
+	// A bound-less array is additionally marked unsized by the substituted
+	// rebuilds; the canonical projection leaves set_array(true, nullopt) alone.
+	bool unsized_when_no_bound;
+	// TemplateArgInfo legacy data encodes an omitted outer bound as a leading
+	// zero extent.
+	bool zero_first_extent_is_unknown_bound;
+	// Only the substituted rebuilds call set_member_class_name here. The
+	// canonical projection must keep member pointers on the ordered spine.
+	bool apply_member_class_name;
+};
+
+// Applies the flat, projectable modifiers of a template type argument to a
+// freshly constructed syntax node: one pointer level per pointer_depth (cv
+// defaults to None for unannotated levels), pointee/array extents, an optional
+// member class name and the function signature. Member pointers are not
+// projectable on this path: `T Owner::*` needs the ordered declarator, which is
+// the only representation that records the owner via set_member_class_name. A
+// caller that reaches this helper with a member-pointer argument must have kept
+// that ordered spine (or fail closed upstream); never invent a member class here.
+inline void applyProjectableTemplateArgModifiers(TypeSpecifierNode& spec, const TemplateTypeArg& arg, const ProjectableTemplateArgOptions& options) {
+	for (size_t pointer_index = 0; pointer_index < arg.pointer_depth; ++pointer_index) {
+		const CVQualifier pointer_cv = pointer_index < arg.pointer_cv_qualifiers.size()
+			? arg.pointer_cv_qualifiers[pointer_index]
+			: CVQualifier::None;
+		spec.add_pointer_level(pointer_cv);
+	}
+	if (arg.pointee_array_declarator) {
+		spec.set_pointee_array_declarator(true);
+		spec.set_pointee_array_dimensions(arg.array_dimensions);
+	} else if (arg.is_array) {
+		const bool no_bound = options.zero_first_extent_is_unknown_bound
+			? arg.array_dimensions.empty() || arg.array_dimensions[0] == 0
+			: arg.array_dimensions.empty();
+		if (no_bound) {
+			spec.set_array(true, std::nullopt);
+		} else {
+			spec.set_array_dimensions(arg.array_dimensions);
+		}
+		if (arg.has_unsized_outer_array_dimension || (options.unsized_when_no_bound && no_bound)) {
+			spec.set_unsized_outer_array_dimension(true);
+		}
+	}
+	if (options.apply_member_class_name && arg.member_class_name.isValid()) {
+		spec.set_member_class_name(arg.member_class_name);
+	}
+	if (arg.hasFunctionSignature()) {
+		spec.set_function_signature(arg.functionSignature());
+	}
+}
+
 inline TypeSpecifierNode typeSpecifierFromTemplateTypeArgProjection(
 	const TemplateTypeArg& arg) {
 	TypeSpecifierNode type_spec(
@@ -817,33 +871,14 @@ inline TypeSpecifierNode typeSpecifierFromTemplateTypeArgProjection(
 		return type_spec;
 	}
 	// Resolved alias arguments can carry unqualified pointer levels with no
-	// matching cv annotation. Rebuild every level from pointer_depth and use
-	// pointer_cv_qualifiers only as per-level cv, so int* never imports to the
-	// same canonical type as int (C++20 [dcl.ptr]/1).
-	for (size_t pointer_index = 0; pointer_index < arg.pointer_depth; ++pointer_index) {
-		const CVQualifier pointer_cv = pointer_index < arg.pointer_cv_qualifiers.size()
-			? arg.pointer_cv_qualifiers[pointer_index]
-			: CVQualifier::None;
-		type_spec.add_pointer_level(pointer_cv);
-	}
-	if (arg.pointee_array_declarator) {
-		type_spec.set_pointee_array_declarator(true);
-		type_spec.set_pointee_array_dimensions(arg.array_dimensions);
-	} else if (arg.is_array) {
-		if (arg.array_dimensions.empty()) {
-			type_spec.set_array(true, std::nullopt);
-		} else {
-			type_spec.set_array_dimensions(arg.array_dimensions);
-		}
-		if (arg.has_unsized_outer_array_dimension) {
-			type_spec.set_unsized_outer_array_dimension(true);
-		}
-	}
+	// matching cv annotation; the shared rebuild derives every level from
+	// pointer_depth so int* never imports to the same canonical type as int
+	// (C++20 [dcl.ptr]/1). A member pointer cannot be rebuilt here: its owner
+	// lives on the ordered declarator, which is the only path that calls
+	// set_member_class_name. Keep it there instead of inventing one below.
+	applyProjectableTemplateArgModifiers(type_spec, arg, ProjectableTemplateArgOptions{false, false, false});
 	if (arg.injected_class_declaration != nullptr) {
 		type_spec.set_injected_class_declaration(arg.injected_class_declaration);
-	}
-	if (arg.hasFunctionSignature()) {
-		type_spec.set_function_signature(arg.functionSignature());
 	}
 	return type_spec;
 }
@@ -1489,34 +1524,9 @@ inline TypeSpecifierNode makeTypeSpecifierFromTemplateTypeArg(
 		substituted_spec.set_injected_class_declaration(arg.injected_class_declaration);
 		return substituted_spec;
 	}
-	for (size_t pointer_index = 0; pointer_index < arg.pointer_depth; ++pointer_index) {
-		CVQualifier pointer_cv = pointer_index < arg.pointer_cv_qualifiers.size()
-			? arg.pointer_cv_qualifiers[pointer_index]
-			: CVQualifier::None;
-		substituted_spec.add_pointer_level(pointer_cv);
-	}
-	if (arg.pointee_array_declarator) {
-		substituted_spec.set_pointee_array_declarator(true);
-		substituted_spec.set_pointee_array_dimensions(arg.array_dimensions);
-	} else if (arg.is_array) {
-		const bool no_recorded_bound = arg.array_dimensions.empty();
-		if (no_recorded_bound) {
-			substituted_spec.set_array(true, std::nullopt);
-		} else {
-			substituted_spec.set_array_dimensions(arg.array_dimensions);
-		}
-		// [dcl.array]/1: an omitted outer bound stays distinct from a sized
-		// array; without a recorded bound an array can only be T[].
-		if (arg.has_unsized_outer_array_dimension || no_recorded_bound) {
-			substituted_spec.set_unsized_outer_array_dimension(true);
-		}
-	}
-	if (arg.member_class_name.isValid()) {
-		substituted_spec.set_member_class_name(arg.member_class_name);
-	}
-	if (arg.hasFunctionSignature()) {
-		substituted_spec.set_function_signature(arg.functionSignature());
-	}
+	// [dcl.array]/1: an omitted outer bound stays distinct from a sized array;
+	// without a recorded bound an array can only be T[].
+	applyProjectableTemplateArgModifiers(substituted_spec, arg, ProjectableTemplateArgOptions{true, false, true});
 	substituted_spec.set_injected_class_declaration(
 		arg.injected_class_declaration);
 	return substituted_spec;
@@ -1547,6 +1557,7 @@ inline std::optional<TypeSpecifierNode> makeTypeSpecifierFromTemplateArgInfo(
 	materialized.has_unsized_outer_array_dimension = arg_info.has_unsized_outer_array_dimension;
 	materialized.array_dimensions.assign(arg_info.array_dimensions.begin(), arg_info.array_dimensions.end());
 	materialized.ordered_declarator = arg_info.ordered_declarator;
+	materialized.member_class_name = arg_info.member_class_name;
 	materialized.assignFunctionSignature(arg_info.function_signature());
 
 	TypeSpecifierNode substituted_spec(
@@ -1565,34 +1576,10 @@ inline std::optional<TypeSpecifierNode> makeTypeSpecifierFromTemplateArgInfo(
 		substituted_spec.set_injected_class_declaration(arg_info.injected_class_declaration);
 		return substituted_spec;
 	}
-	for (size_t pointer_index = 0; pointer_index < arg_info.pointer_depth; ++pointer_index) {
-		CVQualifier pointer_cv = pointer_index < arg_info.pointer_cv_qualifiers.size()
-			? arg_info.pointer_cv_qualifiers[pointer_index]
-			: CVQualifier::None;
-		substituted_spec.add_pointer_level(pointer_cv);
-	}
-	if (arg_info.pointee_array_declarator) {
-		substituted_spec.set_pointee_array_declarator(true);
-		substituted_spec.set_pointee_array_dimensions(arg_info.array_dimensions);
-	} else if (arg_info.is_array) {
-		if (arg_info.array_dimensions.empty() || arg_info.array_dimensions[0] == 0) {
-			// See makeTypeSpecifierFromTemplateTypeArg: an array type argument
-			// with no recorded bound denotes the array of unknown bound.
-			substituted_spec.set_array(true, std::nullopt);
-			substituted_spec.set_unsized_outer_array_dimension(true);
-		} else {
-			substituted_spec.set_array_dimensions(arg_info.array_dimensions);
-		}
-		if (arg_info.has_unsized_outer_array_dimension) {
-			substituted_spec.set_unsized_outer_array_dimension(true);
-		}
-	}
-	if (arg_info.member_class_name.isValid()) {
-		substituted_spec.set_member_class_name(arg_info.member_class_name);
-	}
-	if (arg_info.function_signature().has_value()) {
-		substituted_spec.set_function_signature(*arg_info.function_signature());
-	}
+	// See makeTypeSpecifierFromTemplateTypeArg: an array type argument with no
+	// recorded bound denotes the array of unknown bound. TemplateArgInfo also
+	// uses a leading zero extent for that omitted outer bound.
+	applyProjectableTemplateArgModifiers(substituted_spec, materialized, ProjectableTemplateArgOptions{true, true, true});
 	substituted_spec.set_injected_class_declaration(
 		arg_info.injected_class_declaration);
 	return substituted_spec;

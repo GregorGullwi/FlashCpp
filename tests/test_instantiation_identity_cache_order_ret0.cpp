@@ -9,6 +9,11 @@
 // the first use. Pointer, reference and other structurally modified arguments
 // fail closed to the flat compatibility key rather than trusting a flattened
 // projection.
+// Open item: this does not yet prove the canonical cache is used. The flat
+// instance-key stem and generated `$hash` name reuse can hit an earlier cached
+// type before the canonical cache is reached; see the reversed-order follow-up
+// in docs/KNOWN_ISSUES.md ("Specialization identity registry follow-ups") and
+// docs/2026-12-13-specialization-key-migration-plan.md.
 struct Wide {
 	long long big;
 	unsigned short small;

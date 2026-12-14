@@ -440,6 +440,9 @@ public:
 	size_t instantiationCount() const {
 		return instantiations_.size();
 	}
+	size_t journalSize() const {
+		return journal_.size();
+	}
 private:
 	enum class JournalKind : uint8_t { Declaration, Instantiation };
 	struct JournalEntry {

@@ -60,7 +60,7 @@ src/TemplateEnvironment.cpp	6
 src/TemplateFunctionSignatureShape.h	2
 src/TemplateRegistry_Lazy.h	6
 src/TemplateRegistry_Pattern.h	14
-src/TemplateRegistry_Types.h	28
+src/TemplateRegistry_Types.h	23
 src/TemplateTypes.h	4
 src/TypeSizeQuery.h	8
 src/TypeTraitEvaluator.cpp	13

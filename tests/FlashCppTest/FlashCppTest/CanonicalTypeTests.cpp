@@ -3767,10 +3767,12 @@ TEST_CASE("Context specialization registry journals only inside transactions") {
 	// committed immediately and must not be undone by a later rollback.
 	registry.publish(one_key, first_declaration);
 	registry.publishInstantiation(one_key, first_declaration, TypeIndex{101, TypeCategory::Struct});
+	CHECK(registry.journalSize() == 0);
 	const auto mark = registry.beginTransaction();
 	registry.publish(two_key, second_declaration);
 	registry.publishInstantiation(two_key, second_declaration, TypeIndex{102, TypeCategory::Struct});
 	registry.rollbackTransaction(mark);
+	CHECK(registry.journalSize() == 0);
 	CHECK(registry.find(one_key)->raw_pointer() == first_declaration.raw_pointer());
 	CHECK(registry.findInstantiation(one_key)->declaration.raw_pointer() == first_declaration.raw_pointer());
 	CHECK_FALSE(registry.find(two_key).has_value());
