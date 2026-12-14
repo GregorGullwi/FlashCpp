@@ -1022,8 +1022,9 @@ still restores them. Other speculative paths remain outside it.
 A live `Parser` binds one append-only root
 publication journal to its `FrontendContext`: transactions restore lexer/token
 state, top-level roots and instantiated tags, pending-root additions, and
-discarded-root handles before global AST storage truncates. Front insertion,
-pre-checkpoint root erasure, and pending-root drain/clear fail closed. The same
+discarded-root handles before global AST storage truncates. Front insertion and
+pre-checkpoint root erasure fail closed; pending-root drains journal the consumed
+roots on the open checkpoint instead of failing. The same
 checkpoint restores the member-function and struct parse-context stack tails,
 the class-template pack and lambda-capture stack tails, pending explicit
 template arguments, the current function/linkage, and the last calling
