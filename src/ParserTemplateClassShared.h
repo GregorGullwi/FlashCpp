@@ -346,16 +346,14 @@ inline const TemplateTypeArg* findTemplateArgByRegisteredTypeIndex(
 	return matched_arg;
 }
 
-// A type argument whose modifiers are carried only by a flattened type-index
-// projection is not safe as a context-owned cache key: the same canonical link
-// can be reused for different source shapes. Concrete template requests with
-// any structural modifier therefore keep the flat compatibility cache key until
-// the argument's canonical import preserves its declarator identity.
+// The projection rebuilds every pointer level, including unannotated levels
+// from resolved aliases. Extra annotations have no corresponding pointer.
+// Template-template arguments only import the declaration, never a pointer.
 inline bool templateTypeArgHasUnkeyableDeclarator(const TemplateTypeArg& argument) {
-	return argument.pointer_depth != 0 ||
-		!argument.pointer_cv_qualifiers.empty() ||
+	return argument.pointer_cv_qualifiers.size() > argument.pointer_depth ||
+		(argument.pointer_depth != 0 && !argument.isTypeArgument()) ||
 		argument.ref_qualifier != ReferenceQualifier::None ||
-		argument.is_array ||
+		argument.is_array || argument.has_unsized_outer_array_dimension || !argument.array_dimensions.empty() ||
 		argument.pointee_array_declarator ||
 		!argument.ordered_declarator.empty() ||
 		argument.member_pointer_kind != MemberPointerKind::None ||

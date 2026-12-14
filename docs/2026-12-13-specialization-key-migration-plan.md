@@ -5,6 +5,12 @@ This is the implementation plan for
 item 5. It records the audit result and the ordered work. Compiler sources are
 changed only after this list is written.
 
+## Pointer arguments in the instantiation cache
+
+- [x] Check request keys against independently composed pointer types and exercise repeated lookup.
+- [x] Preserve pointer layers when composing nested specialization arguments from published identity.
+- [x] Admit plain pointer projections and reject inconsistent annotations and unsupported declarators.
+
 ## Authoritative instantiation cache
 
 - [x] Exercise a conflicting flat entry, a missing canonical entry and reversed namespace order.
@@ -201,6 +207,8 @@ declaration registry, so the two shapes must stay distinct. The structural
 guard on the instantiation cache stays conservative: pointer, reference, array,
 cv, member-pointer, ordered-declarator and callable arguments still prefer the
 flat compatibility path until each import is independently validated.
+
+Shallow validation applies the enclosing argument's declarator to the completed child specialization, keeping `Box<Leaf<T>*>` distinct from `Box<Leaf<T>>`. Extra pointer cv annotations without a pointer level are unsupported and fail closed.
 
 ### Context-owned cycle state and identity-first lookup (implemented, item not yet complete)
 

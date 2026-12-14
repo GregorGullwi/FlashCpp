@@ -107,6 +107,9 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    the identity registry and validates parsed definitions with their converted arguments.
    Type arguments now import with their full pointer depth, so the
    declaration registry keeps `identity<int*>` distinct from `identity<int>`.
+   Ordinary pointer arguments retain depth and per-level cv in canonical
+   cache keys, including pointers to nested template specializations during
+   generated-name validation.
    Exact lookup now consults the context-owned identity registry before the flat
    specialization map, a canonical cache miss is authoritative for keyable
    requests instead of falling through to the flat instantiation entry, and
