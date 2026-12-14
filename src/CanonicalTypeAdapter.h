@@ -1659,6 +1659,21 @@ inline std::optional<TypeId> tryImportSupportedCanonical(
 	return imported.type;
 }
 
+// A materialized class supplies the base type. Its use site supplies the
+// declarator, including the pointer in a member instantiated from Box<Leaf<T>*>.
+inline std::optional<TypeId> tryImportShapedClassType(CanonicalTypeTable& table, const TypeInfo& type_info, const TypeSpecifierNode& syntax,
+	CanonicalTypeImportContext context) {
+	const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, type_info);
+	if (imported.status != CanonicalTypeImportStatus::Supported) {
+		return std::nullopt;
+	}
+	const CanonicalTypeImport shaped = importCanonicalShapedBase(table, syntax, context, imported.type);
+	if (shaped.status != CanonicalTypeImportStatus::Supported) {
+		return std::nullopt;
+	}
+	return shaped.type;
+}
+
 inline std::optional<TypeId> tryImportSupportedCanonicalWithClassFallback(CanonicalTypeTable& table,
 	const TypeSpecifierNode& syntax, CanonicalTypeImportContext context) {
 	if (std::optional<TypeId> imported = tryImportSupportedCanonical(table, syntax)) {
@@ -1671,15 +1686,7 @@ inline std::optional<TypeId> tryImportSupportedCanonicalWithClassFallback(Canoni
 	if (type_info == nullptr) {
 		return std::nullopt;
 	}
-	const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, *type_info);
-	if (imported.status != CanonicalTypeImportStatus::Supported) {
-		return std::nullopt;
-	}
-	const CanonicalTypeImport shaped = importCanonicalShapedBase(table, syntax, context, imported.type);
-	if (shaped.status != CanonicalTypeImportStatus::Supported) {
-		return std::nullopt;
-	}
-	return shaped.type;
+	return tryImportShapedClassType(table, *type_info, syntax, context);
 }
 
 // Commit declaration identity before storing a TypeId on persistent member metadata.
@@ -1696,10 +1703,7 @@ inline TypeId importCanonicalStructMemberType(CanonicalTypeTable& table, const T
 		// declaration's instantiated owner facts.
 		if (const TypeInfo* resolved = tryGetTypeInfo(bound_syntax.type_index());
 			resolved != nullptr && resolved->isTemplateInstantiation()) {
-			const CanonicalTypeImport info_import = importCanonicalClassTypeInfo(table, *resolved);
-			if (info_import.status == CanonicalTypeImportStatus::Supported) {
-				imported = info_import.type;
-			}
+			imported = tryImportShapedClassType(table, *resolved, bound_syntax, CanonicalTypeImportContext::Exact);
 		}
 	}
 	if (!imported.has_value()) {

@@ -533,7 +533,7 @@ test_one_file() {
     fi
     if [ "$compile_exit" -eq "$RUNNER_INTERNAL_FAILURE_EXIT" ]; then
         local diagnostic
-        diagnostic=$(grep -im1 -E 'fatal error|internal error|\[ERROR\]|\[FATAL\]' <<< "$compile_output" || true)
+        diagnostic=$(grep -im1 -E 'fatal error|internal error|IR conversion failed|\[ERROR\]|\[FATAL\]' <<< "$compile_output" || true)
         printf 'COMPILER_INTERNAL|%s|%s\n' "$base" "${diagnostic:-compiler reported internal failure}" > "$result_file"
         rm -f "$obj"
         return

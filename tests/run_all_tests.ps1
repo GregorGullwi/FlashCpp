@@ -431,7 +431,8 @@ function Invoke-TestOneFile {
 		} elseif ($compilerResult.TimedOut) {
 			$resultLine = "COMPILER_TIMEOUT|$fileName|compiler timed out"
 		} elseif ($compileExitCode -eq $internalFailureExit) {
-			$detail = $compileOutput -split "`n" | Where-Object { $_ -match "fatal error|internal error|\[ERROR\]|\[FATAL\]" } | Select-Object -First 1
+			$detail = $compileOutput -split "`n" | Where-Object { $_ -match "fatal error|internal error|IR conversion failed|\[ERROR\]|\[FATAL\]" } |
+				Select-Object -First 1
 			if (-not $detail) {
 				$detail = "compiler reported internal failure"
 			}

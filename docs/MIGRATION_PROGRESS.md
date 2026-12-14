@@ -110,6 +110,8 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    Ordinary pointer arguments retain depth and per-level cv in canonical
    cache keys, including pointers to nested template specializations during
    generated-name validation.
+   Member type import reapplies the declarator to a resolved class specialization
+   so arrow access retains its pointee.
    Exact lookup now consults the context-owned identity registry before the flat
    specialization map, a canonical cache miss is authoritative for keyable
    requests instead of falling through to the flat instantiation entry, and
