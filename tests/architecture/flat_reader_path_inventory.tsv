@@ -532,29 +532,24 @@ src/TemplateRegistry_Pattern.h	if (*pattern_arg.array_size() == SIZE_MAX && !pat
 src/TemplateRegistry_Pattern.h	if (arg.array_size().has_value()) {	1	boundary6-template-argument-identity
 src/TemplateRegistry_Pattern.h	if (pattern_arg.is_array && pattern_arg.array_size().has_value() && concrete_arg.array_size().has_value()) {	2	boundary6-template-argument-identity
 src/TemplateRegistry_Pattern.h	} else if (pattern_arg.is_array && pattern_arg.array_size().has_value() && *pattern_arg.array_size() == SIZE_MAX) {	2	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	: arg.array_dimensions.empty();	1	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	: type_index(TypeIndex{0, category}), ref_qualifier(ReferenceQualifier::None), pointer_depth(0), pointer_cv_qualifiers(), cv_qualifier(CVQualifier::None), is_array(false), array_dimensions(), member_pointer_kind(MemberPointerKind::None), member_class_name(), injected_class_declaration(nullptr), is_value(true), value(val), has_typed_value_identity(false), typed_value_identity_handle(), is_pack(false), is_dependent(false), is_template_template_arg(false), template_name_handle() {}	1	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	: type_index(TypeIndex{}), ref_qualifier(ReferenceQualifier::None), pointer_depth(0), pointer_cv_qualifiers(), cv_qualifier(CVQualifier::None), is_array(false), array_dimensions(), member_pointer_kind(MemberPointerKind::None), member_class_name(), injected_class_declaration(nullptr), is_value(false), value(0), has_typed_value_identity(false), typed_value_identity_handle(), is_pack(false), is_dependent(false), dependent_name(), is_template_template_arg(false), template_name_handle() {}	1	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	: type_index(nativeTypeIndex(TypeCategory::Int)), ref_qualifier(ReferenceQualifier::None), pointer_depth(0), pointer_cv_qualifiers(), cv_qualifier(CVQualifier::None), is_array(false), array_dimensions(), member_pointer_kind(MemberPointerKind::None), member_class_name(), injected_class_declaration(nullptr), is_value(true), value(val), has_typed_value_identity(false), typed_value_identity_handle(), is_pack(false), is_dependent(false), is_template_template_arg(false), template_name_handle() {}	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	? arg.array_dimensions.empty() || arg.array_dimensions[0] == 0	2	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	array_dimensions == other.array_dimensions &&	1	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	array_dimensions(type_spec.array_dimensions().begin(), type_spec.array_dimensions().end()), member_pointer_kind(MemberPointerKind::None),	2	boundary6-template-argument-identity
-src/TemplateRegistry_Types.h	const bool no_recorded_bound = arg.array_dimensions.empty();	1	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	deduced.array_dimensions.clear();	1	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	dependent_pattern.array_dimensions.begin(),	1	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	dependent_pattern.array_dimensions.end());	1	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	for (const auto& level : type_spec.pointer_levels()) {	1	boundary6-template-argument-identity
-src/TemplateRegistry_Types.h	if (arg.array_dimensions.empty()) {	1	boundary6-template-argument-identity
-src/TemplateRegistry_Types.h	if (arg_info.array_dimensions.empty() || arg_info.array_dimensions[0] == 0) {	2	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	materialized.array_dimensions.assign(arg_info.array_dimensions.begin(), arg_info.array_dimensions.end());	3	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	pattern_arg.array_dimensions.assign(	1	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	resolved_alias.member_class_name.has_value() || !resolved_alias.array_dimensions.empty() || resolved_alias.has_unsized_outer_array_dimension;	1	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	result.array_sizes.assign(arg.array_dimensions.begin(), arg.array_dimensions.end());	2	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	spec.set_array_dimensions(arg.array_dimensions);	1	boundary6-template-argument-identity
+src/TemplateRegistry_Types.h	spec.set_pointee_array_dimensions(arg.array_dimensions);	1	boundary6-template-argument-identity
 src/TemplateRegistry_Types.h	std::optional<size_t> array_size() const {	1	boundary6-template-argument-identity
-src/TemplateRegistry_Types.h	substituted_spec.set_array_dimensions(arg.array_dimensions);	1	boundary6-template-argument-identity
-src/TemplateRegistry_Types.h	substituted_spec.set_array_dimensions(arg_info.array_dimensions);	1	boundary6-template-argument-identity
-src/TemplateRegistry_Types.h	substituted_spec.set_pointee_array_dimensions(arg.array_dimensions);	1	boundary6-template-argument-identity
-src/TemplateRegistry_Types.h	substituted_spec.set_pointee_array_dimensions(arg_info.array_dimensions);	1	boundary6-template-argument-identity
-src/TemplateRegistry_Types.h	type_spec.set_array_dimensions(arg.array_dimensions);	1	boundary6-template-argument-identity
-src/TemplateRegistry_Types.h	type_spec.set_pointee_array_dimensions(arg.array_dimensions);	1	boundary6-template-argument-identity
 src/TemplateTypes.h	combineFunctionTypeIdentityHash(hash, std::hash<size_t>{}(type.array_dimensions.size()));	1	boundary6-template-argument-identity
 src/TemplateTypes.h	for (size_t dimension : type.array_dimensions) {	1	boundary6-template-argument-identity
 src/TemplateTypes.h	lhs.array_dimensions != rhs.array_dimensions || lhs.pointee_array_declarator != rhs.pointee_array_declarator ||	2	boundary6-template-argument-identity
