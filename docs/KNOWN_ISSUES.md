@@ -132,10 +132,47 @@ Bounded gaps that remain:
   enclosing owner at the class-instantiation call site. Member owner shapes are
   compared separately by the selector, but a gated-out member match whose owner
   cannot be published here still falls through to the primary.
-- Mutation guards cover the leaf canonical comparator, not the wrapper gates,
-  owner-shape branch, or partial-environment gate. New end-to-end regressions
-  do not yet cover owner-shape mismatch, two member specializations under one
-  owner, or a partial under a different primary.
+- Mutation builds still exercise only the leaf canonical comparator and the
+  adapter, so they do not behaviorally mutate the wrapper gates, the owner-shape
+  branch, or the partial-environment branch. Textual architecture guards now
+  require the identity fallback in `lookupGatedExactClassSpecialization`, the
+  `classPartialEnvironmentPrimary` recovery in
+  `specializationPatternMatchesCanonicalPrimary`, the namespace-resolved primary
+  at full-specialization stamping, and the global-namespace primary path; those
+  guards reject source deletions but not behavioral rewrites that keep the
+  tokens. New end-to-end regressions do not yet cover owner-shape mismatch, two
+  member specializations under one owner, or a partial under a different
+  primary.
+
+## Specialization identity registry follow-ups
+
+Three low-priority follow-ups remain after the identity registry slice:
+
+- `ContextSpecializationRegistry::commitTransaction(size_t)` is a no-op and
+  `journal_` is never cleared on commit. A later rollback to an outer mark can
+  therefore revert entries that an inner transaction committed.
+  `validateTransactionDepth` only checks `mark > journal_.size()`, so a stale or
+  reordered mark whose numeric value is still within the journal is accepted.
+  Commit needs to seal or discard the committed journal prefix and marks need a
+  generation/depth check before the registry is used across speculative paths;
+  current callers only nest rollback and commit-then-discard, which the unit
+  tests cover.
+- Documentation claims must stay narrower than the committed artifacts. No
+  committed stack-usage artifact supports a largest-changed-frame figure for
+  this slice, so none may be asserted; the `-fstack-usage` evidence is only
+  collected for changed recursive frames under identical flags. The earlier
+  "no wrapper guards" wording is obsolete: wrapper gates now have textual
+  guards, but no mutation build. Wording about native unit coverage must name
+  the exact cases (canonical keys, registry rollback/isolation, and stamped
+  primary selection), not imply that every parser path is covered.
+- The `gTemplateRegistry.registerSpecialization(...)` plus
+  `publishExactClassSpecializationIdentity(...)` pair is duplicated at the
+  forward-declaration and full-definition publication sites in
+  `Parser_Templates_Class.cpp`; extract one helper so they cannot drift.
+  `TemplateDeclTable::primaryClassTemplateOwner`,
+  `classPartialEnvironmentPrimary` and `primaryAliasTemplateOwner` scan
+  `ids_by_key_` linearly per lookup; add an id-to-key index before these lookups
+  sit on a hot path.
 
 ## Member templates declared in full specializations of a class template still collide
 

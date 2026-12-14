@@ -101,6 +101,21 @@ def check_guards():
     body = instantiation[start:instantiation.index("\n}", start)]
     if re.search(r"gTemplateRegistry\.lookupTemplate\(\s*template_name\s*\)", body):
         raise RuntimeError("class binding looks up the primary again by spelling")
+    # A full specialization is stamped, argument-bound and published from one
+    # namespace-resolved primary. The flat unqualified lookup is only a fallback.
+    parser_class = read_text(ROOT / "src/Parser_Templates_Class.cpp")
+    start = parser_class.index("const QualifiedIdentifier specialization_qi =")
+    body = parser_class[start:parser_class.index("// Check for out-of-line member class definition", start)]
+    if "findPrimaryForSpecializationIdentity(specialization_qi)" not in body or "findPrimaryClassTemplateForStamping" not in body:
+        raise RuntimeError("full specialization stamping must resolve the namespace primary first")
+    if parser_class.count("publishExactClassSpecializationIdentity(requireFrontendContext(), primary,") != 2:
+        raise RuntimeError("specialization publication must reuse the primary resolved for stamping")
+    # Global-namespace primaries are published under the global namespace owner;
+    # skipping them leaves global exact specializations out of the identity registry.
+    start = parser_class.index("const TemplateClassDeclarationNode* Parser::findPrimaryForSpecializationIdentity(")
+    body = parser_class[start:parser_class.index("\n}", start)]
+    if "findPrimaryClassTemplate(" not in body or "ownerIdFromNamespaceHandle(" not in body:
+        raise RuntimeError("global-namespace specialization identity must use the published primary")
     specifiers = read_text(ROOT / "src/Parser_TypeSpecifiers.cpp")
     start = specifiers.index("const StringHandle primary_template_handle =")
     placeholder = specifiers[start:specifiers.index("type_info.setTemplateInstantiationInfo(", start)]
@@ -134,6 +149,13 @@ def check_guards():
     body = gate[start:gate.index("\n}", start)]
     if "template_decl_id()" not in body or re.search(r"StringHandle|valueIdentity|TypeIndex", body):
         raise RuntimeError("pattern selection gate must compare published primary ids")
+    if "partial_specialization_environment()" not in body or "classPartialEnvironmentPrimary" not in body:
+        raise RuntimeError("partial selection gate must recover the primary from the published partial environment")
+    # A gated-out flat match must be replaced by the context-owned identity lookup.
+    start = gate.index("inline std::optional<ASTNode> lookupGatedExactClassSpecialization(")
+    body = gate[start:gate.index("\n}", start)]
+    if "lookupExactClassSpecializationByIdentity" not in body:
+        raise RuntimeError("gated exact lookup must restore a rejected flat match from the identity registry")
     # The identity fallback and its publication must key on a canonical TypeId
     # built from the published primary and converted arguments. A spelling, a
     # generated `$hash` name, a flat TypeIndex projection or an AST address must
