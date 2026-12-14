@@ -513,14 +513,14 @@ inline std::optional<TypeId> tryBuildCanonicalTemplateSpecializationKey(Canonica
 // request identity from the resolved primary and its converted arguments. An
 // unpublishable argument leaves the request unkeyed instead of falling back to a
 // projection.
-inline std::optional<TypeId> tryBuildRequestClassSpecializationKey(CanonicalTypeTable& table,
-	const TemplateClassDeclarationNode& primary, std::span<const TemplateTypeArg> arguments) {
+inline std::optional<TypeId> tryBuildRequestClassSpecializationKey(CanonicalTypeTable& table, const TemplateClassDeclarationNode& primary,
+	std::span<const TemplateTypeArg> arguments) {
 	if (!primary.has_template_decl_id()) {
 		return std::nullopt;
 	}
 	CanonicalTypeTransaction transaction(table);
-	const std::optional<TypeId> key = tryBuildCanonicalClassSpecializationKey(
-		table, primary.template_decl_id(), primary.template_parameters(), arguments, TypeId{});
+	const std::optional<TypeId> key = tryBuildCanonicalClassSpecializationKey(table, primary.template_decl_id(), primary.template_parameters(), arguments,
+		TypeId{});
 	if (!key.has_value()) {
 		return std::nullopt;
 	}
@@ -556,8 +556,7 @@ inline std::optional<TypeId> tryGetPublishedSpecializationIdentity(CanonicalType
 // two member specializations with the same published owner are comparable; a
 // member declaration against a request that could not publish its owner keeps
 // the legacy flat match rather than borrowing a sibling specialization's key.
-inline bool specializationSelectionAllowedByCanonicalIdentity(CanonicalTypeTable& table,
-	TypeId request_key, const ASTNode& selected) {
+inline bool specializationSelectionAllowedByCanonicalIdentity(CanonicalTypeTable& table, TypeId request_key, const ASTNode& selected) {
 	const std::optional<TypeId> declaration_key = tryGetPublishedSpecializationIdentity(table, selected);
 	if (!declaration_key.has_value() || !request_key) {
 		return true;
@@ -575,15 +574,27 @@ inline bool specializationSelectionAllowedByCanonicalIdentity(CanonicalTypeTable
 	return canonicalSpecializationSelectionAllowed(request_key, *declaration_key);
 }
 
-// Combined exact-selection gate used at both lookup sites: build the request
-// identity from the resolved primary and check it against the flat match.
-inline bool exactSpecializationSelectionAllowedByCanonicalIdentity(CanonicalTypeTable& table,
-	const TemplateClassDeclarationNode* primary, std::span<const TemplateTypeArg> arguments, const ASTNode& selected) {
+// Combined exact-selection gate: build the request identity from the resolved
+// primary and check it against the flat match. The lookup helper applies it.
+inline bool exactSpecializationSelectionAllowedByCanonicalIdentity(CanonicalTypeTable& table, const TemplateClassDeclarationNode* primary,
+	std::span<const TemplateTypeArg> arguments, const ASTNode& selected) {
 	if (primary == nullptr) {
 		return true;
 	}
 	const std::optional<TypeId> request_key = tryBuildRequestClassSpecializationKey(table, *primary, arguments);
 	return specializationSelectionAllowedByCanonicalIdentity(table, request_key.value_or(TypeId{}), selected);
+}
+
+// Look up an exact specialization for a class-instantiation request and reject
+// flat matches whose published canonical identity disagrees with the request.
+// Keeping the gate with the lookup prevents a call site from forgetting it.
+inline std::optional<ASTNode> lookupGatedExactClassSpecialization(CanonicalTypeTable& table, std::string_view template_name,
+	std::span<const TemplateTypeArg> arguments, const TemplateClassDeclarationNode* primary) {
+	std::optional<ASTNode> exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, arguments);
+	if (exact_spec.has_value() && !exactSpecializationSelectionAllowedByCanonicalIdentity(table, primary, arguments, *exact_spec)) {
+		exact_spec.reset();
+	}
+	return exact_spec;
 }
 
 // Gate a flat partial-specialization selection on the primary published by the

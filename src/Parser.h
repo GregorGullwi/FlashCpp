@@ -3495,6 +3495,14 @@ std::optional<CallArgDeductionInfo> buildDeductionMapFromCallArgs(
 		throw InternalError("Unhandled template instantiation mode for struct participation");
 	}
 	void promoteCachedClassTemplateInstantiationForCurrentUse(TypeIndex class_type, const ASTNode* cached_node);
+	struct ClassTemplateReuseTrace {
+		std::string_view complete_layout;
+		std::string_view upgrade_shape_only;
+		std::string_view reuse;
+	};
+	bool reuseExistingClassTemplateInstantiation(StringHandle instantiated_name, StringHandle alias_source_name,
+		const FlashCpp::TemplateInstantiationKey& cache_key, bool current_wants_full,
+		TypeIndex& class_result_type, const ClassTemplateReuseTrace& trace);
 	bool isHardUseLikeInstantiationMode() const;
 	bool isTemplateInstantiationFailureProbeMode() const;
 	TemplateSubstitutionFailurePolicy currentTemplateSubstitutionFailurePolicy() const;

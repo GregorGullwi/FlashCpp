@@ -228,6 +228,56 @@ static bool canUseRawClassTemplateCacheKey(const TemplateClassDeclarationNode* p
 		countRequiredTemplateArgsAfter(raw_params, provided_arg_count) == 0;
 }
 
+// Shared handling for the three type-map hits: locate the existing entry by
+// name, reuse or upgrade the cached declaration, and emit each site's trace.
+bool Parser::reuseExistingClassTemplateInstantiation(StringHandle instantiated_name, StringHandle alias_source_name,
+	const FlashCpp::TemplateInstantiationKey& cache_key, bool current_wants_full,
+	TypeIndex& class_result_type, const ClassTemplateReuseTrace& trace) {
+	auto existing = getTypesByNameMap().find(instantiated_name);
+	if (existing == getTypesByNameMap().end()) {
+		return false;
+	}
+	if (alias_source_name.isValid() && alias_source_name != instantiated_name) {
+		getTypesByNameMap()[alias_source_name] = existing->second;
+	}
+	auto cached_reg = gTemplateRegistry.getInstantiation(cache_key);
+	const ASTNode* cached_node = cached_reg.has_value() ? &cached_reg.value() : nullptr;
+	auto trace_message = [&](std::string_view message) {
+		FLASH_LOG(Templates, Trace, message, StringTable::getStringView(instantiated_name));
+	};
+	const StructDeclarationNode* cached_struct = getCachedTemplateStructDecl(cached_node);
+	if (existing->second != nullptr && existing->second->needsClassTemplateLayoutCompletion()) {
+		trace_message(trace.complete_layout);
+		return false;
+	}
+	if (cached_struct != nullptr && cached_struct->needs_shape_only_upgrade(current_wants_full)) {
+		trace_message(trace.upgrade_shape_only);
+		return false;
+	}
+	class_result_type = existing->second != nullptr ? existing->second->registeredTypeIndex() : TypeIndex{};
+	promoteCachedClassTemplateInstantiationForCurrentUse(class_result_type, cached_node);
+	trace_message(trace.reuse);
+	return true;
+}
+
+// The early and the authoritative instantiation-cache checks make the same
+// reuse decision. Share it; each check keeps its own statistics and trace text.
+struct ClassTemplateCacheReuse {
+	bool reusable = false;
+	bool return_declaration = false;
+	TypeIndex class_type;
+};
+
+static ClassTemplateCacheReuse classifyClassTemplateCacheReuse(const ASTNode* cached_node, bool current_wants_full, TypeIndex cached_type) {
+	const StructDeclarationNode* cached_struct = getCachedTemplateStructDecl(cached_node);
+	const bool cached_is_shape_only = cached_struct != nullptr && cached_struct->is_shape_only();
+	const bool cached_failed_substitution = cached_struct != nullptr && cached_struct->is_failed_substitution();
+	if (current_wants_full && cached_is_shape_only) {
+		return {};
+	}
+	return {true, cached_is_shape_only || cached_failed_substitution, cached_type};
+}
+
 static void preserveMissingTypeSpecifierModifiers(
 	TypeSpecifierNode& target,
 	const TypeSpecifierNode& source) {
@@ -1792,22 +1842,20 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			TypeIndex cached_type;
 			auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);
 			if (cached.has_value()) {
-				const StructDeclarationNode* cached_struct = getCachedTemplateStructDecl(&cached.value());
 				bool current_wants_full = (template_instantiation_mode_ != TemplateInstantiationMode::ShapeOnly);
-				bool cached_is_shape_only = cached_struct && cached_struct->is_shape_only();
-				bool cached_failed_substitution = cached_struct && cached_struct->is_failed_substitution();
-				if (!(current_wants_full && cached_is_shape_only)) {
+				const ClassTemplateCacheReuse reuse = classifyClassTemplateCacheReuse(&cached.value(), current_wants_full, cached_type);
+				if (reuse.reusable) {
 #if WITH_PARSER_RUNTIME_STATS
 					if (runtime_stats_enabled_) {
 						++runtime_stats_.class_template_instantiation_cache_hits;
 					}
 #endif
 					FLASH_LOG_FORMAT(Templates, Debug, "Early cache hit for '{}' with {} args", template_name, template_args.size());
-					if (cached_is_shape_only || cached_failed_substitution) {
+					if (reuse.return_declaration) {
 						return cached;
 					}
-					class_result_type = cached_type;
-					promoteCachedClassTemplateInstantiationForCurrentUse(cached_type, &*cached);
+					class_result_type = reuse.class_type;
+					promoteCachedClassTemplateInstantiationForCurrentUse(reuse.class_type, &*cached);
 					return std::nullopt;
 				}
 			}
@@ -1972,11 +2020,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	}
 
 	{
-		auto exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, lookup_args);
-		if (exact_spec.has_value() && !exactSpecializationSelectionAllowedByCanonicalIdentity(
-			requireFrontendContext().canonicalTypes(), resolved_primary, lookup_args, *exact_spec)) {
-			exact_spec.reset();
-		}
+		auto exact_spec = lookupGatedExactClassSpecialization(requireFrontendContext().canonicalTypes(), template_name, lookup_args, resolved_primary);
 		if (exact_spec.has_value()) {
 			FLASH_LOG(Templates, Trace, "Found exact specialization for ", template_name, " with ", lookup_args.size(), " args before cache lookup");
 			return instantiate_full_specialization(template_name, template_args, *exact_spec, class_result_type);
@@ -2003,11 +2047,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			// cache as a miss so we re-enter instantiation and fully materialise the
 			// struct.  This is safe because ShapeOnly entries are always committed to
 			// the cache, so a concurrent ShapeOnly path will still hit them.
-			const ASTNode* cached_node = cached.has_value() ? &cached.value() : nullptr;
-			const StructDeclarationNode* cached_struct = getCachedTemplateStructDecl(cached_node);
-			bool cached_is_shape_only = cached_struct && cached_struct->is_shape_only();
-			bool cached_failed_substitution = cached_struct && cached_struct->is_failed_substitution();
-			if (current_wants_full && cached_is_shape_only) {
+			const ClassTemplateCacheReuse reuse = classifyClassTemplateCacheReuse(&cached.value(), current_wants_full, cached_type);
+			if (!reuse.reusable) {
 				FLASH_LOG_FORMAT(Templates, Debug,
 					"Cache hit for '{}' is ShapeOnly but current mode is full — re-entering instantiation",
 					template_name);
@@ -2019,11 +2060,11 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				}
 #endif
 				FLASH_LOG_FORMAT(Templates, Debug, "Cache hit for '{}' with {} args", template_name, template_args.size());
-				if (cached_is_shape_only || cached_failed_substitution) {
+				if (reuse.return_declaration) {
 					return cached;
 				}
-				class_result_type = cached_type;
-				promoteCachedClassTemplateInstantiationForCurrentUse(cached_type, &*cached);
+				class_result_type = reuse.class_type;
+				promoteCachedClassTemplateInstantiationForCurrentUse(reuse.class_type, &*cached);
 				return std::nullopt; // Already instantiated and committed globally
 			}
 		}
@@ -2958,47 +2999,20 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		return try_append_from_type_info(*candidate_info);
 	};
 
-	// 1) Full/Exact specialization lookup
-	// If there is an exact specialization registered for (template_name, template_args),
-	// it always wins over partial specializations and the primary template.
-	// Note: This also handles empty template args (e.g., template<> struct Tuple<> {})
-	{
-		auto exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, lookup_args);
-		if (exact_spec.has_value() && !exactSpecializationSelectionAllowedByCanonicalIdentity(
-			requireFrontendContext().canonicalTypes(), resolved_primary, lookup_args, *exact_spec)) {
-			exact_spec.reset();
-		}
-		if (exact_spec.has_value()) {
-			FLASH_LOG(Templates, Trace, "Found exact specialization for ", template_name, " with ", lookup_args.size(), " args");
-			// Instantiate the exact specialization
-			return instantiate_full_specialization(template_name, lookup_args, *exact_spec, class_result_type);
-		}
-	}
-
+	// The exact specialization was already selected before the cache checks and
+	// scope setup above. Nothing between there and here can register another
+	// exact specialization for this request, so pattern matching is next.
 	// Generate the instantiated class name first
 	auto instantiated_name = StringTable::getOrInternStringHandle(get_instantiated_class_name(template_name, template_args));
 
 	// Check if we already have this instantiation
-	auto existing_type = getTypesByNameMap().find(instantiated_name);
-	if (existing_type != getTypesByNameMap().end()) {
-		auto cached_reg = gTemplateRegistry.getInstantiation(cache_key);
-		const ASTNode* cached_node = cached_reg.has_value() ? &cached_reg.value() : nullptr;
-		const StructDeclarationNode* cached_struct = getCachedTemplateStructDecl(cached_node);
-		if (existing_type->second != nullptr &&
-			existing_type->second->needsClassTemplateLayoutCompletion()) {
-			FLASH_LOG_FORMAT(Templates, Trace,
-				"Type-map hit for '{}' is an incomplete class-template placeholder — completing layout",
-				StringTable::getStringView(instantiated_name));
-		} else if (cached_struct && cached_struct->needs_shape_only_upgrade(current_wants_full)) {
-			FLASH_LOG_FORMAT(Templates, Trace,
-				"Type-map hit for '{}' is backed by a ShapeOnly instantiation — re-entering full instantiation",
-				StringTable::getStringView(instantiated_name));
-		} else {
-			PROFILE_TEMPLATE_CACHE_HIT(instantiated_name);
-			class_result_type = existing_type->second ? existing_type->second->registeredTypeIndex() : TypeIndex{};
-			promoteCachedClassTemplateInstantiationForCurrentUse(class_result_type, cached_node);
-			return std::nullopt;
-		}
+	const ClassTemplateReuseTrace reuse_trace{
+		"Type-map hit is an incomplete class-template placeholder — completing layout for ",
+		"Type-map hit is backed by a ShapeOnly instantiation — re-entering full instantiation for ",
+		"Reusing cached class-template instantiation for "};
+	if (reuseExistingClassTemplateInstantiation(instantiated_name, {}, cache_key, current_wants_full, class_result_type, reuse_trace)) {
+		PROFILE_TEMPLATE_CACHE_HIT(instantiated_name);
+		return std::nullopt;
 	}
 	PROFILE_TEMPLATE_CACHE_MISS(instantiated_name);
 
@@ -3276,26 +3290,13 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		FLASH_LOG(Templates, Trace, "Regenerated instantiated name with defaults: ", StringTable::getStringView(instantiated_name));
 
 		// Check again if we already have this instantiation (with filled-in defaults)
-		auto existing_type_with_defaults = getTypesByNameMap().find(instantiated_name);
-		if (existing_type_with_defaults != getTypesByNameMap().end()) {
-			if (name_before_default_fill != instantiated_name) {
-				getTypesByNameMap()[name_before_default_fill] = existing_type_with_defaults->second;
-			}
-			auto cached_reg = gTemplateRegistry.getInstantiation(cache_key);
-			const ASTNode* cached_node = cached_reg.has_value() ? &cached_reg.value() : nullptr;
-			const StructDeclarationNode* cached_struct = getCachedTemplateStructDecl(cached_node);
-			if (existing_type_with_defaults->second != nullptr &&
-				existing_type_with_defaults->second->needsClassTemplateLayoutCompletion()) {
-				FLASH_LOG(Templates, Trace,
-					"Found incomplete class-template placeholder with filled-in defaults; completing layout");
-			} else if (cached_struct && cached_struct->needs_shape_only_upgrade(current_wants_full)) {
-				FLASH_LOG(Templates, Trace, "Found ShapeOnly instantiation with filled-in defaults; re-entering full instantiation");
-			} else {
-				FLASH_LOG(Templates, Trace, "Found existing instantiation with filled-in defaults");
-				class_result_type = existing_type_with_defaults->second ? existing_type_with_defaults->second->registeredTypeIndex() : TypeIndex{};
-				promoteCachedClassTemplateInstantiationForCurrentUse(class_result_type, cached_node);
-				return std::nullopt;
-			}
+		const ClassTemplateReuseTrace defaults_reuse_trace{
+			"Found incomplete class-template placeholder with filled-in defaults; completing layout for ",
+			"Found ShapeOnly instantiation with filled-in defaults; re-entering full instantiation for ",
+			"Found existing instantiation with filled-in defaults for "};
+		if (reuseExistingClassTemplateInstantiation(instantiated_name, name_before_default_fill, cache_key, current_wants_full, class_result_type,
+			defaults_reuse_trace)) {
+			return std::nullopt;
 		}
 	}
 
@@ -7348,23 +7349,12 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	instantiated_name = StringTable::getOrInternStringHandle(get_instantiated_class_name(template_name, template_args_to_use));
 
 	// Check if we already have this instantiation (after filling defaults)
-	existing_type = getTypesByNameMap().find(instantiated_name);
-	if (existing_type != getTypesByNameMap().end()) {
-		auto cached_reg = gTemplateRegistry.getInstantiation(cache_key);
-		const ASTNode* cached_node = cached_reg.has_value() ? &cached_reg.value() : nullptr;
-		const StructDeclarationNode* cached_struct = getCachedTemplateStructDecl(cached_node);
-		if (existing_type->second != nullptr &&
-			existing_type->second->needsClassTemplateLayoutCompletion()) {
-			FLASH_LOG(Templates, Trace,
-				"Type already exists as incomplete class-template placeholder, completing layout");
-		} else if (cached_struct && cached_struct->needs_shape_only_upgrade(current_wants_full)) {
-			FLASH_LOG(Templates, Trace, "Type already exists from ShapeOnly instantiation, continuing to upgrade");
-		} else {
-			FLASH_LOG(Templates, Trace, "Type already exists, returning nullopt");
-			class_result_type = existing_type->second ? existing_type->second->registeredTypeIndex() : TypeIndex{};
-			promoteCachedClassTemplateInstantiationForCurrentUse(class_result_type, cached_node);
-			return std::nullopt;
-		}
+	const ClassTemplateReuseTrace filled_reuse_trace{
+		"Type already exists as incomplete class-template placeholder, completing layout for ",
+		"Type already exists from ShapeOnly instantiation, continuing to upgrade for ",
+		"Type already exists, reusing for "};
+	if (reuseExistingClassTemplateInstantiation(instantiated_name, {}, cache_key, current_wants_full, class_result_type, filled_reuse_trace)) {
+		return std::nullopt;
 	}
 
 	// The persistent declaration scope owns the specialization's namespace,
