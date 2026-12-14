@@ -1010,15 +1010,23 @@ canonical through any remaining flat-consumer migration.
 ## Production speculative parsing is not yet integrated with frontend scratch transactions
 
 Every `decltype` default-template-argument reparse, including one re-entered from
-semantic analysis's pending-root pass, now commits or rolls back through
-`FrontendScratchTransaction`. The semantic result arena, its syntax-handle bridge
-and slot journal, and the dependent fact tables are journaled with it: rollback
-truncates `ExprId` records and dependent facts to the mark, restores handle and
-in-place slot state in reverse order, and keeps nested commits provisional until
-the outer probe commits. Pending roots consumed by a drain inside a probe are
-journaled on the parser checkpoint, restored before AST truncation on rollback,
-and propagated to the parent checkpoint on a nested commit so an outer rollback
-still restores them. Other speculative paths remain outside it.
+semantic analysis's pending-root pass, and every speculative constant-expression
+probe issued by template substitution (`ExpressionSubstitutor`) now commits or
+rolls back through `FrontendScratchTransaction`. The probe transaction stays open
+across constant-expression evaluation and the pending-root normalization that
+evaluation triggers: a failed probe rolls back its expression results, syntax
+handles, slot projections, dependent facts, and instantiated AST roots, and
+nested probe commits stay provisional until the enclosing probe commits. Pending
+roots consumed by a drain inside a probe are journaled on the parser checkpoint,
+restored before AST truncation on rollback, and propagated to the parent
+checkpoint on a nested commit so an outer rollback still restores them. Other
+speculative paths remain outside it: canonical-shape probes using
+`CanonicalTypeTransaction`, lazy member and constructor-template materialization
+probes, substitution/partial-specialization and overload-resolution/SFINAE probes
+outside the constexpr path, and EH/throw-catch paths. Explicit
+`normalizePendingSemanticRoots()` calls in `ExpressionSubstitutor::substituteFunctionCallImpl`
+that are not reached from a speculative constexpr probe also remain outside a
+transaction.
 A live `Parser` binds one append-only root
 publication journal to its `FrontendContext`: transactions restore lexer/token
 state, top-level roots and instantiated tags, pending-root additions, and
@@ -1083,8 +1091,12 @@ the journaled syntax-handle bridge and slot projections are restored before
 `ExprId` values are reused. Binary-operation facts use the same count-based
 mark. When a handle rewrite retires an existing record, facts erased from that
 record are not snapshot-restored by rollback; only newly published facts are
-covered by `eraseAfter`. Speculative normalization outside a frontend scratch
-transaction still needs explicit retirement.
+covered by `eraseAfter`. Speculative normalization still reachable outside a
+frontend scratch transaction needs explicit retirement: the remaining paths are
+explicit pending-root drains in function-call substitution that are not inside a
+speculative constexpr probe, lazy member and constructor-template materialization,
+substitution/partial-specialization and overload-resolution/SFINAE probes outside
+the constexpr path, and EH/throw-catch paths.
 
 ## Bound symbol tables cannot publish independent scope topologies
 

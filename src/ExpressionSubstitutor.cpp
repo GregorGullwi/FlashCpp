@@ -208,6 +208,26 @@ void applyOuterTypeModifiers(TypeSpecifierNode& target, const TypeSpecifierNode&
 
 } // namespace
 
+std::optional<Parser::ConstantValue> ExpressionSubstitutor::tryEvaluateSpeculativeConstant(const ASTNode& expr) {
+	FrontendContext* context = frontendContext();
+	if (context == nullptr) {
+		return parser_.tryEvaluateConstantExpression(expr, Parser::ConstantEvaluationMode::Speculative);
+	}
+	// The evaluator can normalize pending roots and lazily materialize static
+	// members while probing, so keep one transaction across the whole probe.
+	// Defer enclosing parser token saves and suppress saves opened by failed
+	// speculative branches; a nested probe commits provisionally and is still
+	// covered by an enclosing rollback.
+	Parser::ScopedParserCheckpointDeferral checkpoint_deferral(parser_);
+	FrontendScratchTransaction transaction = context->beginScratchTransaction();
+	Parser::ScopedParserCheckpointSuppression checkpoint_suppression(parser_);
+	std::optional<Parser::ConstantValue> value = parser_.tryEvaluateConstantExpression(expr, Parser::ConstantEvaluationMode::Speculative);
+	if (value.has_value()) {
+		transaction.commit();
+	}
+	return value;
+}
+
 ExpressionSubstitutor::ExpressionSubstitutor(
 	const std::unordered_map<std::string_view, TemplateTypeArg>& param_map,
 	Parser& parser)
@@ -1250,7 +1270,7 @@ bool ExpressionSubstitutor::expandDependentValuePack(const TemplateTypeArg& pack
 		ASTNode substituted_expr = element_substitutor.substitute(*pack_arg.dependent_expr);
 		if (context != nullptr) staged_expressions[expansion_index].expression = substituted_expr;
 
-		if (auto eval_result = parser_.tryEvaluateConstantExpression(substituted_expr, Parser::ConstantEvaluationMode::Speculative)) {
+		if (auto eval_result = tryEvaluateSpeculativeConstant(substituted_expr)) {
 			TemplateTypeArg expanded_arg = makeConcreteNttpArg(eval_result->identity, pack_arg);
 			expanded_arg.is_pack = false;
 			expanded_args.push_back(std::move(expanded_arg));
@@ -1354,7 +1374,7 @@ ExpressionSubstitutor::MaterializedStoredTemplateArgs ExpressionSubstitutor::mat
 		if (materialized_arg.is_value && materialized_arg.dependent_expr.has_value()) {
 			const ASTNode& stored_expr = *materialized_arg.dependent_expr;
 			ASTNode substituted_expr = substitute(stored_expr);
-			if (auto eval_result = parser_.tryEvaluateConstantExpression(substituted_expr, Parser::ConstantEvaluationMode::Speculative)) {
+			if (auto eval_result = tryEvaluateSpeculativeConstant(substituted_expr)) {
 				applyEvaluatedValue(*eval_result, internExpression(substituted_expr));
 				FLASH_LOG(Templates, Trace, "materializeStoredTemplateArgs: evaluated dependent value expr -> ", eval_result->value);
 			} else {
@@ -1404,7 +1424,7 @@ ExpressionSubstitutor::MaterializedStoredTemplateArgs ExpressionSubstitutor::mat
 								ExpressionNode& member_expr =
 									gChunkedAnyStorage.emplace_back<ExpressionNode>(member_qual_id);
 								ASTNode member_expr_node(&member_expr);
-								if (auto value = parser_.tryEvaluateConstantExpression(member_expr_node, Parser::ConstantEvaluationMode::Speculative)) {
+								if (auto value = tryEvaluateSpeculativeConstant(member_expr_node)) {
 									applyEvaluatedValue(*value, internExpression(member_expr_node));
 								}
 							}
@@ -1633,7 +1653,7 @@ TemplateArgumentVector ExpressionSubstitutor::materializeDependentRecordTemplate
 		}
 		if (arg.is_value && arg.dependent_expr.has_value()) {
 			ASTNode substituted_expr = substitute(*arg.dependent_expr);
-			if (auto eval_result = parser_.tryEvaluateConstantExpression(substituted_expr, Parser::ConstantEvaluationMode::Speculative)) {
+			if (auto eval_result = tryEvaluateSpeculativeConstant(substituted_expr)) {
 				TemplateTypeArg concrete_arg = makeConcreteNttpArg(eval_result->identity, arg);
 				arg = concrete_arg;
 			} else {
@@ -5039,7 +5059,7 @@ ASTNode ExpressionSubstitutor::substituteQualifiedIdentifier(const QualifiedIden
 
 			if (arg.is_value && arg.dependent_expr.has_value()) {
 				ASTNode substituted_expr = substitute(*arg.dependent_expr);
-				if (auto value = parser_.tryEvaluateConstantExpression(substituted_expr, Parser::ConstantEvaluationMode::Speculative)) {
+				if (auto value = tryEvaluateSpeculativeConstant(substituted_expr)) {
 					arg = makeConcreteNttpArg(value->identity, arg);
 					break;
 				}

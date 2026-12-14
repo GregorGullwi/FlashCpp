@@ -128,6 +128,72 @@ TEST_SUITE("FrontendContext") {
 		CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == 9);
 	}
 
+	TEST_CASE("Speculative constexpr probes in conversion deduction journal slot rewrites") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source = "template<class T, int N> using ArrayRef = T (&)[N]; "
+			"template<class T, int Bound> struct ArraySource { T data[Bound]; "
+			"template<int N> operator ArrayRef<T, N>() const { return data; } }; "
+			"template<class T, int N> int write_through(T (&values)[N], T value) { "
+			"values[N - 1] = value; return static_cast<int>(sizeof(values) / sizeof(values[0])); } "
+			"int main() { ArraySource<int, 3> small; int (&small_ref)[3] = small; "
+			"ArraySource<long long, 5> wide; long long (&wide_ref)[5] = wide; "
+			"ArraySource<short, 2> narrow; short (&narrow_ref)[2] = narrow; "
+			"return write_through(small_ref, 19) == 3 && write_through(wide_ref, 23) == 5 && "
+			"write_through(narrow_ref, 7) == 2 ? 42 : 1; }";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		fixture.semantic_analysis.run();
+		CHECK(context.semanticExpressionResults().size() == 68);
+		CHECK(context.binaryOperationFacts().size() == 9);
+		CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == 22);
+	}
+
+	TEST_CASE("Speculative constexpr probe rollback is independent of parse order") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source = "template<class T, int N> using ArrayRef = T (&)[N]; "
+			"template<class T, int Bound> struct ArraySource { T data[Bound]; "
+			"template<int N> operator ArrayRef<T, N>() const { return data; } }; "
+			"template<class T, int N> int write_through(T (&values)[N], T value) { "
+			"values[N - 1] = value; return static_cast<int>(sizeof(values) / sizeof(values[0])); } "
+			"int main() { ArraySource<short, 2> narrow; short (&narrow_ref)[2] = narrow; "
+			"ArraySource<long long, 5> wide; long long (&wide_ref)[5] = wide; "
+			"ArraySource<int, 3> small; int (&small_ref)[3] = small; "
+			"return write_through(narrow_ref, 7) == 2 && write_through(wide_ref, 23) == 5 && "
+			"write_through(small_ref, 19) == 3 ? 42 : 1; }";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		fixture.semantic_analysis.run();
+		CHECK(context.semanticExpressionResults().size() == 68);
+		CHECK(context.binaryOperationFacts().size() == 9);
+		CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == 22);
+	}
+
 	TEST_CASE("Constexpr evaluation handles a manually built 64-level binary expression") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();
