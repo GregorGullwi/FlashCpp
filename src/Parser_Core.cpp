@@ -906,8 +906,9 @@ void Parser::restoreParserCursor(std::size_t handle) {
 void Parser::validateParserPublicationRollback(std::size_t handle) const {
 	validateParserPublicationContexts(handle, true);
 	const SavedToken& saved = *saved_tokens_[handle];
+	const size_t drained_root_count = frontend_publication_checkpoints_.back().drained_pending_roots.size();
 	assertTopLevelNodeTrackingSynchronized();
-	if (saved.ast_nodes_size_ > ast_nodes_.size() || saved.pending_semantic_roots_size_ > pending_semantic_roots_.size() ||
+	if (saved.ast_nodes_size_ > ast_nodes_.size() || saved.pending_semantic_roots_size_ > pending_semantic_roots_.size() + drained_root_count ||
 		saved.ast_discarded_nodes_size_ > ast_discarded_nodes_.size()) {
 		throw InternalError("Parser: root publication collections moved before their checkpoint");
 	}
@@ -931,12 +932,17 @@ void Parser::rollbackParserPublication(std::size_t handle) {
 	validateParserPublicationRollback(handle);
 	FrontendPublicationCheckpoint& checkpoint = frontend_publication_checkpoints_.back();
 	const SavedToken& saved = *saved_tokens_[handle];
+	pending_semantic_roots_.insert(pending_semantic_roots_.begin(), checkpoint.drained_pending_roots.begin(), checkpoint.drained_pending_roots.end());
 	while (pending_semantic_roots_.size() > saved.pending_semantic_roots_size_) {
-		const void* key = pending_semantic_roots_.back().raw_pointer();
-		if (pending_semantic_root_keys_.erase(key) != 1) {
-			throw InternalError("Parser: semantic root publication key disappeared before rollback");
-		}
 		pending_semantic_roots_.pop_back();
+	}
+	// A drained root may have been re-enqueued during the transaction, so rebuild
+	// the dedup keys from the restored queue instead of incrementally erasing them.
+	pending_semantic_root_keys_.clear();
+	for (const ASTNode& root : pending_semantic_roots_) {
+		if (const void* key = root.raw_pointer()) {
+			pending_semantic_root_keys_.insert(key);
+		}
 	}
 	while (ast_nodes_.size() > saved.ast_nodes_size_) {
 		const size_t index = ast_nodes_.size() - 1;
@@ -971,7 +977,12 @@ void Parser::rollbackParserPublication(std::size_t handle) {
 void Parser::discardParserCursor(std::size_t handle) {
 	validateParserPublicationCheckpoint(handle);
 	discard_saved_token(handle);
+	std::vector<ASTNode> drained = std::move(frontend_publication_checkpoints_.back().drained_pending_roots);
 	frontend_publication_checkpoints_.pop_back();
+	if (!frontend_publication_checkpoints_.empty() && !drained.empty()) {
+		std::vector<ASTNode>& parent_drained = frontend_publication_checkpoints_.back().drained_pending_roots;
+		parent_drained.insert(parent_drained.end(), drained.begin(), drained.end());
+	}
 }
 
 bool Parser::frontendPublicationTransactionOpen() const {

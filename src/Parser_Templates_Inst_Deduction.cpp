@@ -947,18 +947,19 @@ bool Parser::tryAppendDefaultTemplateArg(
 				ScopedParserInstantiationContext guard_instantiation_mode(*this, TemplateInstantiationMode::HardUse, StringHandle{});
 				return reparseDefaultArgType(nullptr, nullptr);
 			}
-			if (!semanticRootDrainStarted()) {
-				ScopedParserCheckpointDeferral checkpoint_deferral(*this);
-				FrontendScratchTransaction transaction = requireFrontendContext().beginScratchTransaction();
-				ScopedParserCheckpointSuppression checkpoint_suppression(*this);
-				ScopedParserInstantiationContext guard_instantiation_mode(*this, TemplateInstantiationMode::SoftProbe, StringHandle{});
-				return reparseDefaultArgType(&transaction, &checkpoint_suppression);
-			}
-			// Semantic analysis re-enters the parser from its pending-root pass,
-			// where publication journals are not allowed. Keep the probe mode but
-			// leave that nested path on its existing publication contract.
+			// A failed decltype reparse is an immediate-context SFINAE probe even when
+			// semantic analysis re-enters the parser from its pending-root pass. Open
+			// the scratch transaction on that path too: candidate-local expression
+			// results, syntax handles, and facts must roll back with the rejected
+			// candidate instead of surviving as unreferenced records. The checkpoint
+			// deferral keeps enclosing parser token saves live while the journal owns
+			// its cursor, and alias materialization may drain pending roots inside
+			// the probe because those roots are journaled with the checkpoint.
+			ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+			FrontendScratchTransaction transaction = requireFrontendContext().beginScratchTransaction();
+			ScopedParserCheckpointSuppression checkpoint_suppression(*this);
 			ScopedParserInstantiationContext guard_instantiation_mode(*this, TemplateInstantiationMode::SoftProbe, StringHandle{});
-			return reparseDefaultArgType(nullptr, nullptr);
+			return reparseDefaultArgType(&transaction, &checkpoint_suppression);
 		}
 
 		if (!default_node.is<TypeSpecifierNode>()) {
