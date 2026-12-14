@@ -24,6 +24,7 @@
 #include <optional>
 #include <type_traits>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 class SymbolTable;
@@ -330,37 +331,45 @@ public:
 		TypeIndex class_type;
 	};
 
-	// Returns the nesting depth, not the journal length. Marks are validated by
-	// depth so a mark from a transaction that already closed cannot be reused.
-	size_t beginTransaction() const {
-		transaction_marks_.push_back(journal_.size());
-		return transaction_marks_.size();
+	struct TransactionMark {
+		size_t depth = 0;
+		size_t journal_size = 0;
+		uint64_t generation = 0;
+	};
+
+	// Marks carry the journal length to restore, a nesting depth and a
+	// per-registry generation. Depth alone cannot distinguish a stale mark from
+	// a committed outermost transaction from a new one opened at the same depth.
+	TransactionMark beginTransaction() {
+		transaction_marks_.push_back({transaction_marks_.size() + 1, journal_.size(), ++transaction_generation_});
+		return transaction_marks_.back();
 	}
-	void validateTransactionDepth(size_t depth) const {
-		if (transaction_marks_.empty() || transaction_marks_.size() != depth) {
+	void validateTransactionDepth(const TransactionMark& mark) const {
+		if (transaction_marks_.empty() || transaction_marks_.back().depth != mark.depth ||
+			transaction_marks_.back().generation != mark.generation) {
 			throw InternalError("context specialization registry: transactions must close in nesting order");
 		}
 	}
-	void commitTransaction(size_t depth) {
-		validateTransactionDepth(depth);
+	void commitTransaction(const TransactionMark& mark) {
+		validateTransactionDepth(mark);
 		transaction_marks_.pop_back();
 		if (transaction_marks_.empty()) {
 			journal_.clear();
 		}
 	}
-	void rollbackTransaction(size_t depth) {
-		validateTransactionDepth(depth);
-		const size_t mark = transaction_marks_.back();
-		while (journal_.size() > mark) {
+	void rollbackTransaction(const TransactionMark& mark) {
+		validateTransactionDepth(mark);
+		const size_t journal_mark = mark.journal_size;
+		while (journal_.size() > journal_mark) {
 			const JournalEntry& entry = journal_.back();
 			if (entry.kind == JournalKind::Declaration) {
 				if (entry.has_previous) {
-					declarations_[entry.key] = entry.previous_declaration;
+					declarations_[entry.key] = std::get<ASTNode>(entry.previous);
 				} else {
 					declarations_.erase(entry.key);
 				}
 			} else if (entry.has_previous) {
-				instantiations_[entry.key] = entry.previous_instantiation;
+				instantiations_[entry.key] = std::get<CachedInstantiation>(entry.previous);
 			} else {
 				instantiations_.erase(entry.key);
 			}
@@ -376,12 +385,16 @@ public:
 			throw InternalError("context specialization registry: invalid publication");
 		}
 		const auto existing = declarations_.find(key.value);
-		JournalEntry entry;
-		entry.kind = JournalKind::Declaration;
-		entry.key = key.value;
-		entry.has_previous = existing != declarations_.end();
-		entry.previous_declaration = entry.has_previous ? existing->second : ASTNode{};
-		journal_.push_back(std::move(entry));
+		if (!transaction_marks_.empty()) {
+			JournalEntry entry;
+			entry.kind = JournalKind::Declaration;
+			entry.key = key.value;
+			entry.has_previous = existing != declarations_.end();
+			if (entry.has_previous) {
+				entry.previous = existing->second;
+			}
+			journal_.push_back(std::move(entry));
+		}
 		declarations_[key.value] = declaration;
 	}
 	void publishInstantiation(TypeId key, ASTNode declaration, TypeIndex class_type) {
@@ -389,12 +402,16 @@ public:
 			throw InternalError("context specialization registry: invalid instantiation publication");
 		}
 		const auto existing = instantiations_.find(key.value);
-		JournalEntry entry;
-		entry.kind = JournalKind::Instantiation;
-		entry.key = key.value;
-		entry.has_previous = existing != instantiations_.end();
-		entry.previous_instantiation = entry.has_previous ? existing->second : CachedInstantiation{};
-		journal_.push_back(std::move(entry));
+		if (!transaction_marks_.empty()) {
+			JournalEntry entry;
+			entry.kind = JournalKind::Instantiation;
+			entry.key = key.value;
+			entry.has_previous = existing != instantiations_.end();
+			if (entry.has_previous) {
+				entry.previous = existing->second;
+			}
+			journal_.push_back(std::move(entry));
+		}
 		instantiations_[key.value] = CachedInstantiation{declaration, class_type};
 	}
 	std::optional<ASTNode> find(TypeId key) const {
@@ -429,13 +446,13 @@ private:
 		JournalKind kind = JournalKind::Declaration;
 		uint32_t key = 0;
 		bool has_previous = false;
-		ASTNode previous_declaration;
-		CachedInstantiation previous_instantiation;
+		std::variant<ASTNode, CachedInstantiation> previous;
 	};
 	std::unordered_map<uint32_t, ASTNode> declarations_;
 	std::unordered_map<uint32_t, CachedInstantiation> instantiations_;
 	std::vector<JournalEntry> journal_;
-	mutable std::vector<size_t> transaction_marks_;
+	std::vector<TransactionMark> transaction_marks_;
+	uint64_t transaction_generation_ = 0;
 };
 
 class ContextSpecializationRegistryTransaction {
@@ -468,7 +485,7 @@ public:
 	}
 private:
 	ContextSpecializationRegistry& registry_;
-	size_t mark_;
+	ContextSpecializationRegistry::TransactionMark mark_;
 	bool active_ = true;
 };
 

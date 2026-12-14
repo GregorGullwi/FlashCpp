@@ -816,8 +816,15 @@ inline TypeSpecifierNode typeSpecifierFromTemplateTypeArgProjection(
 		}
 		return type_spec;
 	}
-	for (const CVQualifier pointer_qualifier : arg.pointer_cv_qualifiers) {
-		type_spec.add_pointer_level(pointer_qualifier);
+	// Resolved alias arguments can carry unqualified pointer levels with no
+	// matching cv annotation. Rebuild every level from pointer_depth and use
+	// pointer_cv_qualifiers only as per-level cv, so int* never imports to the
+	// same canonical type as int (C++20 [dcl.ptr]/1).
+	for (size_t pointer_index = 0; pointer_index < arg.pointer_depth; ++pointer_index) {
+		const CVQualifier pointer_cv = pointer_index < arg.pointer_cv_qualifiers.size()
+			? arg.pointer_cv_qualifiers[pointer_index]
+			: CVQualifier::None;
+		type_spec.add_pointer_level(pointer_cv);
 	}
 	if (arg.pointee_array_declarator) {
 		type_spec.set_pointee_array_declarator(true);

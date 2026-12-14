@@ -172,25 +172,39 @@ new lookup and registry code.
 
 The class-template instantiation cache now reads and publishes a context-owned
 entry keyed by the canonical specialization `TypeId` before the flat key, for
-concrete requests whose primary publishes identity. The same depth-validated
-journal now covers declarations and cached instantiations, so speculative cache
-entries roll back with the frontend transaction and a committed prefix cannot be
-undone by a stale mark. The two full-specialization publication sites share one
-helper and `TemplateDeclTable` reverse lookups use an id-to-key index.
-Native mutation builds now exercise the wrapper's owner-shape decision, and
-end-to-end regressions cover plain-versus-member shapes, two member
-specializations under one owner, partials under different primaries, and
+concrete requests whose primary publishes identity. The registry journals a
+declaration or instantiation only while a transaction is open, and marks carry
+both a nesting depth and a monotonically increasing generation, so ordinary
+parsing does not grow the journal and a stale mark from a committed outermost
+transaction cannot be reused at the same depth. The two full-specialization
+publication sites share one helper and `TemplateDeclTable` reverse lookups use
+an id-to-key index. Native mutation builds exercise the wrapper's owner-shape
+decision, and end-to-end regressions cover plain-versus-member shapes, two
+member specializations under one owner, partials under different primaries, and
 reversed use order with mixed native widths, structs and templates.
+
+The declaration-registry key builder now imports a template type argument's
+full `pointer_depth` with each level's cv from `pointer_cv_qualifiers`, using
+`None` for unannotated levels. Resolved alias arguments can carry pointer levels
+without a matching cv annotation; rebuilding from the cv list alone collapsed
+`identity<int*>` onto `identity<int>` before any cache was consulted. A native
+regression builds keys from such arguments and publishes them through the
+declaration registry, so the two shapes must stay distinct. The structural
+guard on the instantiation cache stays conservative: pointer, reference, array,
+cv, member-pointer, ordered-declarator and callable arguments still prefer the
+flat compatibility path until each import is independently validated.
 
 Remaining: `TemplateRegistry::specializations_`, `instantiations_` and
 `InstantiationQueue` keep their flat process-global storage as a compatibility
-path for unresolved arguments, template-owned names and concrete values without
-a published binding; retiring that path and the generated `$hash`/`$pattern`
-names (which still collide for same-spelled, same-argument specializations) is
-boundary-6 work. Generated `$hash` and `$pattern` names still collide when two
-distinct specializations use the same unqualified spelling and arguments, which
-can mask a correct selection; see [KNOWN_ISSUES](../KNOWN_ISSUES.md). Item 5
-stays unchecked until those caches migrate.
+path. Flat fallback still applies for an unresolved primary, packs, dependent
+arguments, template-owned names, concrete values without a published binding,
+and the structurally modified declarators above. Retiring that path and the
+generated `$hash`/`$pattern` names (which still collide for same-spelled,
+same-argument specializations) is boundary-6 work. Generated `$hash` and
+`$pattern` names still collide when two distinct specializations use the same
+unqualified spelling and arguments, which can mask a correct selection; see
+[KNOWN_ISSUES](../KNOWN_ISSUES.md). Item 5 stays unchecked until those caches
+migrate.
 
 ### Remaining work explicitly out of this slice
 
@@ -198,12 +212,21 @@ stays unchecked until those caches migrate.
   `TemplateRegistry::specializations_` / `instantiations_` and
   `InstantiationQueue` (boundary 6). A context-owned canonical-identity cache now
   sits in front of these maps, but the compatibility path for unresolved
-  arguments, template-owned names, structurally modified declarators and unbound
-  concrete values still uses the spelling/`TypeIndex` projection. A flattened
-  declarator projection cannot yet publish a faithful canonical key, so the
-  cache fails closed for those shapes rather than collapsing distinct
-  specializations. These maps cannot hold a context-local canonical `TypeId`
-  without breaking frontend isolation.
+  primaries, packs, dependent arguments, template-owned names, unbound concrete
+  values and structurally modified declarators still uses the spelling/`TypeIndex`
+  projection. The type-argument projection now preserves pointer depth, and the
+  declaration registry keys on that faithful import; the instantiation cache
+  still fails closed for structurally modified declarators rather than trusting
+  an unvalidated import. These maps cannot hold a context-local canonical
+  `TypeId` without breaking frontend isolation.
+- The reversed-order instantiation-cache source regression now publishes the
+  second same-spelled primary only after the first request. Removing the
+  canonical cache lookup still does not make it fail: the flat stem is
+  disambiguated once both primaries are visible, and generated `$hash` names can
+  reuse an earlier type before the cache is consulted. The cache itself is
+  covered by native tests with distinct primary ids; a source-level regression
+  that reaches the cache needs the unqualified stem and generated-name paths
+  fixed first and remains open.
 - Retire `$hash` name generation and suffix stripping, the name-keyed partial
   pattern fallback, AST-address lazy-member keys, and the remaining
   flat-projection readers (item 6 and boundaries 6/8A).

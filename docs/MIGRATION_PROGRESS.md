@@ -100,9 +100,12 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    instantiation cache now prefers a context-owned entry keyed by the canonical
    specialization `TypeId` (published `TemplateDeclId` plus converted argument
    links) for concrete, non-template-owned requests; the flat process-global key
-   is a documented compatibility path for shapes that cannot publish. The
-   process-global registry still owns `specializations_`, `instantiations_` and
-   `InstantiationQueue` flat storage, so item 5 stays open.
+   is a documented compatibility path for unresolved primaries, packs, dependent
+   arguments, template-owned names, unbound values and structurally modified
+   declarators. Type arguments now import with their full pointer depth, so the
+   declaration registry keeps `identity<int*>` distinct from `identity<int>`.
+   The process-global registry still owns `specializations_`, `instantiations_`
+   and `InstantiationQueue` flat storage, so item 5 stays open.
    [Implementation plan](2026-12-13-specialization-key-migration-plan.md)
    and [remaining gaps](KNOWN_ISSUES.md#specialization-selection-still-depends-on-the-flat-registry-key).
 6. [ ] **Retire transitional storage.** Remove redundant source projections
