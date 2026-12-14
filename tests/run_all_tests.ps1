@@ -431,7 +431,11 @@ function Invoke-TestOneFile {
 		} elseif ($compilerResult.TimedOut) {
 			$resultLine = "COMPILER_TIMEOUT|$fileName|compiler timed out"
 		} elseif ($compileExitCode -eq $internalFailureExit) {
-			$resultLine = "COMPILER_INTERNAL|$fileName|compiler reported internal failure"
+			$detail = $compileOutput -split "`n" | Where-Object { $_ -match "fatal error|internal error|\[ERROR\]|\[FATAL\]" } | Select-Object -First 1
+			if (-not $detail) {
+				$detail = "compiler reported internal failure"
+			}
+			$resultLine = "COMPILER_INTERNAL|$fileName|$detail"
 		} elseif ($compileExitCode -eq $sourceRejectionExit) {
 			if (Test-Path $objFile) {
 				$resultLine = "COMPILER_DRIVER_FAIL|$fileName|source rejection produced an object file"
