@@ -1973,6 +1973,10 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 
 	{
 		auto exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, lookup_args);
+		if (exact_spec.has_value() && !exactSpecializationSelectionAllowedByCanonicalIdentity(
+			requireFrontendContext().canonicalTypes(), resolved_primary, lookup_args, *exact_spec)) {
+			exact_spec.reset();
+		}
 		if (exact_spec.has_value()) {
 			FLASH_LOG(Templates, Trace, "Found exact specialization for ", template_name, " with ", lookup_args.size(), " args before cache lookup");
 			return instantiate_full_specialization(template_name, template_args, *exact_spec, class_result_type);
@@ -2960,6 +2964,10 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	// Note: This also handles empty template args (e.g., template<> struct Tuple<> {})
 	{
 		auto exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, lookup_args);
+		if (exact_spec.has_value() && !exactSpecializationSelectionAllowedByCanonicalIdentity(
+			requireFrontendContext().canonicalTypes(), resolved_primary, lookup_args, *exact_spec)) {
+			exact_spec.reset();
+		}
 		if (exact_spec.has_value()) {
 			FLASH_LOG(Templates, Trace, "Found exact specialization for ", template_name, " with ", lookup_args.size(), " args");
 			// Instantiate the exact specialization
@@ -3300,6 +3308,9 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		PROFILE_TEMPLATE_SPECIALIZATION_MATCH();
 		FLASH_LOG(Templates, Debug, "Looking for pattern match for ", template_name, " with ", filled_args_for_pattern_match.size(), " args (after default fill-in)");
 		auto pattern_match_opt = gTemplateRegistry.matchSpecializationPatternWithBindings(template_name, filled_args_for_pattern_match, *this);
+		if (pattern_match_opt.has_value() && !specializationPatternMatchesCanonicalPrimary(pattern_match_opt->node, resolved_primary)) {
+			pattern_match_opt.reset();
+		}
 		if (pattern_match_opt.has_value()) {
 			FLASH_LOG(Templates, Debug, "Found pattern match!");
 			// Found a matching pattern - we need to instantiate it with concrete types

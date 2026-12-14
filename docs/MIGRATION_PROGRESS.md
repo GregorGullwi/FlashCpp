@@ -89,7 +89,10 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
 5. [ ] **Migrate specialization keys together.** Matching, equality, hashing
    and instantiation caches must agree. Equivalent converted arguments must
    reuse one specialization. Distinct declaration targets must stay separate.
-   [Implementation plan](2026-12-13-specialization-key-migration-plan.md).
+   Exact and partial selection now gate a flat match on the context-owned
+   canonical identity when both sides publish one; the process-global registry
+   still has only the flat key, so a rejected match has no identity-keyed
+   replacement. [Implementation plan](2026-12-13-specialization-key-migration-plan.md).
 6. [ ] **Retire transitional storage.** Remove redundant source projections
    once canonical arguments own identity. Verify that no consumer reconstructs
    identity from source spelling or a flattened type index.

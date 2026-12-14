@@ -508,6 +508,107 @@ inline std::optional<TypeId> tryBuildCanonicalTemplateSpecializationKey(Canonica
 	return table.templateSpecialization(primary, canonical_arguments);
 }
 
+// Build the request side of a selection gate in the current context. The flat
+// registry key cannot hold a context-local TypeId, so the caller recomputes the
+// request identity from the resolved primary and its converted arguments. An
+// unpublishable argument leaves the request unkeyed instead of falling back to a
+// projection.
+inline std::optional<TypeId> tryBuildRequestClassSpecializationKey(CanonicalTypeTable& table,
+	const TemplateClassDeclarationNode& primary, std::span<const TemplateTypeArg> arguments) {
+	if (!primary.has_template_decl_id()) {
+		return std::nullopt;
+	}
+	CanonicalTypeTransaction transaction(table);
+	const std::optional<TypeId> key = tryBuildCanonicalClassSpecializationKey(
+		table, primary.template_decl_id(), primary.template_parameters(), arguments, TypeId{});
+	if (!key.has_value()) {
+		return std::nullopt;
+	}
+	transaction.commit();
+	return key;
+}
+
+// Recompute the canonical identity published by a selected declaration. An
+// explicit specialization publishes the primary TemplateDeclId and its concrete
+// outer arguments; the import is context-owned and never reads the flat registry
+// key, a spelling, an AST address, or a flattened TypeIndex. A declaration that
+// cannot publish leaves the flat match untouched.
+inline std::optional<TypeId> tryGetPublishedSpecializationIdentity(CanonicalTypeTable& table, const ASTNode& selected) {
+	const StructDeclarationNode* declaration = nullptr;
+	if (selected.is<StructDeclarationNode>()) {
+		declaration = &selected.as<StructDeclarationNode>();
+	} else if (selected.is<TemplateClassDeclarationNode>()) {
+		declaration = &selected.as<TemplateClassDeclarationNode>().class_decl_node();
+	}
+	if (declaration == nullptr) {
+		return std::nullopt;
+	}
+	CanonicalTypeTransaction transaction(table);
+	const CanonicalTypeImport imported = importCanonicalClassDeclaration(table, *declaration);
+	if (imported.status != CanonicalTypeImportStatus::Supported) {
+		return std::nullopt;
+	}
+	transaction.commit();
+	return imported.type;
+}
+
+// Gate a flat exact-specialization selection. Only two plain specializations or
+// two member specializations with the same published owner are comparable; a
+// member declaration against a request that could not publish its owner keeps
+// the legacy flat match rather than borrowing a sibling specialization's key.
+inline bool specializationSelectionAllowedByCanonicalIdentity(CanonicalTypeTable& table,
+	TypeId request_key, const ASTNode& selected) {
+	const std::optional<TypeId> declaration_key = tryGetPublishedSpecializationIdentity(table, selected);
+	if (!declaration_key.has_value() || !request_key) {
+		return true;
+	}
+	const CanonicalTypeKind request_kind = table.node(request_key).kind;
+	const CanonicalTypeKind declaration_kind = table.node(*declaration_key).kind;
+	if (request_kind != declaration_kind || request_kind != CanonicalTypeKind::TemplateSpecialization) {
+		return true;
+	}
+	const bool request_has_owner = static_cast<bool>(table.templateSpecializationOwner(request_key));
+	const bool declaration_has_owner = static_cast<bool>(table.templateSpecializationOwner(*declaration_key));
+	if (request_has_owner != declaration_has_owner) {
+		return true;
+	}
+	return canonicalSpecializationSelectionAllowed(request_key, *declaration_key);
+}
+
+// Combined exact-selection gate used at both lookup sites: build the request
+// identity from the resolved primary and check it against the flat match.
+inline bool exactSpecializationSelectionAllowedByCanonicalIdentity(CanonicalTypeTable& table,
+	const TemplateClassDeclarationNode* primary, std::span<const TemplateTypeArg> arguments, const ASTNode& selected) {
+	if (primary == nullptr) {
+		return true;
+	}
+	const std::optional<TypeId> request_key = tryBuildRequestClassSpecializationKey(table, *primary, arguments);
+	return specializationSelectionAllowedByCanonicalIdentity(table, request_key.value_or(TypeId{}), selected);
+}
+
+// Gate a flat partial-specialization selection on the primary published by the
+// matched pattern. The pattern environment is context-owned; a same-named
+// pattern from a different primary cannot match a request for this primary.
+inline bool specializationPatternMatchesCanonicalPrimary(const ASTNode& selected, const TemplateClassDeclarationNode* request_primary) {
+	if (request_primary == nullptr || !request_primary->has_template_decl_id()) {
+		return true;
+	}
+	const StructDeclarationNode* declaration = nullptr;
+	if (selected.is<StructDeclarationNode>()) {
+		declaration = &selected.as<StructDeclarationNode>();
+	} else if (selected.is<TemplateClassDeclarationNode>()) {
+		declaration = &selected.as<TemplateClassDeclarationNode>().class_decl_node();
+	}
+	if (declaration == nullptr) {
+		return true;
+	}
+	const StructDeclarationNode* pattern = declaration->injected_class_pattern_declaration();
+	if (pattern == nullptr || !pattern->has_template_decl_id()) {
+		return true;
+	}
+	return pattern->template_decl_id() == request_primary->template_decl_id();
+}
+
 // Recover the declaring class's canonical specialization for a member template
 // key. A plain class declares each member template once, so the member's own
 // TemplateDeclId already identifies it and an empty owner keeps that key. A

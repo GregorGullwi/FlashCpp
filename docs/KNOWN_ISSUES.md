@@ -100,6 +100,34 @@ canonical 32-bit range or targets without a published identity. Some qualified,
 data-member, and complex array-element origins still arrive without a target, as
 recorded above.
 
+## Specialization selection still depends on the flat registry key
+
+Exact and partial class-template selection now gate a flat match on the
+canonical specialization identity when the request and the selected declaration
+both publish one. The process-global `gTemplateRegistry` still stores
+`SpecializationKey` by spelling and flat argument projections, so a flat match
+can name a declaration the gate rejects, and there is no second lookup keyed by
+the published `TemplateDeclId`.
+
+Two bounded gaps follow from that:
+
+- Two class templates with the same unqualified name in different namespaces
+  register exact specializations under one flat key. A request for the second
+  namespace can be handed the first namespace's declaration; the gate rejects
+  it and selection falls through to the primary instead of finding the right
+  declaration. The context-owned `TemplateDeclId` registry (boundary 6) must
+  supply the replacement lookup; another spelling suffix is not identity.
+- The exact-specialization top-level cv fallback is no longer usable when both
+  sides publish canonical identity. A reduced trait that relies on
+  `Trait<const T>` reusing `Trait<T>` must publish its own cv specialization;
+  `tests/test_class_template_defaulted_bool_selector_ret0.cpp` no longer
+  exercises that case. Code that genuinely needs cv stripping must go through
+  a published partial specialization instead of the flat compatibility key.
+
+The gate compares owner shapes separately, so a member declaration is not
+rejected against a request that could not publish its enclosing specialization.
+That is a bounded unsupported shape, not an owner relaxation.
+
 ## Member templates declared in full specializations of a class template still collide
 
 A member template declared inside an explicit full specialization of a class
