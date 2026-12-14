@@ -900,6 +900,24 @@ void Parser::validateParserPublicationContexts(std::size_t handle, bool rollback
 }
 
 void Parser::restoreParserCursor(std::size_t handle) {
+	if (handle >= saved_tokens_.size() || !saved_tokens_[handle].has_value()) {
+		restore_lexer_position_only(handle);
+		return;
+	}
+	const SavedToken& saved = *saved_tokens_[handle];
+	const TokenPosition position = lexer_.save_token_position();
+	const bool position_matches = position.cursor_ == saved.lexer_position_.cursor_ && position.line_ == saved.lexer_position_.line_ &&
+		position.column_ == saved.lexer_position_.column_ && position.current_file_index_ == saved.lexer_position_.current_file_index_;
+	const auto tokenMatches = [](const Token& current, const Token& previous) {
+		return current.type() == previous.type() && current.value() == previous.value() && current.handle() == previous.handle() &&
+			current.line() == previous.line() && current.column() == previous.column() && current.file_index() == previous.file_index() &&
+			current.kind() == previous.kind();
+	};
+	// A failed speculative probe can leave the lexer and token state untouched. Restoring an
+	// already-matching checkpoint would count as a replay without changing any state.
+	if (position_matches && tokenMatches(current_token_, saved.current_token_) && tokenMatches(injected_token_, saved.injected_token_)) {
+		return;
+	}
 	restore_lexer_position_only(handle);
 }
 
