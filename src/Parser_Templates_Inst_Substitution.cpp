@@ -6760,10 +6760,17 @@ std::optional<ASTNode> Parser::instantiate_full_specialization(std::string_view 
 		}
 	};
 
-	// Check if we already have this instantiation
-	auto existing_type = getTypesByNameMap().find(StringTable::getOrInternStringHandle(instantiated_name));
-	if (existing_type != getTypesByNameMap().end() && existing_type->second && exact_cache.matches(*existing_type->second)) {
-		class_result_type = existing_type->second->registeredTypeIndex();
+	// Substitution can spell the request differently from the parsed definition.
+	// Keep the definition's static members and layout when its identity agrees.
+	const StringHandle requested_name = StringTable::getOrInternStringHandle(instantiated_name);
+	const TypeInfo* existing_type = findTypeByName(requested_name);
+	if (exact_cache.identity && requested_name != spec_struct.name()) {
+		if (const auto* definition = findTypeByName(spec_struct.name()); definition && exact_cache.matches(*definition)) {
+			existing_type = definition;
+		}
+	}
+	if (existing_type && exact_cache.matches(*existing_type)) {
+		class_result_type = existing_type->registeredTypeIndex();
 		FLASH_LOG(Templates, Trace, "Full spec already instantiated: ", instantiated_name);
 
 		// Even if the struct is already instantiated, we need to register type aliases
