@@ -151,12 +151,15 @@ Bounded gaps that remain:
 ## Specialization identity registry follow-ups
 
 The registry journal and reverse-lookup follow-ups from the previous slice are
-closed. `ContextSpecializationRegistry` now uses depth-based marks with a
-nesting check and clears the journal at the outermost commit, so a stale mark
-cannot undo a committed prefix. The two full-specialization publication sites
-share `registerExactClassSpecializationWithIdentity`, and
-`TemplateDeclTable` keeps `keys_by_id_` for O(1) owner/environment reverse
-lookups with rollback erasure.
+closed. `ContextSpecializationRegistry` journals only while a transaction is
+open, so ordinary parsing does not grow the journal, and marks carry a nesting
+depth, the journal length to restore and a generation counter. A stale mark from
+a committed outermost transaction is rejected even when the next transaction
+has the same depth. The two full-specialization publication sites share
+`registerExactClassSpecializationWithIdentity`, and `TemplateDeclTable` keeps
+`keys_by_id_` for O(1) owner/environment reverse lookups with rollback erasure.
+`JournalEntry` now stores one previous value in a variant instead of carrying
+both an `ASTNode` and an instantiation unconditionally.
 
 Remaining low-priority follow-ups:
 
@@ -167,15 +170,29 @@ Remaining low-priority follow-ups:
   AST-dependent wrapper gates keep textual guards rather than mutation builds.
 - The canonical instantiation cache is preferred only for concrete,
   non-template-owned class-template requests whose type arguments have no
-  flattened declarator projection (pointer, reference, array, cv, member-pointer
-  or ordered-declarator shapes fail closed). Requests with unresolved arguments,
-  template-owned names, structurally modified arguments, or concrete values
-  without a published binding still use the process-global flat key. Trusting a
-  flattened argument projection as a canonical key collapsed `identity<int*>`
-  onto `identity<int>` and broke the member-alias pointer regression; the
-  fail-closed guard is architecture-checked. Migrating those shapes and
-  retiring the flat `TemplateRegistry::instantiations_` / `InstantiationQueue`
-  storage entirely remains boundary-6 work.
+  structurally modified declarator (pointer, reference, array, cv,
+  member-pointer, callable or ordered-declarator shapes fail closed). Requests
+  with an unresolved primary, packs, dependent arguments, template-owned names,
+  or concrete values without a published binding still use the process-global
+  flat key. The type-argument projection now rebuilds every `pointer_depth`
+  level with its per-level cv, so the declaration registry keeps
+  `identity<int*>` distinct from `identity<int>`; a native regression publishes
+  both through the registry. The cache-side structural guard is unchanged and
+  architecture-checked. Migrating those shapes and retiring the flat
+  `TemplateRegistry::instantiations_` / `InstantiationQueue` storage entirely
+  remains boundary-6 work.
+- The reversed-order instantiation-cache source regression publishes the second
+  same-spelled primary after the first request, but removing the canonical cache
+  lookup still does not make it fail. The flat stem is disambiguated once both
+  primaries are visible, and generated `$hash` names can reuse a type before the
+  cache is reached. Native tests cover distinct primary ids in the cache; a
+  source-level regression that reaches the cache needs the unqualified stem and
+  generated-name paths fixed first and remains open.
+
+No largest-changed-stack-frame figure is asserted here: no committed artifact
+compares `-fstack-usage` output under identical flags for this slice. The
+projection and registry changes add no source-language recursion; unchanged
+recursive frames are bounded by the existing template-depth ceiling.
 
 ## Member templates declared in full specializations of a class template still collide
 

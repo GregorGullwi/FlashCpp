@@ -3,9 +3,12 @@
 // and its converted argument links, held in context-owned storage. Two
 // same-spelled templates in different namespaces, mixed native widths and a
 // struct argument must keep distinct cached results, and re-requesting a
-// specialization after another namespace's use must return the same result.
-// Pointer, reference and other structurally modified arguments fail closed to
-// the flat compatibility key rather than trusting a flattened projection.
+// specialization after another namespace has populated it must return the same
+// result. The second primary is published only after the first request so the
+// flat name-stem disambiguator cannot rely on both primaries being visible at
+// the first use. Pointer, reference and other structurally modified arguments
+// fail closed to the flat compatibility key rather than trusting a flattened
+// projection.
 struct Wide {
 	long long big;
 	unsigned short small;
@@ -33,6 +36,8 @@ struct Pick<T*> {
 };
 }
 
+constexpr int first_early = early::Pick<int>::tag;
+
 namespace late {
 template <class T>
 struct Pick {
@@ -52,7 +57,6 @@ struct Pick<T&> {
 
 // First use order: early, then late; the repeat probes hit the cache after a
 // different namespace has populated it.
-constexpr int first_early = early::Pick<int>::tag;
 constexpr int first_late = late::Pick<long long>::tag;
 constexpr int repeat_early = early::Pick<int>::tag;
 constexpr int repeat_late = late::Pick<long long>::tag;

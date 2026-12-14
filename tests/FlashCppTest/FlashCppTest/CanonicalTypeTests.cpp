@@ -3552,6 +3552,58 @@ TEST_CASE("Canonical class specialization keys use converted primary arguments")
 		std::span<const TemplateTypeArg>(&forwarded, 1), TypeId{}) == forwarded_key);
 }
 
+TEST_CASE("Class specialization keys preserve unqualified pointer levels from resolved alias arguments") {
+	FrontendContext frontend;
+	CanonicalTypeTable& table = frontend.canonicalTypes();
+	const TemplateDeclId primary{93111};
+	TypeSpecifierNode scalar_type(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	const TemplateParameterNode parameters[] = {
+		TemplateParameterNode(StringTable::getOrInternStringHandle("T"), scalar_type, Token{})};
+
+	// Resolved alias arguments carry pointer_depth without a cv annotation for
+	// each level. A projection rebuilt only from pointer_cv_qualifiers loses
+	// every such level, so identity<int*> imports to identity<int> and the
+	// declaration registry cannot keep their specializations apart.
+	TemplateTypeArg scalar;
+	scalar.type_index = nativeTypeIndex(TypeCategory::Int);
+	TemplateTypeArg pointer;
+	pointer.type_index = nativeTypeIndex(TypeCategory::Int);
+	pointer.pointer_depth = 1;
+	TemplateTypeArg double_pointer;
+	double_pointer.type_index = nativeTypeIndex(TypeCategory::Int);
+	double_pointer.pointer_depth = 2;
+	TemplateTypeArg qualified_pointer;
+	qualified_pointer.type_index = nativeTypeIndex(TypeCategory::Int);
+	qualified_pointer.pointer_depth = 1;
+	qualified_pointer.pointer_cv_qualifiers.push_back(CVQualifier::Const);
+
+	TemplateTypeArg* arguments[] = {&scalar, &pointer, &double_pointer, &qualified_pointer};
+	TypeId keys[4]{};
+	for (size_t index = 0; index < 4; ++index) {
+		const std::optional<TypeId> key = tryBuildCanonicalClassSpecializationKey(table, primary, parameters,
+			std::span<const TemplateTypeArg>(arguments[index], 1), TypeId{});
+		REQUIRE(key.has_value());
+		keys[index] = *key;
+	}
+	CHECK(keys[0] != keys[1]);
+	CHECK(keys[0] != keys[2]);
+	CHECK(keys[1] != keys[2]);
+	CHECK(keys[1] != keys[3]);
+	CHECK(keys[2] != keys[3]);
+
+	// Publishing through the declaration registry must keep the two keys
+	// independent even when the instantiation cache is not consulted.
+	TypeSpecifierNode scalar_tag(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	TypeSpecifierNode pointer_tag(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	const ASTNode scalar_declaration(&scalar_tag);
+	const ASTNode pointer_declaration(&pointer_tag);
+	frontend.specializationIdentities().publish(keys[0], scalar_declaration);
+	frontend.specializationIdentities().publish(keys[1], pointer_declaration);
+	REQUIRE(frontend.specializationIdentities().find(keys[0]).has_value());
+	REQUIRE(frontend.specializationIdentities().find(keys[1]).has_value());
+	CHECK(frontend.specializationIdentities().find(keys[0])->raw_pointer() != frontend.specializationIdentities().find(keys[1])->raw_pointer());
+}
+
 TEST_CASE("Context-owned specialization identity registry keys by published declaration and arguments") {
 	FrontendContext frontend;
 	ContextSpecializationRegistry& registry = frontend.specializationIdentities();
@@ -3587,7 +3639,7 @@ TEST_CASE("Context-owned specialization identity registry keys by published decl
 	CHECK(registry.find(owned_two)->raw_pointer() == second_declaration.raw_pointer());
 
 	// A speculative publication rolls back and a retry reuses the same key.
-	const size_t mark = registry.beginTransaction();
+	const auto mark = registry.beginTransaction();
 	const TypeId owner_two = table.templateSpecialization(one, std::span<const CanonicalTemplateArgument>{});
 	const TypeId owned_retry = table.memberTemplateSpecialization(one, owner_two, args);
 	registry.publish(owned_retry, second_declaration);
@@ -3601,7 +3653,7 @@ TEST_CASE("Context-owned specialization identity registry keys by published decl
 	// Overwriting a published key journals the previous declaration, so a
 	// rollback restores it instead of erasing the entry.
 	registry.publish(one_key, first_declaration);
-	const size_t overwrite = registry.beginTransaction();
+	const auto overwrite = registry.beginTransaction();
 	registry.publish(one_key, second_declaration);
 	REQUIRE(registry.find(one_key).has_value());
 	CHECK(registry.find(one_key)->raw_pointer() == second_declaration.raw_pointer());
@@ -3611,9 +3663,9 @@ TEST_CASE("Context-owned specialization identity registry keys by published decl
 
 	// Nested rollback only discards the inner suffix; the outer entry stays.
 	ContextSpecializationRegistry nested;
-	const size_t outer = nested.beginTransaction();
+	const auto outer = nested.beginTransaction();
 	nested.publish(one_key, first_declaration);
-	const size_t inner = nested.beginTransaction();
+	const auto inner = nested.beginTransaction();
 	nested.publish(two_key, second_declaration);
 	CHECK(nested.find(two_key)->raw_pointer() == second_declaration.raw_pointer());
 	nested.rollbackTransaction(inner);
@@ -3625,11 +3677,11 @@ TEST_CASE("Context-owned specialization identity registry keys by published decl
 	// A committed publication survives a later speculative overwrite rollback,
 	// and a different registry never sees this registry's keys.
 	ContextSpecializationRegistry committed;
-	const size_t commit_mark = committed.beginTransaction();
+	const auto commit_mark = committed.beginTransaction();
 	committed.publish(one_key, first_declaration);
 	committed.commitTransaction(commit_mark);
 	REQUIRE(committed.find(one_key).has_value());
-	const size_t speculative = committed.beginTransaction();
+	const auto speculative = committed.beginTransaction();
 	committed.publish(one_key, second_declaration);
 	committed.rollbackTransaction(speculative);
 	CHECK(committed.find(one_key)->raw_pointer() == first_declaration.raw_pointer());
@@ -3657,9 +3709,9 @@ TEST_CASE("Context specialization registry seals committed prefixes and rejects 
 
 	// A nested commit stays provisional until the outer transaction commits, and
 	// the inner depth cannot be reused as a mark afterwards.
-	const size_t outer = registry.beginTransaction();
+	const auto outer = registry.beginTransaction();
 	registry.publish(one_key, first_declaration);
-	const size_t inner = registry.beginTransaction();
+	const auto inner = registry.beginTransaction();
 	registry.publish(two_key, second_declaration);
 	registry.commitTransaction(inner);
 	CHECK(registry.find(one_key)->raw_pointer() == first_declaration.raw_pointer());
@@ -3673,15 +3725,56 @@ TEST_CASE("Context specialization registry seals committed prefixes and rejects 
 	// Committing the outermost transaction clears the journal, so a later
 	// speculative rollback cannot undo the committed entry and a stale depth is
 	// rejected by the nesting check.
-	const size_t committed = registry.beginTransaction();
+	const auto committed = registry.beginTransaction();
 	registry.publish(one_key, first_declaration);
 	registry.commitTransaction(committed);
 	CHECK_THROWS_AS(registry.rollbackTransaction(committed), InternalError);
-	const size_t speculative = registry.beginTransaction();
+	const auto speculative = registry.beginTransaction();
 	registry.publish(two_key, second_declaration);
 	registry.rollbackTransaction(speculative);
 	CHECK(registry.find(one_key)->raw_pointer() == first_declaration.raw_pointer());
 	CHECK_FALSE(registry.find(two_key).has_value());
+
+	// A stale mark from a committed outermost transaction cannot be reused by
+	// the next transaction at the same nesting depth.
+	const auto sequential_first = registry.beginTransaction();
+	const TypeId third_key = table.templateSpecialization(TemplateDeclId{94013}, args);
+	registry.publish(third_key, second_declaration);
+	registry.commitTransaction(sequential_first);
+	const auto sequential_second = registry.beginTransaction();
+	const TypeId fourth_key = table.templateSpecialization(TemplateDeclId{94014}, args);
+	registry.publish(fourth_key, second_declaration);
+	CHECK_THROWS_AS(registry.rollbackTransaction(sequential_first), InternalError);
+	CHECK(registry.find(fourth_key).has_value());
+	registry.rollbackTransaction(sequential_second);
+	CHECK(registry.find(third_key)->raw_pointer() == second_declaration.raw_pointer());
+	CHECK_FALSE(registry.find(fourth_key).has_value());
+}
+
+TEST_CASE("Context specialization registry journals only inside transactions") {
+	ContextSpecializationRegistry registry;
+	CanonicalTypeTable table;
+	TypeSpecifierNode first_tag(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	TypeSpecifierNode second_tag(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	const ASTNode first_declaration(&first_tag);
+	const ASTNode second_declaration(&second_tag);
+	const TypeId integer = table.builtin(CanonicalBuiltinKind::Int);
+	const CanonicalTemplateArgument args[] = {CanonicalTemplateArgument::makeType(integer)};
+	const TypeId one_key = table.templateSpecialization(TemplateDeclId{94021}, args);
+	const TypeId two_key = table.templateSpecialization(TemplateDeclId{94022}, args);
+
+	// Ordinary parsing publishes outside any transaction. Those entries are
+	// committed immediately and must not be undone by a later rollback.
+	registry.publish(one_key, first_declaration);
+	registry.publishInstantiation(one_key, first_declaration, TypeIndex{101, TypeCategory::Struct});
+	const auto mark = registry.beginTransaction();
+	registry.publish(two_key, second_declaration);
+	registry.publishInstantiation(two_key, second_declaration, TypeIndex{102, TypeCategory::Struct});
+	registry.rollbackTransaction(mark);
+	CHECK(registry.find(one_key)->raw_pointer() == first_declaration.raw_pointer());
+	CHECK(registry.findInstantiation(one_key)->declaration.raw_pointer() == first_declaration.raw_pointer());
+	CHECK_FALSE(registry.find(two_key).has_value());
+	CHECK_FALSE(registry.findInstantiation(two_key).has_value());
 }
 
 TEST_CASE("Context-owned instantiation cache keys by canonical specialization identity") {
@@ -3716,7 +3809,7 @@ TEST_CASE("Context-owned instantiation cache keys by canonical specialization id
 
 	// A speculative instantiation is discarded on rollback; the retry reuses the
 	// same canonical key without borrowing another declaration's cache entry.
-	const size_t mark = registry.beginTransaction();
+	const auto mark = registry.beginTransaction();
 	registry.publishInstantiation(key, second_declaration, second_type);
 	CHECK(registry.findInstantiation(key)->declaration.raw_pointer() == second_declaration.raw_pointer());
 	registry.rollbackTransaction(mark);
