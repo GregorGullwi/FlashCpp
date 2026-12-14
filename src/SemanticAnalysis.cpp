@@ -9525,6 +9525,24 @@ bool SemanticAnalysis::sameFunctionDeclarationEntity(
 	return true;
 }
 
+// Resolve through the friend primary, including forward declarations replaced
+// by their definitions. The global registry only stores compatibility entries.
+static std::optional<TypeId> friendClassInstantiationIdentity(const FriendDeclarationNode& declaration) {
+	const TemplateDeclId primary = declaration.class_template_decl_id();
+	if (!primary) {
+		return std::nullopt;
+	}
+	auto& declarations = requireFrontendContext().templateDecls();
+	const auto pattern = declarations.primaryClassTemplatePattern(primary);
+	const auto owner = declarations.primaryClassTemplateOwner(primary);
+	if (!pattern || !pattern->is<TemplateClassDeclarationNode>() || !owner || isTemplateOwnedOwnerId(*owner)) {
+		return std::nullopt;
+	}
+	const auto arguments = declaration.class_template_arguments();
+	std::vector<TemplateTypeArg> converted(arguments.begin(), arguments.end());
+	return tryClassInstantiationIdentity(&pattern->as<TemplateClassDeclarationNode>(), converted, false);
+}
+
 bool SemanticAnalysis::hasFriendClassAccess(
 	const StructTypeInfo& member_owner,
 	TypeIndex accessing_type_index) const {
@@ -9577,6 +9595,13 @@ bool SemanticAnalysis::hasFriendClassAccess(
 					 accessing_template,
 					 friend_declaration.class_template_decl_id()))) {
 				return true;
+			}
+			if (const auto identity = friendClassInstantiationIdentity(friend_declaration)) {
+				const ClassInstantiationCache cache{identity, {}};
+				if (cache.matches(*accessing_type_info)) {
+					return true;
+				}
+				continue;
 			}
 			const StructDeclarationNode* friend_specialization = nullptr;
 			if (friend_declaration.class_template_decl_id()) {

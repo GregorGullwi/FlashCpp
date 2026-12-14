@@ -2120,7 +2120,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	}
 
 	{
-		auto exact_spec = lookupGatedExactClassSpecialization(requireFrontendContext(), template_name, lookup_args, resolved_primary);
+		auto exact_spec = lookupGatedExactClassSpecialization(requireFrontendContext(), template_name, lookup_args, resolved_primary, cache.identity);
 		if (exact_spec.has_value()) {
 			FLASH_LOG(Templates, Trace, "Found exact specialization for ", template_name, " with ", lookup_args.size(), " args before cache lookup");
 			return instantiate_full_specialization(template_name, template_args, *exact_spec, class_result_type);

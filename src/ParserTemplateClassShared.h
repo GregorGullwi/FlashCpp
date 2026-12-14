@@ -560,6 +560,16 @@ inline std::optional<TypeId> tryBuildRequestClassSpecializationKey(CanonicalType
 	return tryBuildRequestClassSpecializationKeyWithOwner(table, primary, arguments, TypeId{});
 }
 
+inline std::optional<TypeId> tryGetPublishedSpecializationIdentity(CanonicalTypeTable& table, const StructDeclarationNode& declaration) {
+	CanonicalTypeTransaction transaction(table);
+	const CanonicalTypeImport imported = importCanonicalClassDeclaration(table, declaration);
+	if (imported.status != CanonicalTypeImportStatus::Supported) {
+		return std::nullopt;
+	}
+	transaction.commit();
+	return imported.type;
+}
+
 // A request chooses one cache. In particular a canonical miss cannot read
 // an unrelated process-global entry left by a different primary or context.
 struct ClassInstantiationCache {
@@ -594,6 +604,14 @@ struct ClassInstantiationCache {
 			return cached->class_type.is_valid() && cached->class_type == candidate.registeredTypeIndex();
 		}
 		auto& table = requireFrontendContext().canonicalTypes();
+		// Exact definitions own their converted arguments on the declaration.
+		// A partial's declaration instead carries deduced pattern bindings.
+		const auto* record = candidate.getStructInfo();
+		const auto* declaration = record ? record->declaration_node : nullptr;
+		if (declaration && declaration->has_canonical_specialization_owner() && !declaration->injected_class_pattern_declaration() &&
+			!declaration->outer_template_args().empty()) {
+			return tryGetPublishedSpecializationIdentity(table, *declaration) == identity;
+		}
 		return tryImportShallowSpecializationIdentity(table, candidate) == identity;
 	}
 
@@ -648,16 +666,7 @@ inline const StructDeclarationNode* tryGetStructDeclarationForSelection(const AS
 // cannot publish leaves the flat match untouched.
 inline std::optional<TypeId> tryGetPublishedSpecializationIdentity(CanonicalTypeTable& table, const ASTNode& selected) {
 	const StructDeclarationNode* declaration = tryGetStructDeclarationForSelection(selected);
-	if (declaration == nullptr) {
-		return std::nullopt;
-	}
-	CanonicalTypeTransaction transaction(table);
-	const CanonicalTypeImport imported = importCanonicalClassDeclaration(table, *declaration);
-	if (imported.status != CanonicalTypeImportStatus::Supported) {
-		return std::nullopt;
-	}
-	transaction.commit();
-	return imported.type;
+	return declaration ? tryGetPublishedSpecializationIdentity(table, *declaration) : std::nullopt;
 }
 
 // Gate a flat exact-specialization selection. Only two plain specializations or
@@ -733,7 +742,12 @@ inline std::optional<ASTNode> lookupExactClassSpecializationByIdentity(FrontendC
 // keeping the gate and its fallback with the lookup prevents a call site from
 // forgetting either step.
 inline std::optional<ASTNode> lookupGatedExactClassSpecialization(FrontendContext& context, std::string_view template_name,
-	std::span<const TemplateTypeArg> arguments, const TemplateClassDeclarationNode* primary) {
+	std::span<const TemplateTypeArg> arguments, const TemplateClassDeclarationNode* primary, std::optional<TypeId> identity) {
+	if (identity) {
+		if (const auto exact = context.specializationIdentities().find(*identity)) {
+			return exact;
+		}
+	}
 	CanonicalTypeTable& table = context.canonicalTypes();
 	// A request that can publish identity is answered from the context-owned
 	// registry first. A flat spelling/TypeIndex entry can no longer override the
@@ -746,7 +760,7 @@ inline std::optional<ASTNode> lookupGatedExactClassSpecialization(FrontendContex
 		}
 	}
 	std::optional<ASTNode> exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, arguments);
-	if (exact_spec.has_value() && !exactSpecializationSelectionAllowedByCanonicalIdentity(table, primary, arguments, *exact_spec)) {
+	if (exact_spec && !exactSpecializationSelectionAllowedByCanonicalIdentity(table, primary, arguments, *exact_spec)) {
 		exact_spec = lookupExactClassSpecializationByIdentity(context, primary, arguments, TypeId{});
 	}
 	return exact_spec;

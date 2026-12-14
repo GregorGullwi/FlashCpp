@@ -103,6 +103,8 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    bypass flat publication on that path. Generated-name candidates are checked
    against the cached result or their published identity. Regressions cover
    conflicting flat entries, rollback and same-named primaries in both orders.
+   Friend checks use the published primary and arguments. Exact lookup checks
+   the identity registry and validates parsed definitions with their converted arguments.
    Type arguments now import with their full pointer depth, so the
    declaration registry keeps `identity<int*>` distinct from `identity<int>`.
    Exact lookup now consults the context-owned identity registry before the flat
