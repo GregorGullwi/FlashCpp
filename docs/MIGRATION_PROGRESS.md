@@ -289,9 +289,10 @@ The rollup counts these completed criteria:
   - a failed `decltype` default-argument reparse, including pending-root
     re-entry, rolls back through a frontend scratch transaction without
     changing committed registries;
-  - a failed template-substitution speculative constant-expression probe
-    likewise rolls back its published expression results, handles, slots, facts,
-    and AST roots through a frontend scratch transaction;
+  - a failed template-substitution speculative constant-expression probe with
+    an active `FrontendContext` likewise rolls back its published expression
+    results, handles, slots, facts, and AST roots through a frontend scratch
+    transaction;
   - no new semantic table is keyed by `const void*`;
   - initial declaration-merge regressions pass;
   - the legacy allocation guard rejects non-legacy semantic nodes;
