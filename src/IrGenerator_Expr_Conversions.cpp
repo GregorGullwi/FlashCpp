@@ -1802,8 +1802,7 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 			// Try sema-annotated promotion first
 		bool promoted = false;
 		if (unaryOperatorNode.get_operand().is<ExpressionNode>()) {
-			const void* key = &unaryOperatorNode.get_operand().as<ExpressionNode>();
-			const auto slot = sema_.getSlot(key);
+			const auto slot = sema_.getSlot(unaryOperatorNode.get_operand());
 			if (slot.has_value() && slot->has_cast()) {
 				const ImplicitCastInfo& ci = sema_.castInfoTable()[slot->cast_info_index.value - 1];
 				TypeCategory from_t = sema_.typeContext().get(ci.source_type_id).category();
@@ -1898,7 +1897,7 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 		// Get the current pointer depth from operandIrOperands
 		unsigned long long operand_ptr_depth = static_cast<unsigned long long>(operandIrOperands.pointer_depth.value);
 		if (operandType == TypeCategory::FunctionPointer && unaryOperatorNode.get_operand().is<ExpressionNode>()) {
-			const auto slot = sema_.getSlot(&unaryOperatorNode.get_operand().as<ExpressionNode>());
+			const auto slot = sema_.getSlot(unaryOperatorNode.get_operand());
 			if (slot.has_value() && slot->has_type()) {
 				const TypeId type = sema_.typeContext().get(slot->type_id).structural_type_id;
 				CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
@@ -2130,7 +2129,7 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 		// pointer-to-array element.
 		CanonicalTypeId operand_type_id{};
 		if (unaryOperatorNode.get_operand().is<ExpressionNode>()) {
-			const auto slot = sema_.getSlot(&unaryOperatorNode.get_operand().as<ExpressionNode>());
+			const auto slot = sema_.getSlot(unaryOperatorNode.get_operand());
 			if (slot.has_value() && slot->has_type()) {
 				operand_type_id = slot->type_id;
 			}
@@ -2933,8 +2932,7 @@ ExprResult AstToIr::generateBuiltinIncDec(
 TypeCategory AstToIr::getSemaAnnotatedTargetType(const ASTNode& node) const {
 	if (!node.is<ExpressionNode>())
 		return TypeCategory::Invalid;
-	const void* key = &node.as<ExpressionNode>();
-	const auto slot = sema_.getSlot(key);
+	const auto slot = sema_.getSlot(node);
 	if (!slot.has_value() || !slot->has_cast())
 		return TypeCategory::Invalid;
 	const ImplicitCastInfo& ci = sema_.castInfoTable()[slot->cast_info_index.value - 1];
@@ -2987,8 +2985,7 @@ ExprResult AstToIr::applyConditionBoolConversion(ExprResult condition, const AST
 
 	// 1. Try sema annotation
 	if (cond_node.is<ExpressionNode>()) {
-		const void* key = &cond_node.as<ExpressionNode>();
-		const auto slot = sema_.getSlot(key);
+		const auto slot = sema_.getSlot(cond_node);
 		if (slot.has_value() && slot->has_cast()) {
 			const ImplicitCastInfo& cast_info =
 				sema_.castInfoTable()[slot->cast_info_index.value - 1];
@@ -3049,8 +3046,7 @@ ExprResult AstToIr::applyConstructorArgConversion(ExprResult arg_result,
 
 	// 1. Try sema annotation (most accurate path).
 	if (arg_expr.is<ExpressionNode>()) {
-		const void* key = &arg_expr.as<ExpressionNode>();
-		const auto slot = sema_.getSlot(key);
+		const auto slot = sema_.getSlot(arg_expr);
 		if (slot.has_value() && slot->has_cast()) {
 			const ImplicitCastInfo& ci = sema_.castInfoTable()[slot->cast_info_index.value - 1];
 			const CanonicalTypeDesc& from_desc = sema_.typeContext().get(ci.source_type_id);
@@ -3715,7 +3711,7 @@ std::optional<ExprResult> AstToIr::tryMaterializeSemaSelectedConvertingConstruct
 		return std::nullopt;
 	}
 
-	const auto slot = sema_.getSlot(&source_expr.as<ExpressionNode>());
+	const auto slot = sema_.getSlot(source_expr);
 	if (!slot.has_value() || !slot->has_cast()) {
 		return std::nullopt;
 	}

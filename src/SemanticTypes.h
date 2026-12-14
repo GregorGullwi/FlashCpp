@@ -44,14 +44,17 @@ struct CastInfoIndex {
 	friend constexpr bool operator==(CastInfoIndex, CastInfoIndex) = default;
 };
 
-// --- Packed semantic slot stored on expression nodes ---
+// --- Transient projection of one pinned SemanticExprInfo record ---
+// A SemanticSlot is never stored: it is the type/cast/category view of an
+// arena record, paired with the record's own ExprId. The expression-result
+// arena is the sole authority; no semantic state is keyed by node address.
 // 4 + 2 + 1 bytes, one alignment byte, then the 4-byte ExprId handle.
 
 struct SemanticSlot {
 	CanonicalTypeId type_id{};									// 4 bytes
 	CastInfoIndex cast_info_index{};								 // 2 bytes
 	ValueCategory value_category = ValueCategory::PRValue;		   // 1 byte
-	// Legacy pointer-keyed bridge to a stable semantic expression result.
+	// Handle of the arena record this projection was read from.
 	ExprId expression_result_id{};								   // 4 bytes
 	// Total: 12 bytes
 

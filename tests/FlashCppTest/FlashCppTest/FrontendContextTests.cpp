@@ -617,8 +617,7 @@ TEST_SUITE("FrontendContext") {
 			probe.rollback();
 		}
 		CHECK(stale_id.value == committed.value + 1);
-		REQUIRE(sema.getSlot(stale_key).has_value());
-		CHECK(sema.getSlot(stale_key)->expression_result_id == ExprId{});
+		CHECK(!sema.getSlotBySyntaxHandle(stale_key).has_value());
 		CHECK(facts.find(stale_id) == nullptr);
 		CHECK(facts.find(ExprId{70000}) == nullptr);
 
@@ -629,8 +628,109 @@ TEST_SUITE("FrontendContext") {
 		later_info.type_id = later_type_id;
 		const ExprId later_id = results.publish(later_info);
 		CHECK(later_id == stale_id);
-		CHECK(sema.getSlot(stale_key)->expression_result_id == ExprId{});
+		CHECK(!sema.getSlotBySyntaxHandle(stale_key).has_value());
 		CHECK(sema.expressionSemantics(binary).type_id != later_type_id);
+	}
+
+	TEST_CASE("Frontend rollback restores syntax handles and committed slot projections") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		SemanticAnalysis& sema = fixture.semantic_analysis;
+		auto& results = context.semanticExpressionResults();
+
+		const Token token(Token::Type::Operator, std::string_view("+"), 1, 1, 0);
+		const ASTNode binary = ASTNode::emplace_node<ExpressionNode>(BinaryOperatorNode(token,
+			ASTNode::emplace_node<ExpressionNode>(NumericLiteralNode(Token{}, uint64_t{1}, TypeCategory::Int, TypeQualifier::None, 32)),
+			ASTNode::emplace_node<ExpressionNode>(NumericLiteralNode(Token{}, uint64_t{2}, TypeCategory::Int, TypeQualifier::None, 32))));
+		const CanonicalTypeId committed_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None));
+		const CanonicalTypeId speculative_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::LongLong, TypeQualifier::None, 64, Token{}, CVQualifier::None));
+		SemanticSlot committed;
+		committed.type_id = committed_type;
+		committed.value_category = ValueCategory::LValue;
+		fixture.setExpressionSlotForTest(binary, committed);
+		const ExprId committed_id = sema.getSlot(binary)->expression_result_id;
+		REQUIRE(results.find(committed_id) != nullptr);
+
+		{
+			auto probe = context.beginScratchTransaction();
+			SemanticSlot speculative;
+			speculative.type_id = speculative_type;
+			speculative.cast_info_index = CastInfoIndex{7};
+			speculative.value_category = ValueCategory::PRValue;
+			fixture.setExpressionSlotForTest(binary, speculative);
+			CHECK(sema.getSlot(binary)->type_id == speculative_type);
+			probe.rollback();
+		}
+		const auto restored = sema.getSlot(binary);
+		REQUIRE(restored.has_value());
+		CHECK(restored->expression_result_id == committed_id);
+		CHECK(restored->type_id == committed_type);
+		CHECK(restored->value_category == ValueCategory::LValue);
+		CHECK(!restored->has_cast());
+		CHECK(results.find(committed_id) != nullptr);
+
+		const Token other_token(Token::Type::Identifier, std::string_view("probe_only"), 2, 1, 0);
+		const ASTNode fresh = ASTNode::emplace_node<ExpressionNode>(IdentifierNode(other_token));
+		const void* fresh_handle = static_cast<const void*>(&fresh.as<ExpressionNode>());
+		{
+			auto probe = context.beginScratchTransaction();
+			SemanticSlot speculative;
+			speculative.type_id = committed_type;
+			fixture.setExpressionSlotForTest(fresh, speculative);
+			REQUIRE(sema.getSlotBySyntaxHandle(fresh_handle).has_value());
+			probe.rollback();
+		}
+		CHECK(!sema.getSlotBySyntaxHandle(fresh_handle).has_value());
+	}
+
+	TEST_CASE("Failed speculative slot publication leaves no syntax handle") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		SemanticAnalysis& sema = fixture.semantic_analysis;
+		auto& results = context.semanticExpressionResults();
+
+		const Token plus_token(Token::Type::Operator, std::string_view("+"), 1, 1, 0);
+		const ASTNode binary = ASTNode::emplace_node<ExpressionNode>(BinaryOperatorNode(plus_token,
+			ASTNode::emplace_node<ExpressionNode>(NumericLiteralNode(Token{}, uint64_t{1}, TypeCategory::Int, TypeQualifier::None, 32)),
+			ASTNode::emplace_node<ExpressionNode>(NumericLiteralNode(Token{}, uint64_t{2}, TypeCategory::Int, TypeQualifier::None, 32))));
+		const void* handle = static_cast<const void*>(&binary.as<ExpressionNode>());
+
+		SemanticExprInfo published;
+		published.flags = SemanticExprFlags::IsResultPublished;
+		published.type_id = CanonicalTypeId{1};
+		published.value_category = ValueCategory::PRValue;
+		{
+			auto probe = context.beginScratchTransaction();
+			const ExprId discarded = results.publish(published);
+			fixture.setPublishedExpressionSlotForTest(handle, published, discarded);
+			CHECK(sema.getSlotBySyntaxHandle(handle)->expression_result_id == discarded);
+			probe.rollback();
+		}
+		CHECK(!sema.getSlotBySyntaxHandle(handle).has_value());
 	}
 
 	TEST_CASE("Published cast info accessor validates authority and cast index") {

@@ -26,19 +26,27 @@ public:
 		return parser.member_function_context_stack_.size();
 	}
 
-	void setExpressionResultIdForTest(const void* key, ExprId id) {
-		SemanticSlot slot;
-		slot.expression_result_id = id;
-		semantic_analysis.setSlot(key, slot);
+	void setExpressionSlotForTest(const ASTNode& node, const SemanticSlot& slot) {
+		semantic_analysis.setSlot(node, slot);
 	}
 
-	void setPublishedExpressionSlotForTest(const void* key, const SemanticExprInfo& published, ExprId id) {
+	CanonicalTypeId internTypeForTest(const TypeSpecifierNode& type) {
+		return semantic_analysis.canonicalizeType(type);
+	}
+
+	void setExpressionResultIdForTest(const void* handle, ExprId id) {
+		SemanticSlot slot;
+		slot.expression_result_id = id;
+		semantic_analysis.setSlotBySyntaxHandle(handle, slot);
+	}
+
+	void setPublishedExpressionSlotForTest(const void* handle, const SemanticExprInfo& published, ExprId id) {
 		SemanticSlot slot;
 		slot.type_id = published.type_id;
 		slot.cast_info_index = published.cast_info_index;
 		slot.value_category = published.value_category;
 		slot.expression_result_id = id;
-		semantic_analysis.setSlot(key, slot);
+		semantic_analysis.setSlotBySyntaxHandle(handle, slot);
 	}
 
 	size_t structContextDepthForTest() const {

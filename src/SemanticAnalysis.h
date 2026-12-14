@@ -360,9 +360,21 @@ public:
 	// materialization gateway admits additional class entities.
 	void finalizeImplicitDefaultConstructors();
 
-	// Look up the semantic slot for an expression node.
-	// Key is the raw pointer to the ExpressionNode (stable, from gChunkedAnyStorage).
-	std::optional<SemanticSlot> getSlot(const void* key) const;
+	// Look up the semantic slot for an expression node. The returned slot is a
+	// transient projection of the pinned SemanticExprInfo record, not stored state.
+	std::optional<SemanticSlot> getSlot(const ASTNode& node) const;
+	// Explicit syntax-handle bridge for boundaries that only own the address of
+	// an ExpressionNode variant. The bridge maps the handle to an ExprId and is
+	// journaled with the frontend publication transaction; it stores no semantics.
+	std::optional<SemanticSlot> getSlotBySyntaxHandle(const void* handle) const;
+	// Arena-direct projection for callers that already hold a stable ExprId.
+	std::optional<SemanticSlot> getSlotByExprId(ExprId id) const;
+	// Slot journal access used by the frontend publication transaction.
+	size_t expressionSlotJournalMark() const;
+	size_t expressionSlotJournalSegmentStart() const;
+	void rollbackExpressionSlotJournal(size_t mark);
+	void commitExpressionSlotJournal(size_t previous_segment_start);
+	void clearExpressionSlotJournal();
 	// Clear every stored published ID above mark before a scratch rollback
 	// truncates the result arena and reuses those IDs for unrelated expressions.
 	void invalidatePublishedResultsAfter(ExprId mark);
@@ -787,8 +799,11 @@ private:
 	// the member-pointer value rather than its pointee projection.
 	CanonicalTypeId memberPointerConversionRecordTypeId(CanonicalTypeId type_id);
 
-	// Store a semantic slot for the given expression node pointer.
-	void setSlot(const void* key, const SemanticSlot& slot);
+	// Update the pinned result record that owns this expression's slot. A record
+	// is published when the expression has none; dependent facts are retired when
+	// the record's result identity is genuinely replaced.
+	void setSlot(const ASTNode& node, const SemanticSlot& slot);
+	void setSlotBySyntaxHandle(const void* handle, const SemanticSlot& slot);
 
 	// Implicit conversions enter through canonical identities; source declaration lookup retains a compatibility bridge.
 	bool tryAnnotateConversionByTypeId(const ASTNode& expr_node, CanonicalTypeId target_type_id, CanonicalTypeId expr_type_id);
@@ -857,10 +872,10 @@ private:
 	void publishInitializerConstructor(const ASTNode& init_expr, const SemanticConstructorSelectionDetails& details, CanonicalTypeId source_type_id,
 		CanonicalTypeId target_type_id, ValueCategory source_category, TypeId owner_type_id, SourceLocation use_location);
 	// Publish a named-storage fact at resolution time so it survives expressions
-	// that never receive a general type/category result slot. The slot remains
-	// the pointer-keyed bridge; the arena record is the authority.
-	void publishExpressionAddressability(const ExpressionNode& node, SemanticAddressability addressability);
-	void publishExpressionAddressability(const QualifiedIdentifierNode& node, SemanticAddressability addressability);
+	// that never receive a general type/category result slot. The result arena
+	// is the authority; the syntax-handle bridge only resolves an ExprId.
+	void publishExpressionAddressability(const ASTNode& node, SemanticAddressability addressability);
+	void publishQualifiedIdentifierAddressability(const ASTNode& node, SemanticAddressability addressability);
 	// [except.throw]/3: publish the operand's own canonical type before lowering.
 	// The fact is validity-flagged in the scratch-journaled result arena and is
 	// cleared when a later slot refresh changes the operand's semantic type.
@@ -1130,8 +1145,21 @@ private:
 	LifecycleState lifecycle_state_ = LifecycleState::ParserDetached;
 	NamespaceHandle current_definition_namespace_ = NamespaceRegistry::GLOBAL_NAMESPACE;
 
-	// Side table: expression node pointer → semantic slot.
-	std::unordered_map<const void*, SemanticSlot> semantic_slots_;
+	// Journaled syntax-handle bridge: ExpressionNode variant address → ExprId.
+	// This maps a parser-facing handle to the arena record that owns its result;
+	// type, cast, category, and all published facts live only in the arena.
+	struct ExpressionSlotJournalEntry {
+		enum class Kind : uint8_t { Handle, Record };
+		Kind kind = Kind::Handle;
+		const void* handle = nullptr;
+		ExprId previous_id{};
+		bool had_previous = false;
+		ExprId record_id{};
+		SemanticExprInfo previous_info{};
+	};
+	std::unordered_map<const void*, ExprId> expression_handle_bridge_;
+	std::vector<ExpressionSlotJournalEntry> expression_slot_journal_;
+	size_t expression_slot_journal_segment_start_ = 0;
 
 	// Side table: call-expression pointer -> resolved operator() declaration.
 	// Populated by tryResolveCallableOperator for struct-typed callable objects.

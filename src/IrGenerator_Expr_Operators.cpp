@@ -1066,8 +1066,7 @@ TypedValue AstToIr::buildDirectIdentifierCallArgument(
 
 	bool needs_array_decay = false;
 	if (argument.is<ExpressionNode>()) {
-		const void* arg_key = &argument.as<ExpressionNode>();
-		const auto arg_slot = sema_.getSlot(arg_key);
+		const auto arg_slot = sema_.getSlot(argument);
 		if (arg_slot.has_value() && arg_slot->has_cast()) {
 			const ImplicitCastInfo& ci =
 				sema_.castInfoTable()[arg_slot->cast_info_index.value - 1];
@@ -1736,8 +1735,7 @@ ExprResult AstToIr::generateTernaryOperatorIr(const TernaryOperatorNode& ternary
 	auto applyAnnotatedArrayDecay = [&](const ASTNode& branch_node, ExprResult& branch_result) -> bool {
 		if (context == ExpressionContext::LValueAddress || !branch_node.is<ExpressionNode>())
 			return false;
-		const void* key = static_cast<const void*>(&branch_node.as<ExpressionNode>());
-		const auto slot = sema_.getSlot(key);
+		const auto slot = sema_.getSlot(branch_node);
 		if (!slot.has_value() || !slot->has_cast())
 			return false;
 		const ImplicitCastInfo& ci = sema_.castInfoTable()[slot->cast_info_index.value - 1];
@@ -2138,8 +2136,7 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 	auto tryGlobalSemaConv = [&](ExprResult& expr, const ASTNode& node, TypeCategory expected_cat = TypeCategory::Invalid) -> bool {
 		if (!node.is<ExpressionNode>())
 			return false;
-		const void* key = &node.as<ExpressionNode>();
-		const auto slot = sema_.getSlot(key);
+		const auto slot = sema_.getSlot(node);
 		if (!slot.has_value() || !slot->has_cast())
 			return false;
 		const ImplicitCastInfo& ci = sema_.castInfoTable()[slot->cast_info_index.value - 1];
