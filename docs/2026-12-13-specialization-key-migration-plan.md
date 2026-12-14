@@ -121,13 +121,44 @@ Concrete disagreements:
       keys, so matching and cache-key identity agree with binding.
 - [ ] Gate exact-specialization and partial-specialization selection results on
       a canonical identity when both request and declaration publish one. The
-      request side now publishes one; the global registry still stores and
-      compares the flat `SpecializationKey` and needs a context-owned
-      `TemplateDeclId` key (boundary 6). Remaining gaps are in
-      [KNOWN_ISSUES](../KNOWN_ISSUES.md).
+      request side publishes one, and both class-template selection sites now
+      reject a flat match whose declaration identity disagrees; a partial
+      pattern is gated on its published primary. The process-global registry
+      still stores and compares the flat `SpecializationKey`, so a rejected
+      match has no identity-keyed replacement lookup. A context-owned
+      `TemplateDeclId` registry (boundary 6) is still needed; remaining gaps
+      are in [KNOWN_ISSUES](../KNOWN_ISSUES.md).
 - [x] Prove equality/hash/cache agreement with the unit and architecture
       regressions; equality was not migrated without the matching hash and
       cache-key change.
+
+### Selection-gate slice (implemented, item not yet complete)
+
+The gate is a caller-side validation because the process-global registry cannot
+hold a context-local `TypeId`. `canonicalSpecializationSelectionAllowed`
+compares two `TypeId`s interned in the current context; the context-owned
+wrappers recompute the request key from the resolved primary and its converted
+arguments and import the selected declaration's published specialization. A
+side that cannot publish keeps the flat registry key authoritative, matching
+the "when both publish one" contract. Owner shapes are compared separately so
+a member declaration is not gated against a request that could not publish its
+owner. Partial selection is gated on the pattern's published primary
+`TemplateDeclId`. No spelling, `$hash` name, AST address, or flat projection is
+used by the gate.
+
+Mutations that make the gate unconditional are rejected by the architecture
+harness. The `_ret0` regression covers distinct cv-qualified arguments,
+converted/forwarded equivalence, pointer and struct arguments, and partial
+patterns. The defaulted-NTTP selector regression was reduced to a conforming
+form because `Trait<const T>` no longer reuses `Trait<T>` through the exact cv
+fallback.
+
+Remaining: the registry still has only a flat key, so when the gate rejects a
+selection there is no second identity-keyed lookup. Same-named templates under
+distinct namespaces still collide there and selection falls through to the
+primary; see [KNOWN_ISSUES](../KNOWN_ISSUES.md). `TemplateRegistry::specializations_`
+and `instantiations_`, `InstantiationQueue`, and `TemplateDeclTable` need the
+context-owned `TemplateDeclId` registry before item 5 can be checked off.
 
 ### Remaining work explicitly out of this slice
 

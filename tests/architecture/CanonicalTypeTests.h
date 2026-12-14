@@ -242,6 +242,36 @@ inline void checkSpecializationKeyIdentity() {
 	require(table.templateSpecializationOwner(owned) == owner);
 }
 
+// A selection gate compares the request and declaration specialization ids that
+// were interned in this context from published TemplateDeclId and converted
+// arguments. Top-level cv stays part of a type argument, so a request for
+// `const int` cannot be gated onto an `int` declaration by stripping cv. An
+// unpublishable side keeps the legacy flat registry key authoritative.
+inline void checkSpecializationSelectionGate() {
+	CanonicalTypeTable table;
+	const TemplateDeclId primary{43001};
+	const TemplateDeclId other_primary{43002};
+	const TypeId integer = table.builtin(CanonicalBuiltinKind::Int);
+	const TypeId const_integer = table.qualify(integer, CVQualifier::Const);
+	const CanonicalTemplateArgument int_args[] = {CanonicalTemplateArgument::makeType(integer)};
+	const CanonicalTemplateArgument const_int_args[] = {CanonicalTemplateArgument::makeType(const_integer)};
+	const TypeId int_key = table.templateSpecialization(primary, int_args);
+	const TypeId const_int_key = table.templateSpecialization(primary, const_int_args);
+	require(int_key != const_int_key);
+	require(canonicalSpecializationSelectionAllowed(int_key, int_key));
+	require(!canonicalSpecializationSelectionAllowed(int_key, const_int_key));
+	require(!canonicalSpecializationSelectionAllowed(const_int_key, int_key));
+	const TypeId other_key = table.templateSpecialization(other_primary, int_args);
+	require(!canonicalSpecializationSelectionAllowed(int_key, other_key));
+	const TypeId unsigned_integer = table.builtin(CanonicalBuiltinKind::UnsignedInt);
+	const CanonicalTemplateArgument unsigned_args[] = {CanonicalTemplateArgument::makeType(unsigned_integer)};
+	const TypeId unsigned_key = table.templateSpecialization(primary, unsigned_args);
+	require(!canonicalSpecializationSelectionAllowed(int_key, unsigned_key));
+	TypeId unpublishable{};
+	require(canonicalSpecializationSelectionAllowed(int_key, unpublishable));
+	require(canonicalSpecializationSelectionAllowed(unpublishable, const_int_key));
+}
+
 inline void checkPublishedValueLifetime() {
 	CanonicalTypeTable table;
 	const auto integer = table.builtin(CanonicalBuiltinKind::Int);
@@ -4992,6 +5022,7 @@ inline int run() {
 	checkTypeSpecifierSimilarityQuery();
 #endif
 	checkSpecializationKeyIdentity();
+	checkSpecializationSelectionGate();
 	checkPointerShapeQuery();
 	checkCvSimilarityQuery();
 	checkFunctionIdentityIndependence();

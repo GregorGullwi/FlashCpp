@@ -135,6 +135,19 @@ struct CanonicalTemplateArgument {
 
 static_assert(sizeof(CanonicalTemplateArgument) == 20);
 
+// Selection gate for specialization identity. Both ids are interned in the
+// current frontend context from a published TemplateDeclId and canonical
+// arguments. When both publish, a flat registry match is accepted only if it
+// names the same specialization. A side that cannot publish leaves the legacy
+// flat key authoritative instead of fabricating identity from spelling or a
+// flattened projection.
+inline bool canonicalSpecializationSelectionAllowed(TypeId request_key, TypeId declaration_key) {
+	if (!request_key || !declaration_key) {
+		return true;
+	}
+	return request_key == declaration_key;
+}
+
 enum class CanonicalTypeNodeFlags : uint8_t {
 	None = 0,
 	KnownArrayBound = 1 << 0,

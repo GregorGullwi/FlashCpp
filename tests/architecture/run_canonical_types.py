@@ -123,6 +123,17 @@ def check_guards():
     body = instantiation[start:instantiation.index("canonical_transaction.commit();", start)]
     if re.search(r"\bvalueIdentity\s*\(|argument\.template_name_handle|\bmakeInstantiationKey\s*\(", body):
         raise RuntimeError("class instantiation cache rebuilds identity from projections")
+    # Item 5 gate: a flat selection is accepted only on canonical identity. A
+    # spelling, a flat projection or an unconditional accept must not re-enter.
+    gate = read_text(ROOT / "src/ParserTemplateClassShared.h")
+    start = gate.index("inline bool specializationSelectionAllowedByCanonicalIdentity(")
+    body = gate[start:gate.index("\n}", start)]
+    if "canonicalSpecializationSelectionAllowed" not in body or re.search(r"StringHandle|valueIdentity|TypeIndex|template_name", body):
+        raise RuntimeError("exact selection gate must compare canonical specialization ids")
+    start = gate.index("inline bool specializationPatternMatchesCanonicalPrimary(")
+    body = gate[start:gate.index("\n}", start)]
+    if "template_decl_id()" not in body or re.search(r"StringHandle|valueIdentity|TypeIndex", body):
+        raise RuntimeError("pattern selection gate must compare published primary ids")
     # The native harness links only the canonical table and the adapter. A
     # Parser or SemanticAnalysis member-context dependency would be an
     # unresolved link symbol; keep these textual checks so a future probe
@@ -233,6 +244,19 @@ def run_jobs(jobs, pristine, workers):
         raise RuntimeError("mutation builds failed:\n" + "\n".join(sorted(failures)))
 
 
+def run_gate_mutation(name, before, after):
+    directory = OUTPUT / name
+    directory.mkdir(parents=True, exist_ok=True)
+    for sibling in PROJECT_FILES:
+        text = read_text(ROOT / "src" / sibling)
+        if sibling == "CanonicalTypes.h":
+            if text.count(before) != 1:
+                raise RuntimeError("mutation anchor changed: " + name)
+            text = text.replace(before, after)
+        write_text(directory / sibling, text)
+    return (name, directory, 1)
+
+
 def run_template_owner_tag_mutation():
     name = "template_owner_tag"
     before = "const Key key{owner.value, name, kind, signature_index};"
@@ -338,6 +362,13 @@ def main():
                 "parameters.reserve(structured_parameters.size());\n"
                 "\t\tfor (size_t index = structured_parameters.size(); index-- > 0;) {\n"
                 "\t\t\tconst FunctionType& parameter = structured_parameters[index];"),
+            # The selection gate must reject a request whose canonical id
+            # differs from the declaration's; an unconditional accept drops
+            # that contract and the unit regression has to fail.
+            run_gate_mutation(
+                "selection_gate_accepts_everything",
+                "return request_key == declaration_key;",
+                "return true;"),
         ]
         original = read_text(IMPL)
         mutations = {
