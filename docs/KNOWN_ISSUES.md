@@ -1003,8 +1003,10 @@ The semantic expression result arena in `FrontendContext` is journaled in
 `FrontendScratchTransaction`: records are truncated to the mark on rollback, and
 the journaled syntax-handle bridge and slot projections are restored before
 `ExprId` values are reused. Binary-operation facts use the same count-based
-mark. Speculative normalization that publishes results outside that transaction
-still needs explicit retirement.
+mark. When a handle rewrite retires an existing record, facts erased from that
+record are not snapshot-restored by rollback; only newly published facts are
+covered by `eraseAfter`. Speculative normalization that publishes results outside
+that transaction still needs explicit retirement.
 
 ## Bound symbol tables cannot publish independent scope topologies
 

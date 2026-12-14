@@ -8130,10 +8130,6 @@ size_t SemanticAnalysis::expressionSlotJournalMark() const {
 	return expression_slot_journal_.size();
 }
 
-size_t SemanticAnalysis::expressionSlotJournalSegmentStart() const {
-	return expression_slot_journal_segment_start_;
-}
-
 void SemanticAnalysis::rollbackExpressionSlotJournal(size_t mark) {
 	auto& results = requireFrontendContext().semanticExpressionResults();
 	while (expression_slot_journal_.size() > mark) {
@@ -8149,18 +8145,10 @@ void SemanticAnalysis::rollbackExpressionSlotJournal(size_t mark) {
 			*record = entry.previous_info;
 		}
 	}
-	if (expression_slot_journal_segment_start_ > mark) {
-		expression_slot_journal_segment_start_ = mark;
-	}
-}
-
-void SemanticAnalysis::commitExpressionSlotJournal(size_t previous_segment_start) {
-	expression_slot_journal_segment_start_ = previous_segment_start;
 }
 
 void SemanticAnalysis::clearExpressionSlotJournal() {
 	expression_slot_journal_.clear();
-	expression_slot_journal_segment_start_ = 0;
 }
 
 	void SemanticAnalysis::ensureCallArgConversionsAnnotated(
