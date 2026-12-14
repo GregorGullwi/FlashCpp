@@ -371,12 +371,11 @@ public:
 	std::optional<SemanticSlot> getSlotByExprId(ExprId id) const;
 	// Slot journal access used by the frontend publication transaction.
 	size_t expressionSlotJournalMark() const;
-	size_t expressionSlotJournalSegmentStart() const;
 	void rollbackExpressionSlotJournal(size_t mark);
-	void commitExpressionSlotJournal(size_t previous_segment_start);
 	void clearExpressionSlotJournal();
-	// Clear every stored published ID above mark before a scratch rollback
-	// truncates the result arena and reuses those IDs for unrelated expressions.
+	// Clear stale published IDs held by syntax-handle holders before a scratch
+	// rollback truncates the result arena and reuses those IDs. The journal
+	// itself is restored by rollbackExpressionSlotJournal.
 	void invalidatePublishedResultsAfter(ExprId mark);
 	// Retire a live ExprId record when its slot is genuinely replaced: drop every
 	// authority flag and the ExprId-keyed facts that depended on it. The record
@@ -1159,7 +1158,6 @@ private:
 	};
 	std::unordered_map<const void*, ExprId> expression_handle_bridge_;
 	std::vector<ExpressionSlotJournalEntry> expression_slot_journal_;
-	size_t expression_slot_journal_segment_start_ = 0;
 
 	// Side table: call-expression pointer -> resolved operator() declaration.
 	// Populated by tryResolveCallableOperator for struct-typed callable objects.

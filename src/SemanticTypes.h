@@ -474,8 +474,8 @@ struct SemanticBinaryOperationFacts {
 };
 
 // Stable, context-owned semantic expression results. ExprId values remain
-// valid for the FrontendContext lifetime; the legacy pointer-keyed slot only
-// bridges a syntax handle to one of these IDs.
+// valid for the FrontendContext lifetime; the journaled handle bridge only
+// resolves a syntax handle to one of these IDs.
 class SemanticExpressionResults {
 public:
 	static constexpr uint32_t kResultChunkSize = 256;
