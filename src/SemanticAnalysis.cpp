@@ -4009,13 +4009,13 @@ size_t SemanticAnalysis::resolvePendingReceiverCallAnnotations() {
 				owning_function.decl_node().set_type_node(resolved_return_type);
 				parser().compute_and_set_mangled_name(owning_function, true);
 			}
-			const ASTNode call_node = ASTNode(call);
-			SemanticSlot call_slot = getSlot(call_node).value_or(SemanticSlot{});
+			const void* call_handle = static_cast<const void*>(call);
+			SemanticSlot call_slot = getSlotBySyntaxHandle(call_handle).value_or(SemanticSlot{});
 			call_slot.type_id = canonicalizeType(resolved_return_type);
 			call_slot.cast_info_index = {};
 			call_slot.value_category = inferExpressionValueCategory(
 				ASTNode(call));
-			setSlot(call_node, call_slot);
+			setSlotBySyntaxHandle(call_handle, call_slot);
 			++resolved_count;
 		}
 	}
@@ -11480,8 +11480,11 @@ void SemanticAnalysis::publishQualifiedIdentifierAddressability(const ASTNode& n
 	if (addressability.kind == SemanticAddressability::Kind::None || !addressability.storage_name.isValid()) {
 		return;
 	}
-	const QualifiedIdentifierNode& qualified = node.as<QualifiedIdentifierNode>();
-	auto resolved_it = resolved_qualified_identifier_table_.find(&qualified);
+	const auto* qualified = std::get_if<QualifiedIdentifierNode>(&node.as<ExpressionNode>());
+	if (qualified == nullptr) {
+		throw InternalError("qualified addressability: expression is not a qualified identifier");
+	}
+	auto resolved_it = resolved_qualified_identifier_table_.find(qualified);
 	if (resolved_it == resolved_qualified_identifier_table_.end()) {
 		return;
 	}

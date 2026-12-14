@@ -32,9 +32,12 @@ for explicitly documented parser-local paths for unpublished constexpr operands
 and template deduction.
 
 Boundary 4 publishes semantic expression results through a pinned `ExprId`-keyed
-arena in `FrontendContext`; the legacy pointer-keyed slot carries the ID as a
-syntax-handle bridge. The arena is journaled in `FrontendScratchTransaction`, with
-count-based rollback for records and binary-operation facts. Speculative
+arena in `FrontendContext`; the pointer-keyed syntax-handle bridge only maps an
+expression variant address to a result ID and stores no semantic state. The
+result arena is the sole authority for expression type, category, cast,
+addressability, and published facts. The arena and its slot journal are enlisted
+in `FrontendScratchTransaction`, with count-based rollback for records, handle
+rewrites, in-place slot refreshes, and binary-operation facts. Speculative
 normalization outside that transaction is tracked in
 [known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
 Throw operands publish their canonical type before lowering.
