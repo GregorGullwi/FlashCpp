@@ -2466,11 +2466,12 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					template_args_info);
 				struct_type_info.setInstantiationContext({}, template_args_info, nullptr);
 
-				// Register the specialization with the template registry
-				gTemplateRegistry.registerSpecialization(
-					QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()),
-					template_args.toVector(),
-					struct_node);
+				// Register the specialization with the template registry and publish its
+				// context-owned identity under the resolved primary, not the flat spelling.
+				const QualifiedIdentifier forward_spec_qi = QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle());
+				gTemplateRegistry.registerSpecialization(forward_spec_qi, template_args.toVector(), struct_node);
+				publishExactClassSpecializationIdentity(requireFrontendContext(), findPrimaryForSpecializationIdentity(forward_spec_qi),
+					template_args, TypeId{}, struct_node);
 
 				FLASH_LOG_FORMAT(Templates, Trace, "Registered forward declaration for specialization: {}",
 								 StringTable::getStringView(instantiated_name));
@@ -3725,11 +3726,13 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			//   - Otherwise, treat as partial specialization pattern and register via
 			//     registerSpecializationPattern().
 			if (template_param_nodes.empty()) {
-				// Full specialization: exact match on concrete arguments
-				gTemplateRegistry.registerSpecialization(
-					QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()),
-					template_args.toVector(),
-					struct_node);
+				// Full specialization: exact match on concrete arguments. Publish the
+				// context-owned identity from the resolved primary so a gated-out flat
+				// match can be replaced by this declaration.
+				const QualifiedIdentifier full_spec_qi = QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle());
+				gTemplateRegistry.registerSpecialization(full_spec_qi, template_args.toVector(), struct_node);
+				publishExactClassSpecializationIdentity(requireFrontendContext(), findPrimaryForSpecializationIdentity(full_spec_qi),
+					template_args, TypeId{}, struct_node);
 			} else {
 				// Partial specialization: register as a pattern for matching
 				gTemplateRegistry.registerSpecializationPattern(
@@ -3776,9 +3779,16 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			std::string_view template_name = class_name_token.value();
 			advance();
 
-			// Parse the specialization pattern: <T&>, <T*, U>, etc.
+			// Parse the specialization pattern: <T&>, <T*, U>, etc. Resolve the
+			// primary through the declared namespace first: the unqualified
+			// spelling collides across namespaces and would publish the wrong
+			// primary in the partial's canonical environment.
 			std::vector<ASTNode> pattern_arg_syntax_nodes;
-			const auto* primary_pattern = findPrimaryClassTemplateForStamping(class_name_token.handle());
+			const QualifiedIdentifier partial_primary_qi = QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle());
+			const auto* primary_pattern = findPrimaryForSpecializationIdentity(partial_primary_qi);
+			if (primary_pattern == nullptr) {
+				primary_pattern = findPrimaryClassTemplateForStamping(class_name_token.handle());
+			}
 			if (!primary_pattern) {
 				return ParseResult::error(
 					"Partial specialization requires a declared primary class template",
@@ -6156,6 +6166,18 @@ const TemplateClassDeclarationNode* Parser::findPrimaryClassTemplateForStamping(
 	}
 	const std::optional<ASTNode> pattern = findClassTemplatePatternBySpelling(
 		StringTable::getStringView(primary_template_name));
+	if (!pattern.has_value() || !pattern->is<TemplateClassDeclarationNode>()) {
+		return nullptr;
+	}
+	return &pattern->as<TemplateClassDeclarationNode>();
+}
+
+const TemplateClassDeclarationNode* Parser::findPrimaryForSpecializationIdentity(QualifiedIdentifier qi) {
+	if (!qi.hasNamespace()) {
+		return nullptr;
+	}
+	const StringHandle qualified = gNamespaceRegistry.buildQualifiedIdentifier(qi.namespace_handle, qi.identifier_handle);
+	const std::optional<ASTNode> pattern = findClassTemplatePatternBySpelling(StringTable::getStringView(qualified));
 	if (!pattern.has_value() || !pattern->is<TemplateClassDeclarationNode>()) {
 		return nullptr;
 	}

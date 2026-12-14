@@ -61,6 +61,21 @@ public:
 		return std::nullopt;
 	}
 
+	// Recover the primary published by a class-partial environment id. The
+	// environment's owner is the template-owned owner of that primary, so the
+	// published declaration identity carries it without consulting a spelling.
+	std::optional<TemplateDeclId> classPartialEnvironmentPrimary(TemplateDeclId environment) const {
+		if (!environment) return std::nullopt;
+		for (const auto& [key, candidate] : ids_by_key_) {
+			if (candidate == environment && key.kind == DeclarationKind::ClassPartialEnvironment) {
+				const TemplateDeclId primary = templateDeclFromOwnerId(OwnerId{key.owner_value});
+				if (primary) return primary;
+				return std::nullopt;
+			}
+		}
+		return std::nullopt;
+	}
+
 	// Namespace or class owner under which an alias primary was published.
 	// Alias primaries have no overloads, so the key carries no signature index.
 	std::optional<OwnerId> primaryAliasTemplateOwner(TemplateDeclId id) const {

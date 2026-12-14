@@ -237,8 +237,11 @@ bool Parser::reuseExistingClassTemplateInstantiation(StringHandle instantiated_n
 	if (existing == getTypesByNameMap().end()) {
 		return false;
 	}
+	// The alias insertion below can rehash the name map and invalidate `existing`,
+	// so keep the pointed-to row before inserting and use the copy afterwards.
+	TypeInfo* const existing_type = existing->second;
 	if (alias_source_name.isValid() && alias_source_name != instantiated_name) {
-		getTypesByNameMap()[alias_source_name] = existing->second;
+		getTypesByNameMap()[alias_source_name] = existing_type;
 	}
 	auto cached_reg = gTemplateRegistry.getInstantiation(cache_key);
 	const ASTNode* cached_node = cached_reg.has_value() ? &cached_reg.value() : nullptr;
@@ -246,7 +249,7 @@ bool Parser::reuseExistingClassTemplateInstantiation(StringHandle instantiated_n
 		FLASH_LOG(Templates, Trace, message, StringTable::getStringView(instantiated_name));
 	};
 	const StructDeclarationNode* cached_struct = getCachedTemplateStructDecl(cached_node);
-	if (existing->second != nullptr && existing->second->needsClassTemplateLayoutCompletion()) {
+	if (existing_type != nullptr && existing_type->needsClassTemplateLayoutCompletion()) {
 		trace_message(trace.complete_layout);
 		return false;
 	}
@@ -254,7 +257,7 @@ bool Parser::reuseExistingClassTemplateInstantiation(StringHandle instantiated_n
 		trace_message(trace.upgrade_shape_only);
 		return false;
 	}
-	class_result_type = existing->second != nullptr ? existing->second->registeredTypeIndex() : TypeIndex{};
+	class_result_type = existing_type != nullptr ? existing_type->registeredTypeIndex() : TypeIndex{};
 	promoteCachedClassTemplateInstantiationForCurrentUse(class_result_type, cached_node);
 	trace_message(trace.reuse);
 	return true;
@@ -2020,7 +2023,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	}
 
 	{
-		auto exact_spec = lookupGatedExactClassSpecialization(requireFrontendContext().canonicalTypes(), template_name, lookup_args, resolved_primary);
+		auto exact_spec = lookupGatedExactClassSpecialization(requireFrontendContext(), template_name, lookup_args, resolved_primary);
 		if (exact_spec.has_value()) {
 			FLASH_LOG(Templates, Trace, "Found exact specialization for ", template_name, " with ", lookup_args.size(), " args before cache lookup");
 			return instantiate_full_specialization(template_name, template_args, *exact_spec, class_result_type);
@@ -3303,8 +3306,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	if (!skip_dependency_worklist) {
 		(void)preinstantiate_class_template_dependencies(template_name, filled_args_for_pattern_match);
 	}
-	// First, check if there's an exact specialization match
-	// Try to match a specialization pattern and get the substitution mapping
+	// Try to match a partial specialization pattern and get the substitution
+	// mapping; the exact specialization lookup already ran earlier in this body.
 	{
 		PROFILE_TEMPLATE_SPECIALIZATION_MATCH();
 		FLASH_LOG(Templates, Debug, "Looking for pattern match for ", template_name, " with ", filled_args_for_pattern_match.size(), " args (after default fill-in)");

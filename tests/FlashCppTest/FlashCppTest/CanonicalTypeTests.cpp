@@ -3552,6 +3552,79 @@ TEST_CASE("Canonical class specialization keys use converted primary arguments")
 		std::span<const TemplateTypeArg>(&forwarded, 1), TypeId{}) == forwarded_key);
 }
 
+TEST_CASE("Context-owned specialization identity registry keys by published declaration and arguments") {
+	FrontendContext frontend;
+	ContextSpecializationRegistry& registry = frontend.specializationIdentities();
+	CanonicalTypeTable& table = frontend.canonicalTypes();
+
+	TypeSpecifierNode first_tag(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	TypeSpecifierNode second_tag(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	const ASTNode first_declaration(&first_tag);
+	const ASTNode second_declaration(&second_tag);
+
+	const TemplateDeclId one{94001};
+	const TemplateDeclId two{94002};
+	const TypeId integer = table.builtin(CanonicalBuiltinKind::Int);
+	const CanonicalTemplateArgument args[] = {CanonicalTemplateArgument::makeType(integer)};
+	const TypeId one_key = table.templateSpecialization(one, args);
+	const TypeId two_key = table.templateSpecialization(two, args);
+	CHECK_FALSE(registry.find(one_key).has_value());
+	registry.publish(one_key, first_declaration);
+	registry.publish(two_key, second_declaration);
+	REQUIRE(registry.find(one_key).has_value());
+	CHECK(registry.find(one_key)->raw_pointer() == first_declaration.raw_pointer());
+	REQUIRE(registry.find(two_key).has_value());
+	CHECK(registry.find(two_key)->raw_pointer() == second_declaration.raw_pointer());
+
+	// Two owners of the same member template keep separate declarations.
+	const TypeId owner = table.templateSpecialization(two, std::span<const CanonicalTemplateArgument>{});
+	const TypeId owned_one = table.memberTemplateSpecialization(one, owner, args);
+	const TypeId owned_two = table.memberTemplateSpecialization(two, owner, args);
+	CHECK(owned_one != owned_two);
+	registry.publish(owned_one, first_declaration);
+	registry.publish(owned_two, second_declaration);
+	CHECK(registry.find(owned_one)->raw_pointer() == first_declaration.raw_pointer());
+	CHECK(registry.find(owned_two)->raw_pointer() == second_declaration.raw_pointer());
+
+	// A speculative publication rolls back and a retry reuses the same key.
+	const size_t mark = registry.beginTransaction();
+	const TypeId owner_two = table.templateSpecialization(one, std::span<const CanonicalTemplateArgument>{});
+	const TypeId owned_retry = table.memberTemplateSpecialization(one, owner_two, args);
+	registry.publish(owned_retry, second_declaration);
+	REQUIRE(registry.find(owned_retry).has_value());
+	registry.rollbackTransaction(mark);
+	CHECK_FALSE(registry.find(owned_retry).has_value());
+	CHECK(registry.find(one_key).has_value());
+	registry.publish(owned_retry, first_declaration);
+	CHECK(registry.find(owned_retry)->raw_pointer() == first_declaration.raw_pointer());
+
+	// Storage is context-owned: another context never sees this context's keys.
+	FrontendContext isolated;
+	CHECK_FALSE(isolated.specializationIdentities().find(one_key).has_value());
+	CHECK(isolated.specializationIdentities().size() == 0);
+}
+
+TEST_CASE("Canonical specialization request keys require a published value binding") {
+	FrontendContext frontend;
+	CanonicalTypeTable& table = frontend.canonicalTypes();
+	TypeSpecifierNode unsigned_type(TypeCategory::UnsignedInt, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	TemplateParameterVector parameters;
+	parameters.push_back(TemplateParameterNode(StringTable::getOrInternStringHandle("N"), unsigned_type, Token{}));
+	TemplateParamNameViewVector names;
+	names.push_back("N");
+	StructDeclarationNode pattern(StringTable::getOrInternStringHandle("Pattern"), false, false);
+	TemplateClassDeclarationNode primary(parameters, names, ASTNode(&pattern));
+	primary.set_template_decl_id(TemplateDeclId{94101});
+
+	TemplateTypeArg forwarded = TemplateTypeArg::makeValue(-1, nativeTypeIndex(TypeCategory::Int));
+	CHECK_FALSE(tryBuildRequestClassSpecializationKey(table, primary, std::span<const TemplateTypeArg>(&forwarded, 1)).has_value());
+	bindClassTemplateValues(parameters, std::span<TemplateTypeArg>(&forwarded, 1));
+	const auto bound = tryBuildRequestClassSpecializationKey(table, primary, std::span<const TemplateTypeArg>(&forwarded, 1));
+	REQUIRE(bound.has_value());
+	const TypeId expected = table.integralValue(table.builtin(CanonicalBuiltinKind::UnsignedInt), 0xffffffffu);
+	CHECK(table.templateArgumentValue(table.templateSpecializationArguments(*bound)) == expected);
+}
+
 TEST_CASE("Canonical integral arguments survive substitution and nested alias rebuilding") {
 	FrontendContext frontend;
 	CanonicalTypeTable& table = frontend.canonicalTypes();

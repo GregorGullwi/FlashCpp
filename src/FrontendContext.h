@@ -23,6 +23,7 @@
 #include <limits>
 #include <optional>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 class SymbolTable;
@@ -310,6 +311,101 @@ Parser& validateFrontendPublicationJournal(const FrontendContext& context, const
 void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark);
 void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark);
 
+// Context-owned declarations for exact class-specialization identities. The key
+// is a canonical specialization TypeId interned in this context's CanonicalTypeTable:
+// the published primary TemplateDeclId plus its canonical argument links. It is
+// never a spelling, a generated `$hash` name, an AST address, or a flattened
+// TypeIndex. Keeping the table in the context means a process-global registry
+// never stores a context-local TypeId. Entries are journaled so a speculative
+// parse rolls them back with the surrounding frontend transaction.
+class ContextSpecializationRegistry {
+public:
+	size_t beginTransaction() const {
+		return journal_.size();
+	}
+	void validateTransactionDepth(size_t mark) const {
+		if (mark > journal_.size()) {
+			throw InternalError("context specialization registry: invalid transaction depth");
+		}
+	}
+	void commitTransaction(size_t) {
+	}
+	void rollbackTransaction(size_t mark) {
+		validateTransactionDepth(mark);
+		while (journal_.size() > mark) {
+			const JournalEntry& entry = journal_.back();
+			if (entry.previous.has_value()) {
+				declarations_[entry.key] = entry.previous;
+			} else {
+				declarations_.erase(entry.key);
+			}
+			journal_.pop_back();
+		}
+	}
+	void publish(TypeId key, ASTNode declaration) {
+		if (!key || !declaration.has_value()) {
+			throw InternalError("context specialization registry: invalid publication");
+		}
+		const auto existing = declarations_.find(key.value);
+		journal_.push_back(JournalEntry{key.value, existing != declarations_.end() ? existing->second : ASTNode{}});
+		declarations_[key.value] = declaration;
+	}
+	std::optional<ASTNode> find(TypeId key) const {
+		if (!key) {
+			return std::nullopt;
+		}
+		const auto it = declarations_.find(key.value);
+		if (it == declarations_.end()) {
+			return std::nullopt;
+		}
+		return it->second;
+	}
+	size_t size() const {
+		return declarations_.size();
+	}
+private:
+	struct JournalEntry {
+		uint32_t key;
+		ASTNode previous;
+	};
+	std::unordered_map<uint32_t, ASTNode> declarations_;
+	std::vector<JournalEntry> journal_;
+};
+
+class ContextSpecializationRegistryTransaction {
+public:
+	explicit ContextSpecializationRegistryTransaction(ContextSpecializationRegistry& registry)
+		: registry_(registry), mark_(registry.beginTransaction()) {}
+	~ContextSpecializationRegistryTransaction() {
+		if (active_) {
+			registry_.rollbackTransaction(mark_);
+		}
+	}
+	ContextSpecializationRegistryTransaction(const ContextSpecializationRegistryTransaction&) = delete;
+	ContextSpecializationRegistryTransaction& operator=(const ContextSpecializationRegistryTransaction&) = delete;
+	void commit() {
+		if (active_) {
+			registry_.commitTransaction(mark_);
+			active_ = false;
+		}
+	}
+	void validateCompletion() const {
+		if (active_) {
+			registry_.validateTransactionDepth(mark_);
+		}
+	}
+	void rollback() {
+		if (active_) {
+			registry_.rollbackTransaction(mark_);
+			active_ = false;
+		}
+	}
+private:
+	ContextSpecializationRegistry& registry_;
+	size_t mark_;
+	bool active_ = true;
+};
+
 // A frontend probe covers scratch storage, declaration publication, template
 // identity, semantic expression results with their binary-operation facts and
 // pointer-keyed holders, candidate diagnostics in both the frontend and Parser engines, legacy
@@ -329,13 +425,15 @@ class FrontendScratchTransaction {
 	friend class FrontendContext;
 
 	FrontendScratchTransaction(FrontendContext& context, DiagnosticEngine& diagnostics, DiagnosticEngine& parser_diagnostics,
-		MonotonicScratchArena& arena, ScratchProbeRegistry& registry, DeclarationBuilder& builder, TemplateDeclTable& template_decls)
+		MonotonicScratchArena& arena, ScratchProbeRegistry& registry, DeclarationBuilder& builder, TemplateDeclTable& template_decls,
+		ContextSpecializationRegistry& specialization_identities)
 		: context_(context)
 		, diagnostics_(diagnostics)
 		, parser_diagnostics_(parser_diagnostics)
 		, scratch_(arena, registry)
 		, publication_(builder)
 		, templates_(template_decls)
+		, specialization_identities_(specialization_identities)
 		, publication_journal_mark_(beginFrontendPublicationJournal(context)) {}
 public:
 	~FrontendScratchTransaction() noexcept {
@@ -353,6 +451,7 @@ public:
 		publication_.prepareCommit();
 		publication_.commit();
 		templates_.commit();
+		specialization_identities_.commit();
 		scratch_.commit();
 		commitFrontendPublicationJournal(context_, publication_journal_mark_);
 		parser_diagnostics_.commit();
@@ -365,6 +464,7 @@ public:
 		}
 		validateCompletion(true);
 		rollbackFrontendPublicationJournal(context_, publication_journal_mark_);
+		specialization_identities_.rollback();
 		templates_.rollback();
 		publication_.rollback();
 		scratch_.rollback();
@@ -380,6 +480,7 @@ private:
 		parser_diagnostics_.validateCompletion();
 		publication_.validateCompletion();
 		templates_.validateCompletion();
+		specialization_identities_.validateCompletion();
 		(void)validateFrontendPublicationJournal(context_, publication_journal_mark_, rollback);
 	}
 
@@ -389,6 +490,7 @@ private:
 	ScratchTransaction scratch_;
 	PublicationTransaction publication_;
 	TemplateDeclTableTransaction templates_;
+	ContextSpecializationRegistryTransaction specialization_identities_;
 	FrontendPublicationJournalMark publication_journal_mark_;
 	bool completed_ = false;
 };
@@ -701,6 +803,14 @@ public:
 
 	const TemplateDeclTable& templateDecls() const {
 		return template_decls_;
+	}
+
+	ContextSpecializationRegistry& specializationIdentities() {
+		return specialization_identities_;
+	}
+
+	const ContextSpecializationRegistry& specializationIdentities() const {
+		return specialization_identities_;
 	}
 
 	DeclarationBuilder& declarationBuilder() {
@@ -1021,6 +1131,7 @@ private:
 	ChunkedVector<SemanticNewExpressionInitializerLeaf, kNewExpressionInitializerLeafChunkSize> new_expression_initializer_leaves_;
 	ChunkedVector<const ASTNode*, kNewExpressionInitializerArgumentChunkSize> new_expression_initializer_arguments_;
 	TemplateDeclTable template_decls_;
+	ContextSpecializationRegistry specialization_identities_;
 	DeclarationBuilder declaration_builder_{canonical_types_, semantic_accounting_};
 	ChunkedVector<ScopeRecord, kScopeArenaChunkSize> scope_records_;
 	ScopeId current_scope_id_{1};

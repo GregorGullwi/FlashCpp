@@ -102,31 +102,40 @@ recorded above.
 
 ## Specialization selection still depends on the flat registry key
 
-Exact and partial class-template selection now gate a flat match on the
-canonical specialization identity when the request and the selected declaration
-both publish one. The process-global `gTemplateRegistry` still stores
-`SpecializationKey` by spelling and flat argument projections, so a flat match
-can name a declaration the gate rejects, and there is no second lookup keyed by
-the published `TemplateDeclId`.
+Exact and partial class-template selection gate a flat match on the canonical
+specialization identity when the request and the selected declaration both
+publish one, and a rejected flat exact match is replaced by a context-owned
+identity-keyed lookup (`ContextSpecializationRegistry`). The process-global
+`gTemplateRegistry` still stores `SpecializationKey` by spelling and flat
+argument projections; it never holds a context-local `TypeId`. The context-owned
+replacement covers exact-selection only. The remaining boundary-6 work is to key
+`TemplateRegistry::specializations_`, `instantiations_`, `InstantiationQueue`, and
+`TemplateDeclTable` by published `TemplateDeclId` in a context-owned registry.
 
-Two bounded gaps follow from that:
+Bounded gaps that remain:
 
-- Two class templates with the same unqualified name in different namespaces
-  register exact specializations under one flat key. A request for the second
-  namespace can be handed the first namespace's declaration; the gate rejects
-  it and selection falls through to the primary instead of finding the right
-  declaration. The context-owned `TemplateDeclId` registry (boundary 6) must
-  supply the replacement lookup; another spelling suffix is not identity.
+- Generated `$hash` and `$pattern` names still use the unqualified template
+  spelling. Two distinct specializations with the same spelling and arguments in
+  different namespaces (for example `one::Local<int>` and `two::Local<int>`) can
+  share a type-map name and a static-member symbol, so even a correct selection
+  can be masked by the later registration. The regression therefore varies the
+  argument or pattern shape to isolate the selection gate. Retiring `$hash`
+  generation and suffix stripping is item 6 and boundary 6/8A work; another
+  spelling suffix is not identity.
 - The exact-specialization top-level cv fallback is no longer usable when both
   sides publish canonical identity. A reduced trait that relies on
   `Trait<const T>` reusing `Trait<T>` must publish its own cv specialization;
   `tests/test_class_template_defaulted_bool_selector_ret0.cpp` no longer
   exercises that case. Code that genuinely needs cv stripping must go through
   a published partial specialization instead of the flat compatibility key.
-
-The gate compares owner shapes separately, so a member declaration is not
-rejected against a request that could not publish its enclosing specialization.
-That is a bounded unsupported shape, not an owner relaxation.
+- The identity replacement lookup keys member specializations with an empty
+  enclosing owner at the class-instantiation call site. Member owner shapes are
+  compared separately by the selector, but a gated-out member match whose owner
+  cannot be published here still falls through to the primary.
+- Mutation guards cover the leaf canonical comparator, not the wrapper gates,
+  owner-shape branch, or partial-environment gate. New end-to-end regressions
+  do not yet cover owner-shape mismatch, two member specializations under one
+  owner, or a partial under a different primary.
 
 ## Member templates declared in full specializations of a class template still collide
 

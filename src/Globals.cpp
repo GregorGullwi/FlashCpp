@@ -275,7 +275,7 @@ FrontendContext& requirePersistentScopePublicationContext(const SymbolTable& tab
 FrontendScratchTransaction FrontendContext::beginScratchTransaction() {
 	Parser& parser = requireParserPublicationJournal();
 	return FrontendScratchTransaction(*this, diagnostics_, parser.diagnostics(), scratch_arena_, scratch_registry_, declaration_builder_,
-		template_decls_);
+		template_decls_, specialization_identities_);
 }
 
 FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& context) {
