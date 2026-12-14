@@ -348,15 +348,13 @@ inline const TemplateTypeArg* findTemplateArgByRegisteredTypeIndex(
 
 // The projection rebuilds every pointer level, including unannotated levels
 // from resolved aliases. Extra annotations have no corresponding pointer.
-// Template-template arguments only import the declaration, never a pointer.
+// Exact type import preserves base cv, pointer levels and the outer reference.
+// Template-template arguments import only the declaration, so reject modifiers.
 inline bool templateTypeArgHasUnkeyableDeclarator(const TemplateTypeArg& argument) {
-	return argument.pointer_cv_qualifiers.size() > argument.pointer_depth ||
-		(argument.pointer_depth != 0 && !argument.isTypeArgument()) ||
-		argument.ref_qualifier != ReferenceQualifier::None ||
+	const bool modified = argument.pointer_depth != 0 || argument.cv_qualifier != CVQualifier::None || argument.ref_qualifier != ReferenceQualifier::None;
+	return argument.pointer_cv_qualifiers.size() > argument.pointer_depth || (modified && !argument.isTypeArgument()) ||
 		argument.is_array || argument.has_unsized_outer_array_dimension || argument.pointee_array_declarator || !argument.ordered_declarator.empty() ||
-		argument.member_pointer_kind != MemberPointerKind::None ||
-		argument.cv_qualifier != CVQualifier::None ||
-		argument.hasFunctionSignature();
+		argument.member_pointer_kind != MemberPointerKind::None || argument.hasFunctionSignature();
 }
 
 inline std::optional<TypeId> tryImportCanonicalTemplateTypeArgument(CanonicalTypeTable& table, const TemplateTypeArg& argument) {

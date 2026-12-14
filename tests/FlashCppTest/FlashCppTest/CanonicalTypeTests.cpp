@@ -3552,7 +3552,7 @@ TEST_CASE("Canonical class specialization keys use converted primary arguments")
 		std::span<const TemplateTypeArg>(&forwarded, 1), TypeId{}) == forwarded_key);
 }
 
-TEST_CASE("Class cache keys preserve pointer depth and the position of pointer qualifiers") {
+TEST_CASE("Class cache keys preserve base qualifiers, pointer depth and reference kind") {
 	FrontendContext frontend;
 	auto& table = frontend.canonicalTypes();
 	TemplateParameterVector parameters;
@@ -3596,12 +3596,47 @@ TEST_CASE("Class cache keys preserve pointer depth and the position of pointer q
 	const auto hit = repeated.find();
 	REQUIRE(hit.has_value());
 	CHECK(hit->class_type == result);
-	argument.ref_qualifier = ReferenceQualifier::LValueReference;
-	CHECK_FALSE(request().has_value());
+	const auto lvalue = ReferenceQualifier::LValueReference;
+	const auto rvalue = ReferenceQualifier::RValueReference;
+	const TypeId integer = table.builtin(CanonicalBuiltinKind::Int);
+	const TypeId constant = table.qualify(integer, CVQualifier::Const);
+	argument.ref_qualifier = lvalue;
+	CHECK(request() == expected(table.reference(pointer, lvalue)));
 	argument.ref_qualifier = ReferenceQualifier::None;
 	argument.cv_qualifier = CVQualifier::Const;
-	CHECK_FALSE(request().has_value());
+	CHECK(request() == expected(table.pointer(constant)));
+	CHECK(request() != expected(table.qualify(pointer, CVQualifier::Const)));
+	argument.pointer_depth = 0;
+	argument.pointer_cv_qualifiers.clear();
+	for (const auto cv : {CVQualifier::None, CVQualifier::Const, CVQualifier::Volatile, CVQualifier::ConstVolatile}) {
+		argument.cv_qualifier = cv;
+		const TypeId base = table.qualify(integer, cv);
+		argument.ref_qualifier = ReferenceQualifier::None;
+		CHECK(request() == expected(base));
+		argument.ref_qualifier = lvalue;
+		CHECK(request() == expected(table.reference(base, lvalue)));
+		argument.ref_qualifier = rvalue;
+		CHECK(request() == expected(table.reference(base, rvalue)));
+	}
+	argument.cv_qualifier = CVQualifier::Const;
+	argument.ref_qualifier = lvalue;
+	const ClassInstantiationCache reference{request(), {}};
+	REQUIRE(reference.identity == expected(table.reference(constant, lvalue)));
+	reference.publish(ASTNode(&pattern), result);
+	argument.ref_qualifier = rvalue;
+	const ClassInstantiationCache other{request(), {}};
+	REQUIRE(other.identity.has_value());
+	CHECK_FALSE(other.find().has_value());
+	argument.ref_qualifier = lvalue;
+	const ClassInstantiationCache again{request(), {}};
+	REQUIRE(again.identity == reference.identity);
+	CHECK(again.find().has_value());
+	argument.is_template_template_arg = true;
+	CHECK(templateTypeArgHasUnkeyableDeclarator(argument));
+	argument.is_template_template_arg = false;
 	argument.cv_qualifier = CVQualifier::None;
+	argument.ref_qualifier = ReferenceQualifier::None;
+	argument.pointer_depth = 1;
 	argument.pointee_array_declarator = true;
 	argument.array_dimensions.push_back(3);
 	CHECK_FALSE(request().has_value());
@@ -3614,17 +3649,19 @@ TEST_CASE("Class cache keys preserve pointer depth and the position of pointer q
 	CHECK_FALSE(request().has_value());
 }
 
-TEST_CASE("Generated-name validation retains pointers to nested template specializations") {
+TEST_CASE("Generated-name validation retains declarators on nested template specializations") {
 	clearLegacyTypeTablesForTesting();
 	FrontendContext frontend;
 	initialize_native_types();
 	auto& table = frontend.canonicalTypes();
-	const auto publish = [&](const char* name, TemplateDeclId primary, TypeIndex type, uint8_t depth) -> TypeInfo& {
+	const auto publish = [&](const char* name, TemplateDeclId primary, TypeIndex type, uint8_t depth, CVQualifier cv, ReferenceQualifier ref) -> TypeInfo& {
 		const auto handle = StringTable::getOrInternStringHandle(name);
 		const auto created = add_struct_type(handle, NamespaceRegistry::GLOBAL_NAMESPACE);
 		TypeInfo::TemplateArgInfo argument;
 		argument.type_index = type;
 		argument.pointer_depth = depth;
+		argument.cv_qualifier = cv;
+		argument.ref_qualifier = ref;
 		TypeInfo::TemplateArgInfoVector arguments;
 		arguments.push_back(argument);
 		created.info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName(name, NamespaceRegistry::GLOBAL_NAMESPACE), arguments);
@@ -3637,8 +3674,8 @@ TEST_CASE("Generated-name validation retains pointers to nested template special
 	};
 	const TemplateDeclId inner{93113};
 	const TemplateDeclId outer{93114};
-	const auto& leaf = publish("PointerLeaf", inner, nativeTypeIndex(TypeCategory::Short), 0);
-	const auto& root = publish("PointerRoot", outer, leaf.registeredTypeIndex(), 2);
+	const auto& leaf = publish("PointerLeaf", inner, nativeTypeIndex(TypeCategory::Short), 0, CVQualifier::None, ReferenceQualifier::None);
+	const auto& root = publish("PointerRoot", outer, leaf.registeredTypeIndex(), 2, CVQualifier::None, ReferenceQualifier::None);
 	const auto element = table.builtin(CanonicalBuiltinKind::Short);
 	const auto specialization = table.templateSpecialization(inner, std::span<const TypeId>(&element, 1));
 	const auto pointer = table.pointer(table.pointer(specialization));
@@ -3646,6 +3683,12 @@ TEST_CASE("Generated-name validation retains pointers to nested template special
 	const ClassInstantiationCache bare{table.templateSpecialization(outer, std::span<const TypeId>(&specialization, 1)), {}};
 	CHECK(correct.matches(root));
 	CHECK_FALSE(bare.matches(root));
+	const auto& ref = publish("ReferenceRoot", outer, leaf.registeredTypeIndex(), 0, CVQualifier::Const, ReferenceQualifier::LValueReference);
+	const auto target = table.qualify(specialization, CVQualifier::Const);
+	const auto reference = table.reference(target, ReferenceQualifier::LValueReference);
+	const ClassInstantiationCache qualified{table.templateSpecialization(outer, std::span<const TypeId>(&reference, 1)), {}};
+	CHECK(qualified.matches(ref));
+	CHECK_FALSE(bare.matches(ref));
 }
 
 TEST_CASE("Class specialization keys preserve unqualified pointer levels from resolved alias arguments") {
