@@ -402,7 +402,7 @@ std::optional<AstToIr::MultiDimPointeeDerefArrayAccess> AstToIr::resolveMultiDim
 	// Sema owns expression typing ([expr.unary.op]/1): prefer an existing
 	// semantic slot, otherwise canonicalize the identifier's declaration type.
 	CanonicalTypeId operand_type_id{};
-	if (const auto operand_slot = sema_.getSlot(&deref_operand_expr);
+	if (const auto operand_slot = sema_.getSlot(deref.get_operand());
 		operand_slot.has_value() && operand_slot->has_type()) {
 		operand_type_id = operand_slot->type_id;
 	} else if (std::holds_alternative<IdentifierNode>(deref_operand_expr)) {
@@ -601,7 +601,7 @@ ExprResult AstToIr::generateArraySubscriptIr(const ArraySubscriptNode& arraySubs
 	const Token& token = arraySubscriptNode.bracket_token();
 	std::optional<TypeSpecifierNode> subscript_result_type;
 	std::optional<int> subscript_size_bits;
-	if (const auto slot = sema_.getSlot(&arraySubscriptNode); slot && slot->has_type()) {
+	if (const auto slot = sema_.getSlotBySyntaxHandle(&arraySubscriptNode); slot && slot->has_type()) {
 		subscript_result_type = materializeCanonicalTypeSpecifier(sema_.typeContext().get(slot->type_id));
 		if (const auto size = sema_.getTypeSizeBytes(slot->type_id); size && *size <= std::numeric_limits<int>::max() / 8) {
 			subscript_size_bits = static_cast<int>(*size * 8);
@@ -1133,8 +1133,7 @@ ExprResult AstToIr::generateArraySubscriptIr(const ArraySubscriptNode& arraySubs
 	}
 
 	if (array_expr_node.is<ExpressionNode>()) {
-		const void* array_key = static_cast<const void*>(&array_expr_node.as<ExpressionNode>());
-		const auto slot = sema_.getSlot(array_key);
+		const auto slot = sema_.getSlot(array_expr_node);
 		if (slot.has_value() && slot->has_cast()) {
 			const ImplicitCastInfo& cast_info =
 				sema_.castInfoTable()[slot->cast_info_index.value - 1];
@@ -1938,7 +1937,7 @@ ExprResult AstToIr::generateMemberAccessIr(const MemberAccessNode& memberAccessN
 				auto pointer_operands = visitExpressionNode(operand_expr);
 				int operand_pointer_depth = pointer_operands.pointer_depth.value;
 				if (operand_pointer_depth == 0) {
-					if (const auto operand_slot = sema_.getSlot(&operand_expr); operand_slot.has_value() && operand_slot->has_type()) {
+					if (const auto operand_slot = sema_.getSlotBySyntaxHandle(&operand_expr); operand_slot.has_value() && operand_slot->has_type()) {
 						operand_pointer_depth = static_cast<int>(sema_.typeContext().get(operand_slot->type_id).pointer_levels.size());
 					} else if (std::holds_alternative<IdentifierNode>(operand_expr)) {
 						if (const DeclarationNode* operand_declaration = lookupDeclaration(std::get<IdentifierNode>(operand_expr).name())) {

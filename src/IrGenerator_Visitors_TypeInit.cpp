@@ -3411,7 +3411,7 @@ void AstToIr::generateNestedMemberStores(
 		if (!clause.is<ExpressionNode>()) {
 			return nullptr;
 		}
-		const auto slot = sema_.getSlot(&clause.as<ExpressionNode>());
+		const auto slot = sema_.getSlot(clause);
 		if (!slot.has_value() || !slot->has_cast()) {
 			return nullptr;
 		}

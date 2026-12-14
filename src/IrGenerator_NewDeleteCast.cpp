@@ -881,7 +881,7 @@ ExprResult AstToIr::generateStaticCastIr(const StaticCastNode& staticCastNode) {
 	// conversion (for example the return type).
 	const ASTNode& operand_node = staticCastNode.expr();
 	if (operand_node.is<ExpressionNode>()) {
-		const auto slot = sema_.getSlot(&operand_node.as<ExpressionNode>());
+		const auto slot = sema_.getSlot(operand_node);
 		if (slot.has_value() && slot->has_cast()) {
 			const ImplicitCastInfo& cast_info = sema_.castInfoTable()[slot->cast_info_index.value - 1];
 			if (cast_info.cast_kind == StandardConversionKind::UserDefined &&

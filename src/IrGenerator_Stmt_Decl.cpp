@@ -50,7 +50,7 @@ static bool initializerSelectsConversionFunction(const SemanticAnalysis& sema, c
 	if (!init_node.is<ExpressionNode>()) {
 		return false;
 	}
-	const std::optional<SemanticSlot> slot = sema.getSlot(&init_node.as<ExpressionNode>());
+	const std::optional<SemanticSlot> slot = sema.getSlot(init_node);
 	if (!slot.has_value() || !slot->has_cast()) {
 		return false;
 	}
@@ -340,7 +340,7 @@ std::optional<TypeSpecifierNode> AstToIr::buildCodegenOverloadResolutionArgType(
 		if (!arg.is<ExpressionNode>()) {
 			return false;
 		}
-		auto slot = sema_.getSlot(static_cast<const void*>(&arg.as<ExpressionNode>()));
+		auto slot = sema_.getSlot(arg);
 		return slot.has_value() && slot->has_type();
 	}();
 
@@ -2386,7 +2386,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 		if (!initializer.is<ExpressionNode>() || target_type.category() != TypeCategory::Struct || target_type.runtime_pointer_depth() != 0) {
 			return nullptr;
 		}
-		const auto slot = sema_.getSlot(&initializer.as<ExpressionNode>());
+		const auto slot = sema_.getSlot(initializer);
 		if (!slot.has_value() || !slot->has_cast()) {
 			return nullptr;
 		}
@@ -2517,7 +2517,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					// argument, so consume it rather than re-running lookup.
 				bool conversion_applied = false;
 				if (single_init.is<ExpressionNode>()) {
-					const auto slot = sema_.getSlot(&single_init.as<ExpressionNode>());
+					const auto slot = sema_.getSlot(single_init);
 					if (slot.has_value() && slot->has_cast()) {
 						const ImplicitCastInfo& cast_info = sema_.castInfoTable()[slot->cast_info_index.value - 1];
 						if (cast_info.cast_kind == StandardConversionKind::UserDefined &&
@@ -3298,8 +3298,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					// not rebuilt.
 				if (runtime_pointer_depth > 0 &&
 					std::holds_alternative<TempVar>(init_operands.value)) {
-					const void* init_key = static_cast<const void*>(&init_node.as<ExpressionNode>());
-					const auto init_slot = sema_.getSlot(init_key);
+					const auto init_slot = sema_.getSlot(init_node);
 					if (init_slot.has_value() && init_slot->has_cast()) {
 						const ImplicitCastInfo& array_decay_cast =
 							sema_.castInfoTable()[init_slot->cast_info_index.value - 1];
@@ -3320,8 +3319,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					// Direct member-object-pointer conversions need the same
 					// base-subobject adjustment as conversion-operator tails.
 				if (init_node.is<ExpressionNode>()) {
-					const void* pointer_init_key = static_cast<const void*>(&init_node.as<ExpressionNode>());
-					const auto pointer_init_slot = sema_.getSlot(pointer_init_key);
+					const auto pointer_init_slot = sema_.getSlot(init_node);
 					if (pointer_init_slot.has_value() && pointer_init_slot->has_cast()) {
 						const ImplicitCastInfo& pointer_cast =
 							sema_.castInfoTable()[pointer_init_slot->cast_info_index.value - 1];
@@ -3337,8 +3335,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					// bool annotate UserDefined and are not captured here.
 				if (type_node.category() == TypeCategory::Bool &&
 					init_node.is<ExpressionNode>()) {
-					const void* bool_init_key = static_cast<const void*>(&init_node.as<ExpressionNode>());
-					const auto bool_init_slot = sema_.getSlot(bool_init_key);
+					const auto bool_init_slot = sema_.getSlot(init_node);
 					if (bool_init_slot.has_value() && bool_init_slot->has_cast()) {
 						const ImplicitCastInfo& bool_init_cast =
 							sema_.castInfoTable()[bool_init_slot->cast_info_index.value - 1];
@@ -3390,8 +3387,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 							init_operands = *decayed;
 						} else if (init_node.is<ExpressionNode>()) {
 							// First check for a sema-annotated user-defined conversion.
-							const void* key = &init_node.as<ExpressionNode>();
-							const auto slot = sema_.getSlot(key);
+							const auto slot = sema_.getSlot(init_node);
 							if (slot.has_value() && slot->has_cast()) {
 								const ImplicitCastInfo& cast_info =
 									sema_.castInfoTable()[slot->cast_info_index.value - 1];
@@ -3462,8 +3458,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					if (init_type != decl_type && init_cat != TypeCategory::Struct && decl_cat != TypeCategory::Struct && init_cat != TypeCategory::Enum && decl_cat != TypeCategory::Enum && init_cat != TypeCategory::Invalid && decl_cat != TypeCategory::Invalid && !isPlaceholderAutoType(init_cat) && !isPlaceholderAutoType(decl_cat) && runtime_pointer_depth == 0) {
 						bool sema_applied = false;
 						if (init_node.is<ExpressionNode>()) {
-							const void* key = &init_node.as<ExpressionNode>();
-							const auto slot = sema_.getSlot(key);
+							const auto slot = sema_.getSlot(init_node);
 							if (slot.has_value() && slot->has_cast()) {
 								const ImplicitCastInfo& cast_info =
 									sema_.castInfoTable()[slot->cast_info_index.value - 1];
@@ -4214,8 +4209,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 								same_type_ctor_preference.has_value()) {
 								same_type_copy_init_source = true;
 							} else if (init_node.is<ExpressionNode>()) {
-								const void* key = &init_node.as<ExpressionNode>();
-								const auto slot = sema_.getSlot(key);
+								const auto slot = sema_.getSlot(init_node);
 								if (slot.has_value() && slot->has_type()) {
 									const CanonicalTypeDesc& init_desc =
 										sema_.typeContext().get(slot->type_id);
@@ -4232,8 +4226,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 												  !isSameStructTypeForInitialization(init_type_index, type_node.type_index()));
 
 							if (is_converting_ctor && init_node.is<ExpressionNode>()) {
-								const void* key = &init_node.as<ExpressionNode>();
-								const auto slot = sema_.getSlot(key);
+								const auto slot = sema_.getSlot(init_node);
 								if (slot.has_value() && slot->has_cast()) {
 									const ImplicitCastInfo& cast_info =
 										sema_.castInfoTable()[slot->cast_info_index.value - 1];

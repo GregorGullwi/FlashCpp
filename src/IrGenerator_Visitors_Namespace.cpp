@@ -272,7 +272,7 @@ void AstToIr::visitReturnStatementNode(const ReturnStatementNode& node) {
 		ExprResult operands;
 		bool reference_conversion_applied = false;
 		if (currentFunctionReturnsReference() && expr_opt->is<ExpressionNode>()) {
-			const auto slot = sema_.getSlot(&expr_opt->as<ExpressionNode>());
+			const auto slot = sema_.getSlot(*expr_opt);
 			if (slot.has_value() && slot->has_cast()) {
 				const ImplicitCastInfo& cast_info = sema_.castInfoTable()[slot->cast_info_index.value - 1];
 				if (cast_info.cast_kind == StandardConversionKind::UserDefined && cast_info.selected_conversion_function != nullptr) {
@@ -302,7 +302,7 @@ void AstToIr::visitReturnStatementNode(const ReturnStatementNode& node) {
 		// Direct member-object-pointer returns need the same base-subobject
 		// adjustment as conversion-operator tails.
 		if (expr_opt->is<ExpressionNode>()) {
-			const auto return_slot = sema_.getSlot(&expr_opt->as<ExpressionNode>());
+			const auto return_slot = sema_.getSlot(*expr_opt);
 			if (return_slot.has_value() && return_slot->has_cast()) {
 				const ImplicitCastInfo& cast_info =
 					sema_.castInfoTable()[return_slot->cast_info_index.value - 1];
@@ -480,8 +480,7 @@ void AstToIr::visitReturnStatementNode(const ReturnStatementNode& node) {
 				sema_applied_conversion = true;
 			}
 			if (expr_opt->is<ExpressionNode>()) {
-				const void* key = static_cast<const void*>(&expr_opt->as<ExpressionNode>());
-				auto slot = sema_.getSlot(key);
+				auto slot = sema_.getSlot(*expr_opt);
 				if (!sema_applied_conversion && slot.has_value() && slot->has_cast()) {
 					const ImplicitCastInfo& cast_info =
 						sema_.castInfoTable()[slot->cast_info_index.value - 1];

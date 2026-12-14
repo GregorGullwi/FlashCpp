@@ -4009,13 +4009,13 @@ size_t SemanticAnalysis::resolvePendingReceiverCallAnnotations() {
 				owning_function.decl_node().set_type_node(resolved_return_type);
 				parser().compute_and_set_mangled_name(owning_function, true);
 			}
-			SemanticSlot call_slot =
-				getSlot(call).value_or(SemanticSlot{});
+			const ASTNode call_node = ASTNode(call);
+			SemanticSlot call_slot = getSlot(call_node).value_or(SemanticSlot{});
 			call_slot.type_id = canonicalizeType(resolved_return_type);
 			call_slot.cast_info_index = {};
 			call_slot.value_category = inferExpressionValueCategory(
 				ASTNode(call));
-			setSlot(call, call_slot);
+			setSlot(call_node, call_slot);
 			++resolved_count;
 		}
 	}
@@ -5064,7 +5064,7 @@ bool SemanticAnalysis::isPublishedNrvoExit(const SemanticNrvoFact* fact, const A
 	if (fact == nullptr || !hasFlag(fact->flags, NrvoFactFlags::Elidable) || !return_expression.is<ExpressionNode>()) {
 		return false;
 	}
-	const std::optional<SemanticSlot> slot = getSlot(static_cast<const void*>(&return_expression.as<ExpressionNode>()));
+	const std::optional<SemanticSlot> slot = getSlot(return_expression);
 	if (!slot.has_value() || !slot->expression_result_id) {
 		return false;
 	}
@@ -5203,7 +5203,7 @@ void SemanticAnalysis::publishNrvoFact(const ASTNode& body, const NrvoFactKey& k
 						result.resolved = binding->declaration;
 						result.resolves_to_candidate = binding->is_candidate;
 					}
-					const std::optional<SemanticSlot> slot = getSlot(static_cast<const void*>(identifier));
+					const std::optional<SemanticSlot> slot = getSlot(*statement.expression());
 					if (slot.has_value()) {
 						result.expr_id = slot->expression_result_id;
 					}
@@ -7500,11 +7500,11 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				// Publish named storage at resolution time so a later type
 				// annotation refresh cannot drop the fact. The arena record is the
 				// authority; the slot only carries its ExprId.
-				publishExpressionAddressability(expr, inferExpressionAddressability(node));
+				publishExpressionAddressability(node, inferExpressionAddressability(node));
 			} else if constexpr (std::is_same_v<T, QualifiedIdentifierNode>) {
 				if (auto resolved = tryResolveQualifiedIdentifier(e, QualifiedDataMemberPolicy::Reject); resolved.has_value()) {
 					resolved_qualified_identifier_table_[&e] = *resolved;
-					publishExpressionAddressability(e, inferExpressionAddressability(node));
+					publishQualifiedIdentifierAddressability(node, inferExpressionAddressability(node));
 					if (resolved->kind == ResolvedQualifiedIdentifierInfo::Kind::StaticMember) {
 						const StructTypeInfo* owner_struct =
 							tryGetStructTypeInfo(resolved->member_owner_type_index);
@@ -7522,10 +7522,10 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 							*static_member,
 							*static_member_owner,
 							e.identifier_token());
-						SemanticSlot slot = getSlot(static_cast<const void*>(&expr)).value_or(SemanticSlot{});
+						SemanticSlot slot = getSlot(node).value_or(SemanticSlot{});
 						slot.type_id = resolved->semantic_type_id;
 						slot.value_category = ValueCategory::LValue;
-						setSlot(static_cast<const void*>(&expr), slot);
+						setSlot(node, slot);
 					}
 				} else {
 					resolved_qualified_identifier_table_.erase(&e);
@@ -7549,19 +7549,19 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 
 		const void* key = static_cast<const void*>(&expr);
 		normalized_ast_nodes_.insert(key);
-		auto existing_slot = getSlot(key);
+		auto existing_slot = getSlot(node);
 		if (!existing_slot.has_value() || !existing_slot->has_type()) {
 			if (const CanonicalTypeId inferred_type_id = inferExpressionType(node)) {
 				SemanticSlot slot = existing_slot.value_or(SemanticSlot{});
 				slot.type_id = inferred_type_id;
 				slot.value_category = inferExpressionValueCategory(node);
-				setSlot(key, slot);
+				setSlot(node, slot);
 			}
 		}
 		buildOverloadResolutionArgType(node, nullptr);
 		if (shouldPublishSemanticExpression(node)) {
 			SemanticExprInfo result;
-			if (const auto slot = getSlot(key); slot.has_value() && slot->has_type()) {
+			if (const auto slot = getSlot(node); slot.has_value() && slot->has_type()) {
 				result.type_id = slot->type_id;
 				result.value_category = slot->value_category;
 				result.source_value_category = inferExpressionValueCategory(node);
@@ -7594,7 +7594,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				} else {
 					SemanticSlot published = *slot;
 					published.expression_result_id = results.publish(result);
-					setSlot(key, published);
+					setSlot(node, published);
 				}
 			} else if (slot.has_value() && slot->expression_result_id) {
 				if (SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().findMutable(slot->expression_result_id);
@@ -8090,11 +8090,77 @@ bool SemanticAnalysis::isMemberFunctionPointerType(CanonicalTypeId type_id) cons
 	return node.kind == CanonicalTypeKind::MemberFunctionPointer;
 }
 
-std::optional<SemanticSlot> SemanticAnalysis::getSlot(const void* key) const {
-	auto it = semantic_slots_.find(key);
-	if (it != semantic_slots_.end())
-		return it->second;
-	return std::nullopt;
+namespace {
+std::optional<SemanticSlot> projectResultSlot(ExprId id, const SemanticExprInfo* result) {
+	if (result == nullptr) {
+		return std::nullopt;
+	}
+	SemanticSlot slot;
+	slot.type_id = result->type_id;
+	slot.cast_info_index = result->cast_info_index;
+	slot.value_category = result->value_category;
+	slot.expression_result_id = id;
+	return slot;
+}
+} // namespace
+
+std::optional<SemanticSlot> SemanticAnalysis::getSlotByExprId(ExprId id) const {
+	return projectResultSlot(id, requireFrontendContext().semanticExpressionResults().find(id));
+}
+
+std::optional<SemanticSlot> SemanticAnalysis::getSlotBySyntaxHandle(const void* handle) const {
+	if (handle == nullptr) {
+		return std::nullopt;
+	}
+	const auto it = expression_handle_bridge_.find(handle);
+	if (it == expression_handle_bridge_.end()) {
+		return std::nullopt;
+	}
+	return getSlotByExprId(it->second);
+}
+
+std::optional<SemanticSlot> SemanticAnalysis::getSlot(const ASTNode& node) const {
+	if (!node.is<ExpressionNode>()) {
+		return std::nullopt;
+	}
+	return getSlotBySyntaxHandle(static_cast<const void*>(&node.as<ExpressionNode>()));
+}
+
+size_t SemanticAnalysis::expressionSlotJournalMark() const {
+	return expression_slot_journal_.size();
+}
+
+size_t SemanticAnalysis::expressionSlotJournalSegmentStart() const {
+	return expression_slot_journal_segment_start_;
+}
+
+void SemanticAnalysis::rollbackExpressionSlotJournal(size_t mark) {
+	auto& results = requireFrontendContext().semanticExpressionResults();
+	while (expression_slot_journal_.size() > mark) {
+		const ExpressionSlotJournalEntry entry = expression_slot_journal_.back();
+		expression_slot_journal_.pop_back();
+		if (entry.kind == ExpressionSlotJournalEntry::Kind::Handle) {
+			if (entry.had_previous) {
+				expression_handle_bridge_[entry.handle] = entry.previous_id;
+			} else {
+				expression_handle_bridge_.erase(entry.handle);
+			}
+		} else if (SemanticExprInfo* record = results.findMutable(entry.record_id); record != nullptr) {
+			*record = entry.previous_info;
+		}
+	}
+	if (expression_slot_journal_segment_start_ > mark) {
+		expression_slot_journal_segment_start_ = mark;
+	}
+}
+
+void SemanticAnalysis::commitExpressionSlotJournal(size_t previous_segment_start) {
+	expression_slot_journal_segment_start_ = previous_segment_start;
+}
+
+void SemanticAnalysis::clearExpressionSlotJournal() {
+	expression_slot_journal_.clear();
+	expression_slot_journal_segment_start_ = 0;
 }
 
 	void SemanticAnalysis::ensureCallArgConversionsAnnotated(
@@ -8557,7 +8623,7 @@ std::optional<CanonicalTypeId> SemanticAnalysis::getPublishedExpressionTypeId(co
 	if (!node.is<ExpressionNode>()) {
 		return std::nullopt;
 	}
-	const auto slot = getSlot(getExpressionKey(node));
+	const auto slot = getSlot(node);
 	if (!slot.has_value() || !slot->expression_result_id) {
 		return std::nullopt;
 	}
@@ -8572,7 +8638,7 @@ std::optional<ImplicitCastInfo> SemanticAnalysis::getPublishedCastInfo(const AST
 	if (!node.is<ExpressionNode>()) {
 		return std::nullopt;
 	}
-	const auto slot = getSlot(getExpressionKey(node));
+	const auto slot = getSlot(node);
 	if (!slot.has_value() || !slot->expression_result_id) {
 		return std::nullopt;
 	}
@@ -8591,7 +8657,7 @@ std::optional<ValueCategory> SemanticAnalysis::getPublishedResultValueCategory(c
 	if (!node.is<ExpressionNode>()) {
 		return std::nullopt;
 	}
-	const auto slot = getSlot(getExpressionKey(node));
+	const auto slot = getSlot(node);
 	if (!slot.has_value() || !slot->expression_result_id) {
 		return std::nullopt;
 	}
@@ -8630,7 +8696,7 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 	}
 
 	const auto* key = getExpressionKey(node);
-	auto slot = getSlot(key);
+	auto slot = getSlot(node);
 	if (!slot.has_value() || !slot->has_type()) {
 		const ExpressionNode& expr = node.as<ExpressionNode>();
 		if (std::holds_alternative<StringLiteralNode>(expr)) {
@@ -8760,10 +8826,10 @@ void SemanticAnalysis::markCodegenSynthesizedSubscript(const ArraySubscriptNode&
 	if (!element_type_id) {
 		return;
 	}
-	SemanticSlot slot = getSlot(&subscript_node).value_or(SemanticSlot{});
+	SemanticSlot slot = getSlotBySyntaxHandle(&subscript_node).value_or(SemanticSlot{});
 	slot.type_id = element_type_id;
 	slot.value_category = ValueCategory::LValue;
-	setSlot(&subscript_node, slot);
+	setSlotBySyntaxHandle(&subscript_node, slot);
 }
 
 void SemanticAnalysis::registerCodegenSynthesizedLocalType(StringHandle name, const TypeSpecifierNode& type) {
@@ -8885,7 +8951,7 @@ ValueCategory SemanticAnalysis::inferExpressionValueCategory(const ASTNode& node
 			}
 			return ValueCategory::LValue;
 		} else if constexpr (std::is_same_v<T, ArraySubscriptNode>) {
-			if (const auto slot = getSlot(&inner); slot.has_value() && slot->has_type()) {
+			if (const auto slot = getSlotBySyntaxHandle(&inner); slot.has_value() && slot->has_type()) {
 				return slot->value_category;
 			}
 			const CanonicalTypeId first_type_id = inferExpressionType(inner.left_expr());
@@ -9081,7 +9147,7 @@ SemanticExprInfo SemanticAnalysis::expressionSemantics(const ASTNode& node) {
 	if (!node.is<ExpressionNode>()) {
 		return result;
 	}
-	if (const auto slot = getSlot(getExpressionKey(node)); slot.has_value() && slot->expression_result_id) {
+	if (const auto slot = getSlot(node); slot.has_value() && slot->expression_result_id) {
 		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsResultPublished);
 		if (published != nullptr) {
 			return *published;
@@ -9090,7 +9156,7 @@ SemanticExprInfo SemanticAnalysis::expressionSemantics(const ASTNode& node) {
 	result.type_id = inferExpressionType(node);
 	result.source_value_category = inferExpressionValueCategory(node);
 	result.value_category = result.source_value_category;
-	if (const auto slot = getSlot(getExpressionKey(node)); slot.has_value()) {
+	if (const auto slot = getSlot(node); slot.has_value()) {
 		result.cast_info_index = slot->cast_info_index;
 	}
 	return result;
@@ -9100,7 +9166,7 @@ std::optional<SemanticAddressability> SemanticAnalysis::expressionAddressability
 	if (!node.is<ExpressionNode>()) {
 		return std::nullopt;
 	}
-	if (const auto slot = getSlot(getExpressionKey(node)); slot.has_value() && slot->expression_result_id) {
+	if (const auto slot = getSlot(node); slot.has_value() && slot->expression_result_id) {
 		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsAddressabilityPublished);
 		if (published != nullptr && published->addressability.kind != SemanticAddressability::Kind::None) {
 			return published->addressability;
@@ -9129,7 +9195,7 @@ ValueCategory SemanticAnalysis::expressionSourceValueCategory(const ASTNode& nod
 	if (!node.is<ExpressionNode>()) {
 		return inferExpressionValueCategory(node);
 	}
-	if (const auto slot = getSlot(getExpressionKey(node)); slot.has_value() && slot->expression_result_id) {
+	if (const auto slot = getSlot(node); slot.has_value() && slot->expression_result_id) {
 		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsResultPublished);
 		if (published != nullptr) {
 			return published->source_value_category;
@@ -11383,19 +11449,18 @@ void SemanticAnalysis::normalizeBuiltinSubscriptOperands(ArraySubscriptNode& sub
 			// Keep the operand's own type and category in the expression slot.
 			annotateExpressionTypeSlot(array_operand, array_type_id, inferExpressionValueCategory(array_operand));
 			const CanonicalTypeId element_type_id = structPointerConversionElementType(target_type_id);
-			setSlot(&subscript_node, {element_type_id, {}, returns_array_xvalue ? ValueCategory::XValue : ValueCategory::LValue});
+			setSlotBySyntaxHandle(&subscript_node, {element_type_id, {}, returns_array_xvalue ? ValueCategory::XValue : ValueCategory::LValue});
 		}
 	}
 	using OperandOrder = ArraySubscriptNode::OperandOrder;
 	subscript_node.setOperandOrder(reversed ? OperandOrder::IndexFirst : OperandOrder::ArrayFirst);
 }
 
-void SemanticAnalysis::publishExpressionAddressability(const ExpressionNode& node, SemanticAddressability addressability) {
+void SemanticAnalysis::publishExpressionAddressability(const ASTNode& node, SemanticAddressability addressability) {
 	if (addressability.kind == SemanticAddressability::Kind::None) {
 		return;
 	}
-	const void* key = static_cast<const void*>(&node);
-	SemanticSlot slot = getSlot(key).value_or(SemanticSlot{});
+	SemanticSlot slot = getSlot(node).value_or(SemanticSlot{});
 	auto& results = requireFrontendContext().semanticExpressionResults();
 	if (slot.expression_result_id) {
 		if (SemanticExprInfo* existing = results.findMutable(slot.expression_result_id); existing != nullptr) {
@@ -11408,21 +11473,22 @@ void SemanticAnalysis::publishExpressionAddressability(const ExpressionNode& nod
 	info.flags = SemanticExprFlags::IsAddressabilityPublished;
 	info.addressability = addressability;
 	slot.expression_result_id = results.publish(info);
-	setSlot(key, slot);
+	setSlot(node, slot);
 }
 
-void SemanticAnalysis::publishExpressionAddressability(const QualifiedIdentifierNode& node, SemanticAddressability addressability) {
+void SemanticAnalysis::publishQualifiedIdentifierAddressability(const ASTNode& node, SemanticAddressability addressability) {
 	if (addressability.kind == SemanticAddressability::Kind::None || !addressability.storage_name.isValid()) {
 		return;
 	}
-	auto resolved_it = resolved_qualified_identifier_table_.find(&node);
+	const QualifiedIdentifierNode& qualified = node.as<QualifiedIdentifierNode>();
+	auto resolved_it = resolved_qualified_identifier_table_.find(&qualified);
 	if (resolved_it == resolved_qualified_identifier_table_.end()) {
 		return;
 	}
 	auto& results = requireFrontendContext().semanticExpressionResults();
 	ExprId id = resolved_it->second.addressability_result_id;
 	if (!id) {
-		const auto slot = getSlot(static_cast<const void*>(&node));
+		const auto slot = getSlot(node);
 		if (slot.has_value()) {
 			id = slot->expression_result_id;
 		}
@@ -11453,8 +11519,7 @@ void SemanticAnalysis::publishThrowOperandType(const ASTNode& operand) {
 	if (!canonical_operand_type) {
 		return;
 	}
-	const void* key = getExpressionKey(operand);
-	SemanticSlot slot = getSlot(key).value_or(SemanticSlot{});
+	SemanticSlot slot = getSlot(operand).value_or(SemanticSlot{});
 	if (!slot.has_type()) {
 		if (const CanonicalTypeId inferred_type_id = inferExpressionType(operand)) {
 			slot.type_id = inferred_type_id;
@@ -11488,7 +11553,7 @@ void SemanticAnalysis::publishThrowOperandType(const ASTNode& operand) {
 	result.flags = SemanticExprFlags::IsResultPublished | SemanticExprFlags::IsThrowOperandPublished;
 	SemanticSlot published = slot;
 	published.expression_result_id = results.publish(result);
-	setSlot(key, published);
+	setSlot(operand, published);
 }
 
 namespace {
@@ -11649,7 +11714,7 @@ const SemanticConstructorSelectionFact* SemanticAnalysis::findPublishedConstruct
 	if (!init_expr.is<ExpressionNode>()) {
 		return nullptr;
 	}
-	const auto slot = getSlot(getExpressionKey(init_expr));
+	const auto slot = getSlot(init_expr);
 	if (!slot.has_value() || !slot->expression_result_id) {
 		return nullptr;
 	}
@@ -11670,9 +11735,8 @@ void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, c
 	if (!init_expr.is<ExpressionNode>() || details.winner == nullptr) {
 		return;
 	}
-	const void* key = getExpressionKey(init_expr);
 	auto& results = requireFrontendContext().semanticExpressionResults();
-	SemanticSlot slot = getSlot(key).value_or(SemanticSlot{});
+	SemanticSlot slot = getSlot(init_expr).value_or(SemanticSlot{});
 	if (!slot.has_type()) {
 		slot.type_id = target_type_id ? target_type_id : source_type_id;
 	}
@@ -11684,7 +11748,7 @@ void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, c
 	result.flags = SemanticExprFlags::IsResultPublished | SemanticExprFlags::IsInitializerConstructorPublished;
 	if (!slot.expression_result_id) {
 		slot.expression_result_id = results.publish(result);
-		setSlot(key, slot);
+		setSlot(init_expr, slot);
 	} else {
 		SemanticExprInfo* existing = results.findMutable(slot.expression_result_id);
 		if (existing == nullptr) {
@@ -11872,9 +11936,6 @@ void SemanticAnalysis::invalidatePublishedResultsAfter(ExprId mark) {
 			id = {};
 		}
 	};
-	for (auto& entry : semantic_slots_) {
-		clear_stale(entry.second.expression_result_id);
-	}
 	for (auto& entry : resolved_qualified_identifier_table_) {
 		clear_stale(entry.second.addressability_result_id);
 	}
@@ -11912,56 +11973,96 @@ void SemanticAnalysis::retirePublishedResult(ExprId id) {
 	requireFrontendContext().newExpressionInitializerFacts().erase(id);
 }
 
-void SemanticAnalysis::setSlot(const void* key, const SemanticSlot& slot) {
+void SemanticAnalysis::setSlotBySyntaxHandle(const void* handle, const SemanticSlot& slot) {
+	if (handle == nullptr) {
+		throw InternalError("semantic slot: null expression syntax handle");
+	}
+	auto& results = requireFrontendContext().semanticExpressionResults();
+	const auto it = expression_handle_bridge_.find(handle);
+	const bool had_previous = it != expression_handle_bridge_.end();
+	const ExprId current_id = had_previous ? it->second : ExprId{};
 	SemanticSlot stored = slot;
-	const auto existing = semantic_slots_.find(key);
 	if (!stored.expression_result_id) {
-		// Slot refreshes (type annotation, conversion, cast selection) must not
-		// orphan the arena facts already published for this expression. The ExprId
-		// arena is the authority; the slot only carries its handle, so a refresh
-		// reuses that handle instead of minting a second record.
-		if (existing != semantic_slots_.end()) {
-			stored.expression_result_id = existing->second.expression_result_id;
-		}
+		// A refresh (type annotation, conversion, cast selection) keeps the record
+		// this handle already resolves to instead of minting a second identity.
+		stored.expression_result_id = current_id;
 	}
-	if (existing != semantic_slots_.end() && existing->second.expression_result_id && existing->second.expression_result_id != stored.expression_result_id) {
-		// A genuinely different result replaces the slot's old handle. Retire the
-		// old record before the pointer-keyed slot stops reaching it; otherwise its
-		// authority flags and ExprId-keyed facts would linger unreachable.
-		retirePublishedResult(existing->second.expression_result_id);
+	bool published_new_record = false;
+	if (!stored.expression_result_id || results.find(stored.expression_result_id) == nullptr) {
+		// The first annotation for a handle, or a stale handle from another arena,
+		// needs a fresh pinned record. No semantic value is stored in the bridge.
+		SemanticExprInfo info;
+		info.type_id = slot.type_id;
+		info.cast_info_index = slot.cast_info_index;
+		info.value_category = slot.value_category;
+		stored.expression_result_id = results.publish(info);
+		published_new_record = true;
 	}
-	if (stored.expression_result_id) {
-		SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().findMutable(stored.expression_result_id);
-		if (published == nullptr) {
-			semantic_slots_[key] = stored;
-			return;
+	if (current_id && current_id != stored.expression_result_id) {
+		// A genuinely different result replaces the old handle. Journal the old
+		// record so rollback can restore it, then retire its facts before the
+		// bridge stops reaching it so no authority lingers unreachable.
+		if (const SemanticExprInfo* old = results.find(current_id); old != nullptr) {
+			ExpressionSlotJournalEntry entry;
+			entry.kind = ExpressionSlotJournalEntry::Kind::Record;
+			entry.record_id = current_id;
+			entry.previous_info = *old;
+			expression_slot_journal_.push_back(entry);
 		}
-		const bool slot_type_is_local = stored.type_id && stored.type_id.value <= type_context_.size();
-		if (!slot_type_is_local) {
-			published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
-		}
-		if (published->type_id != stored.type_id || published->cast_info_index != stored.cast_info_index || published->value_category != stored.value_category) {
-			// A conversion refreshes the converted type, cast, and category but
-			// never changes the expression's own category, so the published result
-			// stays authoritative and its source category remains valid. Dedicated
-			// publishers re-establish the operator, constructor, or throw-operand
-			// flag when their fact still applies to the refreshed slot.
-			published->type_id = slot_type_is_local ? stored.type_id : CanonicalTypeId{};
-			published->cast_info_index = stored.cast_info_index;
-			published->value_category = stored.value_category;
-			published->flags = clearFlag(published->flags, SemanticExprFlags::IsOperatorResultPublished);
-			published->flags = clearFlag(published->flags, SemanticExprFlags::IsInitializerConstructorPublished);
-			published->flags = clearFlag(published->flags, SemanticExprFlags::IsThrowOperandPublished);
-			published->initializer_constructor_cast_info_index = {};
-			published->throw_operand_type_id = {};
-			requireFrontendContext().constructorSelectionFacts().erase(stored.expression_result_id);
-			// Allocation facts describe the new-expression's own allocated object,
-			// not its converted result: a later cast or value-category refresh must
-			// not drop them. Rollback and re-normalization are the invalidation
-			// points for this table.
-		}
+		retirePublishedResult(current_id);
 	}
-	semantic_slots_[key] = stored;
+	if (!had_previous || current_id != stored.expression_result_id) {
+		ExpressionSlotJournalEntry entry;
+		entry.handle = handle;
+		entry.previous_id = current_id;
+		entry.had_previous = had_previous;
+		expression_slot_journal_.push_back(entry);
+		expression_handle_bridge_[handle] = stored.expression_result_id;
+	}
+	SemanticExprInfo* published = results.findMutable(stored.expression_result_id);
+	if (published == nullptr) {
+		return;
+	}
+	const bool slot_type_is_local = stored.type_id && stored.type_id.value <= type_context_.size();
+	const bool fields_differ = published->type_id != stored.type_id || published->cast_info_index != stored.cast_info_index ||
+		published->value_category != stored.value_category;
+	if (!published_new_record && (!slot_type_is_local || fields_differ)) {
+		ExpressionSlotJournalEntry entry;
+		entry.kind = ExpressionSlotJournalEntry::Kind::Record;
+		entry.record_id = stored.expression_result_id;
+		entry.previous_info = *published;
+		expression_slot_journal_.push_back(entry);
+	}
+	if (!slot_type_is_local) {
+		published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
+	}
+	if (fields_differ) {
+		// A conversion refreshes the converted type, cast, and category but
+		// never changes the expression's own category, so the published result
+		// stays authoritative and its source category remains valid. Dedicated
+		// publishers re-establish the operator, constructor, or throw-operand
+		// flag when their fact still applies to the refreshed slot.
+		published->type_id = slot_type_is_local ? stored.type_id : CanonicalTypeId{};
+		published->cast_info_index = stored.cast_info_index;
+		published->value_category = stored.value_category;
+		published->flags = clearFlag(published->flags, SemanticExprFlags::IsOperatorResultPublished);
+		published->flags = clearFlag(published->flags, SemanticExprFlags::IsInitializerConstructorPublished);
+		published->flags = clearFlag(published->flags, SemanticExprFlags::IsThrowOperandPublished);
+		published->initializer_constructor_cast_info_index = {};
+		published->throw_operand_type_id = {};
+		requireFrontendContext().constructorSelectionFacts().erase(stored.expression_result_id);
+		// Allocation facts describe the new-expression's own allocated object,
+		// not its converted result: a later cast or value-category refresh must
+		// not drop them. Rollback and re-normalization are the invalidation
+		// points for this table.
+	}
+}
+
+void SemanticAnalysis::setSlot(const ASTNode& node, const SemanticSlot& slot) {
+	if (!node.is<ExpressionNode>()) {
+		throw InternalError("semantic slot: node is not an expression");
+	}
+	setSlotBySyntaxHandle(static_cast<const void*>(&node.as<ExpressionNode>()), slot);
 }
 
 CastInfoIndex SemanticAnalysis::allocateCastInfo(const ImplicitCastInfo& info) {
@@ -12180,7 +12281,7 @@ CanonicalTypeId SemanticAnalysis::inferExpressionResultCallType(const CallExprNo
 	std::vector<const CallExprNode*> pending{&call};
 	ASTNode receiver = call.receiver();
 	while (receiver.is<CallExprNode>() && isExpressionResultCall(receiver.as<CallExprNode>())) {
-		const auto slot = getSlot(getExpressionKey(receiver));
+		const auto slot = getSlot(receiver);
 		if (slot.has_value() && slot->has_type()) {
 			break;
 		}
@@ -12225,7 +12326,7 @@ CanonicalTypeId SemanticAnalysis::inferExpressionType(const ASTNode& node) {
 		}
 
 		if (!bypass_slot_cache) {
-			if (auto slot = getSlot(getExpressionKey(node)); slot.has_value() && slot->has_type()) {
+			if (auto slot = getSlot(node); slot.has_value() && slot->has_type()) {
 				return slot->type_id;
 			}
 		}
@@ -12463,7 +12564,7 @@ CanonicalTypeId SemanticAnalysis::inferExpressionType(const ASTNode& node) {
 				const bool first_is_index = isCanonicalSubscriptIndex(canonical_types, first_desc);
 				const CanonicalTypeId array_type_id = first_is_index ? second_type_id : first_type_id;
 				const CanonicalTypeDesc& array_desc = type_context_.get(array_type_id);
-				if (const auto subscript_slot = getSlot(&e); subscript_slot.has_value() && subscript_slot->has_type()) {
+				if (const auto subscript_slot = getSlotBySyntaxHandle(&e); subscript_slot.has_value() && subscript_slot->has_type()) {
 					return subscript_slot->type_id;
 				}
 				const ASTNode& array_operand = first_is_index ? e.right_expr() : e.left_expr();
@@ -13305,7 +13406,7 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::buildOverloadResolutionArgTyp
 	}
 	if (const CanonicalTypeId inferred_id = inferExpressionType(arg)) {
 		CanonicalTypeId argument_type_id = inferred_id;
-		if (const auto slot = getSlot(getExpressionKey(arg)); slot.has_value() && slot->has_cast()) {
+		if (const auto slot = getSlot(arg); slot.has_value() && slot->has_cast()) {
 			const ImplicitCastInfo& cast = cast_info_table_[slot->cast_info_index.value - 1];
 			if (cast.selected_conversion_function != nullptr && cast.source_type_id) {
 				argument_type_id = cast.source_type_id;
@@ -14689,7 +14790,7 @@ bool SemanticAnalysis::annotateSelectedConversionOperator(const ASTNode& expr_no
 	slot.type_id = target_type_id;
 	slot.cast_info_index = idx;
 	slot.value_category = ValueCategory::PRValue;
-	setSlot(getExpressionKey(expr_node), slot);
+	setSlot(expr_node, slot);
 	stats_.slots_filled++;
 	return true;
 }
@@ -14721,10 +14822,9 @@ bool SemanticAnalysis::tryAnnotateExplicitConversionByTypeId(
 	// A cast does not change the operand's own type. Keep the operand's slot type
 	// as the source so re-inference (for example the constant evaluator) still
 	// sees the class type; codegen reads the recorded cast info, not the slot type.
-	const void* key = getExpressionKey(slot_expression);
-	SemanticSlot slot = getSlot(key).value_or(SemanticSlot{});
+	SemanticSlot slot = getSlot(slot_expression).value_or(SemanticSlot{});
 	slot.type_id = source_type_id;
-	setSlot(key, slot);
+	setSlot(slot_expression, slot);
 	return true;
 }
 
@@ -14773,8 +14873,7 @@ bool SemanticAnalysis::annotateConversionImpl(const ASTNode& expr_node, Canonica
 		slot.type_id = target_type_id;
 		slot.cast_info_index = allocateNonUserDefinedCastInfo(expr_type_id, target_type_id, StandardConversionKind::PointerConversion);
 		slot.value_category = ValueCategory::PRValue;
-		const void* key = static_cast<const void*>(&expr_node.as<ExpressionNode>());
-		setSlot(key, slot);
+		setSlot(expr_node, slot);
 		stats_.slots_filled++;
 		return true;
 	}
@@ -14795,8 +14894,7 @@ bool SemanticAnalysis::annotateConversionImpl(const ASTNode& expr_node, Canonica
 			canonical_slot.type_id = target_type_id;
 			canonical_slot.cast_info_index = allocateNonUserDefinedCastInfo(expr_type_id, target_type_id, canonical_plan.kind);
 			canonical_slot.value_category = ValueCategory::PRValue;
-			const void* canonical_key = static_cast<const void*>(&expr_node.as<ExpressionNode>());
-			setSlot(canonical_key, canonical_slot);
+			setSlot(expr_node, canonical_slot);
 			stats_.slots_filled++;
 			return true;
 		}
@@ -14832,7 +14930,7 @@ bool SemanticAnalysis::annotateConversionImpl(const ASTNode& expr_node, Canonica
 					member_slot.type_id = target_type_id;
 					member_slot.cast_info_index = allocateNonUserDefinedCastInfo(expr_type_id, target_type_id, member_plan->kind);
 					member_slot.value_category = ValueCategory::PRValue;
-					setSlot(getExpressionKey(expr_node), member_slot);
+					setSlot(expr_node, member_slot);
 					stats_.slots_filled++;
 					return true;
 				}
@@ -14911,8 +15009,7 @@ bool SemanticAnalysis::annotateConversionImpl(const ASTNode& expr_node, Canonica
 		slot.type_id = target_type_id;
 		slot.cast_info_index = idx;
 		slot.value_category = ValueCategory::PRValue;
-		const void* key = static_cast<const void*>(&expr_node.as<ExpressionNode>());
-		setSlot(key, slot);
+		setSlot(expr_node, slot);
 		stats_.slots_filled++;
 		return true;
 	}
@@ -14961,7 +15058,7 @@ bool SemanticAnalysis::annotateConversionImpl(const ASTNode& expr_node, Canonica
 			slot.type_id = target_type_id;
 			slot.cast_info_index = idx;
 			slot.value_category = ValueCategory::PRValue;
-			setSlot(getExpressionKey(expr_node), slot);
+			setSlot(expr_node, slot);
 			stats_.slots_filled++;
 			return true;
 		}
@@ -15019,8 +15116,7 @@ bool SemanticAnalysis::annotateConversionImpl(const ASTNode& expr_node, Canonica
 		slot.type_id = target_type_id;
 		slot.cast_info_index = idx;
 		slot.value_category = ValueCategory::PRValue;
-		const void* key = static_cast<const void*>(&expr_node.as<ExpressionNode>());
-		setSlot(key, slot);
+		setSlot(expr_node, slot);
 		stats_.slots_filled++;
 		return true;
 	}
@@ -15098,8 +15194,7 @@ bool SemanticAnalysis::annotateConversionImpl(const ASTNode& expr_node, Canonica
 		slot.type_id = target_type_id;
 		slot.cast_info_index = idx;
 		slot.value_category = ValueCategory::PRValue;
-		const void* key = static_cast<const void*>(&expr_node.as<ExpressionNode>());
-		setSlot(key, slot);
+		setSlot(expr_node, slot);
 		stats_.slots_filled++;
 		return true;
 	}
@@ -15196,7 +15291,7 @@ bool SemanticAnalysis::annotateConversionImpl(const ASTNode& expr_node, Canonica
 		slot.type_id = target_type_id;
 		slot.cast_info_index = idx;
 		slot.value_category = ValueCategory::PRValue;
-		setSlot(getExpressionKey(expr_node), slot);
+		setSlot(expr_node, slot);
 		stats_.slots_filled++;
 		return true;
 	}
@@ -15281,8 +15376,7 @@ bool SemanticAnalysis::annotateConversionImpl(const ASTNode& expr_node, Canonica
 					slot.type_id = target_type_id;
 					slot.cast_info_index = idx;
 					slot.value_category = ValueCategory::PRValue;
-					const void* key = static_cast<const void*>(&expr_node.as<ExpressionNode>());
-					setSlot(key, slot);
+					setSlot(expr_node, slot);
 					stats_.slots_filled++;
 					FLASH_LOG(General, Debug,
 							  "SemanticAnalysis: annotated UserDefined alias conversion (",
@@ -15370,8 +15464,7 @@ bool SemanticAnalysis::annotateConversionImpl(const ASTNode& expr_node, Canonica
 		slot2.type_id = target_type_id;
 		slot2.cast_info_index = idx2;
 		slot2.value_category = ValueCategory::PRValue;
-		const void* key2 = static_cast<const void*>(&expr_node.as<ExpressionNode>());
-		setSlot(key2, slot2);
+		setSlot(expr_node, slot2);
 		stats_.slots_filled++;
 		FLASH_LOG(General, Debug, "SemanticAnalysis: annotated ref-stripped conversion ",
 				  static_cast<int>(stripped_desc.category()), " -> ",
@@ -15429,8 +15522,7 @@ bool SemanticAnalysis::annotateConversionImpl(const ASTNode& expr_node, Canonica
 	slot.cast_info_index = idx;
 	slot.value_category = ValueCategory::PRValue;
 
-	const void* key = static_cast<const void*>(&expr_node.as<ExpressionNode>());
-	setSlot(key, slot);
+	setSlot(expr_node, slot);
 	stats_.slots_filled++;
 
 	FLASH_LOG(General, Debug, "SemanticAnalysis: annotated conversion ",
@@ -15816,7 +15908,7 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 	// conversion operator was selected for it. Its slot's type is then the
 	// conversion target, not the source class, so this is not a same-class
 	// copy-initialization (and the earlier annotation must be left intact).
-	if (const auto slot = getSlot(&expr_node.as<ExpressionNode>()); slot.has_value() && slot->has_cast()) {
+	if (const auto slot = getSlot(expr_node); slot.has_value() && slot->has_cast()) {
 		return false;
 	}
 	const CanonicalTypeDesc& source_desc = type_context_.get(arg_type_id);
@@ -15898,12 +15990,11 @@ bool SemanticAnalysis::tryAnnotateSameTypeCopyInitConstructor(const ASTNode& exp
 	cast_info.value_category_after = ValueCategory::PRValue;
 	cast_info.selected_constructor = &ctor;
 	const CastInfoIndex cast_info_index = allocateCastInfo(cast_info);
-	const void* const key = &expr_node.as<ExpressionNode>();
-	SemanticSlot slot = getSlot(key).value_or(SemanticSlot{});
+	SemanticSlot slot = getSlot(expr_node).value_or(SemanticSlot{});
 	slot.type_id = param_type_id;
 	slot.cast_info_index = cast_info_index;
 	slot.value_category = ValueCategory::PRValue;
-	setSlot(key, slot);
+	setSlot(expr_node, slot);
 	stats_.slots_filled++;
 	// Publishing an implicit special member also marks it ODR-used; the call is a
 	// no-op for user-provided constructors, which are emitted from their body.
@@ -16118,8 +16209,7 @@ bool SemanticAnalysis::tryAnnotateCopyInitConvertingConstructor(const ASTNode& e
 					slot.type_id = target_type_id;
 					slot.cast_info_index = idx;
 					slot.value_category = ValueCategory::PRValue;
-					const void* key = static_cast<const void*>(&expr_node.as<ExpressionNode>());
-					setSlot(key, slot);
+					setSlot(expr_node, slot);
 					stats_.slots_filled++;
 					return true;
 				}
@@ -16209,8 +16299,7 @@ bool SemanticAnalysis::tryAnnotateCopyInitConvertingConstructor(const ASTNode& e
 	slot.cast_info_index = idx;
 	slot.value_category = ValueCategory::PRValue;
 
-	const void* key = static_cast<const void*>(&expr_node.as<ExpressionNode>());
-	setSlot(key, slot);
+	setSlot(expr_node, slot);
 	stats_.slots_filled++;
 
 	FLASH_LOG(General, Debug,
@@ -16314,14 +16403,14 @@ void SemanticAnalysis::tryAnnotateVariableInitializationConversion(
 											   ? tryGetTypeInfo(target_desc.type_index)
 											   : nullptr;
 		if (target_type_info && target_type_info->getStructInfo() && init_type_id != target_type_id) {
-			const auto existing_slot = getSlot(init_expr_key);
+			const auto existing_slot = getSlot(init_expr);
 			if (!existing_slot.has_value() || !existing_slot->has_cast()) {
 				queuePendingCopyInitAnnotationRetry();
 			}
 		}
 	}
 
-	if (auto existing_slot = init_expr_key ? getSlot(init_expr_key) : std::optional<SemanticSlot>{};
+	if (auto existing_slot = init_expr_key ? getSlot(init_expr) : std::optional<SemanticSlot>{};
 		existing_slot.has_value() && existing_slot->has_cast()) {
 		return;
 	}
@@ -16439,7 +16528,7 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBinaryOperatorOverload
 		// self-reference paths legitimately produce different canonical shapes.
 		return declaration_result;
 	}
-	const auto slot = getSlot(static_cast<const void*>(&expression_node));
+	const auto slot = getSlotBySyntaxHandle(&expression_node);
 	if (slot.has_value() && slot->expression_result_id) {
 		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsOperatorResultPublished);
 		if (published != nullptr && published->type_id) {
@@ -16490,7 +16579,7 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBinaryOperatorOverload
 }
 
 void SemanticAnalysis::publishResolvedBinaryOperatorResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op) {
-	const auto slot = getSlot(static_cast<const void*>(&node));
+	const auto slot = getSlotBySyntaxHandle(&node);
 	if (!slot.has_value() || !slot->expression_result_id) {
 		return;
 	}
@@ -16727,7 +16816,7 @@ std::optional<SemanticBinaryOperationFacts> SemanticAnalysis::resolveBinaryOpera
 		// unchanged and lhs_id is E1's type.
 		CanonicalTypeId left_type_id = lhs_id;
 		if (bin_op.get_lhs().is<ExpressionNode>()) {
-			const auto lhs_slot = getSlot(static_cast<const void*>(&bin_op.get_lhs().as<ExpressionNode>()));
+			const auto lhs_slot = getSlotBySyntaxHandle(&bin_op.get_lhs().as<ExpressionNode>());
 			if (lhs_slot.has_value() && lhs_slot->cast_info_index) {
 				left_type_id = cast_info_table_[lhs_slot->cast_info_index.value - 1].source_type_id;
 			}
@@ -16745,7 +16834,7 @@ std::optional<SemanticBinaryOperationFacts> SemanticAnalysis::resolveBinaryOpera
 }
 
 void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op) {
-	const auto slot = getSlot(static_cast<const void*>(&node));
+	const auto slot = getSlotBySyntaxHandle(&node);
 	if (!slot.has_value() || !slot->expression_result_id) {
 		return;
 	}
@@ -16785,7 +16874,7 @@ void SemanticAnalysis::publishBinaryOperationFacts(const ExpressionNode& node, c
 }
 
 std::optional<SemanticBinaryOperationFacts> SemanticAnalysis::getPublishedBinaryOperationFacts(const ExpressionNode& node) {
-	const auto slot = getSlot(static_cast<const void*>(&node));
+	const auto slot = getSlotBySyntaxHandle(&node);
 	if (slot.has_value() && slot->expression_result_id) {
 		const SemanticBinaryOperationFacts* facts = requireFrontendContext().binaryOperationFacts().find(slot->expression_result_id);
 		if (facts != nullptr) {
@@ -16828,7 +16917,7 @@ std::optional<SemanticBinaryOperationFacts> SemanticAnalysis::getPublishedBinary
 }
 
 const SemanticNewExpressionFact* SemanticAnalysis::getPublishedNewExpressionFacts(const ExpressionNode& node) const {
-	const auto slot = getSlot(static_cast<const void*>(&node));
+	const auto slot = getSlotBySyntaxHandle(&node);
 	if (slot.has_value() && slot->expression_result_id) {
 		return requireFrontendContext().newExpressionFacts().find(slot->expression_result_id);
 	}
@@ -16836,7 +16925,7 @@ const SemanticNewExpressionFact* SemanticAnalysis::getPublishedNewExpressionFact
 }
 
 void SemanticAnalysis::publishNewExpressionFacts(const ExpressionNode& node, const NewExpressionNode& new_expression) {
-	const auto slot = getSlot(static_cast<const void*>(&node));
+	const auto slot = getSlotBySyntaxHandle(&node);
 	if (!slot.has_value() || !slot->expression_result_id) {
 		throw InternalError("new-expression fact: expression has no published ExprId");
 	}
@@ -16931,7 +17020,7 @@ void SemanticAnalysis::publishNewExpressionFacts(const ExpressionNode& node, con
 }
 
 const SemanticNewExpressionInitializerFact* SemanticAnalysis::getPublishedNewExpressionInitializerFacts(const ExpressionNode& node) const {
-	const auto slot = getSlot(static_cast<const void*>(&node));
+	const auto slot = getSlotBySyntaxHandle(&node);
 	if (slot.has_value() && slot->expression_result_id) {
 		return requireFrontendContext().newExpressionInitializerFacts().find(slot->expression_result_id);
 	}
@@ -16945,7 +17034,7 @@ void SemanticAnalysis::publishNewExpressionInitializerFacts(const ExpressionNode
 	if (hasFlag(ctx.flags, SemanticContextFlags::UnevaluatedOperand)) {
 		return;
 	}
-	const auto slot = getSlot(static_cast<const void*>(&node));
+	const auto slot = getSlotBySyntaxHandle(&node);
 	if (!slot.has_value() || !slot->expression_result_id) {
 		throw InternalError("new-expression initializer plan: expression has no published ExprId");
 	}
@@ -17233,8 +17322,7 @@ void SemanticAnalysis::tryAnnotateBinaryOperandConversions(const BinaryOperatorN
 		slot.type_id = common_type_id;
 		slot.cast_info_index = idx;
 		slot.value_category = ValueCategory::PRValue;
-		const void* key = static_cast<const void*>(&expr_node.as<ExpressionNode>());
-		setSlot(key, slot);
+		setSlot(expr_node, slot);
 		stats_.slots_filled++;
 		return true;
 	};
@@ -17392,8 +17480,7 @@ void SemanticAnalysis::tryAnnotateContextualBool(const ASTNode& expr_node) {
 	slot.cast_info_index = idx;
 	slot.value_category = ValueCategory::PRValue;
 
-	const void* key = static_cast<const void*>(&expr_node.as<ExpressionNode>());
-	setSlot(key, slot);
+	setSlot(expr_node, slot);
 	stats_.slots_filled++;
 }
 
@@ -18174,14 +18261,14 @@ void SemanticAnalysis::tryAnnotateSingleArgConversion(const ASTNode& arg,
 			original_arg_type_id &&
 			original_arg_type_id != param_type_id) {
 			SemanticSlot slot =
-				getSlot(getExpressionKey(arg)).value_or(SemanticSlot{});
+				getSlot(arg).value_or(SemanticSlot{});
 			slot.type_id = param_type_id;
 			slot.cast_info_index = allocateNonUserDefinedCastInfo(
 				original_arg_type_id,
 				param_type_id,
 				StandardConversionKind::PointerConversion);
 			slot.value_category = ValueCategory::PRValue;
-			setSlot(getExpressionKey(arg), slot);
+			setSlot(arg, slot);
 		}
 		return;
 	}
@@ -18216,11 +18303,11 @@ void SemanticAnalysis::tryAnnotateSingleArgConversion(const ASTNode& arg,
 				}
 			}
 			if (plan.is_valid && plan.rank != ConversionRank::UserDefined && plan.kind != StandardConversionKind::None) {
-				SemanticSlot slot = getSlot(getExpressionKey(arg)).value_or(SemanticSlot{});
+				SemanticSlot slot = getSlot(arg).value_or(SemanticSlot{});
 				slot.type_id = param_type_id;
 				slot.cast_info_index = allocateNonUserDefinedCastInfo(arg_type_id, param_type_id, plan.kind);
 				slot.value_category = ValueCategory::PRValue;
-				setSlot(getExpressionKey(arg), slot);
+				setSlot(arg, slot);
 			}
 		}
 	}
@@ -18235,11 +18322,10 @@ void SemanticAnalysis::annotateExpressionTypeSlot(const ASTNode& expr_node,
 	if (!type_id) {
 		return;
 	}
-	const void* key = getExpressionKey(expr_node);
-	SemanticSlot slot = getSlot(key).value_or(SemanticSlot{});
+	SemanticSlot slot = getSlot(expr_node).value_or(SemanticSlot{});
 	slot.type_id = type_id;
 	slot.value_category = value_category;
-	setSlot(key, slot);
+	setSlot(expr_node, slot);
 }
 
 void SemanticAnalysis::annotateResolvedCallResultType(const ASTNode& call_node,
@@ -18399,9 +18485,7 @@ void SemanticAnalysis::ensureResolvedCallArgConversionsComplete(
 			continue;
 		}
 
-		const SemanticSlot slot =
-			getSlot(static_cast<const void*>(&arg.as<ExpressionNode>()))
-				.value_or(SemanticSlot{});
+		const SemanticSlot slot = getSlot(arg).value_or(SemanticSlot{});
 		if (slot.has_cast()) {
 			continue;
 		}
@@ -20556,7 +20640,7 @@ void SemanticAnalysis::tryAnnotateInitListConstructorArgs(
 			const ExpressionNode& initializer_expression = initializer.as<ExpressionNode>();
 			const CanonicalTypeId target_type_id = canonicalizeType(target_type);
 			auto has_exact_target_conversion = [&]() {
-				const auto slot = getSlot(&initializer_expression);
+				const auto slot = getSlotBySyntaxHandle(&initializer_expression);
 				if (!slot.has_value() || !slot->has_cast()) {
 					return false;
 				}

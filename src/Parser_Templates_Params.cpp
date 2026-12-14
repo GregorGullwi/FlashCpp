@@ -6,6 +6,7 @@
 #include "ExpressionStructure.h"
 #include "TypeTraitEvaluator.h"
 #include "CanonicalShapeTelemetry.h"
+#include "ParserTemplateClassShared.h"
 
 namespace {
 bool isBoolResultOperator(std::string_view op) {

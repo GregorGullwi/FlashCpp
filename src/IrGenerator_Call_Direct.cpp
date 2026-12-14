@@ -1608,8 +1608,7 @@ ExprResult AstToIr::generateFunctionCallIr(const CallExprNode& callExprNode, Exp
 				sema_applied_arg_conversion = true;
 			}
 			if (!sema_applied_arg_conversion && argument.is<ExpressionNode>()) {
-				const void* key = &argument.as<ExpressionNode>();
-				const auto slot = sema_.getSlot(key);
+				const auto slot = sema_.getSlot(argument);
 				if (slot.has_value()) {
 					sema_applied_arg_conversion = applySemaAnnotatedArgConversion(*slot);
 				}

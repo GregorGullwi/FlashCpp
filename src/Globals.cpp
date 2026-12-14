@@ -361,8 +361,15 @@ FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& 
 	context.legacy_friend_declaration_rewrite_segment_start_ = context.legacy_friend_declaration_rewrites_.size();
 	context.legacy_variable_declaration_rewrite_segment_start_ = context.legacy_variable_declaration_rewrites_.size();
 	context.legacy_type_specifier_rewrite_segment_start_ = context.legacy_type_specifier_rewrites_.size();
+	size_t expression_slot_journal_count = 0;
+	size_t previous_expression_slot_journal_segment_start = 0;
+	if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
+		expression_slot_journal_count = sema->expressionSlotJournalMark();
+		previous_expression_slot_journal_segment_start = sema->expressionSlotJournalSegmentStart();
+	}
 	return FrontendPublicationJournalMark{context_depth, namespace_depth, legacy_type_registry_depth, context.scope_records_.size(),
-		context.semanticExpressionResults().mark(), context.nrvoFacts().mark(), context.nrvoExitExprIds().size(),
+		context.semanticExpressionResults().mark(), expression_slot_journal_count, previous_expression_slot_journal_segment_start,
+		context.nrvoFacts().mark(), context.nrvoExitExprIds().size(),
 		context.newExpressionInitializerLeaves().size(),
 		context.newExpressionInitializerArguments().size(), gChunkedAnyStorage.size(), context.legacy_qualified_identifier_rewrites_.size(),
 		previous_rewrite_start,
@@ -408,6 +415,9 @@ Parser& validateFrontendPublicationJournal(const FrontendContext& context, const
 
 void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark) {
 	Parser& parser = validateFrontendPublicationJournal(context, mark, false);
+	if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
+		sema->commitExpressionSlotJournal(mark.previous_expression_slot_journal_segment_start);
+	}
 	for (auto it = context.persistent_scope_publication_tables_.rbegin();
 		it != context.persistent_scope_publication_tables_.rend();
 		++it) {
@@ -418,6 +428,9 @@ void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicat
 	parser.discardParserCursor(mark.parser_publication_handle);
 	--context.publication_transaction_depth_;
 	if (context.publication_transaction_depth_ == 0) {
+		if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
+			sema->clearExpressionSlotJournal();
+		}
 		context.legacy_qualified_identifier_rewrites_.clear();
 		context.legacy_qualified_identifier_rewrite_segment_start_ = 0;
 		context.legacy_outer_template_binding_rewrites_.clear();
@@ -498,6 +511,10 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 	// before the arena reuses them for unrelated later publications.
 	if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
 		sema->invalidatePublishedResultsAfter(semantic_mark);
+		// Restore each syntax handle to the ExprId it held before this journal
+		// segment. Handles minted by a discarded probe stop resolving to the
+		// records that rollback just truncated.
+		sema->rollbackExpressionSlotJournal(mark.expression_slot_journal_count);
 	}
 	context.binaryOperationFacts().eraseAfter(semantic_mark);
 	context.constructorSelectionFacts().eraseAfter(semantic_mark);
