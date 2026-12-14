@@ -108,8 +108,13 @@ def check_guards():
     body = parser_class[start:parser_class.index("// Check for out-of-line member class definition", start)]
     if "findPrimaryForSpecializationIdentity(specialization_qi)" not in body or "findPrimaryClassTemplateForStamping" not in body:
         raise RuntimeError("full specialization stamping must resolve the namespace primary first")
-    if parser_class.count("publishExactClassSpecializationIdentity(requireFrontendContext(), primary,") != 2:
+    if parser_class.count("registerExactClassSpecializationWithIdentity(requireFrontendContext(), specialization_qi, primary,") != 2:
         raise RuntimeError("specialization publication must reuse the primary resolved for stamping")
+    helper = read_text(ROOT / "src/ParserTemplateClassShared.h")
+    start = helper.index("inline void registerExactClassSpecializationWithIdentity(")
+    body = helper[start:helper.index("\n}", start)]
+    if "gTemplateRegistry.registerSpecialization" not in body or "publishExactClassSpecializationIdentity" not in body:
+        raise RuntimeError("exact specialization registration and identity publication must share one helper")
     # Global-namespace primaries are published under the global namespace owner;
     # skipping them leaves global exact specializations out of the identity registry.
     start = parser_class.index("const TemplateClassDeclarationNode* Parser::findPrimaryForSpecializationIdentity(")
@@ -138,17 +143,51 @@ def check_guards():
     body = instantiation[start:instantiation.index("canonical_transaction.commit();", start)]
     if re.search(r"\bvalueIdentity\s*\(|argument\.template_name_handle|\bmakeInstantiationKey\s*\(", body):
         raise RuntimeError("class instantiation cache rebuilds identity from projections")
+    # The class instantiation cache prefers a context-owned entry keyed by the
+    # canonical specialization TypeId. A spelling, a generated name, an AST
+    # address or a flattened projection must not enter that key, and the flat
+    # process-global key may only remain as a documented compatibility path.
+    inst_body = re.sub(r"//[^\n]*", "", instantiation)
+    start = inst_body.index("const std::optional<TypeId> canonical_instantiation_key =")
+    gate_start = inst_body.index("const bool canonical_args_keyable =")
+    gate_body = inst_body[gate_start:inst_body.index(";", gate_start)]
+    if "templateTypeArgHasUnkeyableDeclarator" not in gate_body or "std::none_of" not in gate_body:
+        raise RuntimeError("canonical cache key must fail closed for structurally modified argument declarators")
+    key_body = inst_body[start:inst_body.index(";", inst_body.index("tryBuildRequestClassSpecializationKeyWithOwner", start))]
+    if "canonical_args_keyable" not in key_body:
+        raise RuntimeError("canonical cache key must require every argument to be faithfully keyable")
+    if re.search(r"StringHandle|TypeIndex|valueIdentity|\$hash|raw_pointer|makeInstantiationKey", key_body):
+        raise RuntimeError("canonical instantiation identity must be built from the published primary and converted arguments")
+    if inst_body.count(".findInstantiation(*canonical_instantiation_key)") != 2 or inst_body.count("publishInstantiation(\n") != 2:
+        raise RuntimeError("class instantiation cache must read and publish context-owned canonical identity")
+    helper = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/ParserTemplateClassShared.h"))
+    start = helper.index("inline bool templateTypeArgHasUnkeyableDeclarator(")
+    body = helper[start:helper.index("\n}", start)]
+    for field in ("pointer_depth", "pointer_cv_qualifiers", "ref_qualifier", "is_array", "pointee_array_declarator",
+                  "ordered_declarator", "member_pointer_kind", "cv_qualifier", "hasFunctionSignature"):
+        if field not in body:
+            raise RuntimeError("unkeyable declarator guard lost a structural field: " + field)
     # Item 5 gate: a flat selection is accepted only on canonical identity. A
     # spelling, a flat projection or an unconditional accept must not re-enter.
     gate = read_text(ROOT / "src/ParserTemplateClassShared.h")
     start = gate.index("inline bool specializationSelectionAllowedByCanonicalIdentity(")
     body = gate[start:gate.index("\n}", start)]
-    if "canonicalSpecializationSelectionAllowed" not in body or re.search(r"StringHandle|valueIdentity|TypeIndex|template_name", body):
-        raise RuntimeError("exact selection gate must compare canonical specialization ids")
+    if "canonicalSpecializationOwnerShapeAllows" not in body or re.search(r"StringHandle|valueIdentity|TypeIndex|template_name", body):
+        raise RuntimeError("exact selection gate must compare canonical specialization ids and owner shape")
+    if "return canonicalSpecializationOwnerShapeAllows(table, request_key, *declaration_key);" not in body:
+        raise RuntimeError("exact selection gate must delegate the decision to the canonical owner-shape comparison")
+    start = gate.index("inline bool exactSpecializationSelectionAllowedByCanonicalIdentity(")
+    body = gate[start:gate.index("\n}", start)]
+    if "tryBuildRequestClassSpecializationKey" not in body or "specializationSelectionAllowedByCanonicalIdentity" not in body:
+        raise RuntimeError("combined exact gate must build the request key and apply the canonical selection gate")
+    if "return specializationSelectionAllowedByCanonicalIdentity(table, request_key.value_or(TypeId{}), selected);" not in body:
+        raise RuntimeError("combined exact gate must pass the built request key to the selection gate")
     start = gate.index("inline bool specializationPatternMatchesCanonicalPrimary(")
     body = gate[start:gate.index("\n}", start)]
     if "template_decl_id()" not in body or re.search(r"StringHandle|valueIdentity|TypeIndex", body):
         raise RuntimeError("pattern selection gate must compare published primary ids")
+    if "return pattern_primary == request_primary->template_decl_id();" not in body:
+        raise RuntimeError("pattern selection gate must decide on the published primary ids")
     if "partial_specialization_environment()" not in body or "classPartialEnvironmentPrimary" not in body:
         raise RuntimeError("partial selection gate must recover the primary from the published partial environment")
     # A gated-out flat match must be replaced by the context-owned identity lookup.
@@ -170,8 +209,16 @@ def check_guards():
     registry = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/FrontendContext.h"))
     start = registry.index("class ContextSpecializationRegistry {")
     body = registry[start:registry.index("\n};", start)]
-    if "TypeId key" not in body or re.search(r"StringHandle|TypeIndex|raw_pointer|\$hash", body):
+    if "TypeId key" not in body or re.search(r"StringHandle|raw_pointer|\$hash", body):
         raise RuntimeError("context specialization registry must key by canonical TypeId")
+    # Both maps are keyed by the canonical TypeId's numeric value. A TypeIndex is
+    # only a stored result of an instantiation, never a lookup or key component.
+    maps_keyed_by_id = ("std::unordered_map<uint32_t, ASTNode>" in body and
+                        "std::unordered_map<uint32_t, CachedInstantiation>" in body)
+    if re.search(r"unordered_map<\s*(?!uint32_t)", body) or not maps_keyed_by_id:
+        raise RuntimeError("context specialization registry maps must be keyed by the canonical TypeId value")
+    if re.search(r"findInstantiation\([^)]*TypeIndex|publishInstantiation\([^,]+,[^,]+,[^)]*TypeIndex\s+key", body):
+        raise RuntimeError("instantiation identity must not be keyed by a flattened TypeIndex")
     decls = read_text(ROOT / "src/TemplateDeclTable.h")
     start = decls.index("std::optional<TemplateDeclId> classPartialEnvironmentPrimary(")
     body = decls[start:decls.index("\n\t}", start)]
@@ -412,6 +459,17 @@ def main():
                 "selection_gate_accepts_everything",
                 "return request_key == declaration_key;",
                 "return true;"),
+            # The wrapper gates and their owner-shape comparison must also be
+            # behaviorally exercised by the native regression. An unconditional
+            # accept or a dropped owner-shape check must be rejected.
+            run_gate_mutation(
+                "selection_owner_shape_accepts_everything",
+                "return canonicalSpecializationSelectionAllowed(request_key, declaration_key);",
+                "return true;"),
+            run_gate_mutation(
+                "selection_owner_shape_ignores_owner",
+                "if (request_has_owner != declaration_has_owner) {\n\t\treturn true;\n\t}",
+                "if (false && request_has_owner != declaration_has_owner) {\n\t\treturn true;\n\t}"),
         ]
         original = read_text(IMPL)
         mutations = {

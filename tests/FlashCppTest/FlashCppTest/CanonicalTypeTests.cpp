@@ -3641,6 +3641,131 @@ TEST_CASE("Context-owned specialization identity registry keys by published decl
 	CHECK(isolated.specializationIdentities().size() == 0);
 }
 
+TEST_CASE("Context specialization registry seals committed prefixes and rejects stale marks") {
+	ContextSpecializationRegistry registry;
+	CanonicalTypeTable table;
+	TypeSpecifierNode first_tag(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	TypeSpecifierNode second_tag(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	const ASTNode first_declaration(&first_tag);
+	const ASTNode second_declaration(&second_tag);
+	const TemplateDeclId primary{94011};
+	const TemplateDeclId other_primary{94012};
+	const TypeId integer = table.builtin(CanonicalBuiltinKind::Int);
+	const CanonicalTemplateArgument args[] = {CanonicalTemplateArgument::makeType(integer)};
+	const TypeId one_key = table.templateSpecialization(primary, args);
+	const TypeId two_key = table.templateSpecialization(other_primary, args);
+
+	// A nested commit stays provisional until the outer transaction commits, and
+	// the inner depth cannot be reused as a mark afterwards.
+	const size_t outer = registry.beginTransaction();
+	registry.publish(one_key, first_declaration);
+	const size_t inner = registry.beginTransaction();
+	registry.publish(two_key, second_declaration);
+	registry.commitTransaction(inner);
+	CHECK(registry.find(one_key)->raw_pointer() == first_declaration.raw_pointer());
+	CHECK(registry.find(two_key)->raw_pointer() == second_declaration.raw_pointer());
+	CHECK_THROWS_AS(registry.rollbackTransaction(inner), InternalError);
+	CHECK(registry.find(two_key).has_value());
+	registry.rollbackTransaction(outer);
+	CHECK_FALSE(registry.find(one_key).has_value());
+	CHECK_FALSE(registry.find(two_key).has_value());
+
+	// Committing the outermost transaction clears the journal, so a later
+	// speculative rollback cannot undo the committed entry and a stale depth is
+	// rejected by the nesting check.
+	const size_t committed = registry.beginTransaction();
+	registry.publish(one_key, first_declaration);
+	registry.commitTransaction(committed);
+	CHECK_THROWS_AS(registry.rollbackTransaction(committed), InternalError);
+	const size_t speculative = registry.beginTransaction();
+	registry.publish(two_key, second_declaration);
+	registry.rollbackTransaction(speculative);
+	CHECK(registry.find(one_key)->raw_pointer() == first_declaration.raw_pointer());
+	CHECK_FALSE(registry.find(two_key).has_value());
+}
+
+TEST_CASE("Context-owned instantiation cache keys by canonical specialization identity") {
+	FrontendContext frontend;
+	ContextSpecializationRegistry& registry = frontend.specializationIdentities();
+	CanonicalTypeTable& table = frontend.canonicalTypes();
+	TypeSpecifierNode first_tag(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	TypeSpecifierNode second_tag(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+	const ASTNode first_declaration(&first_tag);
+	const ASTNode second_declaration(&second_tag);
+	const TypeIndex first_type{101, TypeCategory::Struct};
+	const TypeIndex second_type{102, TypeCategory::Struct};
+
+	const TemplateDeclId primary{94101};
+	const TemplateDeclId other_primary{94102};
+	const TypeId integer = table.builtin(CanonicalBuiltinKind::Int);
+	const CanonicalTemplateArgument args[] = {CanonicalTemplateArgument::makeType(integer)};
+	const TypeId key = table.templateSpecialization(primary, args);
+	const TypeId other_key = table.templateSpecialization(other_primary, args);
+	const TypeId owner = table.templateSpecialization(other_primary, std::span<const CanonicalTemplateArgument>{});
+	const TypeId member_key = table.memberTemplateSpecialization(primary, owner, args);
+
+	CHECK_FALSE(registry.findInstantiation(key).has_value());
+	registry.publishInstantiation(key, first_declaration, first_type);
+	registry.publishInstantiation(other_key, second_declaration, second_type);
+	registry.publishInstantiation(member_key, second_declaration, second_type);
+	REQUIRE(registry.findInstantiation(key).has_value());
+	CHECK(registry.findInstantiation(key)->declaration.raw_pointer() == first_declaration.raw_pointer());
+	CHECK(registry.findInstantiation(key)->class_type.index() == first_type.index());
+	CHECK(registry.instantiationCount() == 3);
+	CHECK(registry.findInstantiation(member_key)->declaration.raw_pointer() == second_declaration.raw_pointer());
+
+	// A speculative instantiation is discarded on rollback; the retry reuses the
+	// same canonical key without borrowing another declaration's cache entry.
+	const size_t mark = registry.beginTransaction();
+	registry.publishInstantiation(key, second_declaration, second_type);
+	CHECK(registry.findInstantiation(key)->declaration.raw_pointer() == second_declaration.raw_pointer());
+	registry.rollbackTransaction(mark);
+	CHECK(registry.findInstantiation(key)->declaration.raw_pointer() == first_declaration.raw_pointer());
+	CHECK(registry.instantiationCount() == 3);
+
+	// Cache storage is context-owned: a second frontend never observes these keys.
+	FrontendContext isolated;
+	CHECK_FALSE(isolated.specializationIdentities().findInstantiation(key).has_value());
+	CHECK(isolated.specializationIdentities().instantiationCount() == 0);
+}
+
+TEST_CASE("Template declaration reverse lookups are independent of publication order") {
+	const StringHandle alpha = StringTable::getOrInternStringHandle("Alpha");
+	const StringHandle beta = StringTable::getOrInternStringHandle("Beta");
+	const OwnerId owner_alpha{1};
+	const OwnerId owner_beta{2};
+	CanonicalTypeTable types;
+	const TypeId pattern = types.builtin(CanonicalBuiltinKind::Int);
+
+	TemplateDeclTable forward;
+	const TemplateDeclId alpha_primary = forward.publishPrimaryClassTemplate(owner_alpha, alpha);
+	const TemplateDeclId beta_primary = forward.publishPrimaryClassTemplate(owner_beta, beta);
+	const TemplateDeclId alpha_alias = forward.publishPrimaryAliasTemplate(owner_alpha, alpha);
+	const TemplateDeclId beta_alias = forward.publishPrimaryAliasTemplate(owner_beta, beta);
+	const TemplateDeclId alpha_environment = forward.publishClassPartialEnvironment(alpha_primary, pattern, StringHandle{});
+	const TemplateDeclId beta_environment = forward.publishClassPartialEnvironment(beta_primary, pattern, StringHandle{});
+
+	TemplateDeclTable reverse;
+	const TemplateDeclId beta_alias_reverse = reverse.publishPrimaryAliasTemplate(owner_beta, beta);
+	const TemplateDeclId beta_primary_reverse = reverse.publishPrimaryClassTemplate(owner_beta, beta);
+	const TemplateDeclId alpha_alias_reverse = reverse.publishPrimaryAliasTemplate(owner_alpha, alpha);
+	const TemplateDeclId alpha_primary_reverse = reverse.publishPrimaryClassTemplate(owner_alpha, alpha);
+	const TemplateDeclId beta_environment_reverse = reverse.publishClassPartialEnvironment(beta_primary_reverse, pattern, StringHandle{});
+	const TemplateDeclId alpha_environment_reverse = reverse.publishClassPartialEnvironment(alpha_primary_reverse, pattern, StringHandle{});
+
+	CHECK(forward.primaryClassTemplateOwner(alpha_primary) == owner_alpha);
+	CHECK(forward.primaryClassTemplateOwner(beta_primary) == owner_beta);
+	CHECK(reverse.primaryClassTemplateOwner(alpha_primary_reverse) == owner_alpha);
+	CHECK(reverse.primaryClassTemplateOwner(beta_primary_reverse) == owner_beta);
+	CHECK(forward.primaryAliasTemplateOwner(alpha_alias) == owner_alpha);
+	CHECK(reverse.primaryAliasTemplateOwner(alpha_alias_reverse) == owner_alpha);
+	CHECK(reverse.primaryAliasTemplateOwner(beta_alias_reverse) == owner_beta);
+	CHECK(forward.classPartialEnvironmentPrimary(alpha_environment) == alpha_primary);
+	CHECK(forward.classPartialEnvironmentPrimary(beta_environment) == beta_primary);
+	CHECK(reverse.classPartialEnvironmentPrimary(alpha_environment_reverse) == alpha_primary_reverse);
+	CHECK(reverse.classPartialEnvironmentPrimary(beta_environment_reverse) == beta_primary_reverse);
+}
+
 TEST_CASE("Full specialization selection uses the stamped resolved primary") {
 	FrontendContext frontend;
 	CanonicalTypeTable& table = frontend.canonicalTypes();

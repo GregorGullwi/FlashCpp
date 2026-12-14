@@ -2477,8 +2477,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 
 				// Register the specialization with the template registry and publish its
 				// context-owned identity under the same resolved primary used for stamping.
-				gTemplateRegistry.registerSpecialization(specialization_qi, template_args.toVector(), struct_node);
-				publishExactClassSpecializationIdentity(requireFrontendContext(), primary, template_args, TypeId{}, struct_node);
+				registerExactClassSpecializationWithIdentity(requireFrontendContext(), specialization_qi, primary, template_args, struct_node);
 
 				FLASH_LOG_FORMAT(Templates, Trace, "Registered forward declaration for specialization: {}",
 								 StringTable::getStringView(instantiated_name));
@@ -3736,8 +3735,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				// Full specialization: exact match on concrete arguments. Publish the
 				// context-owned identity from the same resolved primary used for stamping,
 				// so a gated-out flat match can be replaced by this declaration.
-				gTemplateRegistry.registerSpecialization(specialization_qi, template_args.toVector(), struct_node);
-				publishExactClassSpecializationIdentity(requireFrontendContext(), primary, template_args, TypeId{}, struct_node);
+				registerExactClassSpecializationWithIdentity(requireFrontendContext(), specialization_qi, primary, template_args, struct_node);
 			} else {
 				// Partial specialization: register as a pattern for matching
 				gTemplateRegistry.registerSpecializationPattern(

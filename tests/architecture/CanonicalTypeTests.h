@@ -270,6 +270,26 @@ inline void checkSpecializationSelectionGate() {
 	TypeId unpublishable{};
 	require(canonicalSpecializationSelectionAllowed(int_key, unpublishable));
 	require(canonicalSpecializationSelectionAllowed(unpublishable, const_int_key));
+
+	// The wrapper's owner-shape comparison is a separate, natively testable
+	// decision. Two plain or two member specializations are comparable; a member
+	// against a plain one leaves the flat result authoritative. Distinct
+	// declarations under one owner and distinct owners stay rejected.
+	const TypeId owner = table.templateSpecialization(other_primary, std::span<const CanonicalTemplateArgument>{});
+	const TypeId member_key = table.memberTemplateSpecialization(primary, owner, int_args);
+	const TypeId member_other_decl = table.memberTemplateSpecialization(other_primary, owner, int_args);
+	const TypeId other_owner = table.templateSpecialization(primary, std::span<const CanonicalTemplateArgument>{});
+	const TypeId member_other_owner = table.memberTemplateSpecialization(primary, other_owner, int_args);
+	require(canonicalSpecializationOwnerShapeAllows(table, int_key, int_key));
+	require(!canonicalSpecializationOwnerShapeAllows(table, int_key, const_int_key));
+	require(canonicalSpecializationOwnerShapeAllows(table, int_key, member_key));
+	require(canonicalSpecializationOwnerShapeAllows(table, member_key, int_key));
+	require(member_key != member_other_decl);
+	require(!canonicalSpecializationOwnerShapeAllows(table, member_key, member_other_decl));
+	require(member_key != member_other_owner);
+	require(!canonicalSpecializationOwnerShapeAllows(table, member_key, member_other_owner));
+	require(canonicalSpecializationOwnerShapeAllows(table, member_key, member_key));
+	require(canonicalSpecializationOwnerShapeAllows(table, unpublishable, member_key));
 }
 
 inline void checkPublishedValueLifetime() {

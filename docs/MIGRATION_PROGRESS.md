@@ -94,9 +94,14 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    reuse one specialization. Distinct declaration targets must stay separate.
    Exact and partial selection gate a flat match on the context-owned canonical
    identity when both sides publish one, and a rejected exact match now has a
-   context-owned identity-keyed replacement lookup. The process-global registry
-   still has only the flat key and its caches remain boundary-6 work, so item 5
-   stays open. [Implementation plan](2026-12-13-specialization-key-migration-plan.md)
+   context-owned identity-keyed replacement lookup. The class-template
+   instantiation cache now prefers a context-owned entry keyed by the canonical
+   specialization `TypeId` (published `TemplateDeclId` plus converted argument
+   links) for concrete, non-template-owned requests; the flat process-global key
+   is a documented compatibility path for shapes that cannot publish. The
+   process-global registry still owns `specializations_`, `instantiations_` and
+   `InstantiationQueue` flat storage, so item 5 stays open.
+   [Implementation plan](2026-12-13-specialization-key-migration-plan.md)
    and [remaining gaps](KNOWN_ISSUES.md#specialization-selection-still-depends-on-the-flat-registry-key).
 6. [ ] **Retire transitional storage.** Remove redundant source projections
    once canonical arguments own identity. Verify that no consumer reconstructs

@@ -170,20 +170,40 @@ rollback, and context isolation; the `_ret0` regression covers the same source
 shapes. Architecture guards reject spelling, projection, and `$hash` keys in the
 new lookup and registry code.
 
-Remaining: `TemplateRegistry::specializations_`, `instantiations_`,
-`InstantiationQueue`, and `TemplateDeclTable` are still process-global and flat;
-the new context-owned registry covers only exact-selection replacement. Generated
-`$hash` and `$pattern` names still collide when two distinct specializations use
-the same unqualified spelling and arguments, which can mask a correct selection;
-see [KNOWN_ISSUES](../KNOWN_ISSUES.md). Item 5 stays unchecked until those caches
-migrate.
+The class-template instantiation cache now reads and publishes a context-owned
+entry keyed by the canonical specialization `TypeId` before the flat key, for
+concrete requests whose primary publishes identity. The same depth-validated
+journal now covers declarations and cached instantiations, so speculative cache
+entries roll back with the frontend transaction and a committed prefix cannot be
+undone by a stale mark. The two full-specialization publication sites share one
+helper and `TemplateDeclTable` reverse lookups use an id-to-key index.
+Native mutation builds now exercise the wrapper's owner-shape decision, and
+end-to-end regressions cover plain-versus-member shapes, two member
+specializations under one owner, partials under different primaries, and
+reversed use order with mixed native widths, structs and templates.
+
+Remaining: `TemplateRegistry::specializations_`, `instantiations_` and
+`InstantiationQueue` keep their flat process-global storage as a compatibility
+path for unresolved arguments, template-owned names and concrete values without
+a published binding; retiring that path and the generated `$hash`/`$pattern`
+names (which still collide for same-spelled, same-argument specializations) is
+boundary-6 work. Generated `$hash` and `$pattern` names still collide when two
+distinct specializations use the same unqualified spelling and arguments, which
+can mask a correct selection; see [KNOWN_ISSUES](../KNOWN_ISSUES.md). Item 5
+stays unchecked until those caches migrate.
 
 ### Remaining work explicitly out of this slice
 
-- Key `TemplateRegistry::specializations_` / `instantiations_`,
-  `InstantiationQueue`, and `TemplateDeclTable` by `TemplateDeclId` in a
-  context-owned registry (boundary 6). These are process-global and cannot hold
-  a context-local canonical `TypeId` without breaking frontend isolation.
+- Retire the remaining flat process-global storage for
+  `TemplateRegistry::specializations_` / `instantiations_` and
+  `InstantiationQueue` (boundary 6). A context-owned canonical-identity cache now
+  sits in front of these maps, but the compatibility path for unresolved
+  arguments, template-owned names, structurally modified declarators and unbound
+  concrete values still uses the spelling/`TypeIndex` projection. A flattened
+  declarator projection cannot yet publish a faithful canonical key, so the
+  cache fails closed for those shapes rather than collapsing distinct
+  specializations. These maps cannot hold a context-local canonical `TypeId`
+  without breaking frontend isolation.
 - Retire `$hash` name generation and suffix stripping, the name-keyed partial
   pattern fallback, AST-address lazy-member keys, and the remaining
   flat-projection readers (item 6 and boundaries 6/8A).

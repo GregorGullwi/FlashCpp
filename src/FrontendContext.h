@@ -312,35 +312,63 @@ Parser& validateFrontendPublicationJournal(const FrontendContext& context, const
 void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark);
 void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark);
 
-// Context-owned declarations for exact class-specialization identities. The key
-// is a canonical specialization TypeId interned in this context's CanonicalTypeTable:
-// the published primary TemplateDeclId plus its canonical argument links. It is
-// never a spelling, a generated `$hash` name, an AST address, or a flattened
-// TypeIndex. Keeping the table in the context means a process-global registry
-// never stores a context-local TypeId. Entries are journaled so a speculative
-// parse rolls them back with the surrounding frontend transaction.
+// Context-owned declarations and instantiation cache results for canonical
+// class-specialization identities. The key is a canonical specialization TypeId
+// interned in this context's CanonicalTypeTable: the published primary
+// TemplateDeclId plus its canonical argument links (and an enclosing owner for a
+// member specialization). It is never a spelling, a generated `$hash`/`$pattern`
+// name, an AST address, or a flattened TypeIndex/value projection. Keeping both
+// maps in the context means a process-global registry never stores a
+// context-local TypeId, and two frontends never share a specialization's cache.
+// Entries are journaled so a speculative parse rolls them back with the
+// surrounding frontend transaction; a committed prefix is sealed so a stale
+// mark cannot undo it (the same depth/generation rule TemplateDeclTable uses).
 class ContextSpecializationRegistry {
 public:
+	struct CachedInstantiation {
+		ASTNode declaration;
+		TypeIndex class_type;
+	};
+
+	// Returns the nesting depth, not the journal length. Marks are validated by
+	// depth so a mark from a transaction that already closed cannot be reused.
 	size_t beginTransaction() const {
-		return journal_.size();
+		transaction_marks_.push_back(journal_.size());
+		return transaction_marks_.size();
 	}
-	void validateTransactionDepth(size_t mark) const {
-		if (mark > journal_.size()) {
-			throw InternalError("context specialization registry: invalid transaction depth");
+	void validateTransactionDepth(size_t depth) const {
+		if (transaction_marks_.empty() || transaction_marks_.size() != depth) {
+			throw InternalError("context specialization registry: transactions must close in nesting order");
 		}
 	}
-	void commitTransaction(size_t) {
+	void commitTransaction(size_t depth) {
+		validateTransactionDepth(depth);
+		transaction_marks_.pop_back();
+		if (transaction_marks_.empty()) {
+			journal_.clear();
+		}
 	}
-	void rollbackTransaction(size_t mark) {
-		validateTransactionDepth(mark);
+	void rollbackTransaction(size_t depth) {
+		validateTransactionDepth(depth);
+		const size_t mark = transaction_marks_.back();
 		while (journal_.size() > mark) {
 			const JournalEntry& entry = journal_.back();
-			if (entry.previous.has_value()) {
-				declarations_[entry.key] = entry.previous;
+			if (entry.kind == JournalKind::Declaration) {
+				if (entry.has_previous) {
+					declarations_[entry.key] = entry.previous_declaration;
+				} else {
+					declarations_.erase(entry.key);
+				}
+			} else if (entry.has_previous) {
+				instantiations_[entry.key] = entry.previous_instantiation;
 			} else {
-				declarations_.erase(entry.key);
+				instantiations_.erase(entry.key);
 			}
 			journal_.pop_back();
+		}
+		transaction_marks_.pop_back();
+		if (transaction_marks_.empty()) {
+			journal_.clear();
 		}
 	}
 	void publish(TypeId key, ASTNode declaration) {
@@ -348,8 +376,26 @@ public:
 			throw InternalError("context specialization registry: invalid publication");
 		}
 		const auto existing = declarations_.find(key.value);
-		journal_.push_back(JournalEntry{key.value, existing != declarations_.end() ? existing->second : ASTNode{}});
+		JournalEntry entry;
+		entry.kind = JournalKind::Declaration;
+		entry.key = key.value;
+		entry.has_previous = existing != declarations_.end();
+		entry.previous_declaration = entry.has_previous ? existing->second : ASTNode{};
+		journal_.push_back(std::move(entry));
 		declarations_[key.value] = declaration;
+	}
+	void publishInstantiation(TypeId key, ASTNode declaration, TypeIndex class_type) {
+		if (!key || !declaration.has_value()) {
+			throw InternalError("context specialization registry: invalid instantiation publication");
+		}
+		const auto existing = instantiations_.find(key.value);
+		JournalEntry entry;
+		entry.kind = JournalKind::Instantiation;
+		entry.key = key.value;
+		entry.has_previous = existing != instantiations_.end();
+		entry.previous_instantiation = entry.has_previous ? existing->second : CachedInstantiation{};
+		journal_.push_back(std::move(entry));
+		instantiations_[key.value] = CachedInstantiation{declaration, class_type};
 	}
 	std::optional<ASTNode> find(TypeId key) const {
 		if (!key) {
@@ -361,16 +407,35 @@ public:
 		}
 		return it->second;
 	}
+	std::optional<CachedInstantiation> findInstantiation(TypeId key) const {
+		if (!key) {
+			return std::nullopt;
+		}
+		const auto it = instantiations_.find(key.value);
+		if (it == instantiations_.end()) {
+			return std::nullopt;
+		}
+		return it->second;
+	}
 	size_t size() const {
 		return declarations_.size();
 	}
+	size_t instantiationCount() const {
+		return instantiations_.size();
+	}
 private:
+	enum class JournalKind : uint8_t { Declaration, Instantiation };
 	struct JournalEntry {
-		uint32_t key;
-		ASTNode previous;
+		JournalKind kind = JournalKind::Declaration;
+		uint32_t key = 0;
+		bool has_previous = false;
+		ASTNode previous_declaration;
+		CachedInstantiation previous_instantiation;
 	};
 	std::unordered_map<uint32_t, ASTNode> declarations_;
+	std::unordered_map<uint32_t, CachedInstantiation> instantiations_;
 	std::vector<JournalEntry> journal_;
+	mutable std::vector<size_t> transaction_marks_;
 };
 
 class ContextSpecializationRegistryTransaction {
