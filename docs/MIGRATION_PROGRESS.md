@@ -110,6 +110,7 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    Ordinary pointer arguments retain depth and per-level cv in canonical
    cache keys, including pointers to nested template specializations during
    generated-name validation.
+   Cache keys and generated-name validation preserve base cv, pointer depth, per-level cv and lvalue or rvalue references, including when the base is another specialization.
    Member type import reapplies the declarator to a resolved class specialization
    so arrow access retains its pointee.
    Exact lookup now consults the context-owned identity registry before the flat

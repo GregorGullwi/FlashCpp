@@ -210,6 +210,8 @@ flat compatibility path until each import is independently validated.
 
 Shallow validation applies the enclosing argument's declarator to the completed child specialization, keeping `Box<Leaf<T>*>` distinct from `Box<Leaf<T>>`. Extra pointer cv annotations without a pointer level are unsupported and fail closed.
 
+The declaration registry and instantiation cache now use exact type import for base cv, pointer levels and references; each pointer level uses its own cv, defaulting to unqualified when an alias omits it.
+
 ### Context-owned cycle state and identity-first lookup (implemented, item not yet complete)
 
 The process-global `InstantiationQueue` no longer owns cycle or completion

@@ -168,8 +168,8 @@ both an `ASTNode` and an instantiation unconditionally.
 
 The flat instantiation cache remains for unresolved primaries, packs,
 dependent arguments, template-owned names and unbound values. Unsupported
-type arguments include references, arrays, cv-qualified base types, member
-pointers, callables, ordered declarators and excess pointer cv annotations.
+type arguments include arrays, member pointers, callables, ordered
+declarators and excess pointer cv annotations.
 Generated names still index type and symbol maps.
 Namespace-order source cases can pass through disambiguated names alone, so
 they cannot isolate the cache routing decision.
