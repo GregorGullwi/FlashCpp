@@ -4,8 +4,8 @@
 // declarations of different native widths must remain usable afterward.
 
 struct Narrow {
-	long value;
-	using type = long;
+	long long value;
+	using type = long long;
 };
 
 struct Wide {
