@@ -194,31 +194,60 @@ guard on the instantiation cache stays conservative: pointer, reference, array,
 cv, member-pointer, ordered-declarator and callable arguments still prefer the
 flat compatibility path until each import is independently validated.
 
-Remaining: `TemplateRegistry::specializations_`, `instantiations_` and
-`InstantiationQueue` keep their flat process-global storage as a compatibility
-path. Flat fallback still applies for an unresolved primary, packs, dependent
-arguments, template-owned names, concrete values without a published binding,
-and the structurally modified declarators above. Retiring that path and the
-generated `$hash`/`$pattern` names (which still collide for same-spelled,
-same-argument specializations) is boundary-6 work. Generated `$hash` and
-`$pattern` names still collide when two distinct specializations use the same
-unqualified spelling and arguments, which can mask a correct selection; see
+### Context-owned cycle state and identity-first lookup (implemented, item not yet complete)
+
+The process-global `InstantiationQueue` no longer owns cycle or completion
+state for class-template requests that publish a canonical specialization
+identity. `ContextSpecializationRegistry` now carries an in-flight set keyed by
+the same canonical `TypeId` value as its declaration and instantiation maps,
+with journaled previous membership so speculative entry and exit roll back with
+the frontend transaction. `try_instantiate_class_template_body` wraps keyable
+requests in a context-owned guard; the global queue is built and written only
+for requests that cannot publish identity. Completion is the context-owned
+instantiation entry, whose read already precedes the flat key, and a canonical
+miss is now authoritative: the flat `instantiations_` entry is not consulted for
+a keyable request. Exact specialization lookup also consults the context-owned
+identity registry before `specializations_`, so a spelling/TypeIndex entry
+cannot override a declaration published under the resolved primary and
+converted arguments.
+
+Native regressions cover distinct primaries, mixed native argument widths,
+member owners, re-entry, end, rollback, nested transactions, committed prefixes
+and separate registries. Two behavioral mutation builds now reject an
+unconditional rejection of a side that cannot publish identity, covering the
+native decisions the AST-dependent parser wrappers delegate to. The wrappers
+themselves keep textual guards because they need AST nodes and cannot be linked
+into the native harness.
+
+The new `_ret0` regression varies the argument shape across same-named
+namespaces. A same spelling with identical arguments still collides in the
+generated `$hash` type-map name before identity is consulted, so that shape
+cannot yet prove at source level that removing the canonical cache changes the
+result; see the documentation note below.
+
+Remaining: `TemplateRegistry::specializations_` and `instantiations_` still
+hold flat process-global storage for unkeyable shapes, including an unresolved
+primary, packs, dependent arguments, template-owned names, concrete values
+without a published binding, structurally modified declarators and omitted
+default arguments. Generated `$hash`/`$pattern` names still collide when two
+distinct specializations use the same unqualified spelling and arguments; see
 [KNOWN_ISSUES](../KNOWN_ISSUES.md). Item 5 stays unchecked until those caches
 migrate.
 
 ### Remaining work explicitly out of this slice
 
 - Retire the remaining flat process-global storage for
-  `TemplateRegistry::specializations_` / `instantiations_` and
-  `InstantiationQueue` (boundary 6). A context-owned canonical-identity cache now
-  sits in front of these maps, but the compatibility path for unresolved
-  primaries, packs, dependent arguments, template-owned names, unbound concrete
-  values and structurally modified declarators still uses the spelling/`TypeIndex`
-  projection. The type-argument projection now preserves pointer depth, and the
-  declaration registry keys on that faithful import; the instantiation cache
-  still fails closed for structurally modified declarators rather than trusting
-  an unvalidated import. These maps cannot hold a context-local canonical
-  `TypeId` without breaking frontend isolation.
+  `TemplateRegistry::specializations_` / `instantiations_` and the `InstantiationQueue`
+  compatibility path (boundary 6). Context-owned identity now precedes both
+  maps and is authoritative for keyable requests, and the global queue no longer
+  owns cycle or completion state for those requests. The compatibility path for
+  unresolved primaries, packs, dependent arguments, template-owned names, unbound
+  concrete values, structurally modified declarators and omitted default arguments
+  still uses the spelling/`TypeIndex` projection. The type-argument projection now
+  preserves pointer depth, and the declaration registry keys on that faithful
+  import; the instantiation cache still fails closed for structurally modified
+  declarators rather than trusting an unvalidated import. These maps cannot hold a
+  context-local canonical `TypeId` without breaking frontend isolation.
 - The reversed-order instantiation-cache source regression now publishes the
   second same-spelled primary only after the first request. Removing the
   canonical cache lookup still does not make it fail: the flat stem is

@@ -195,6 +195,8 @@ def check_guards():
     body = gate[start:gate.index("\n}", start)]
     if "lookupExactClassSpecializationByIdentity" not in body:
         raise RuntimeError("gated exact lookup must restore a rejected flat match from the identity registry")
+    if body.index("lookupExactClassSpecializationByIdentity") > body.index("gTemplateRegistry.lookupExactSpecialization"):
+        raise RuntimeError("identity-keyed lookup must be authoritative before the flat specialization map is read")
     # The identity fallback and its publication must key on a canonical TypeId
     # built from the published primary and converted arguments. A spelling, a
     # generated `$hash` name, a flat TypeIndex projection or an AST address must
@@ -219,6 +221,23 @@ def check_guards():
         raise RuntimeError("context specialization registry maps must be keyed by the canonical TypeId value")
     if re.search(r"findInstantiation\([^)]*TypeIndex|publishInstantiation\([^,]+,[^,]+,[^)]*TypeIndex\s+key", body):
         raise RuntimeError("instantiation identity must not be keyed by a flattened TypeIndex")
+    # In-flight cycle state follows the same identity rule: the context set is
+    # keyed by the canonical TypeId value, and the process-global queue is only
+    # reached for requests that cannot publish one.
+    if ("bool beginInstantiation(TypeId key)" not in body or
+            "std::unordered_set<uint32_t> in_flight_" not in body or
+            re.search(r"unordered_set<\s*(?!uint32_t)", body)):
+        raise RuntimeError("context in-flight cycle state must be keyed by the canonical TypeId value")
+    inst_fn = re.sub(r"//[^\n]*", "", instantiation)
+    fn_start = inst_fn.index("Parser::try_instantiate_class_template_body(")
+    fn_body = inst_fn[fn_start:]
+    if ("ScopedClassTemplateInstantiationCycle cycle_guard(canonical_instantiation_key" not in fn_body or
+            fn_body.count("cycle_guard.markComplete(") != 2 or
+            "gInstantiationQueue.makeInProgressGuard" in fn_body or
+            "gInstantiationQueue.markComplete(" in fn_body):
+        raise RuntimeError("keyable class-template requests must use context-owned cycle/completion state")
+    if fn_body.count("if (!canonical_instantiation_key.has_value()) {") != 2:
+        raise RuntimeError("flat instantiation cache must be unreachable for identity-keyable requests")
     decls = read_text(ROOT / "src/TemplateDeclTable.h")
     start = decls.index("std::optional<TemplateDeclId> classPartialEnvironmentPrimary(")
     body = decls[start:decls.index("\n\t}", start)]
@@ -470,6 +489,23 @@ def main():
                 "selection_owner_shape_ignores_owner",
                 "if (request_has_owner != declaration_has_owner) {\n\t\treturn true;\n\t}",
                 "if (false && request_has_owner != declaration_has_owner) {\n\t\treturn true;\n\t}"),
+            # The AST-dependent parser wrappers cannot be linked into this
+            # harness, but every decision they make is delegated to one of these
+            # native helpers. Reject an unconditional rejection of a side that
+            # cannot publish: the documented contract keeps the flat registry
+            # authoritative there rather than fabricating identity.
+            run_gate_mutation(
+                "selection_gate_rejects_unpublishable_side",
+                "inline bool canonicalSpecializationSelectionAllowed(TypeId request_key, TypeId declaration_key) {\n"
+                "\tif (!request_key || !declaration_key) {\n\t\treturn true;\n\t}",
+                "inline bool canonicalSpecializationSelectionAllowed(TypeId request_key, TypeId declaration_key) {\n"
+                "\tif (!request_key || !declaration_key) {\n\t\treturn false;\n\t}"),
+            run_gate_mutation(
+                "selection_owner_shape_rejects_unpublishable_side",
+                "inline bool canonicalSpecializationOwnerShapeAllows(CanonicalTypeTable& table, TypeId request_key, TypeId declaration_key) {\n"
+                "\tif (!request_key || !declaration_key) {\n\t\treturn true;\n\t}",
+                "inline bool canonicalSpecializationOwnerShapeAllows(CanonicalTypeTable& table, TypeId request_key, TypeId declaration_key) {\n"
+                "\tif (!request_key || !declaration_key) {\n\t\treturn false;\n\t}"),
         ]
         original = read_text(IMPL)
         mutations = {

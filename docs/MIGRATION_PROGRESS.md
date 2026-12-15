@@ -104,8 +104,13 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    arguments, template-owned names, unbound values and structurally modified
    declarators. Type arguments now import with their full pointer depth, so the
    declaration registry keeps `identity<int*>` distinct from `identity<int>`.
-   The process-global registry still owns `specializations_`, `instantiations_`
-   and `InstantiationQueue` flat storage, so item 5 stays open.
+   Exact lookup now consults the context-owned identity registry before the flat
+   specialization map, a canonical cache miss is authoritative for keyable
+   requests instead of falling through to the flat instantiation entry, and
+   those requests keep cycle/completion state in the context instead of the
+   process-global `InstantiationQueue`. The process-global registry still owns
+   `specializations_` and `instantiations_` flat storage for unkeyable shapes,
+   so item 5 stays open.
    [Implementation plan](2026-12-13-specialization-key-migration-plan.md)
    and [remaining gaps](KNOWN_ISSUES.md#specialization-selection-still-depends-on-the-flat-registry-key).
 6. [ ] **Retire transitional storage.** Remove redundant source projections

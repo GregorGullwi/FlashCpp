@@ -24,6 +24,7 @@
 #include <optional>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -368,10 +369,16 @@ public:
 				} else {
 					declarations_.erase(entry.key);
 				}
+			} else if (entry.kind == JournalKind::Instantiation) {
+				if (entry.has_previous) {
+					instantiations_[entry.key] = std::get<CachedInstantiation>(entry.previous);
+				} else {
+					instantiations_.erase(entry.key);
+				}
 			} else if (entry.has_previous) {
-				instantiations_[entry.key] = std::get<CachedInstantiation>(entry.previous);
+				in_flight_.insert(entry.key);
 			} else {
-				instantiations_.erase(entry.key);
+				in_flight_.erase(entry.key);
 			}
 			journal_.pop_back();
 		}
@@ -443,8 +450,40 @@ public:
 	size_t journalSize() const {
 		return journal_.size();
 	}
+
+	// In-flight cycle state for one specialization request. The key is the same
+	// canonical TypeId used by the declaration and instantiation maps, so a
+	// request that can publish identity never enters the process-global
+	// InstantiationQueue. Unlike a cache entry an in-flight flag is scope-bound
+	// (the caller removes it when the instantiation ends), but journaling its
+	// previous membership means a speculative probe that re-enters or exits one
+	// cannot leave a stale flag after rollback.
+	bool beginInstantiation(TypeId key) {
+		if (!key) {
+			throw InternalError("context specialization registry: invalid in-flight key");
+		}
+		const bool inserted = in_flight_.insert(key.value).second;
+		if (inserted && !transaction_marks_.empty()) {
+			journal_.push_back({JournalKind::Cycle, key.value, false, {}});
+		}
+		return inserted;
+	}
+	void endInstantiation(TypeId key) {
+		if (!key) {
+			throw InternalError("context specialization registry: invalid in-flight key");
+		}
+		if (in_flight_.erase(key.value) != 0 && !transaction_marks_.empty()) {
+			journal_.push_back({JournalKind::Cycle, key.value, true, {}});
+		}
+	}
+	bool isInstantiationInProgress(TypeId key) const {
+		return key && in_flight_.contains(key.value);
+	}
+	size_t inFlightCount() const {
+		return in_flight_.size();
+	}
 private:
-	enum class JournalKind : uint8_t { Declaration, Instantiation };
+	enum class JournalKind : uint8_t { Declaration, Instantiation, Cycle };
 	struct JournalEntry {
 		JournalKind kind = JournalKind::Declaration;
 		uint32_t key = 0;
@@ -453,6 +492,7 @@ private:
 	};
 	std::unordered_map<uint32_t, ASTNode> declarations_;
 	std::unordered_map<uint32_t, CachedInstantiation> instantiations_;
+	std::unordered_set<uint32_t> in_flight_;
 	std::vector<JournalEntry> journal_;
 	std::vector<TransactionMark> transaction_marks_;
 	uint64_t transaction_generation_ = 0;

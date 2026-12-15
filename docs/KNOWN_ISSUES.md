@@ -104,20 +104,21 @@ recorded above.
 
 Exact and partial class-template selection gate a flat match on the canonical
 specialization identity when the request and the selected declaration both
-publish one, and a rejected flat exact match is replaced by a context-owned
-identity-keyed lookup (`ContextSpecializationRegistry`). The process-global
-`gTemplateRegistry` still stores `SpecializationKey` by spelling and flat
-argument projections; it never holds a context-local `TypeId`. The context-owned
-replacement covers exact-selection only. The class-template instantiation cache
-now also reads and publishes a context-owned entry keyed by the canonical
-specialization `TypeId` before consulting the flat key, so concrete requests
-reuse their declaration by published `TemplateDeclId` and converted arguments
-rather than by spelling; the flat process-global entry is retained only for
-shapes that cannot publish a canonical key. The remaining boundary-6 work is to
-key `TemplateRegistry::specializations_`, `instantiations_`, `InstantiationQueue`,
-and `TemplateDeclTable` by published `TemplateDeclId` in a context-owned registry
-without a flat compatibility path, and to retire the generated `$hash`/`$pattern`
-names that can still collide for same-spelled, same-argument specializations.
+publish one. Exact lookup now consults the context-owned identity registry
+(`ContextSpecializationRegistry`) before `gTemplateRegistry::specializations_`, so
+a spelling/TypeIndex entry cannot override a declaration published under the
+resolved primary and converted arguments. The process-global `gTemplateRegistry`
+still stores `SpecializationKey` by spelling and flat argument projections; it
+never holds a context-local `TypeId`. The class-template instantiation cache
+likewise prefers the context-owned entry and now treats a canonical miss as
+authoritative for keyable requests: the flat `instantiations_` entry is not read
+for them. Keyable requests also use a context-owned in-flight set instead of
+`gInstantiationQueue`; the global queue remains only for shapes that cannot
+publish identity. The remaining boundary-6 work is to migrate those unkeyable
+shapes so `TemplateRegistry::specializations_`, `instantiations_`,
+`InstantiationQueue` and `TemplateDeclTable` can be retired, and to remove the
+generated `$hash`/`$pattern` names that can still collide for same-spelled,
+same-argument specializations.
 
 Bounded gaps that remain:
 
@@ -139,14 +140,15 @@ Bounded gaps that remain:
   enclosing owner at the class-instantiation call site. Member owner shapes are
   compared separately by the selector, but a gated-out member match whose owner
   cannot be published here still falls through to the primary.
-- The generic wrapper gates and the partial-environment branch are guarded
-  textually (they cannot be linked into the native harness because they need AST
-  nodes), not by behavioral mutation builds. The owner-shape decision is now a
-  native `canonicalSpecializationOwnerShapeAllows` helper with its own mutation
-  builds, and end-to-end regressions cover plain-versus-member shapes, two
-  member specializations under one owner, partials under different primaries,
-  and reversed use order. Behavioral mutation of the AST-dependent wrappers
-  themselves remains open.
+- The generic wrapper gates and the partial-environment branch are still guarded
+  textually because they need AST nodes and cannot be linked into the native
+  harness. Every decision they delegate to is now a native helper with behavioral
+  mutation builds: `canonicalSpecializationSelectionAllowed`,
+  `canonicalSpecializationOwnerShapeAllows`, and mutations that accept everything
+  or reject an unpublishable side are all rejected by the harness. End-to-end
+  regressions cover plain-versus-member shapes, two member specializations under
+  one owner, partials under different primaries, and reversed use order.
+  Behavioral mutation of the AST-dependent wrappers themselves remains open.
 
 ## Specialization identity registry follow-ups
 
@@ -168,31 +170,40 @@ Remaining low-priority follow-ups:
   instantiation cache rollback/isolation, stamped primary selection and
   publication-order-independent reverse lookups), not every parser path. The
   AST-dependent wrapper gates keep textual guards rather than mutation builds.
-- The canonical instantiation cache is preferred only for concrete,
+- The canonical instantiation cache is authoritative only for concrete,
   non-template-owned class-template requests whose type arguments have no
   structurally modified declarator (pointer, reference, array, cv,
   member-pointer, callable or ordered-declarator shapes fail closed). Requests
   with an unresolved primary, packs, dependent arguments, template-owned names,
-  or concrete values without a published binding still use the process-global
-  flat key. The type-argument projection now rebuilds every `pointer_depth`
+  concrete values without a published binding, or omitted default arguments
+  still use the process-global flat key. The type-argument projection now rebuilds every `pointer_depth`
   level with its per-level cv, so the declaration registry keeps
   `identity<int*>` distinct from `identity<int>`; a native regression publishes
   both through the registry. The cache-side structural guard is unchanged and
-  architecture-checked. Migrating those shapes and retiring the flat
-  `TemplateRegistry::instantiations_` / `InstantiationQueue` storage entirely
-  remains boundary-6 work.
+  architecture-checked. A canonical miss no longer falls through to the flat
+  `instantiations_` entry for keyable requests, and those requests use a
+  context-owned in-flight set instead of `gInstantiationQueue`. Retiring the
+  remaining flat storage and queue compatibility path still belongs to boundary 6.
 - The reversed-order instantiation-cache source regression publishes the second
   same-spelled primary after the first request, but removing the canonical cache
   lookup still does not make it fail. The flat stem is disambiguated once both
   primaries are visible, and generated `$hash` names can reuse a type before the
-  cache is reached. Native tests cover distinct primary ids in the cache; a
-  source-level regression that reaches the cache needs the unqualified stem and
-  generated-name paths fixed first and remains open.
+  cache is reached. The newer
+  `test_template_identity_cycle_context_ret0.cpp` likewise varies the argument
+  across same-named namespaces because same spelling with identical arguments
+  collides in the generated `$hash` type-map name before identity can decide.
+  Native tests cover distinct primary ids in the cache; a source-level
+  regression whose result changes when the canonical cache is removed needs the
+  unqualified stem and generated-name paths fixed first and remains open.
 
-No largest-changed-stack-frame figure is asserted here: no committed artifact
-compares `-fstack-usage` output under identical flags for this slice. The
-projection and registry changes add no source-language recursion; unchanged
-recursive frames are bounded by the existing template-depth ceiling.
+Measured with identical `-std=c++20 -Wall -Wextra -Wshadow -Werror
+-Wno-missing-braces -g -fstack-usage` flags for this slice, the largest changed
+recursive frame is `Parser::try_instantiate_class_template_body`, 198,264 →
+198,392 bytes (+128, from the RAII cycle guard). The non-recursive inline
+`lookupGatedExactClassSpecialization` grew 200 → 248 bytes (+48). Both sizes are
+constant with logical template depth, so native stack use stays bounded by the
+existing template-depth ceiling and no stack limit was raised. No deep
+source-language recursion was added.
 
 ## Member templates declared in full specializations of a class template still collide
 
