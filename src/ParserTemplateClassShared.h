@@ -599,6 +599,15 @@ struct ClassInstantiationCache {
 			return cached->class_type.is_valid() && cached->class_type == candidate.registeredTypeIndex();
 		}
 		auto& table = requireFrontendContext().canonicalTypes();
+		// A row synthesized from a generated name can have no declaration and
+		// therefore no published identity of its own. It cannot disagree with
+		// this request's canonical identity; treating the missing identity as a
+		// mismatch created a second row and left earlier type specifiers (and
+		// their static members) on the stale one. Only a row that publishes an
+		// identity can be rejected.
+		if (!publishedClassTemplatePrimary(candidate)) {
+			return true;
+		}
 		// Exact definitions own their converted arguments on the declaration.
 		// A partial's declaration instead carries deduced pattern bindings.
 		const auto* record = candidate.getStructInfo();
