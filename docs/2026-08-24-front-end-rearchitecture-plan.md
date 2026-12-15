@@ -999,9 +999,13 @@ Exit criteria:
 - scalar AST-to-IR performs no type reconstruction;
 - promotion, narrowing, constexpr-width, `auto`, and deduction regressions use
   the new path;
-- lambda expressions, closure types, and the captureless conversion to a
-  function pointer use this boundary's expression result. A lambda path that
-  still produces a separate flat function pointer leaves boundary 4 open.
+- lambda expressions publish their closure type identity and value category on
+  this boundary's pinned ExprId expression result; captureless closures publish
+  the closure-to-function-pointer conversion (function-pointer type identity and
+  `__invoke` symbol names) in an ExprId-keyed semantic fact, and lowering emits
+  the function address from that fact instead of reconstructing a flat pointer
+  from closure name tables or `StructTypeInfo`. Generic lambdas and their
+  target-dependent conversion remain boundaries 6 and 8A.
 
 ### Same-type constructor selection within boundary 4
 

@@ -179,6 +179,12 @@ void dumpPublishedFacts(const FrontendContext& context, const SemanticAnalysis& 
 		if (const SemanticConstructorSelectionFact* fact = context.constructorSelectionFacts().find(ExprId{raw})) {
 			printConstructorSelectionFact(sema, *fact);
 		}
+		if (const SemanticLambdaConversionFact* fact = context.lambdaConversionFacts().find(ExprId{raw})) {
+			FLASH_LOG_FORMAT(General, Info, "  lambda-conversion closure_type={} function_pointer_type={} source_cat={} captureless={} invoke='{}' mangled='{}'",
+				fact->closure_type_id.value, fact->function_pointer_type_id.value, valueCategoryName(fact->source_value_category),
+				hasFlag(fact->flags, LambdaConversionFlags::IsCaptureless), StringTable::getStringView(fact->invoke_name),
+				StringTable::getStringView(fact->invoke_mangled_name));
+		}
 		if (const SemanticNewExpressionFact* fact = context.newExpressionFacts().find(ExprId{raw})) {
 			FLASH_LOG_FORMAT(General, Info, "  new-expr leaf_type={} leaf_bits={} extents={} leaves={} array={} constant={}",
 				fact->leaf_type_id.value, fact->leaf_size_bits, fact->alias_extent_count, fact->total_leaf_count,
