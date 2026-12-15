@@ -56,6 +56,7 @@ inline void copyConstructorDeclarationFlags(const ConstructorDeclarationNode& so
 	target.set_is_variadic(source.is_variadic());
 	target.set_is_explicitly_defaulted(source.is_explicitly_defaulted());
 	target.set_was_defaulted_on_first_declaration(source.was_defaulted_on_first_declaration());
+	target.set_is_deleted(source.is_deleted());
 	target.set_is_inline(source.is_inline());
 	target.set_explicit(source.is_explicit());
 	target.set_explicit_condition(source.explicit_condition());

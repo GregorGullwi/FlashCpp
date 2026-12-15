@@ -770,6 +770,11 @@ public:
 	bool is_variadic() const {
 		return is_variadic_;
 	}
+	void set_is_deleted(bool deleted) {
+		journalConstructorDeclarationRewrite(*this);
+		is_deleted_ = deleted;
+	}
+	bool is_deleted() const { return is_deleted_; }
 	void set_is_explicitly_defaulted(bool explicitly_defaulted) {
 		journalConstructorDeclarationRewrite(*this);
 		is_explicitly_defaulted_ = explicitly_defaulted;
@@ -1041,6 +1046,7 @@ private:
 	bool is_explicitly_defaulted_ = false;  // True for user-declared constructors spelled '= default'
 	bool was_defaulted_on_first_declaration_ : 1 = false;
 	bool is_variadic_ : 1 = false;
+	bool is_deleted_ : 1 = false;
 	uint8_t access_ : 2 = static_cast<uint8_t>(AccessSpecifier::Public);
 	bool is_noexcept_ = false;  // noexcept specifier
 	bool is_explicit_ = false;  // explicit specifier

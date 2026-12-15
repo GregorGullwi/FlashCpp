@@ -4239,6 +4239,12 @@ TypeTraitResult evaluateRecordConstructibleFromArgs(TypeTraitKind kind, const St
 		return TypeTraitResult::success_false();
 	}
 	const ConstructorOverloadResolutionResult ctor_resolution = resolve_constructor_overload(struct_info, arguments, false);
+	// A synthesized implicit copy carries the deleted state of its subobjects
+	// on its declaration; a selected deleted constructor makes every
+	// constructibility trait false, not just the plain __is_constructible.
+	if (ctor_resolution.selected_overload != nullptr && ctor_resolution.selected_overload->is_deleted()) {
+		return TypeTraitResult::success_false();
+	}
 	if (!ctor_resolution.has_match) {
 		const ConstructorDeclarationNode* template_match = findMatchingSimpleConstructorTemplate(struct_info, arguments);
 		if (template_match == nullptr) {

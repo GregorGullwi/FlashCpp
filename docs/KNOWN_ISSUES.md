@@ -728,13 +728,14 @@ data member. For example, copying a class whose only member is `long long a[2]`
 leaves the destination's `a[1]` at its old value. Regressions must not assert
 later array elements until memberwise copy lowering iterates every element.
 
-## Deleted subobject copy constructors do not delete the enclosing copy
+## Explicitly defaulted copy constructors do not inherit subobject deletion
 
-A class whose member declares `M(const M&) = delete` still reports
-`__is_constructible(Outer, const Outer&)` as true. The implicit copy
-constructor's referent cv now follows [class.copy.ctor]/8, but the deleted state
-is not propagated from subobjects. Regressions must avoid asserting the deleted
-state until that propagation is implemented.
+A class that declares `C(const C&) = default` while a subobject's copy is deleted
+still reports `__is_constructible(C, const C&)` as true. Deleted-state
+propagation currently applies to synthesized implicit copies; an explicitly
+defaulted copy declaration keeps its signature without being marked deleted from
+its subobjects. clang 18 and g++ 13 both report such a class as non-constructible
+and diagnose the defaulted copy as implicitly deleted.
 
 ## Copying a union with a move-only variant member hits an internal error
 
