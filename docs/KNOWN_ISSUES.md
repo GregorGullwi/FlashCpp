@@ -109,19 +109,16 @@ publish one. Exact lookup now consults the context-owned identity registry
 a spelling/TypeIndex entry cannot override a declaration published under the
 resolved primary and converted arguments. The process-global `gTemplateRegistry`
 still stores `SpecializationKey` by spelling and flat argument projections; it
-never holds a context-local `TypeId`. The flat maps still hold compatibility
-mirrors and keyable requests still WRITE them (`registerClassInstantiation` at
-both class commit sites and `registerSpecialization` for exact
-specializations); only READS are gated for keyable requests. The class-template
-instantiation cache prefers the context-owned entry and treats a canonical miss
-as authoritative: the flat `instantiations_` mirror is not read for keyable
-requests. Those requests also use a context-owned in-flight set instead of
-`gInstantiationQueue`; the global queue remains only for shapes that cannot
-publish identity. The remaining boundary-6 work is to retire all flat storage
-and writes so `TemplateRegistry::specializations_`, `instantiations_`,
-`InstantiationQueue` and `TemplateDeclTable` can go away, and to remove the
-generated `$hash`/`$pattern` names that can still collide for same-spelled,
-same-argument specializations.
+never holds a context-local `TypeId`. A keyable request no longer writes either
+flat mirror: completion and cycle state stay context-owned, and a keyable exact
+specialization is published only to `ContextSpecializationRegistry` (a flat
+`SpecializationKey` is written only when no canonical key can be published). The
+class-template instantiation cache treats a canonical miss as authoritative. The
+remaining boundary-6 work is to migrate the flat readers that still need the
+compatibility entries, retire all flat storage so
+`TemplateRegistry::specializations_`, `instantiations_`, `InstantiationQueue` and
+`TemplateDeclTable` can go away, and remove the generated `$hash`/`$pattern`
+names that can still collide for same-spelled, same-argument specializations.
 
 Bounded gaps that remain:
 
@@ -152,6 +149,16 @@ Bounded gaps that remain:
   regressions cover plain-versus-member shapes, two member specializations under
   one owner, partials under different primaries, and reversed use order.
   Behavioral mutation of the AST-dependent wrappers themselves remains open.
+- Spelling-only exact-specialization readers now resolve the declared primary
+  and rebuild the context-owned key through
+  `lookupExactClassSpecializationForReader` before falling back to the flat
+  compatibility map. This covers specialization static members in constant
+  evaluation and parser lookup, the structured-binding tuple protocol, the
+  variable-template substitution existence check and the deferred-base worklist.
+  A reader that cannot resolve a primary still needs the flat entries, so the
+  maps cannot be deleted yet; the unqualified stem and generated-name paths also
+  need to stop colliding before a source-level cache regression can isolate the
+  routing decision.
 
 ## Specialization identity registry follow-ups
 

@@ -117,10 +117,17 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    specialization map, a canonical cache miss is authoritative for keyable
    requests instead of falling through to the flat instantiation entry, and
    those requests keep cycle/completion state in the context instead of the
-   process-global `InstantiationQueue`. The process-global registry still owns
-   `specializations_` and `instantiations_` flat compatibility mirrors and keeps
-   writing them for keyable requests; only reads are gated for those requests.
-   Item 5 stays open.
+   process-global `InstantiationQueue`. Keyable requests no longer write a flat
+   `TemplateInstantiationKey` mirror at either class commit site or in
+   `instantiate_full_specialization`, and a keyable exact specialization now
+   publishes only to `ContextSpecializationRegistry`; a flat
+   `SpecializationKey`/`TemplateInstantiationKey` entry is written only for the
+   documented unkeyable shapes. A source inventory ratchets the remaining flat
+   write sites and a native publication/rollback regression keeps the
+   context-owned maps authoritative. The process-global maps still hold those
+   unkeyable compatibility entries and remaining flat consumers still read
+   them; generated `$hash`/`$pattern` names can still collide. Item 5 stays
+   open until those readers migrate and generated names stop colliding.
    [Implementation plan](2026-12-13-specialization-key-migration-plan.md)
    and [remaining gaps](KNOWN_ISSUES.md#specialization-selection-still-depends-on-the-flat-registry-key).
 6. [ ] **Retire transitional storage.** Remove redundant source projections

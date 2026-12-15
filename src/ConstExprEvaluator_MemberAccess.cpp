@@ -1068,7 +1068,7 @@ EvalResult Evaluator::evaluate_qualified_identifier(const QualifiedIdentifierNod
 						exact_args.push_back(toTemplateTypeArg(arg_info));
 					}
 
-					auto specialization_ast = gTemplateRegistry.lookupExactSpecialization(base_template_name, exact_args);
+					auto specialization_ast = lookupExactClassSpecializationForReader(context.parser, base_template_name, exact_args);
 					if (!specialization_ast.has_value()) {
 						specialization_ast = gTemplateRegistry.matchSpecializationPattern(base_template_name, exact_args, context.parser);
 					}

@@ -143,8 +143,24 @@ def check_guards():
     helper = read_text(ROOT / "src/ParserTemplateClassShared.h")
     start = helper.index("inline void registerExactClassSpecializationWithIdentity(")
     body = helper[start:helper.index("\n}", start)]
+    reader_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_Templates_Class.cpp"))
+    reader_start = reader_source.index("std::optional<ASTNode> lookupExactClassSpecializationForReader(")
+    reader_body = reader_source[reader_start:reader_source.index("\n}", reader_start)]
+    if ("findClassTemplatePatternBySpelling" not in reader_body or
+            "lookupExactClassSpecializationByIdentity" not in reader_body or
+            re.search(r"StringHandle|TypeIndex|valueIdentity|\$hash", reader_body)):
+        raise RuntimeError("spelling-only exact lookup must rebuild the context-owned key from the resolved primary")
+    for spelling_reader in ("ConstExprEvaluator_MemberAccess.cpp", "Parser.h", "Parser_Templates_Function.cpp",
+                            "Parser_Templates_Inst_Substitution.cpp", "Parser_Templates_Inst_ClassTemplate.cpp"):
+        source_code = re.sub(r"//[^\n]*", "", read_text(ROOT / "src" / spelling_reader))
+        if "gTemplateRegistry.lookupExactSpecialization" in source_code:
+            raise RuntimeError("spelling-only reader bypasses the context-owned exact lookup: " + spelling_reader)
     if "gTemplateRegistry.registerSpecialization" not in body or "publishExactClassSpecializationIdentity" not in body:
         raise RuntimeError("exact specialization registration and identity publication must share one helper")
+    if (body.count("gTemplateRegistry.registerSpecialization") != 1 or
+            "if (!publishExactClassSpecializationIdentity(context, primary, arguments, TypeId{}, declaration)) {" not in body or
+            body.index("if (!publishExactClassSpecializationIdentity") > body.index("gTemplateRegistry.registerSpecialization")):
+        raise RuntimeError("a keyable exact specialization must not write a flat mirror")
     # Global-namespace primaries are published under the global namespace owner;
     # skipping them leaves global exact specializations out of the identity registry.
     start = parser_class.index("const TemplateClassDeclarationNode* Parser::findPrimaryForSpecializationIdentity(")
@@ -191,6 +207,8 @@ def check_guards():
         raise RuntimeError("canonical instantiations must bypass flat publication")
     if "tryImportShallowSpecializationIdentity(table, candidate) == identity" not in routing:
         raise RuntimeError("generated names cannot prove specialization identity")
+    if "if (!publishedClassTemplatePrimary(candidate)) {" not in routing:
+        raise RuntimeError("an identity-less generated-name row cannot reject a canonical request")
     if (instantiation.count("gTemplateRegistry.getInstantiation(") != 1 or
             "Parser::reuseFlatCachedClassTemplateInstantiation(" not in instantiation or
             instantiation.count("publish_cached(instantiated_struct, class_result_type)") != 2):
@@ -564,6 +582,18 @@ def main():
                 "context_cycle_guard_accepts_reentry",
                 "\t\tconst bool inserted = in_flight_.insert(key.value).second;",
                 "\t\tin_flight_.insert(key.value);\n\t\tconst bool inserted = true;"),
+            # A rolled-back speculative publication must not survive as the
+            # sole record of a keyable specialization. Dropping either erasure
+            # leaves a stale declaration or instantiation and the publication
+            # regression has to fail.
+            run_context_mutation(
+                "context_declaration_rollback_dropped",
+                "\t\t\t\tdeclarations_.erase(entry.key);",
+                "\t\t\t\t(void)entry.key;"),
+            run_context_mutation(
+                "context_instantiation_rollback_dropped",
+                "\t\t\t\tinstantiations_.erase(entry.key);",
+                "\t\t\t\t(void)entry.key;"),
         ]
         original = read_text(IMPL)
         mutations = {
