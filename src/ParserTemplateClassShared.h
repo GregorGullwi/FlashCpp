@@ -754,9 +754,10 @@ inline std::optional<ASTNode> lookupGatedExactClassSpecialization(FrontendContex
 	// declaration published under the resolved primary and converted arguments;
 	// the flat map stays authoritative only for requests that cannot publish one.
 	if (primary != nullptr) {
-		const std::optional<ASTNode> identity = lookupExactClassSpecializationByIdentity(context, primary, arguments, TypeId{});
-		if (identity.has_value()) {
-			return identity;
+		const std::optional<ASTNode> identity_declaration =
+			lookupExactClassSpecializationByIdentity(context, primary, arguments, identity.value_or(TypeId{}));
+		if (identity_declaration.has_value()) {
+			return identity_declaration;
 		}
 	}
 	std::optional<ASTNode> exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, arguments);
