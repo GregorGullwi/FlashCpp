@@ -15966,7 +15966,7 @@ const ConstructorDeclarationNode* SemanticAnalysis::rankSameTypeConstructorCandi
 		if (ctor.is_explicit()) {
 			continue;
 		}
-		addCandidate(ctor, member.access, false);
+		addCandidate(ctor, member.access, ctor.is_deleted());
 	}
 	// Deleted copy/move declarations are not in member_functions; they still
 	// participate in overload resolution and win like any other candidate.

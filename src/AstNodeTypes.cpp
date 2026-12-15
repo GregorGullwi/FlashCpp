@@ -3002,6 +3002,7 @@ bool isDeclaredCopyConstructor(const StructTypeInfo& struct_info, const Construc
 	}
 	const auto& parameter = parameters.front().as<DeclarationNode>().type_specifier_node();
 	return parameter.category() == TypeCategory::Struct && parameter.is_lvalue_reference() &&
+		!parameter.is_array() && parameter.runtime_pointer_depth() == 0 &&
 		struct_info.isOwnTypeIndex(parameter.type_index());
 }
 
@@ -3054,6 +3055,139 @@ CVQualifier implicitCopyConstructorReferentCv(const StructTypeInfo& struct_info)
 }
 
 namespace {
+enum class SubobjectCopyDecision : uint8_t {
+	InspectSubobjects,
+	UsableCopy,
+	BlocksCopy,
+};
+
+// Classify how the enclosing class can copy this subobject. Declarations are
+// read by real signature, never by a spelling-derived flag, so aliases and
+// template instantiations take the same path. A defaulted copy derives its
+// deleted state from the subobjects that the walk visits next. A protected copy
+// is callable only through a base subobject; through a data member it is
+// inaccessible from the class whose implicit copy is being synthesized.
+SubobjectCopyDecision classifySubobjectCopy(const StructTypeInfo& info, bool via_base) {
+	bool usable_copy = false;
+	bool deleted_const_copy = false;
+	bool defaulted_copy = false;
+	bool declared_copy = false;
+	for (const StructMemberFunction& function : info.member_functions) {
+		if (!function.is_constructor || !function.function_decl.is<ConstructorDeclarationNode>()) {
+			continue;
+		}
+		const auto& ctor = function.function_decl.as<ConstructorDeclarationNode>();
+		if (!isDeclaredCopyConstructor(info, ctor)) {
+			continue;
+		}
+		declared_copy = true;
+		if (ctor.is_deleted()) {
+			if (referentIncludesConst(sameTypeConstructorReferentCv(ctor))) {
+				deleted_const_copy = true;
+			}
+			continue;
+		}
+		if (ctor.is_explicitly_defaulted()) {
+			defaulted_copy = true;
+			continue;
+		}
+		if (function.access == AccessSpecifier::Public ||
+			(function.access == AccessSpecifier::Protected && via_base)) {
+			usable_copy = true;
+		}
+	}
+	for (const StructTypeInfo::DeletedConstructor& deleted : info.deleted_constructors) {
+		if (deleted.declaration == nullptr || !isDeclaredCopyConstructor(info, *deleted.declaration)) {
+			continue;
+		}
+		declared_copy = true;
+		if (referentIncludesConst(sameTypeConstructorReferentCv(*deleted.declaration))) {
+			deleted_const_copy = true;
+		}
+	}
+	// A deleted const copy wins the const-referent copy that the enclosing
+	// class derives from this subobject; a mutable overload cannot rescue it.
+	if (deleted_const_copy) {
+		return SubobjectCopyDecision::BlocksCopy;
+	}
+	if (usable_copy) {
+		return SubobjectCopyDecision::UsableCopy;
+	}
+	if (defaulted_copy) {
+		return SubobjectCopyDecision::InspectSubobjects;
+	}
+	if (declared_copy) {
+		return SubobjectCopyDecision::BlocksCopy;  // only deleted or inaccessible copies
+	}
+	// With no declared copy, a user-declared move constructor or move
+	// assignment operator deletes the implicit copy ([class.copy.ctor]/7).
+	if (info.findMoveConstructor(false) != nullptr || info.isMoveConstructorDeleted() ||
+		info.findMoveAssignmentOperator(false) != nullptr || info.isMoveAssignmentDeleted()) {
+		return SubobjectCopyDecision::BlocksCopy;
+	}
+	for (const StructTypeInfo::DeletedConstructor& deleted : info.deleted_constructors) {
+		if (deleted.declaration == nullptr) {
+			continue;
+		}
+		const auto& parameters = deleted.declaration->parameter_nodes();
+		if (parameters.empty() || !parameters[0].is<DeclarationNode>() || computeMinRequiredArgs(parameters) > 1) {
+			continue;
+		}
+		const auto& parameter = parameters[0].as<DeclarationNode>().type_specifier_node();
+		if (parameter.is_rvalue_reference() && info.isOwnTypeIndex(parameter.type_index())) {
+			return SubobjectCopyDecision::BlocksCopy;
+		}
+	}
+	return SubobjectCopyDecision::InspectSubobjects;
+}
+}
+
+bool implicitCopyConstructorIsDeleted(const StructTypeInfo& struct_info) {
+	struct SubobjectFrame {
+		const StructTypeInfo* info;
+		bool via_base;
+	};
+	bool is_deleted = false;
+	TemplateVector<SubobjectFrame, 8> pending;
+	pending.push_back({&struct_info, false});
+	StructInfoSet visited;
+	bool at_root = true;
+	while (!pending.empty()) {
+		const SubobjectFrame frame = pending.back();
+		pending.pop_back();
+		if (frame.info == nullptr || !visited.insert(frame.info)) {
+			continue;
+		}
+		// The root's own declarations decide whether an implicit copy exists at
+		// all; only its potentially constructed subobjects decide whether that
+		// implicit copy is deleted. Classifying the root here would duplicate an
+		// explicit deleted copy as a second, deleted implicit candidate.
+		if (at_root) {
+			at_root = false;
+		} else {
+			const SubobjectCopyDecision decision = classifySubobjectCopy(*frame.info, frame.via_base);
+			if (decision == SubobjectCopyDecision::BlocksCopy) {
+				is_deleted = true;
+			}
+			if (decision != SubobjectCopyDecision::InspectSubobjects) {
+				continue;
+			}
+		}
+		for (const BaseClassSpecifier& base : frame.info->base_classes) {
+			if (!base.is_deferred) {
+				pending.push_back({structInfoFromWalkTypeIndex(base.type_index), true});
+			}
+		}
+		for (const StructMember& member : frame.info->members) {
+			if (member.pointer_depth == 0 && !member.is_reference() && is_struct_type(member.type_index.category())) {
+				pending.push_back({structInfoFromWalkTypeIndex(member.type_index), false});
+			}
+		}
+	}
+	return is_deleted;
+}
+
+namespace {
 ConstructorDeclarationNode* createImplicitSameTypeConstructor(
 	StructTypeInfo& struct_info,
 	TypeIndex self_type_index,
@@ -3086,6 +3220,9 @@ ConstructorDeclarationNode* createImplicitSameTypeConstructor(
 	ctor.set_definition(block_node);
 	ctor.set_is_implicit(true);
 	ctor.set_owning_type_index(self_type_index);
+	if (reference_qualifier == ReferenceQualifier::LValueReference && implicitCopyConstructorIsDeleted(struct_info)) {
+		ctor.set_is_deleted(true);
+	}
 	if (register_with_struct) {
 		struct_info.addConstructor(ctor_node, AccessSpecifier::Public);
 	}

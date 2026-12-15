@@ -4127,6 +4127,9 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 
 		// Mark this as an implicit copy constructor
 		copy_ctor_ref.set_is_implicit(true);
+		// [class.copy.ctor]/6: a deleted or inaccessible subobject copy
+		// constructor deletes this synthesized copy.
+		copy_ctor_ref.set_is_deleted(implicitCopyConstructorIsDeleted(*struct_info));
 
 		// Add the copy constructor to the struct type info
 		struct_info->addConstructor(
@@ -6266,6 +6269,7 @@ void Parser::synthesize_implicit_special_members_for_aggregate(
 		auto [copy_block_node, copy_block_ref] = create_node_ref(BlockNode());
 		copy_ctor_ref.set_definition(copy_block_node);
 		copy_ctor_ref.set_is_implicit(true);
+		copy_ctor_ref.set_is_deleted(implicitCopyConstructorIsDeleted(struct_info));
 		struct_info.addConstructor(copy_ctor_node, AccessSpecifier::Public);
 		struct_ref.add_constructor(copy_ctor_node, AccessSpecifier::Public);
 	}

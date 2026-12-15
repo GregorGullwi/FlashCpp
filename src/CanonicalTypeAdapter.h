@@ -3446,7 +3446,8 @@ inline bool tryPublishCanonicalRecordConstructors(CanonicalTypeTable& table, Typ
 		if (!member.is_constructor || !member.function_declaration.is<ConstructorDeclarationNode>()) {
 			continue;
 		}
-		append_constructor(member.function_declaration.as<ConstructorDeclarationNode>(), member.access, false);
+		const ConstructorDeclarationNode& ctor = member.function_declaration.as<ConstructorDeclarationNode>();
+		append_constructor(ctor, member.access, ctor.is_deleted());
 	}
 	// Every deleted declaration is published from its real signature. Special
 	// copy/move declarations therefore carry the substituted first parameter:
