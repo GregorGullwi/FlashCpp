@@ -667,6 +667,16 @@ inline std::optional<ASTNode> lookupExactClassSpecializationByIdentity(FrontendC
 inline std::optional<ASTNode> lookupGatedExactClassSpecialization(FrontendContext& context, std::string_view template_name,
 	std::span<const TemplateTypeArg> arguments, const TemplateClassDeclarationNode* primary) {
 	CanonicalTypeTable& table = context.canonicalTypes();
+	// A request that can publish identity is answered from the context-owned
+	// registry first. A flat spelling/TypeIndex entry can no longer override the
+	// declaration published under the resolved primary and converted arguments;
+	// the flat map stays authoritative only for requests that cannot publish one.
+	if (primary != nullptr) {
+		const std::optional<ASTNode> identity = lookupExactClassSpecializationByIdentity(context, primary, arguments, TypeId{});
+		if (identity.has_value()) {
+			return identity;
+		}
+	}
 	std::optional<ASTNode> exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, arguments);
 	if (exact_spec.has_value() && !exactSpecializationSelectionAllowedByCanonicalIdentity(table, primary, arguments, *exact_spec)) {
 		exact_spec = lookupExactClassSpecializationByIdentity(context, primary, arguments, TypeId{});

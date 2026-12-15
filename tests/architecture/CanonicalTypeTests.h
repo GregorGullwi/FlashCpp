@@ -292,6 +292,99 @@ inline void checkSpecializationSelectionGate() {
 	require(canonicalSpecializationOwnerShapeAllows(table, unpublishable, member_key));
 }
 
+// In-flight cycle state is keyed by the same canonical specialization TypeId
+// as the declaration and instantiation maps. A request that can publish identity
+// therefore never enters the process-global spelling/TypeIndex queue, and a
+// speculative re-entry or exit is restored by transaction rollback. Distinct
+// primaries, argument widths, owners and declarations stay distinct, and the
+// set is owned by the context rather than by the process.
+inline void checkSpecializationCycleState() {
+	// A standalone registry stands in for one context's owned instance: the
+	// production registry is a FrontendContext member and this harness links no
+	// context implementation, so the check exercises the storage itself.
+	ContextSpecializationRegistry registry;
+	CanonicalTypeTable table;
+
+	const TemplateDeclId primary{74001};
+	const TemplateDeclId other_primary{74002};
+	const CanonicalTemplateArgument int_arg[] = {CanonicalTemplateArgument::makeType(table.builtin(CanonicalBuiltinKind::Int))};
+	const CanonicalTemplateArgument long_arg[] = {CanonicalTemplateArgument::makeType(table.builtin(CanonicalBuiltinKind::LongLong))};
+	const CanonicalTemplateArgument short_arg[] = {CanonicalTemplateArgument::makeType(table.builtin(CanonicalBuiltinKind::Short))};
+	const TypeId int_key = table.templateSpecialization(primary, int_arg);
+	const TypeId long_key = table.templateSpecialization(primary, long_arg);
+	const TypeId short_key = table.templateSpecialization(primary, short_arg);
+	const TypeId other_key = table.templateSpecialization(other_primary, int_arg);
+	const TypeId owner = table.templateSpecialization(primary, std::span<const CanonicalTemplateArgument>{});
+	const TypeId member_key = table.memberTemplateSpecialization(primary, owner, int_arg);
+	const TypeId other_owner_key = table.memberTemplateSpecialization(primary, other_key, int_arg);
+
+	require(int_key != long_key && int_key != short_key && long_key != short_key);
+	require(int_key != other_key && member_key != other_owner_key && member_key != int_key);
+	require(registry.inFlightCount() == 0);
+	require(registry.beginInstantiation(int_key));
+	require(registry.isInstantiationInProgress(int_key));
+	require(!registry.beginInstantiation(int_key));
+	require(!registry.isInstantiationInProgress(long_key));
+	require(!registry.isInstantiationInProgress(other_key));
+	registry.endInstantiation(int_key);
+	require(!registry.isInstantiationInProgress(int_key));
+	require(registry.beginInstantiation(long_key));
+	require(registry.beginInstantiation(other_key));
+	require(registry.inFlightCount() == 2);
+
+	// A speculative exit is undone and a speculative entry is discarded on
+	// rollback; the committed prefix survives both.
+	{
+		const auto mark = registry.beginTransaction();
+		registry.endInstantiation(long_key);
+		registry.beginInstantiation(member_key);
+		require(!registry.isInstantiationInProgress(long_key));
+		require(registry.isInstantiationInProgress(member_key));
+		registry.rollbackTransaction(mark);
+	}
+	require(registry.isInstantiationInProgress(long_key));
+	require(!registry.isInstantiationInProgress(member_key));
+	require(registry.isInstantiationInProgress(other_key));
+
+	// Nested rollback restores only the inner suffix; a committed inner scope
+	// stays provisional until the outer scope commits.
+	{
+		const auto outer = registry.beginTransaction();
+		registry.beginInstantiation(short_key);
+		{
+			const auto inner = registry.beginTransaction();
+			registry.endInstantiation(other_key);
+			registry.beginInstantiation(other_owner_key);
+			registry.commitTransaction(inner);
+		}
+		require(!registry.isInstantiationInProgress(other_key));
+		require(registry.isInstantiationInProgress(other_owner_key));
+		registry.rollbackTransaction(outer);
+	}
+	require(!registry.isInstantiationInProgress(short_key));
+	require(registry.isInstantiationInProgress(other_key));
+	require(!registry.isInstantiationInProgress(other_owner_key));
+
+	// A committed prefix cannot be undone by a later speculative pass.
+	{
+		const auto committed = registry.beginTransaction();
+		registry.beginInstantiation(member_key);
+		registry.commitTransaction(committed);
+	}
+	{
+		const auto speculative = registry.beginTransaction();
+		registry.endInstantiation(member_key);
+		registry.rollbackTransaction(speculative);
+	}
+	require(registry.isInstantiationInProgress(member_key));
+	rejects([&] { (void)registry.beginInstantiation(TypeId{}); });
+
+	// Storage is context-owned: a second registry never observes these keys.
+	ContextSpecializationRegistry isolated;
+	require(isolated.inFlightCount() == 0);
+	require(!isolated.isInstantiationInProgress(int_key));
+}
+
 inline void checkPublishedValueLifetime() {
 	CanonicalTypeTable table;
 	const auto integer = table.builtin(CanonicalBuiltinKind::Int);
@@ -5043,6 +5136,7 @@ inline int run() {
 #endif
 	checkSpecializationKeyIdentity();
 	checkSpecializationSelectionGate();
+	checkSpecializationCycleState();
 	checkPointerShapeQuery();
 	checkCvSimilarityQuery();
 	checkFunctionIdentityIndependence();

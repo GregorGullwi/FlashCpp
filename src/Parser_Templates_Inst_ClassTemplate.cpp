@@ -228,6 +228,47 @@ static bool canUseRawClassTemplateCacheKey(const TemplateClassDeclarationNode* p
 		countRequiredTemplateArgsAfter(raw_params, provided_arg_count) == 0;
 }
 
+// RAII cycle guard for one class-template instantiation. A request whose
+// primary and arguments publish a canonical specialization identity uses the
+// context-owned in-flight set keyed by that TypeId; the process-global
+// InstantiationQueue remains only the compatibility path for requests that
+// cannot publish one. Completion is recorded by the context-owned instantiation
+// map, so a keyable request no longer writes a spelling/TypeIndex result into
+// the global queue either. A context-local TypeId never enters global state.
+class ScopedClassTemplateInstantiationCycle {
+public:
+	ScopedClassTemplateInstantiationCycle(std::optional<TypeId> canonical_key, FlashCpp::InstantiationKey flat_key)
+		: canonical_key_(canonical_key), flat_key_(std::move(flat_key)) {
+		if (canonical_key_) {
+			active_ = requireFrontendContext().specializationIdentities().beginInstantiation(*canonical_key_);
+		} else {
+			flat_guard_.emplace(FlashCpp::gInstantiationQueue, flat_key_);
+			active_ = flat_guard_->isActive();
+		}
+	}
+	~ScopedClassTemplateInstantiationCycle() {
+		if (canonical_key_ && active_) {
+			requireFrontendContext().specializationIdentities().endInstantiation(*canonical_key_);
+		}
+	}
+	ScopedClassTemplateInstantiationCycle(const ScopedClassTemplateInstantiationCycle&) = delete;
+	ScopedClassTemplateInstantiationCycle& operator=(const ScopedClassTemplateInstantiationCycle&) = delete;
+	bool active() const {
+		return active_;
+	}
+	void markComplete(TypeIndex type) {
+		if (!canonical_key_) {
+			FlashCpp::gInstantiationQueue.markComplete(flat_key_, type);
+			flat_guard_->dismiss();
+		}
+	}
+private:
+	std::optional<TypeId> canonical_key_;
+	FlashCpp::InstantiationKey flat_key_;
+	std::optional<FlashCpp::InstantiationQueue::InProgressGuard> flat_guard_;
+	bool active_ = false;
+};
+
 // Shared handling for the three type-map hits: locate the existing entry by
 // name, reuse or upgrade the cached declaration, and emit each site's trace.
 bool Parser::reuseExistingClassTemplateInstantiation(StringHandle instantiated_name, StringHandle alias_source_name,
@@ -1875,26 +1916,31 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 					}
 				}
 			}
-			StringHandle template_name_handle = StringTable::getOrInternStringHandle(normalized_template_name);
-			FlashCpp::TemplateInstantiationKey cache_key =
-				FlashCpp::makeInstantiationKey(template_name_handle, lookup_args);
-			TypeIndex cached_type;
-			auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);
-			if (cached.has_value()) {
-				const ClassTemplateCacheReuse reuse = classifyClassTemplateCacheReuse(&cached.value(), current_wants_full, cached_type);
-				if (reuse.reusable) {
+			if (!canonical_instantiation_key.has_value()) {
+				// A canonical miss is authoritative for a keyable request: a
+				// process-global spelling/TypeIndex entry from another context or
+				// another primary must not supply its declaration.
+				StringHandle template_name_handle = StringTable::getOrInternStringHandle(normalized_template_name);
+				FlashCpp::TemplateInstantiationKey cache_key =
+					FlashCpp::makeInstantiationKey(template_name_handle, lookup_args);
+				TypeIndex cached_type;
+				auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);
+				if (cached.has_value()) {
+					const ClassTemplateCacheReuse reuse = classifyClassTemplateCacheReuse(&cached.value(), current_wants_full, cached_type);
+					if (reuse.reusable) {
 #if WITH_PARSER_RUNTIME_STATS
-					if (runtime_stats_enabled_) {
-						++runtime_stats_.class_template_instantiation_cache_hits;
-					}
+						if (runtime_stats_enabled_) {
+							++runtime_stats_.class_template_instantiation_cache_hits;
+						}
 #endif
-					FLASH_LOG_FORMAT(Templates, Debug, "Early cache hit for '{}' with {} args", template_name, template_args.size());
-					if (reuse.return_declaration) {
-						return cached;
+						FLASH_LOG_FORMAT(Templates, Debug, "Early cache hit for '{}' with {} args", template_name, template_args.size());
+						if (reuse.return_declaration) {
+							return cached;
+						}
+						class_result_type = reuse.class_type;
+						promoteCachedClassTemplateInstantiationForCurrentUse(reuse.class_type, &*cached);
+						return std::nullopt;
 					}
-					class_result_type = reuse.class_type;
-					promoteCachedClassTemplateInstantiationForCurrentUse(reuse.class_type, &*cached);
-					return std::nullopt;
 				}
 			}
 		}
@@ -2098,45 +2144,49 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				}
 			}
 		}
-		TypeIndex cached_type;
-		auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);
-		if (cached.has_value()) {
-			// If the cached entry was produced under ShapeOnly mode but the current
-			// request is a full materialization (HardUse or SoftProbe), treat the
-			// cache as a miss so we re-enter instantiation and fully materialise the
-			// struct.  This is safe because ShapeOnly entries are always committed to
-			// the cache, so a concurrent ShapeOnly path will still hit them.
-			const ClassTemplateCacheReuse reuse = classifyClassTemplateCacheReuse(&cached.value(), current_wants_full, cached_type);
-			if (!reuse.reusable) {
-				FLASH_LOG_FORMAT(Templates, Debug,
-					"Cache hit for '{}' is ShapeOnly but current mode is full — re-entering instantiation",
-					template_name);
-				// Fall through to re-instantiate
-			} else {
+		if (!canonical_instantiation_key.has_value()) {
+			// The canonical miss above is authoritative for keyable requests.
+			TypeIndex cached_type;
+			auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);
+			if (cached.has_value()) {
+				// If the cached entry was produced under ShapeOnly mode but the current
+				// request is a full materialization (HardUse or SoftProbe), treat the
+				// cache as a miss so we re-enter instantiation and fully materialise the
+				// struct.  This is safe because ShapeOnly entries are always committed to
+				// the cache, so a concurrent ShapeOnly path will still hit them.
+				const ClassTemplateCacheReuse reuse = classifyClassTemplateCacheReuse(&cached.value(), current_wants_full, cached_type);
+				if (!reuse.reusable) {
+					FLASH_LOG_FORMAT(Templates, Debug,
+						"Cache hit for '{}' is ShapeOnly but current mode is full — re-entering instantiation",
+						template_name);
+					// Fall through to re-instantiate
+				} else {
 #if WITH_PARSER_RUNTIME_STATS
-				if (runtime_stats_enabled_) {
-					++runtime_stats_.class_template_instantiation_cache_hits;
-				}
+					if (runtime_stats_enabled_) {
+						++runtime_stats_.class_template_instantiation_cache_hits;
+					}
 #endif
-				FLASH_LOG_FORMAT(Templates, Debug, "Cache hit for '{}' with {} args", template_name, template_args.size());
-				if (reuse.return_declaration) {
-					return cached;
+					FLASH_LOG_FORMAT(Templates, Debug, "Cache hit for '{}' with {} args", template_name, template_args.size());
+					if (reuse.return_declaration) {
+						return cached;
+					}
+					class_result_type = reuse.class_type;
+					promoteCachedClassTemplateInstantiationForCurrentUse(reuse.class_type, &*cached);
+					return std::nullopt; // Already instantiated and committed globally
 				}
-				class_result_type = reuse.class_type;
-				promoteCachedClassTemplateInstantiationForCurrentUse(reuse.class_type, &*cached);
-				return std::nullopt; // Already instantiated and committed globally
 			}
 		}
 	}
 
-	// Build InstantiationKey for cycle detection
-	// Note: Caching is handled by getTypesByNameMap() check later in the function
-	FlashCpp::InstantiationKey inst_key = FlashCpp::InstantiationQueue::makeKey(template_name, lookup_args);
-
-	// Create RAII guard for in-progress tracking (handles cycle detection)
-	auto in_progress_guard = FlashCpp::gInstantiationQueue.makeInProgressGuard(inst_key);
-	if (!in_progress_guard.isActive()) {
-		FLASH_LOG_FORMAT(Templates, Warning, "InstantiationQueue: cycle detected for '{}'", template_name);
+	// Cycle detection uses the canonical specialization identity when the
+	// request can publish one. The process-global flat key is built only for the
+	// compatibility path so a context-local TypeId never reaches global state.
+	FlashCpp::InstantiationKey inst_key = canonical_instantiation_key.has_value()
+		? FlashCpp::InstantiationKey{}
+		: FlashCpp::InstantiationQueue::makeKey(template_name, lookup_args);
+	ScopedClassTemplateInstantiationCycle cycle_guard(canonical_instantiation_key, std::move(inst_key));
+	if (!cycle_guard.active()) {
+		FLASH_LOG_FORMAT(Templates, Warning, "Class template instantiation cycle detected for '{}'", template_name);
 		// Re-entering the same specialization while its outer instantiation is still
 		// materializing it can create duplicate partially-initialized TypeInfo slots.
 		// Returning nullopt here tells the caller to keep using the in-flight outer
@@ -6281,9 +6331,10 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				FLASH_LOG(Templates, Trace, "Deferred static_assert passed during template instantiation");
 			}
 
-			// Mark instantiation complete with the type index
-			FlashCpp::gInstantiationQueue.markComplete(inst_key, struct_type_info.type_index_);
-			in_progress_guard.dismiss(); // Don't remove from in_progress in destructor
+			// Completion is the context-owned instantiation entry published below
+			// for keyable requests; only the compatibility path records a global
+			// spelling/TypeIndex result.
+			cycle_guard.markComplete(struct_type_info.type_index_);
 
 			// Tag the struct with its materialization level before caching.
 			// Commit point: state transition NotMaterialized|ShapeOnly -> ShapeOnly|Materialized.
@@ -15011,9 +15062,9 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		FLASH_LOG(Templates, Trace, "Deferred static_assert passed during template instantiation");
 	}
 
-	// Mark instantiation complete with the type index
-	FlashCpp::gInstantiationQueue.markComplete(inst_key, struct_type_info.type_index_);
-	in_progress_guard.dismiss(); // Don't remove from in_progress in destructor
+	// Completion is the context-owned instantiation entry published below for
+	// keyable requests; only the compatibility path records a global result.
+	cycle_guard.markComplete(struct_type_info.type_index_);
 
 	// Tag the struct with its materialization level before caching.
 	// Commit point: state transition NotMaterialized|ShapeOnly -> ShapeOnly|Materialized.
