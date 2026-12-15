@@ -712,7 +712,8 @@ bool Parser::preinstantiate_class_template_dependencies(std::string_view templat
 	// routine once per base level, consuming native stack proportional to source
 	// depth before inherited aliases can be resolved.
 	if (template_base_worklist_preflight_depth_ == 0 &&
-		!gTemplateRegistry.lookupExactSpecialization(
+		!lookupExactClassSpecializationForReader(
+			*this,
 			template_name,
 			filled_args_for_pattern_match).has_value()) {
 		alignas(std::max_align_t) std::array<std::byte, 4096> worklist_buffer{};
@@ -858,7 +859,7 @@ bool Parser::preinstantiate_class_template_dependencies(std::string_view templat
 					request_name, ": ", reason);
 				return false;
 			};
-			if (gTemplateRegistry.lookupExactSpecialization(request_name, request_args).has_value()) {
+			if (lookupExactClassSpecializationForReader(*this, request_name, request_args).has_value()) {
 				return true;
 			}
 			auto pattern_match = gTemplateRegistry.matchSpecializationPatternWithBindings(request_name, request_args, *this);

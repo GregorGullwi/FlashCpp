@@ -6031,6 +6031,27 @@ std::optional<ASTNode> Parser::findClassTemplatePatternBySpelling(
 	return gTemplateRegistry.lookupTemplate(template_name);
 }
 
+// Spelling-only readers (constant evaluation, protocol lookup, parser
+// static-member lookup) cannot start from a request primary. Resolve it from the
+// same declared name first, then rebuild the context-owned key from the
+// published primary and converted arguments. A shape that cannot publish keeps
+// the flat compatibility map authoritative; no spelling or flat projection
+// becomes identity here.
+std::optional<ASTNode> lookupExactClassSpecializationForReader(Parser& parser, std::string_view template_name,
+	std::span<const TemplateTypeArg> arguments) {
+	const std::optional<ASTNode> primary_node = parser.findClassTemplatePatternBySpelling(template_name);
+	if (primary_node.has_value() && primary_node->is<TemplateClassDeclarationNode>()) {
+		const TemplateClassDeclarationNode& primary = primary_node->as<TemplateClassDeclarationNode>();
+		std::vector<TemplateTypeArg> converted(arguments.begin(), arguments.end());
+		normalizeClassIntegralArguments(converted, primary.template_parameters());
+		bindClassTemplateValues(primary.template_parameters(), converted);
+		if (const auto found = lookupExactClassSpecializationByIdentity(requireFrontendContext(), &primary, converted, TypeId{})) {
+			return found;
+		}
+	}
+	return gTemplateRegistry.lookupExactSpecialization(template_name, arguments);
+}
+
 std::optional<ASTNode> Parser::findAliasTemplateBySpelling(
 	std::string_view alias_template_name) {
 	if (alias_template_name.find("::"sv) != std::string_view::npos) {

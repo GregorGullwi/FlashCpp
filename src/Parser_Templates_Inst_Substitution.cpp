@@ -6402,7 +6402,8 @@ std::optional<ASTNode> Parser::try_instantiate_variable_template(
 							// placeholder-stored args can predate pack expansion (an
 							// empty expansion stored as one dependent argument) and
 							// would derive a different instantiation identity.
-							if (!gTemplateRegistry.lookupExactSpecialization(
+							if (!lookupExactClassSpecializationForReader(
+									*this,
 									template_name_to_lookup,
 									std::span<const TemplateTypeArg>(
 										resolved_args.data(),

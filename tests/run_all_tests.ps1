@@ -1187,6 +1187,7 @@ $failureReasons = @()
 $flatProjectionGate = "skipped"
 $flatReaderPathGate = "skipped"
 $constVoidKeyGate = "skipped"
+$mirrorWriteGate = "skipped"
 if ($requestedTestNames.Count -eq 0) {
 	$pythonCommand = Get-Command python -ErrorAction SilentlyContinue
 	if (-not $pythonCommand) {
@@ -1222,6 +1223,15 @@ if ($requestedTestNames.Count -eq 0) {
 			$constVoidKeyGate = "ok"
 		}
 	}
+	if ($pythonCommand) {
+		Write-Host "Specialization mirror write gate..."
+		& $pythonCommand.Source (Join-Path $RepoRoot "tests/architecture/check_specialization_mirror_writes.py")
+		if ($LASTEXITCODE -ne 0) {
+			$mirrorWriteGate = "failed"
+		} else {
+			$mirrorWriteGate = "ok"
+		}
+	}
 }
 
 if ($failTestFailed.Count -gt 0) {
@@ -1253,6 +1263,9 @@ if ($flatReaderPathGate -eq "failed") {
 }
 if ($constVoidKeyGate -eq "failed") {
 	$failureReasons += "Const void* key table gate failed"
+}
+if ($mirrorWriteGate -eq "failed") {
+	$failureReasons += "Specialization mirror write gate failed"
 }
 
 if ($failureReasons.Count -gt 0) {

@@ -243,36 +243,53 @@ generated `$hash` type-map name before identity is consulted, so that shape
 cannot yet prove at source level that removing the canonical cache changes the
 result; see the documentation note below.
 
-Remaining: `TemplateRegistry::specializations_` and `instantiations_` still
-hold flat process-global compatibility mirrors, and keyable requests still
-WRITE them: `gTemplateRegistry.registerClassInstantiation` runs at both class
-commit sites in `Parser_Templates_Inst_ClassTemplate.cpp`, and
-`registerExactClassSpecializationWithIdentity` calls `registerSpecialization`
-in `ParserTemplateClassShared.h`. Only reads are gated for keyable requests;
-unkeyable shapes (unresolved primary, packs, dependent arguments,
-template-owned names, concrete values without a published binding,
-structurally modified declarators and omitted default arguments) still use the
-flat path for both reads and writes. `$hash`/`$pattern` names still collide when
+### Flat mirror write retirement (implemented, item not yet complete)
+
+Keyable requests now have one record. The two class commit sites and
+`instantiate_full_specialization` already route instantiation completion through
+`ClassInstantiationCache::publish`, which writes only the context-owned
+instantiation map when a canonical key exists; the extra `unfilled_cache_key`
+mirror and the `gInstantiationQueue` cycle/completion path are used only for
+requests that cannot publish identity. This slice closes the exact-specialization
+side: `publishExactClassSpecializationIdentity` now reports whether it published
+a canonical declaration, and `registerExactClassSpecializationWithIdentity`
+writes the flat `SpecializationKey` only when that publication fails. A
+forward declaration and its full definition share the same step, so neither can
+leave a spelling/argument mirror that outranks the context-owned declaration.
+The publication itself is journaled with rollback and nested-commit semantics,
+so a speculative declaration withdrawn from the context no longer leaves a
+process-global entry behind.
+
+`tests/architecture/specialization_mirror_write_inventory.tsv` inventories every
+remaining flat write site with a boundary-6 removal target; the source check
+rejects a new or growing site and a removed site must be removed from the
+inventory. Native publication/rollback and namespace/argument-width regressions
+cover the context-owned authority. `$hash`/`$pattern` names still collide when
 two distinct specializations share an unqualified spelling and arguments; see
-[KNOWN_ISSUES](../KNOWN_ISSUES.md). Item 5 stays unchecked until those caches
-migrate.
+[KNOWN_ISSUES](../KNOWN_ISSUES.md). Item 5 stays unchecked until the flat
+readers and generated names migrate.
 
 ### Remaining work explicitly out of this slice
 
 - Retire the remaining flat process-global storage for
   `TemplateRegistry::specializations_` / `instantiations_` and the `InstantiationQueue`
-  compatibility path (boundary 6). Context-owned identity now precedes both
-  maps and is authoritative for keyable requests, and the global queue no longer
-  owns cycle or completion state for those requests. The maps still hold and
-  write compatibility mirrors for every request; only the read side is gated.
-  The compatibility path for unresolved primaries, packs, dependent arguments,
-  template-owned names, unbound concrete values, structurally modified
-  declarators and omitted default arguments still uses the spelling/`TypeIndex`
-  projection. The type-argument projection now
-  preserves pointer depth, and the declaration registry keys on that faithful
-  import; the instantiation cache still fails closed for structurally modified
-  declarators rather than trusting an unvalidated import. These maps cannot hold a
-  context-local canonical `TypeId` without breaking frontend isolation.
+  compatibility path (boundary 6). Context-owned identity now precedes both maps
+  and is authoritative for keyable requests; the global queue no longer owns
+  cycle or completion state for those requests, and keyable requests no longer
+  write either flat mirror. The maps still HOLD the compatibility entries written
+  for unresolved primaries, packs, dependent arguments, template-owned names,
+  unbound concrete values, structurally modified declarators and omitted default
+  arguments. Spelling-only readers already resolve the declared primary and
+  rebuild the context-owned key through
+  `lookupExactClassSpecializationForReader` before using that compatibility
+  fallback, but a reader with no resolvable primary still needs the flat
+  projection. Deleting the maps needs those remaining projections, the
+  unqualified stem and the generated names to stop being the deciding lookup
+  key. The type-argument projection now preserves pointer depth, and the
+  declaration registry keys on that faithful import; the instantiation cache still fails
+  closed for structurally modified declarators rather than trusting an
+  unvalidated import. These maps cannot hold a context-local canonical `TypeId`
+  without breaking frontend isolation.
 - The reversed-order instantiation-cache source regression now publishes the
   second same-spelled primary only after the first request. Removing the
   canonical cache lookup still does not make it fail: the flat stem is

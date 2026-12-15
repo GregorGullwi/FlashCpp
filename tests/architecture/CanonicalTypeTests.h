@@ -385,6 +385,104 @@ inline void checkSpecializationCycleState() {
 	require(!isolated.isInstantiationInProgress(int_key));
 }
 
+// A keyable exact specialization is recorded only in the context-owned
+// registry, so a speculative declaration or instantiation can be withdrawn
+// without leaving a process-global mirror behind. Publication is journaled:
+// a nested commit stays provisional until its outer scope commits, a plain
+// registration does not grow the journal, and a second context sees none of it.
+inline void checkSpecializationDeclarationPublication() {
+	ContextSpecializationRegistry registry;
+	CanonicalTypeTable table;
+	const TemplateDeclId primary{74011};
+	const TemplateDeclId other_primary{74012};
+	const CanonicalTemplateArgument int_arg[] = {CanonicalTemplateArgument::makeType(table.builtin(CanonicalBuiltinKind::Int))};
+	const CanonicalTemplateArgument long_arg[] = {CanonicalTemplateArgument::makeType(table.builtin(CanonicalBuiltinKind::LongLong))};
+	const CanonicalTemplateArgument short_arg[] = {CanonicalTemplateArgument::makeType(table.builtin(CanonicalBuiltinKind::Short))};
+	const TypeId int_key = table.templateSpecialization(primary, int_arg);
+	const TypeId long_key = table.templateSpecialization(primary, long_arg);
+	const TypeId short_key = table.templateSpecialization(primary, short_arg);
+	const TypeId other_key = table.templateSpecialization(other_primary, int_arg);
+	const TypeId owner = table.templateSpecialization(primary, std::span<const CanonicalTemplateArgument>{});
+	const TypeId member_key = table.memberTemplateSpecialization(primary, owner, int_arg);
+
+	int first_declaration = 0;
+	int second_declaration = 0;
+	int third_declaration = 0;
+	const ASTNode first(&first_declaration);
+	const ASTNode second(&second_declaration);
+	const ASTNode third(&third_declaration);
+
+	rejects([&] { registry.publish(TypeId{}, first); });
+	rejects([&] { registry.publish(int_key, ASTNode{}); });
+	require(!registry.find(int_key));
+
+	registry.publish(int_key, first);
+	require(registry.find(int_key) && registry.find(int_key)->raw_pointer() == first.raw_pointer());
+	require(registry.journalSize() == 0);
+
+	// A speculative replacement restores the earlier declaration on rollback.
+	{
+		const auto mark = registry.beginTransaction();
+		registry.publish(int_key, second);
+		require(registry.find(int_key) && registry.find(int_key)->raw_pointer() == second.raw_pointer());
+		registry.rollbackTransaction(mark);
+	}
+	require(registry.find(int_key) && registry.find(int_key)->raw_pointer() == first.raw_pointer());
+
+	// A nested commit stays provisional until the outer scope commits.
+	{
+		const auto outer = registry.beginTransaction();
+		registry.publish(long_key, second);
+		{
+			const auto inner = registry.beginTransaction();
+			registry.publish(short_key, third);
+			registry.commitTransaction(inner);
+		}
+		require(registry.find(short_key) && registry.find(short_key)->raw_pointer() == third.raw_pointer());
+		registry.rollbackTransaction(outer);
+	}
+	require(!registry.find(long_key));
+	require(!registry.find(short_key));
+	require(registry.find(int_key) && registry.find(int_key)->raw_pointer() == first.raw_pointer());
+
+	// A committed declaration survives a later failed speculative pass.
+	{
+		const auto committed = registry.beginTransaction();
+		registry.publish(other_key, second);
+		registry.commitTransaction(committed);
+	}
+	{
+		const auto speculative = registry.beginTransaction();
+		registry.publish(other_key, third);
+		registry.rollbackTransaction(speculative);
+	}
+	require(registry.find(other_key) && registry.find(other_key)->raw_pointer() == second.raw_pointer());
+
+	// Completion follows the same authority and rollback rule as declarations.
+	require(!registry.findInstantiation(int_key));
+	{
+		const auto mark = registry.beginTransaction();
+		registry.publishInstantiation(int_key, first, TypeIndex{});
+		require(registry.findInstantiation(int_key).has_value());
+		registry.rollbackTransaction(mark);
+	}
+	require(!registry.findInstantiation(int_key));
+	registry.publishInstantiation(int_key, first, TypeIndex{});
+	require(registry.findInstantiation(int_key) && registry.findInstantiation(int_key)->declaration.raw_pointer() == first.raw_pointer());
+
+	// A member key and a different argument width never alias a plain record.
+	registry.publish(member_key, second);
+	require(registry.find(member_key) && registry.find(member_key)->raw_pointer() == second.raw_pointer());
+	require(registry.find(int_key) && registry.find(int_key)->raw_pointer() == first.raw_pointer());
+	require(!registry.find(long_key));
+
+	// Storage is owned by one frontend context, never by the process.
+	ContextSpecializationRegistry isolated;
+	require(!isolated.find(int_key));
+	require(!isolated.findInstantiation(int_key));
+	require(isolated.size() == 0);
+}
+
 inline void checkPublishedValueLifetime() {
 	CanonicalTypeTable table;
 	const auto integer = table.builtin(CanonicalBuiltinKind::Int);
@@ -5137,6 +5235,7 @@ inline int run() {
 	checkSpecializationKeyIdentity();
 	checkSpecializationSelectionGate();
 	checkSpecializationCycleState();
+	checkSpecializationDeclarationPublication();
 	checkPointerShapeQuery();
 	checkCvSimilarityQuery();
 	checkFunctionIdentityIndependence();

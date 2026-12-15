@@ -1360,7 +1360,7 @@ std::optional<Parser::ConstantValue> Parser::tryEvaluateConstantExpression(const
 			exact_args.push_back(std::move(arg));
 		}
 
-		auto specialization_ast = gTemplateRegistry.lookupExactSpecialization(base_template_name, exact_args);
+		auto specialization_ast = lookupExactClassSpecializationForReader(*this, base_template_name, exact_args);
 		if (!specialization_ast.has_value()) {
 			FLASH_LOG_FORMAT(Templates, Trace, "No exact specialization AST for '{}', trying patterns", base_template_name);
 			specialization_ast = gTemplateRegistry.matchSpecializationPattern(base_template_name, exact_args, *this);

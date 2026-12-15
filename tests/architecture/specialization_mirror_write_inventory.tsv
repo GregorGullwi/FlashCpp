@@ -1,0 +1,8 @@
+# file	call	count	category	removal_target
+src/ParserTemplateClassShared.h	gTemplateRegistry.registerClassInstantiation(flat, node, type);	1	unkeyable-compatibility	boundary6-specialization-identity
+src/ParserTemplateClassShared.h	gTemplateRegistry.registerSpecialization(qualified_name, arguments, declaration);	1	unkeyable-exact-specialization	boundary6-specialization-identity
+src/Parser_Templates_Class.cpp	gTemplateRegistry.registerSpecialization(	4	unkeyable-exact-specialization	boundary6-specialization-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	gTemplateRegistry.registerClassInstantiation(unfilled_cache_key, declaration, type);	1	unkeyable-compatibility	boundary6-specialization-identity
+src/Parser_Templates_Inst_Substitution.cpp	gTemplateRegistry.registerClassInstantiation(FlashCpp::makeInstantiationKey(qualified_template_name, template_args), spec_node, class_result_type);	1	unkeyable-compatibility	boundary6-specialization-identity
+src/Parser_Templates_Inst_Substitution.cpp	gTemplateRegistry.registerClassInstantiation(FlashCpp::makeInstantiationKey(short_name, template_args), spec_node, class_result_type);	1	unkeyable-compatibility	boundary6-specialization-identity
+src/Parser_Templates_MemberOutOfLine.cpp	gTemplateRegistry.registerSpecialization(	1	unkeyable-exact-specialization	boundary6-specialization-identity

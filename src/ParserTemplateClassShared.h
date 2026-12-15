@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <vector>
 
 #include "CanonicalTypeAdapter.h"
 #include "InlineVector.h"
@@ -700,27 +701,33 @@ inline bool exactSpecializationSelectionAllowedByCanonicalIdentity(CanonicalType
 // canonical specialization TypeId interned from the resolved primary's published
 // TemplateDeclId and its converted arguments, never a spelling, a generated name,
 // an AST address, or a flattened TypeIndex. An unpublishable shape stays unkeyed.
-inline void publishExactClassSpecializationIdentity(FrontendContext& context, const TemplateClassDeclarationNode* primary,
+inline bool publishExactClassSpecializationIdentity(FrontendContext& context, const TemplateClassDeclarationNode* primary,
 	std::span<const TemplateTypeArg> arguments, TypeId member_owner_specialization, ASTNode declaration) {
 	if (primary == nullptr || !primary->has_template_decl_id()) {
-		return;
+		return false;
 	}
 	const std::optional<TypeId> key = tryBuildRequestClassSpecializationKeyWithOwner(context.canonicalTypes(), *primary, arguments,
 		member_owner_specialization);
 	if (!key.has_value()) {
-		return;
+		return false;
 	}
 	context.specializationIdentities().publish(*key, declaration);
+	return true;
 }
 
-// One registration step for a full class specialization. The flat registry keeps
-// its spelling key only as a compatibility path; the context-owned identity is
-// published from the same resolved primary and arguments so the two cannot drift
-// when a forward declaration and a full definition both register the declaration.
+// One registration step for a full class specialization. A request that can
+// publish identity is recorded only in the context-owned registry: a flat
+// mirror would give a spelling/TypeIndex entry the same authority as the
+// canonical declaration across contexts and speculative parses. The flat key
+// stays authoritative only for the documented unkeyable shapes (unresolved
+// primary, packs, dependent arguments, template-owned names, unbound concrete
+// values, structurally modified declarators and omitted default arguments).
+// Both a forward declaration and its full definition route through this step.
 inline void registerExactClassSpecializationWithIdentity(FrontendContext& context, QualifiedIdentifier qualified_name,
 	const TemplateClassDeclarationNode* primary, std::span<const TemplateTypeArg> arguments, ASTNode declaration) {
-	gTemplateRegistry.registerSpecialization(qualified_name, arguments, declaration);
-	publishExactClassSpecializationIdentity(context, primary, arguments, TypeId{}, declaration);
+	if (!publishExactClassSpecializationIdentity(context, primary, arguments, TypeId{}, declaration)) {
+		gTemplateRegistry.registerSpecialization(qualified_name, arguments, declaration);
+	}
 }
 
 // Second lookup after the flat match failed the selection gate. The request
@@ -770,6 +777,15 @@ inline std::optional<ASTNode> lookupGatedExactClassSpecialization(FrontendContex
 	}
 	return exact_spec;
 }
+
+// Spelling-only readers (constant evaluation, protocol lookup, parser
+// static-member lookup) cannot start from a request primary. Resolve it from the
+// same declared name first, then rebuild the context-owned key from the
+// published primary and converted arguments. A shape that cannot publish keeps
+// the flat compatibility map authoritative; no spelling or flat projection
+// becomes identity here.
+std::optional<ASTNode> lookupExactClassSpecializationForReader(Parser& parser, std::string_view template_name,
+	std::span<const TemplateTypeArg> arguments);
 
 // Gate a flat partial-specialization selection on the primary published by the
 // matched pattern. A source partial publishes its primary through a context-owned
