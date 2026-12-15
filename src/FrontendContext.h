@@ -375,10 +375,14 @@ public:
 				} else {
 					instantiations_.erase(entry.key);
 				}
-			} else if (entry.has_previous) {
-				in_flight_.insert(entry.key);
+			} else if (entry.kind == JournalKind::Cycle) {
+				if (entry.has_previous) {
+					in_flight_.insert(entry.key);
+				} else {
+					in_flight_.erase(entry.key);
+				}
 			} else {
-				in_flight_.erase(entry.key);
+				throw InternalError("context specialization registry: unknown journal kind");
 			}
 			journal_.pop_back();
 		}

@@ -110,8 +110,9 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    requests instead of falling through to the flat instantiation entry, and
    those requests keep cycle/completion state in the context instead of the
    process-global `InstantiationQueue`. The process-global registry still owns
-   `specializations_` and `instantiations_` flat storage for unkeyable shapes,
-   so item 5 stays open.
+   `specializations_` and `instantiations_` flat compatibility mirrors and keeps
+   writing them for keyable requests; only reads are gated for those requests.
+   Item 5 stays open.
    [Implementation plan](2026-12-13-specialization-key-migration-plan.md)
    and [remaining gaps](KNOWN_ISSUES.md#specialization-selection-still-depends-on-the-flat-registry-key).
 6. [ ] **Retire transitional storage.** Remove redundant source projections

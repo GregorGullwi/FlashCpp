@@ -226,11 +226,16 @@ cannot yet prove at source level that removing the canonical cache changes the
 result; see the documentation note below.
 
 Remaining: `TemplateRegistry::specializations_` and `instantiations_` still
-hold flat process-global storage for unkeyable shapes, including an unresolved
-primary, packs, dependent arguments, template-owned names, concrete values
-without a published binding, structurally modified declarators and omitted
-default arguments. Generated `$hash`/`$pattern` names still collide when two
-distinct specializations use the same unqualified spelling and arguments; see
+hold flat process-global compatibility mirrors, and keyable requests still
+WRITE them: `gTemplateRegistry.registerClassInstantiation` runs at both class
+commit sites in `Parser_Templates_Inst_ClassTemplate.cpp`, and
+`registerExactClassSpecializationWithIdentity` calls `registerSpecialization`
+in `ParserTemplateClassShared.h`. Only reads are gated for keyable requests;
+unkeyable shapes (unresolved primary, packs, dependent arguments,
+template-owned names, concrete values without a published binding,
+structurally modified declarators and omitted default arguments) still use the
+flat path for both reads and writes. `$hash`/`$pattern` names still collide when
+two distinct specializations share an unqualified spelling and arguments; see
 [KNOWN_ISSUES](../KNOWN_ISSUES.md). Item 5 stays unchecked until those caches
 migrate.
 
@@ -240,10 +245,12 @@ migrate.
   `TemplateRegistry::specializations_` / `instantiations_` and the `InstantiationQueue`
   compatibility path (boundary 6). Context-owned identity now precedes both
   maps and is authoritative for keyable requests, and the global queue no longer
-  owns cycle or completion state for those requests. The compatibility path for
-  unresolved primaries, packs, dependent arguments, template-owned names, unbound
-  concrete values, structurally modified declarators and omitted default arguments
-  still uses the spelling/`TypeIndex` projection. The type-argument projection now
+  owns cycle or completion state for those requests. The maps still hold and
+  write compatibility mirrors for every request; only the read side is gated.
+  The compatibility path for unresolved primaries, packs, dependent arguments,
+  template-owned names, unbound concrete values, structurally modified
+  declarators and omitted default arguments still uses the spelling/`TypeIndex`
+  projection. The type-argument projection now
   preserves pointer depth, and the declaration registry keys on that faithful
   import; the instantiation cache still fails closed for structurally modified
   declarators rather than trusting an unvalidated import. These maps cannot hold a
