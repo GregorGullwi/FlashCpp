@@ -191,7 +191,9 @@ def check_guards():
         raise RuntimeError("canonical instantiations must bypass flat publication")
     if "tryImportShallowSpecializationIdentity(table, candidate) == identity" not in routing:
         raise RuntimeError("generated names cannot prove specialization identity")
-    if "gTemplateRegistry.getInstantiation(" in instantiation or instantiation.count("publish_cached(instantiated_struct, class_result_type)") != 2:
+    if (instantiation.count("gTemplateRegistry.getInstantiation(") != 1 or
+            "Parser::reuseFlatCachedClassTemplateInstantiation(" not in instantiation or
+            instantiation.count("publish_cached(instantiated_struct, class_result_type)") != 2):
         raise RuntimeError("primary and partial instantiations must share the cache policy")
     start = helper.index("inline bool templateTypeArgHasUnkeyableDeclarator(")
     body = helper[start:helper.index("\n}", start)]
@@ -262,13 +264,13 @@ def check_guards():
         raise RuntimeError("context in-flight cycle state must be keyed by the canonical TypeId value")
     inst_fn = re.sub(r"//[^\n]*", "", instantiation)
     fn_body = function_body(inst_fn, "Parser::try_instantiate_class_template_body(")
-    if ("ScopedClassTemplateInstantiationCycle cycle_guard(canonical_instantiation_key" not in fn_body or
+    if ("ScopedClassTemplateInstantiationCycle cycle_guard(cache.identity" not in fn_body or
             "if (!cycle_guard.active())" not in fn_body or
             "cycle_guard.markComplete(" not in fn_body or
             "gInstantiationQueue.makeInProgressGuard" in fn_body or
             "gInstantiationQueue.markComplete(" in fn_body):
         raise RuntimeError("keyable class-template requests must use context-owned cycle/completion state")
-    if "if (!canonical_instantiation_key.has_value()) {" not in fn_body:
+    if "if (!cache.identity) {" not in fn_body:
         raise RuntimeError("flat instantiation cache must be unreachable for identity-keyable requests")
     decls = read_text(ROOT / "src/TemplateDeclTable.h")
     start = decls.index("std::optional<TemplateDeclId> classPartialEnvironmentPrimary(")
