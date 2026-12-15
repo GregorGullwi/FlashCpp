@@ -3091,6 +3091,8 @@ SubobjectCopyDecision classifySubobjectCopy(const StructTypeInfo& info, bool via
 			defaulted_copy = true;
 			continue;
 		}
+		// Friendship is not modeled: a friend enclosing class still sees a
+		// non-public member copy as blocking. See docs/KNOWN_ISSUES.md.
 		if (function.access == AccessSpecifier::Public ||
 			(function.access == AccessSpecifier::Protected && via_base)) {
 			usable_copy = true;
