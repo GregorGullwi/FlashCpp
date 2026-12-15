@@ -2842,7 +2842,23 @@ ASTNode ExpressionSubstitutor::substituteFunctionCallImpl(const CallExprNode& ca
 		return ASTNode(&new_expr);
 	};
 	auto normalizePendingSemanticRoots = [&]() {
+		FrontendContext* context = frontendContext();
+		if (context == nullptr) {
+			parser_.normalizePendingSemanticRoots();
+			return;
+		}
+		// One transaction spans the drain and the normalization it triggers so
+		// records, handles, slot projections, facts, and consumed roots roll back
+		// together when normalization fails. A single transaction around the
+		// whole call substitution is not viable: instantiation inserts top-level
+		// roots at the front, which publication rejects while a journal is open.
+		// Nested commits stay provisional until an enclosing probe commits.
+		Parser::ScopedParserCheckpointDeferral checkpoint_deferral(parser_);
+		FrontendScratchTransaction transaction = context->beginScratchTransaction();
+		Parser::ScopedParserCheckpointSuppression checkpoint_suppression(parser_);
 		parser_.normalizePendingSemanticRoots();
+		checkpoint_suppression.suppress();
+		transaction.commit();
 	};
 	auto resolveUniqueFunctionOverload = [&](
 		std::span<const ASTNode> candidates,

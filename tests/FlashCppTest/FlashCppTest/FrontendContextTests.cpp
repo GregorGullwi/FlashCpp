@@ -9683,6 +9683,62 @@ int decl_builder_wire_check_row(int (&)[2]) { return 1; }
 		CHECK(context.declarationCount() >= 1u);
 		CHECK(context.entityCount() >= 1u);
 	}
+
+	TEST_CASE("Function-call substitution journals explicit pending-root drains") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source = "template<class T> T drain_id(T value) { return value; } "
+			"template<class T> T drain_wrap(T value) { return drain_id<T>(value); } "
+			"int main() { const short n = drain_wrap<short>(3); const int m = drain_wrap<int>(7); "
+			"const long long w = drain_wrap<long long>(23); return n == 3 && m == 7 && w == 23 ? 42 : 1; }";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		fixture.semantic_analysis.run();
+		CHECK(context.semanticExpressionResults().size() == 29);
+		CHECK(context.binaryOperationFacts().size() == 3);
+		CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == 26);
+		CHECK(fixture.parser.instantiatedNodeCount() == 6);
+	}
+
+	TEST_CASE("Function-call substitution drain rollback is independent of parse order") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source = "template<class T> T drain_id(T value) { return value; } "
+			"template<class T> T drain_wrap(T value) { return drain_id<T>(value); } "
+			"int main() { const long long w = drain_wrap<long long>(23); const short n = drain_wrap<short>(3); "
+			"const int m = drain_wrap<int>(7); return n == 3 && m == 7 && w == 23 ? 42 : 1; }";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		fixture.semantic_analysis.run();
+		CHECK(context.semanticExpressionResults().size() == 29);
+		CHECK(context.binaryOperationFacts().size() == 3);
+		CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == 26);
+		CHECK(fixture.parser.instantiatedNodeCount() == 6);
+	}
 }
 TEST_SUITE("Diagnostics") {
 	TEST_CASE("Diagnostic ID names and identity stay stable independent of message text") {

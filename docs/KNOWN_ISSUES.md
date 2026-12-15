@@ -1039,14 +1039,13 @@ handles, slot projections, dependent facts, and instantiated AST roots, and
 nested probe commits stay provisional until the enclosing probe commits. Pending
 roots consumed by a drain inside a probe are journaled on the parser checkpoint,
 restored before AST truncation on rollback, and propagated to the parent
-checkpoint on a nested commit so an outer rollback still restores them. Other
-speculative paths remain outside it: canonical-shape probes using
-`CanonicalTypeTransaction`, lazy member and constructor-template materialization
-probes, substitution/partial-specialization and overload-resolution/SFINAE probes
-outside the constexpr path, and EH/throw-catch paths. Explicit
-`normalizePendingSemanticRoots()` calls in `ExpressionSubstitutor::substituteFunctionCallImpl`
-that are not reached from a speculative constexpr probe also remain outside a
-transaction.
+checkpoint on a nested commit so an outer rollback still restores them. Explicit
+pending-root drains reached through `ExpressionSubstitutor::substituteFunctionCallImpl`
+now run inside one `FrontendScratchTransaction` spanning the drain, with the same
+context-less fallback as the constexpr probe helper. Other speculative paths remain
+outside it: canonical-shape probes using `CanonicalTypeTransaction`, lazy member and
+constructor-template materialization probes, substitution/partial-specialization and
+overload-resolution/SFINAE probes outside the constexpr path, and EH/throw-catch paths.
 A live `Parser` binds one append-only root
 publication journal to its `FrontendContext`: transactions restore lexer/token
 state, top-level roots and instantiated tags, pending-root additions, and
@@ -1113,10 +1112,11 @@ mark. When a handle rewrite retires an existing record, facts erased from that
 record are not snapshot-restored by rollback; only newly published facts are
 covered by `eraseAfter`. Speculative normalization still reachable outside a
 frontend scratch transaction needs explicit retirement: the remaining paths are
-explicit pending-root drains in function-call substitution that are not inside a
-speculative constexpr probe, lazy member and constructor-template materialization,
-substitution/partial-specialization and overload-resolution/SFINAE probes outside
-the constexpr path, and EH/throw-catch paths.
+lazy member and constructor-template materialization, substitution/partial-
+specialization and overload-resolution/SFINAE probes outside the constexpr path,
+and EH/throw-catch paths. Explicit pending-root drains in function-call substitution
+now run inside the same frontend scratch transaction as the normalization they
+trigger.
 
 ## Bound symbol tables cannot publish independent scope topologies
 
