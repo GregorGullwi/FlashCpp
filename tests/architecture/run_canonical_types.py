@@ -59,6 +59,36 @@ def deindent(text):
     return "\n".join(line[1:] if line.startswith("\t") else line for line in text.split("\n"))
 
 
+def function_body(text, signature):
+    """Return one function from its signature through its matching closing brace.
+
+    Slicing to end of file would also capture any function appended later, and
+    counting literal occurrences in that tail breaks on harmless refactors.
+    """
+    start = text.index(signature)
+    index = text.index("{", start)
+    depth = 0
+    quote = None
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in ('"', "'"):
+            quote = char
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:index + 1]
+        index += 1
+    raise RuntimeError("unterminated function body: " + signature)
+
+
 def check_guards():
     for source in (HEADER, IMPL):
         code = re.sub(r"//[^\n]*", "", read_text(source))
@@ -229,14 +259,14 @@ def check_guards():
             re.search(r"unordered_set<\s*(?!uint32_t)", body)):
         raise RuntimeError("context in-flight cycle state must be keyed by the canonical TypeId value")
     inst_fn = re.sub(r"//[^\n]*", "", instantiation)
-    fn_start = inst_fn.index("Parser::try_instantiate_class_template_body(")
-    fn_body = inst_fn[fn_start:]
+    fn_body = function_body(inst_fn, "Parser::try_instantiate_class_template_body(")
     if ("ScopedClassTemplateInstantiationCycle cycle_guard(canonical_instantiation_key" not in fn_body or
-            fn_body.count("cycle_guard.markComplete(") != 2 or
+            "if (!cycle_guard.active())" not in fn_body or
+            "cycle_guard.markComplete(" not in fn_body or
             "gInstantiationQueue.makeInProgressGuard" in fn_body or
             "gInstantiationQueue.markComplete(" in fn_body):
         raise RuntimeError("keyable class-template requests must use context-owned cycle/completion state")
-    if fn_body.count("if (!canonical_instantiation_key.has_value()) {") != 2:
+    if "if (!canonical_instantiation_key.has_value()) {" not in fn_body:
         raise RuntimeError("flat instantiation cache must be unreachable for identity-keyable requests")
     decls = read_text(ROOT / "src/TemplateDeclTable.h")
     start = decls.index("std::optional<TemplateDeclId> classPartialEnvironmentPrimary(")
@@ -359,6 +389,20 @@ def run_gate_mutation(name, before, after):
     for sibling in PROJECT_FILES:
         text = read_text(ROOT / "src" / sibling)
         if sibling == "CanonicalTypes.h":
+            if text.count(before) != 1:
+                raise RuntimeError("mutation anchor changed: " + name)
+            text = text.replace(before, after)
+        write_text(directory / sibling, text)
+    return (name, directory, 1)
+
+
+def run_context_mutation(name, before, after):
+    """Mutate the context-owned cycle guard; the native regression must reject it."""
+    directory = OUTPUT / name
+    directory.mkdir(parents=True, exist_ok=True)
+    for sibling in PROJECT_FILES:
+        text = read_text(ROOT / "src" / sibling)
+        if sibling == "FrontendContext.h":
             if text.count(before) != 1:
                 raise RuntimeError("mutation anchor changed: " + name)
             text = text.replace(before, after)
@@ -506,6 +550,14 @@ def main():
                 "\tif (!request_key || !declaration_key) {\n\t\treturn true;\n\t}",
                 "inline bool canonicalSpecializationOwnerShapeAllows(CanonicalTypeTable& table, TypeId request_key, TypeId declaration_key) {\n"
                 "\tif (!request_key || !declaration_key) {\n\t\treturn false;\n\t}"),
+            # The context-owned cycle set is the authority for keyable
+            # requests. Accepting a second begin for the same canonical TypeId
+            # must break the native re-entry regression, not just the textual
+            # architecture guard.
+            run_context_mutation(
+                "context_cycle_guard_accepts_reentry",
+                "\t\tconst bool inserted = in_flight_.insert(key.value).second;",
+                "\t\tin_flight_.insert(key.value);\n\t\tconst bool inserted = true;"),
         ]
         original = read_text(IMPL)
         mutations = {

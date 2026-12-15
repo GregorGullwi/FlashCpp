@@ -322,6 +322,41 @@ static ClassTemplateCacheReuse classifyClassTemplateCacheReuse(const ASTNode* ca
 	return {true, cached_is_shape_only || cached_failed_substitution, cached_type};
 }
 
+// Shared flat compatibility-cache read. Both the early and the authoritative
+// check use it; each keeps its own trace label and ShapeOnly re-entry note.
+// A keyable request never reaches this helper: the caller gates the read so a
+// context-local canonical miss stays authoritative over a flat mirror.
+Parser::ClassTemplateFlatCacheResult Parser::reuseFlatCachedClassTemplateInstantiation(const FlashCpp::TemplateInstantiationKey& cache_key,
+	bool current_wants_full, TypeIndex& class_result_type, std::string_view template_name, size_t argument_count, std::string_view hit_label,
+	bool log_shape_only_reentry) {
+	TypeIndex cached_type;
+	auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);
+	if (cached.has_value()) {
+		const ClassTemplateCacheReuse reuse = classifyClassTemplateCacheReuse(&cached.value(), current_wants_full, cached_type);
+		if (!reuse.reusable) {
+			if (log_shape_only_reentry) {
+				FLASH_LOG_FORMAT(Templates, Debug,
+					"Cache hit for '{}' is ShapeOnly but current mode is full — re-entering instantiation",
+					template_name);
+			}
+		} else {
+#if WITH_PARSER_RUNTIME_STATS
+			if (runtime_stats_enabled_) {
+				++runtime_stats_.class_template_instantiation_cache_hits;
+			}
+#endif
+			FLASH_LOG_FORMAT(Templates, Debug, "{} for '{}' with {} args", hit_label, template_name, argument_count);
+			if (reuse.return_declaration) {
+				return {true, true, cached};
+			}
+			class_result_type = reuse.class_type;
+			promoteCachedClassTemplateInstantiationForCurrentUse(reuse.class_type, &*cached);
+			return {true, false, {}};
+		}
+	}
+	return {};
+}
+
 static void preserveMissingTypeSpecifierModifiers(
 	TypeSpecifierNode& target,
 	const TypeSpecifierNode& source) {
@@ -1923,24 +1958,10 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				StringHandle template_name_handle = StringTable::getOrInternStringHandle(normalized_template_name);
 				FlashCpp::TemplateInstantiationKey cache_key =
 					FlashCpp::makeInstantiationKey(template_name_handle, lookup_args);
-				TypeIndex cached_type;
-				auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);
-				if (cached.has_value()) {
-					const ClassTemplateCacheReuse reuse = classifyClassTemplateCacheReuse(&cached.value(), current_wants_full, cached_type);
-					if (reuse.reusable) {
-#if WITH_PARSER_RUNTIME_STATS
-						if (runtime_stats_enabled_) {
-							++runtime_stats_.class_template_instantiation_cache_hits;
-						}
-#endif
-						FLASH_LOG_FORMAT(Templates, Debug, "Early cache hit for '{}' with {} args", template_name, template_args.size());
-						if (reuse.return_declaration) {
-							return cached;
-						}
-						class_result_type = reuse.class_type;
-						promoteCachedClassTemplateInstantiationForCurrentUse(reuse.class_type, &*cached);
-						return std::nullopt;
-					}
+				const ClassTemplateFlatCacheResult cached = reuseFlatCachedClassTemplateInstantiation(
+					cache_key, current_wants_full, class_result_type, template_name, template_args.size(), "Early cache hit", false);
+				if (cached.reusable) {
+					return cached.return_declaration ? cached.declaration : std::optional<ASTNode>{};
 				}
 			}
 		}
@@ -2145,35 +2166,13 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			}
 		}
 		if (!canonical_instantiation_key.has_value()) {
-			// The canonical miss above is authoritative for keyable requests.
-			TypeIndex cached_type;
-			auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);
-			if (cached.has_value()) {
-				// If the cached entry was produced under ShapeOnly mode but the current
-				// request is a full materialization (HardUse or SoftProbe), treat the
-				// cache as a miss so we re-enter instantiation and fully materialise the
-				// struct.  This is safe because ShapeOnly entries are always committed to
-				// the cache, so a concurrent ShapeOnly path will still hit them.
-				const ClassTemplateCacheReuse reuse = classifyClassTemplateCacheReuse(&cached.value(), current_wants_full, cached_type);
-				if (!reuse.reusable) {
-					FLASH_LOG_FORMAT(Templates, Debug,
-						"Cache hit for '{}' is ShapeOnly but current mode is full — re-entering instantiation",
-						template_name);
-					// Fall through to re-instantiate
-				} else {
-#if WITH_PARSER_RUNTIME_STATS
-					if (runtime_stats_enabled_) {
-						++runtime_stats_.class_template_instantiation_cache_hits;
-					}
-#endif
-					FLASH_LOG_FORMAT(Templates, Debug, "Cache hit for '{}' with {} args", template_name, template_args.size());
-					if (reuse.return_declaration) {
-						return cached;
-					}
-					class_result_type = reuse.class_type;
-					promoteCachedClassTemplateInstantiationForCurrentUse(reuse.class_type, &*cached);
-					return std::nullopt; // Already instantiated and committed globally
-				}
+			// The canonical miss above is authoritative for keyable requests. The
+			// shared helper re-enters instantiation for a ShapeOnly hit under a full
+			// request and emits that site's trace; it never runs for keyable requests.
+			const ClassTemplateFlatCacheResult cached = reuseFlatCachedClassTemplateInstantiation(
+				cache_key, current_wants_full, class_result_type, template_name, template_args.size(), "Cache hit", true);
+			if (cached.reusable) {
+				return cached.return_declaration ? cached.declaration : std::optional<ASTNode>{};
 			}
 		}
 	}

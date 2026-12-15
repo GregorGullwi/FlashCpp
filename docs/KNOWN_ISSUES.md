@@ -109,14 +109,17 @@ publish one. Exact lookup now consults the context-owned identity registry
 a spelling/TypeIndex entry cannot override a declaration published under the
 resolved primary and converted arguments. The process-global `gTemplateRegistry`
 still stores `SpecializationKey` by spelling and flat argument projections; it
-never holds a context-local `TypeId`. The class-template instantiation cache
-likewise prefers the context-owned entry and now treats a canonical miss as
-authoritative for keyable requests: the flat `instantiations_` entry is not read
-for them. Keyable requests also use a context-owned in-flight set instead of
+never holds a context-local `TypeId`. The flat maps still hold compatibility
+mirrors and keyable requests still WRITE them (`registerClassInstantiation` at
+both class commit sites and `registerSpecialization` for exact
+specializations); only READS are gated for keyable requests. The class-template
+instantiation cache prefers the context-owned entry and treats a canonical miss
+as authoritative: the flat `instantiations_` mirror is not read for keyable
+requests. Those requests also use a context-owned in-flight set instead of
 `gInstantiationQueue`; the global queue remains only for shapes that cannot
-publish identity. The remaining boundary-6 work is to migrate those unkeyable
-shapes so `TemplateRegistry::specializations_`, `instantiations_`,
-`InstantiationQueue` and `TemplateDeclTable` can be retired, and to remove the
+publish identity. The remaining boundary-6 work is to retire all flat storage
+and writes so `TemplateRegistry::specializations_`, `instantiations_`,
+`InstantiationQueue` and `TemplateDeclTable` can go away, and to remove the
 generated `$hash`/`$pattern` names that can still collide for same-spelled,
 same-argument specializations.
 
@@ -195,6 +198,14 @@ Remaining low-priority follow-ups:
   Native tests cover distinct primary ids in the cache; a source-level
   regression whose result changes when the canonical cache is removed needs the
   unqualified stem and generated-name paths fixed first and remains open.
+- A member template that names itself through its unqualified injected name
+  while another primary with the same member name is visible still resolves the
+  alias to a dependent placeholder when the canonical cycle guard rejects the
+  re-entry. Reading a static member through that alias can then yield an
+  incomplete value, whereas the pre-guard spelling-keyed queue happened to
+  materialize a second slot. The alias placeholder must be rebound to the
+  in-flight outer specialization when the guard returns a cycle; until then,
+  keep the qualified spelling in self-referential member-template aliases.
 
 ## Member templates declared in full specializations of a class template still collide
 

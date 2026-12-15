@@ -3508,6 +3508,14 @@ std::optional<CallArgDeductionInfo> buildDeductionMapFromCallArgs(
 		std::string_view upgrade_shape_only;
 		std::string_view reuse;
 	};
+	struct ClassTemplateFlatCacheResult {
+		bool reusable = false;
+		bool return_declaration = false;
+		std::optional<ASTNode> declaration;
+	};
+	ClassTemplateFlatCacheResult reuseFlatCachedClassTemplateInstantiation(const FlashCpp::TemplateInstantiationKey& cache_key,
+		bool current_wants_full, TypeIndex& class_result_type, std::string_view template_name, size_t argument_count,
+		std::string_view hit_label, bool log_shape_only_reentry);
 	bool reuseExistingClassTemplateInstantiation(StringHandle instantiated_name, StringHandle alias_source_name,
 		const FlashCpp::TemplateInstantiationKey& cache_key, bool current_wants_full,
 		TypeIndex& class_result_type, const ClassTemplateReuseTrace& trace);
