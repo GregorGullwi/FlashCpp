@@ -38,9 +38,10 @@ result arena is the sole authority for expression type, category, cast,
 addressability, and published facts. The arena and its slot journal are enlisted
 in `FrontendScratchTransaction`, with count-based rollback for records, handle
 rewrites, in-place slot refreshes, and binary-operation facts. Speculative
-constant-expression probes issued by template substitution and the pending-root
-normalization they trigger are now enlisted in that transaction; the remaining
-speculative normalization paths are tracked in
+constant-expression probes issued by template substitution, the pending-root
+normalization they trigger, and the explicit drains in function-call substitution
+are now enlisted in that transaction; the remaining speculative normalization
+paths are tracked in
 [known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
 Throw operands publish their canonical type before lowering.
 
@@ -578,9 +579,10 @@ These seed adjacent slices; the authoritative inventory is
   publication roll back together after symbol-map undo; nested commits stay
   provisional until the outer transaction commits. The `decltype` default-argument
   reparse and template-substitution speculative constant-expression probes,
-  including the pending-root normalization those probes trigger, are integrated
-  with frontend scratch transactions; other speculative paths remain. The
-  namespace and type-registry journals remain
+  including the pending-root normalization those probes trigger, and explicit
+  drains in function-call substitution are integrated with frontend scratch
+  transactions; other speculative paths remain. The namespace and type-registry
+  journals remain
   process-global: overlapping frontend transactions from different contexts are
   rejected, but ordinary writes from another context are not isolated. See
   [known issues](KNOWN_ISSUES.md).
