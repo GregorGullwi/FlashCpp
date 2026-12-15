@@ -44,6 +44,12 @@ constexpr int wide = Chain<long long>::tag;
 constexpr int narrow_repeat = ns::Chain<int>::tag;
 constexpr int wide_repeat = ns::Chain<long long>::tag;
 
+// Pin the selected specializations' values at compile time as well as at run
+// time: an identity-less generated-name row must be upgraded in place, not
+// replaced by a primary instantiation that loses the exact spec's initializer.
+static_assert(narrow == 11 && narrow_repeat == 11);
+static_assert(wide == 12 && wide_repeat == 12);
+
 int main() {
 	if (narrow != 11 || narrow_repeat != 11) {
 		return 1;
