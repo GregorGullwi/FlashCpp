@@ -607,7 +607,10 @@ These seed adjacent slices; the authoritative inventory is
   initialization, and NRVO eligibility are published by sema and consumed by
   lowering; the return site gates the hidden slot on published exit `ExprId`s,
   and NRVO candidate keys remain source positions until Boundary 5 publishes
-  declaration identity for block-scope locals. See the
+  declaration identity for block-scope locals. Lambda closure identity and the
+  captureless conversion to function pointer are published as sema facts and
+  consumed by lowering; generic lambdas and their target-dependent conversion
+  remain Boundaries 6 and 8A. See the
   [lowering plan](2026-08-24-front-end-rearchitecture-plan.md#architecture-boundary-9-semantic-ast-to-ir-lowering).
 - **Raw-pointer-keyed semantic tables:** no migration-era table remains; the
   `const void*` inventory ratchets legacy sema, parser, and codegen sites and
