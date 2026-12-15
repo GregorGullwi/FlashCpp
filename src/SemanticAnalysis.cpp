@@ -15912,8 +15912,10 @@ const ConstructorDeclarationNode* SemanticAnalysis::rankSameTypeConstructorCandi
 		// defaulted copy. The classifier's `kind` is a spelling summary that an
 		// alias can leave unset, so match the declaration's actual special-member
 		// shape here: one required argument, no pack, no pointer or array, and a
-		// reference to the class itself with the same cv and reference kind.
-		if (!is_deleted && ctor.is_implicit()) {
+		// reference to the class itself with the same cv and reference kind. The
+		// implicit candidate's own deleted state comes from subobjects; it must
+		// not disable suppression of the twin of a user-declared deleted copy.
+		if (ctor.is_implicit()) {
 			for (const StructTypeInfo::DeletedConstructor& deleted : struct_info.deleted_constructors) {
 				if (deleted.declaration == nullptr || deleted.declaration->parameter_nodes().empty() ||
 					deleted.declaration->is_variadic() || countMinRequiredArgs(*deleted.declaration) != 1) {

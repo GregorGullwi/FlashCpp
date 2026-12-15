@@ -732,10 +732,13 @@ later array elements until memberwise copy lowering iterates every element.
 
 A class that declares `C(const C&) = default` while a subobject's copy is deleted
 still reports `__is_constructible(C, const C&)` as true. Deleted-state
-propagation currently applies to synthesized implicit copies; an explicitly
-defaulted copy declaration keeps its signature without being marked deleted from
-its subobjects. clang 18 and g++ 13 both report such a class as non-constructible
-and diagnose the defaulted copy as implicitly deleted.
+propagation also walks through an explicitly defaulted subobject copy:
+`classifySubobjectCopy` returns `InspectSubobjects` for it, so a deleted leaf
+still deletes the enclosing synthesized implicit copy. The remaining gap is the
+defaulted copy's own trait and diagnostic: the `= default` declaration keeps its
+signature without being marked deleted from its subobjects. clang 18 and g++ 13
+both report such a class as non-constructible and diagnose the defaulted copy as
+implicitly deleted.
 
 ## Copying a union with a move-only variant member hits an internal error
 
@@ -1713,19 +1716,36 @@ vftables and the base and hierarchy descriptors. Long symbols hash those
 existing spellings. Class exception metadata still uses FlashCpp-private
 labels. Native symbol parity for these cases requires updating the producers.
 
-## Implicitly deleted copy and move constructors are not diagnosed
+## Remaining implicitly deleted copy gaps
 
-`StructTypeInfo::deleted_constructors` records only explicit `= delete`
-declarations, so the same-type selection cannot see a copy or move constructor
-that is deleted implicitly by a member, a base, or a user-declared move
-constructor. Copy-initialization such as `Outer copy = source;` and the
-exception object initialization for `throw source` and `catch (Outer by_value)`
-are then accepted instead of reporting the required ill-formed diagnostic; a
-copy-initialization with no viable same-type candidate at all, such as a
-volatile-qualified throw operand, is not diagnosed either. The explicitly
-deleted case is diagnosed from the selected declaration; modeling implicitly
-deleted special members and empty candidate sets as failures is the remaining
-gap.
+Subobject deletion now marks synthesized implicit copies deleted, so the common
+ill-formed copies are diagnosed: direct-initialization, copy-initialization such
+as `Outer copy = source;`, and `throw source` all report
+`DeletedCopyConstructor` (#1316), whether the deleted copy comes from a base or
+from a data member. Two cases are still accepted where clang 18 and g++ 13 reject
+the program. A user-declared move-assignment operator suppresses the implicit
+copy ([class.copy.ctor]/7), but FlashCpp reports
+`__is_constructible(MoveAssignOuter, const MoveAssignOuter&)` as true; this is a
+pre-existing gap, not one introduced by subobject deleted-state propagation, and
+the comment in `tests/implicit_copy_ctor_cv_volatile_deleted_ret0.cpp` labels it
+as such. When same-type selection has no viable candidate at all, such as a
+volatile-qualified throw operand, the ill-formed copy is not diagnosed either.
+Modeling the move-assignment suppression and empty candidate sets as failures is
+the remaining gap.
+
+## Subobject copy access ignores friendship
+
+`classifySubobjectCopy` treats a non-public copy constructor on a data member as
+inaccessible from the enclosing class, and a protected copy as accessible only
+through a base subobject. It does not model friendship: a member type that
+declares `friend struct Holder;` with a private or protected copy constructor is
+still classified as blocking, so FlashCpp reports
+`__is_constructible(Holder, const Holder&)` as false while clang 18 and g++ 13
+report true. The related protected-copy-through-member case has the same cause:
+without friendship that copy really is inaccessible and the approximation agrees
+with the native compilers, but a friend enclosing class is still misclassified.
+Full access modeling is out of scope; the non-friend private and protected
+member regressions pin the current approximation.
 
 ## Throw codegen selection is not cv-aware
 
