@@ -527,12 +527,17 @@ private:
 		const std::optional<ResultDestination>& destination);
 	int calculateIdentifierSizeBits(const TypeSpecifierNode& type_node, bool is_array, std::string_view identifier_name);
 	ExprResult generateIdentifierIr(const ExpressionNode& exprNode, const IdentifierNode& identifierNode, ExpressionContext context);
-	std::optional<ExprResult> decayLambdaStructToFunctionPointer(const StructTypeInfo& struct_info, const Token& source_token);
+	// Boundary-4 conversion lowering: emit the function pointer described by a
+	// sema-published captureless closure fact. No closure name-table lookup.
+	ExprResult emitPublishedLambdaFunctionPointer(const SemanticLambdaConversionFact& fact, const Token& source_token);
+	// Compatibility adapter for generic lambdas only (boundaries 6 and 8A),
+	// whose target-dependent __invoke signature is materialized during lowering.
 	std::optional<ExprResult> decayLambdaStructToFunctionPointer(
 		const StructTypeInfo& struct_info, const FunctionSignature& target_signature, const Token& source_token);
-	// Applies the implicit captureless-closure to pointer-to-function conversion
-	// when the source expression denotes a lambda closure and the target is a
-	// function pointer. Returns nullopt for every other conversion.
+	// Applies the sema-published captureless-closure to pointer-to-function
+	// conversion when the source expression denotes a lambda closure and the
+	// target is a function pointer. Returns nullopt for every other conversion.
+	std::optional<ExprResult> tryDecayLambdaClosureToFunctionPointer(const ExprResult& source, const Token& token);
 	std::optional<ExprResult> tryDecayLambdaClosureToFunctionPointer(const ExprResult& source, const TypeSpecifierNode& target_type, const Token& token);
 	std::optional<ExprResult> tryDecayLambdaClosureToFunctionPointer(const ExprResult& source, TypeCategory target_category, const Token& token);
 	ExprResult generateQualifiedIdentifierIr(const QualifiedIdentifierNode& qualifiedIdNode,

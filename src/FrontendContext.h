@@ -879,6 +879,14 @@ public:
 		return constructor_selection_facts_;
 	}
 
+	SemanticLambdaConversionFactsTable& lambdaConversionFacts() {
+		return lambda_conversion_facts_;
+	}
+
+	const SemanticLambdaConversionFactsTable& lambdaConversionFacts() const {
+		return lambda_conversion_facts_;
+	}
+
 	SemanticNewExpressionFactsTable& newExpressionFacts() {
 		return new_expression_facts_;
 	}
@@ -1254,6 +1262,7 @@ private:
 	TransactionalSemanticExpressionResults semantic_expression_results_;
 	SemanticBinaryOperationFactsTable binary_operation_facts_;
 	SemanticConstructorSelectionFactsTable constructor_selection_facts_;
+	SemanticLambdaConversionFactsTable lambda_conversion_facts_;
 	SemanticNrvoFactsTable nrvo_facts_;
 	ChunkedVector<ExprId, kNrvoExitExprChunkSize> nrvo_exit_expr_ids_;
 	SemanticNewExpressionFactsTable new_expression_facts_;

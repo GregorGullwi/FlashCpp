@@ -407,6 +407,7 @@ enum class SemanticExprFlags : uint8_t {
 	IsInitializerConstructorPublished = 1 << 2,
 	IsAddressabilityPublished = 1 << 3,
 	IsThrowOperandPublished = 1 << 4,
+	IsLambdaConversionPublished = 1 << 5,
 };
 
 inline SemanticExprFlags operator|(SemanticExprFlags a, SemanticExprFlags b) {
@@ -613,7 +614,7 @@ protected:
 
 	size_t entryCount() const { return entries_.size(); }
 
-private:
+protected:
 	ChunkedVector<Entry, ChunkSize> entries_;
 };
 
@@ -703,6 +704,80 @@ public:
 	}
 
 	const SemanticNewExpressionInitializerFact* find(ExprId id) const { return findEntry(id); }
+
+	void erase(ExprId id) { eraseEntry(id); }
+
+	void eraseAfter(ExprId mark) { eraseEntriesAfter(mark); }
+
+	size_t size() const { return entryCount(); }
+};
+
+// --- Captureless lambda closure conversion facts ---
+
+// Bit flags on SemanticLambdaConversionFact. Only captureless, non-generic
+// closures are published here; generic lambdas stay on boundaries 6 and 8A.
+enum class LambdaConversionFlags : uint8_t {
+	None = 0,
+	IsCaptureless = 1 << 0,
+};
+
+inline LambdaConversionFlags operator|(LambdaConversionFlags a, LambdaConversionFlags b) {
+	return static_cast<LambdaConversionFlags>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
+}
+
+inline bool hasFlag(LambdaConversionFlags flags, LambdaConversionFlags flag) {
+	return (static_cast<uint8_t>(flags) & static_cast<uint8_t>(flag)) != 0;
+}
+
+// Boundary-4 result of a lambda expression's captureless closure-to-function-
+// pointer conversion. The closure type and value category are authoritative
+// semantic identities; the legacy TypeIndex is only a lowering lookup bridge
+// from an already-generated closure value, never a semantic identity. The
+// emitted symbol names are the ones the closure's __invoke definition uses.
+struct SemanticLambdaConversionFact {
+	ExprId expression{};
+	CanonicalTypeId closure_type_id{};
+	TypeIndex closure_type_index{};
+	CanonicalTypeId function_pointer_type_id{};
+	ValueCategory source_value_category = ValueCategory::PRValue;
+	LambdaConversionFlags flags = LambdaConversionFlags::None;
+	StringHandle invoke_name{};
+	StringHandle invoke_mangled_name{};
+};
+
+// Sparse ExprId-keyed publication of captureless closure conversions. One
+// pinned sorted arena holds all lambda facts; rollback truncates by the same
+// semantic mark as the expression results and the other sparse fact tables.
+class SemanticLambdaConversionFactsTable : public SparseExprFactsTable<SemanticLambdaConversionFact, 32> {
+public:
+	const SemanticLambdaConversionFact& publish(const SemanticLambdaConversionFact& fact) {
+		if (!fact.expression) {
+			throw InternalError("lambda conversion fact: invalid ExprId");
+		}
+		return publishEntry(fact.expression, fact);
+	}
+
+	const SemanticLambdaConversionFact* find(ExprId id) const {
+		return findEntry(id);
+	}
+
+	// A closure type has one authority. Two still-valid facts for the same
+	// closure (rollback/re-normalization residue) are ambiguous, so fail closed
+	// instead of letting publication order pick one.
+	template <typename Predicate>
+	const SemanticLambdaConversionFact* findByClosureTypeIndex(TypeIndex closure_type_index, Predicate valid) const {
+		const SemanticLambdaConversionFact* found = nullptr;
+		for (const Entry& entry : entries_) {
+			if (entry.fact.closure_type_index != closure_type_index || !valid(entry.fact)) {
+				continue;
+			}
+			if (found != nullptr) {
+				return nullptr;
+			}
+			found = &entry.fact;
+		}
+		return found;
+	}
 
 	void erase(ExprId id) { eraseEntry(id); }
 

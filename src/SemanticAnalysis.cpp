@@ -2977,6 +2977,14 @@ SemanticExprInfo ParserSemanticServices::getExpressionSemantics(const ASTNode& n
 	return owner_->expressionSemantics(node);
 }
 
+const SemanticLambdaConversionFact* ParserSemanticServices::getLambdaClosureConversion(const ASTNode& node) const {
+	return owner_->getPublishedLambdaClosureConversion(node);
+}
+
+const SemanticLambdaConversionFact* ParserSemanticServices::findLambdaClosureConversion(TypeIndex closure_type_index) const {
+	return owner_->findPublishedLambdaClosureConversion(closure_type_index);
+}
+
 ValueCategory ParserSemanticServices::getExpressionValueCategory(const ASTNode& node) const {
 	return owner_->expressionValueCategory(node);
 }
@@ -6994,7 +7002,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 			std::holds_alternative<StringLiteralNode>(expr) || std::holds_alternative<NumericLiteralNode>(expr) ||
 			std::holds_alternative<BoolLiteralNode>(expr) || std::holds_alternative<BinaryOperatorNode>(expr) ||
 			std::holds_alternative<UnaryOperatorNode>(expr) || std::holds_alternative<TernaryOperatorNode>(expr) ||
-			std::holds_alternative<NewExpressionNode>(expr);
+			std::holds_alternative<NewExpressionNode>(expr) || std::holds_alternative<LambdaExpressionNode>(expr);
 	};
 	stats_.expressions_visited++;
 
@@ -7609,6 +7617,9 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 			if (const auto* new_expression = std::get_if<NewExpressionNode>(&expr)) {
 				publishNewExpressionFacts(expr, *new_expression);
 				publishNewExpressionInitializerFacts(expr, *new_expression, ctx);
+			}
+			if (const auto* lambda_expression = std::get_if<LambdaExpressionNode>(&expr)) {
+				publishLambdaClosureConversion(node, *lambda_expression);
 			}
 			return result;
 		}
@@ -11469,6 +11480,63 @@ void SemanticAnalysis::normalizeBuiltinSubscriptOperands(ArraySubscriptNode& sub
 	subscript_node.setOperandOrder(reversed ? OperandOrder::IndexFirst : OperandOrder::ArrayFirst);
 }
 
+void SemanticAnalysis::publishLambdaClosureConversion(const ASTNode& node, const LambdaExpressionNode& lambda) {
+	const auto slot = getSlot(node);
+	if (!slot.has_value() || !slot->expression_result_id || !slot->has_type()) {
+		return;
+	}
+	if (!isCapturelessLambdaDeclaration(lambda) || lambdaDeclarationIsGeneric(lambda)) {
+		return;
+	}
+	auto& results = requireFrontendContext().semanticExpressionResults();
+	SemanticExprInfo* published = results.findMutable(slot->expression_result_id);
+	if (published == nullptr || !hasFlag(published->flags, SemanticExprFlags::IsResultPublished)) {
+		return;
+	}
+	const auto closure_it = getTypesByNameMap().find(lambda.generate_lambda_name());
+	if (closure_it == getTypesByNameMap().end() || closure_it->second == nullptr) {
+		return;
+	}
+	const StructTypeInfo* closure = closure_it->second->getStructInfo();
+	if (closure == nullptr) {
+		return;
+	}
+	const std::optional<LambdaStructSignature> signature = getFunctionSignatureFromLambdaStruct(*closure);
+	if (!signature.has_value()) {
+		return;
+	}
+	FunctionSignature function_signature;
+	function_signature.setReturnType(makeFunctionTypeFromSpecifier(signature->return_type));
+	OverloadVector<FunctionType, 4> parameters;
+	for (const TypeSpecifierNode& parameter : signature->param_types) {
+		parameters.push_back(makeFunctionTypeFromSpecifier(parameter));
+	}
+	function_signature.setParameterTypes(std::move(parameters));
+	function_signature.is_noexcept = lambda.is_noexcept();
+	TypeSpecifierNode pointer_type(TypeCategory::FunctionPointer, TypeQualifier::None, SizeInBits{64}, lambda.lambda_token(), CVQualifier::None);
+	pointer_type.set_function_signature(function_signature);
+	TypeSpecifierNode closure_type(closure_it->second->type_index_, TypeQualifier::None, 0, lambda.lambda_token(), CVQualifier::None);
+	const CanonicalTypeId closure_type_id = canonicalizeType(closure_type);
+	const CanonicalTypeId pointer_type_id = canonicalizeType(pointer_type);
+	if (!pointer_type_id || !closure_type_id) {
+		return;
+	}
+	const std::string_view invoke_name = StringBuilder().append(lambda.generate_lambda_name()).append("_invoke").commit();
+	const std::string_view mangled = NameMangling::generateMangledName(invoke_name, signature->return_type, signature->param_types, false,
+		StringHandle{}, NamespaceHandle{}, Linkage::CPlusPlus, false).view();
+	SemanticLambdaConversionFact fact;
+	fact.expression = slot->expression_result_id;
+	fact.closure_type_id = closure_type_id;
+	fact.closure_type_index = closure_it->second->type_index_;
+	fact.function_pointer_type_id = pointer_type_id;
+	fact.source_value_category = published->source_value_category;
+	fact.flags = LambdaConversionFlags::IsCaptureless;
+	fact.invoke_name = StringTable::getOrInternStringHandle(invoke_name);
+	fact.invoke_mangled_name = StringTable::getOrInternStringHandle(mangled);
+	requireFrontendContext().lambdaConversionFacts().publish(fact);
+	published->flags = published->flags | SemanticExprFlags::IsLambdaConversionPublished;
+}
+
 void SemanticAnalysis::publishExpressionAddressability(const ASTNode& node, SemanticAddressability addressability) {
 	if (addressability.kind == SemanticAddressability::Kind::None) {
 		return;
@@ -11946,6 +12014,50 @@ const SemanticExprInfo* SemanticAnalysis::findUsablePublishedResult(ExprId id, S
 	return published;
 }
 
+const SemanticLambdaConversionFact* SemanticAnalysis::getPublishedLambdaClosureConversion(const ASTNode& node) const {
+	if (!node.is<ExpressionNode>()) {
+		return nullptr;
+	}
+	const auto slot = getSlot(node);
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return nullptr;
+	}
+	const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsLambdaConversionPublished);
+	if (published == nullptr) {
+		return nullptr;
+	}
+	const SemanticLambdaConversionFact* fact = requireFrontendContext().lambdaConversionFacts().find(slot->expression_result_id);
+	if (fact == nullptr || fact->expression != slot->expression_result_id || !fact->closure_type_id) {
+		return nullptr;
+	}
+	return fact;
+}
+
+const SemanticLambdaConversionFact* SemanticAnalysis::findPublishedLambdaClosureConversion(TypeIndex closure_type_index) const {
+	if (!closure_type_index.is_valid()) {
+		return nullptr;
+	}
+	const SemanticLambdaConversionFact* fact = requireFrontendContext().lambdaConversionFacts().findByClosureTypeIndex(closure_type_index,
+		[this, closure_type_index](const SemanticLambdaConversionFact& candidate) {
+			if (!hasFlag(candidate.flags, LambdaConversionFlags::IsCaptureless) || !candidate.closure_type_id ||
+				!candidate.function_pointer_type_id || type_context_.find(candidate.function_pointer_type_id) == nullptr) {
+				return false;
+			}
+			const CanonicalTypeDesc* closure_desc = type_context_.find(candidate.closure_type_id);
+			return closure_desc != nullptr && closure_desc->type_index == closure_type_index;
+		});
+	if (fact == nullptr) {
+		return nullptr;
+	}
+	// The slot may now carry the converted function-pointer type; the fact
+	// still describes the source closure that produced the conversion.
+	const SemanticExprInfo* published = findUsablePublishedResult(fact->expression, SemanticExprFlags::IsLambdaConversionPublished);
+	if (published == nullptr) {
+		return nullptr;
+	}
+	return fact;
+}
+
 void SemanticAnalysis::invalidatePublishedResultsAfter(ExprId mark) {
 	const auto clear_stale = [mark](ExprId& id) {
 		if (id && id.value > mark.value) {
@@ -11974,6 +12086,7 @@ void SemanticAnalysis::retirePublishedResult(ExprId id) {
 		published->flags = clearFlag(published->flags, SemanticExprFlags::IsInitializerConstructorPublished);
 		published->flags = clearFlag(published->flags, SemanticExprFlags::IsAddressabilityPublished);
 		published->flags = clearFlag(published->flags, SemanticExprFlags::IsThrowOperandPublished);
+		published->flags = clearFlag(published->flags, SemanticExprFlags::IsLambdaConversionPublished);
 		published->type_id = {};
 		published->cast_info_index = {};
 		published->initializer_constructor_cast_info_index = {};
@@ -11985,6 +12098,7 @@ void SemanticAnalysis::retirePublishedResult(ExprId id) {
 	}
 	requireFrontendContext().binaryOperationFacts().erase(id);
 	requireFrontendContext().constructorSelectionFacts().erase(id);
+	requireFrontendContext().lambdaConversionFacts().erase(id);
 	requireFrontendContext().newExpressionFacts().erase(id);
 	requireFrontendContext().newExpressionInitializerFacts().erase(id);
 }
@@ -12057,7 +12171,9 @@ void SemanticAnalysis::setSlotBySyntaxHandle(const void* handle, const SemanticS
 		// never changes the expression's own category, so the published result
 		// stays authoritative and its source category remains valid. Dedicated
 		// publishers re-establish the operator, constructor, or throw-operand
-		// flag when their fact still applies to the refreshed slot.
+		// flag when their fact still applies to the refreshed slot. The closure
+		// conversion fact describes the source closure, not the converted type,
+		// so it survives this refresh like a resolution-time addressability fact.
 		published->type_id = slot_type_is_local ? stored.type_id : CanonicalTypeId{};
 		published->cast_info_index = stored.cast_info_index;
 		published->value_category = stored.value_category;

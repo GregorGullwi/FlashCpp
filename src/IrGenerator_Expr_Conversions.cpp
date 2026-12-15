@@ -958,42 +958,28 @@ ExprResult AstToIr::materializeAddressResult(
 	throw InternalError("Unsupported operand for address materialization");
 }
 
-std::optional<ExprResult> AstToIr::decayLambdaStructToFunctionPointer(const StructTypeInfo& struct_info, const Token& source_token) {
-	if (struct_info.lambda_expression != nullptr && !isCapturelessLambdaDeclaration(*struct_info.lambda_expression)) {
-		return std::nullopt;
-	}
-	auto sig_opt = getFunctionSignatureFromLambdaStruct(struct_info);
-	if (!sig_opt.has_value()) {
-		return std::nullopt;
-	}
-
-	const auto& sig = *sig_opt;
-
-	std::string_view invoke_name = StringBuilder()
-									   .append(StringTable::getStringView(struct_info.getName()))
-									   .append("_invoke")
-									   .commit();
-
-	std::string_view mangled = generateMangledNameForCall(
-		invoke_name,
-		sig.return_type,
-		sig.param_types,
-		false,
-		StringHandle{},	// not a member function
-		{},	// namespace_path
-		false // free function, never const
-	);
-
+ExprResult AstToIr::emitPublishedLambdaFunctionPointer(const SemanticLambdaConversionFact& fact, const Token& source_token) {
 	TempVar func_addr_var = var_counter.next();
 	FunctionAddressOp op;
 	op.result.setType(TypeCategory::FunctionPointer);
 	op.result.ir_type = IrType::FunctionPointer;
 	op.result.size_in_bits = SizeInBits{64};
 	op.result.value = func_addr_var;
-	op.function_name = StringTable::getOrInternStringHandle(invoke_name);
-	op.mangled_name = StringTable::getOrInternStringHandle(mangled);
+	op.function_name = fact.invoke_name;
+	op.mangled_name = fact.invoke_mangled_name;
 	ir_.addInstruction(IrInstruction(IrOpcode::FunctionAddress, std::move(op), source_token));
 	return makeExprResult(nativeTypeIndex(TypeCategory::FunctionPointer), SizeInBits{64}, IrOperand{func_addr_var}, PointerDepth{}, ValueStorage::ContainsData);
+}
+
+std::optional<ExprResult> AstToIr::tryDecayLambdaClosureToFunctionPointer(const ExprResult& source, const Token& token) {
+	if (source.category() != TypeCategory::Struct || !source.type_index.is_valid()) {
+		return std::nullopt;
+	}
+	const SemanticLambdaConversionFact* fact = sema_.parserSemanticServices().findLambdaClosureConversion(source.type_index);
+	if (fact == nullptr) {
+		return std::nullopt;
+	}
+	return emitPublishedLambdaFunctionPointer(*fact, token);
 }
 
 std::optional<ExprResult> AstToIr::decayLambdaStructToFunctionPointer(
@@ -1060,8 +1046,15 @@ std::optional<ExprResult> AstToIr::decayLambdaStructToFunctionPointer(
 
 std::optional<ExprResult> AstToIr::tryDecayLambdaClosureToFunctionPointer(
 	const ExprResult& source, const TypeSpecifierNode& target_type, const Token& token) {
-	if ((!target_type.is_function_pointer() && !target_type.has_function_signature()) ||
-		source.category() != TypeCategory::Struct || !source.type_index.is_valid()) {
+	if (!target_type.is_function_pointer() && !target_type.has_function_signature()) {
+		return std::nullopt;
+	}
+	if (auto published = tryDecayLambdaClosureToFunctionPointer(source, token)) {
+		return published;
+	}
+	// Generic lambdas keep their target-dependent conversion on boundaries 6
+	// and 8A; their __invoke signature is materialized from the target here.
+	if (!target_type.has_function_signature() || source.category() != TypeCategory::Struct || !source.type_index.is_valid()) {
 		return std::nullopt;
 	}
 	const TypeInfo* source_type_info = tryGetTypeInfo(source.type_index);
@@ -1069,23 +1062,18 @@ std::optional<ExprResult> AstToIr::tryDecayLambdaClosureToFunctionPointer(
 	if (source_struct_info == nullptr || !isLambdaClosureStruct(*source_struct_info)) {
 		return std::nullopt;
 	}
-	if (!target_type.has_function_signature()) {
-		return decayLambdaStructToFunctionPointer(*source_struct_info, token);
+	if (source_struct_info->lambda_expression == nullptr || !lambdaDeclarationIsGeneric(*source_struct_info->lambda_expression)) {
+		return std::nullopt;
 	}
 	return decayLambdaStructToFunctionPointer(*source_struct_info, target_type.function_signature(), token);
 }
 
 std::optional<ExprResult> AstToIr::tryDecayLambdaClosureToFunctionPointer(
 	const ExprResult& source, TypeCategory target_category, const Token& token) {
-	if (target_category != TypeCategory::FunctionPointer || source.category() != TypeCategory::Struct || !source.type_index.is_valid()) {
+	if (target_category != TypeCategory::FunctionPointer) {
 		return std::nullopt;
 	}
-	const TypeInfo* source_type_info = tryGetTypeInfo(source.type_index);
-	const StructTypeInfo* source_struct_info = source_type_info != nullptr ? source_type_info->getStructInfo() : nullptr;
-	if (source_struct_info == nullptr || !isLambdaClosureStruct(*source_struct_info)) {
-		return std::nullopt;
-	}
-	return decayLambdaStructToFunctionPointer(*source_struct_info, token);
+	return tryDecayLambdaClosureToFunctionPointer(source, token);
 }
 
 StringHandle AstToIr::ensureMemberFunctionPointerDescriptor(
@@ -1674,7 +1662,7 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 	if (unaryOperatorNode.op() == "+" && unaryOperatorNode.get_operand().is<ExpressionNode>()) {
 		const ExpressionNode& operandExpr = unaryOperatorNode.get_operand().as<ExpressionNode>();
 		const LambdaExpressionNode* lambda_ptr = nullptr;
-		const StructTypeInfo* lambda_struct_info = nullptr;
+		TypeIndex closure_type_index;
 
 		if (const auto* lambda_expression = std::get_if<LambdaExpressionNode>(&operandExpr)) {
 			lambda_ptr = lambda_expression;
@@ -1689,13 +1677,13 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 					const TypeInfo* type_info = tryGetTypeInfo(type_node.type_index());
 					const StructTypeInfo* struct_info = type_info ? type_info->getStructInfo() : nullptr;
 					if (struct_info && isLambdaClosureStruct(*struct_info)) {
-						lambda_struct_info = struct_info;
-						FLASH_LOG_FORMAT(Codegen, Debug, "Unary plus on lambda identifier '{}' -> using struct info", StringTable::getStringView(type_info->name()));
+						closure_type_index = type_info->type_index_;
+						FLASH_LOG_FORMAT(Codegen, Debug, "Unary plus on lambda identifier '{}' -> published closure conversion", StringTable::getStringView(type_info->name()));
 					}
 				}
 					// Fallback: if struct info path didn't find a captureless closure,
 					// try extracting the lambda AST node from the initializer.
-				if (!lambda_struct_info && !lambda_ptr && decl.has_default_value()) {
+				if (!closure_type_index.is_valid() && !lambda_ptr && decl.has_default_value()) {
 					const ASTNode& init = decl.default_value();
 					if (init.is<LambdaExpressionNode>()) {
 						lambda_ptr = &init.as<LambdaExpressionNode>();
@@ -1706,16 +1694,22 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 			}
 		}
 
-		if (lambda_ptr && lambda_ptr->captures().empty()) {
-				// Generate the lambda functions (operator(), __invoke, etc.)
-			generateLambdaExpressionIr(*lambda_ptr, std::string_view{}, LocalVarId{});
-
-				// Return the address of the __invoke function
-			TempVar func_addr_var = generateLambdaInvokeFunctionAddress(*lambda_ptr);
-			return makeExprResult(nativeTypeIndex(TypeCategory::FunctionPointer), SizeInBits{64}, IrOperand{func_addr_var}, PointerDepth{}, ValueStorage::ContainsData);
-		} else if (lambda_struct_info) {
-			if (auto fp_operands = decayLambdaStructToFunctionPointer(*lambda_struct_info, unaryOperatorNode.get_token())) {
-				return *fp_operands;
+		if (lambda_ptr != nullptr) {
+			if (const auto* fact = sema_.parserSemanticServices().getLambdaClosureConversion(unaryOperatorNode.get_operand())) {
+				if (std::holds_alternative<LambdaExpressionNode>(operandExpr)) {
+					generateLambdaExpressionIr(*lambda_ptr, std::string_view{}, LocalVarId{});
+				}
+				return emitPublishedLambdaFunctionPointer(*fact, unaryOperatorNode.get_token());
+			}
+			// A generic lambda has no boundary-4 conversion fact; keep its old path.
+			if (isCapturelessLambdaDeclaration(*lambda_ptr) && lambdaDeclarationIsGeneric(*lambda_ptr)) {
+				generateLambdaExpressionIr(*lambda_ptr, std::string_view{}, LocalVarId{});
+				TempVar func_addr_var = generateLambdaInvokeFunctionAddress(*lambda_ptr);
+				return makeExprResult(nativeTypeIndex(TypeCategory::FunctionPointer), SizeInBits{64}, IrOperand{func_addr_var}, PointerDepth{}, ValueStorage::ContainsData);
+			}
+		} else if (closure_type_index.is_valid()) {
+			if (const auto* fact = sema_.parserSemanticServices().findLambdaClosureConversion(closure_type_index)) {
+				return emitPublishedLambdaFunctionPointer(*fact, unaryOperatorNode.get_token());
 			}
 		}
 	}
@@ -1772,26 +1766,11 @@ ExprResult AstToIr::generateUnaryOperatorIr(const UnaryOperatorNode& unaryOperat
 	TypeCategory operandType = operandIrOperands.category();
 	[[maybe_unused]] int operandSize = operandIrOperands.size_in_bits.value;
 
-		// Fallback: if operand is a captureless lambda closure object, decay to function pointer using struct info
+		// Fallback: a closure value whose syntax node was not available above still
+		// lowers through the sema-published conversion fact.
 	if (unaryOperatorNode.op() == "+" && operandType == TypeCategory::Struct) {
-		size_t struct_type_index = operandIrOperands.type_index.index();
-		if (struct_type_index == 0 && unaryOperatorNode.get_operand().is<ExpressionNode>()) {
-			const ExpressionNode& op_expr = unaryOperatorNode.get_operand().as<ExpressionNode>();
-			if (const auto* identifier = std::get_if<IdentifierNode>(&op_expr)) {
-				auto sym = lookupSymbol(identifier->nameHandle());
-				if (sym.has_value() && sym->is<DeclarationNode>()) {
-					struct_type_index = sym->as<DeclarationNode>().type_specifier_node().type_index().index();
-				}
-			}
-		}
-		if (const TypeInfo* type_info = tryGetTypeInfo(TypeIndex{struct_type_index})) {
-			const StructTypeInfo* struct_info = type_info->getStructInfo();
-			if (struct_info && isLambdaClosureStruct(*struct_info)) {
-				FLASH_LOG_FORMAT(Codegen, Debug, "Unary plus decay via struct info: type_index={}, name={}", struct_type_index, StringTable::getStringView(type_info->name()));
-				if (auto fp_operands = decayLambdaStructToFunctionPointer(*struct_info, unaryOperatorNode.get_token())) {
-					return *fp_operands;
-				}
-			}
+		if (auto fp_operands = tryDecayLambdaClosureToFunctionPointer(operandIrOperands, unaryOperatorNode.get_token())) {
+			return *fp_operands;
 		}
 	}
 

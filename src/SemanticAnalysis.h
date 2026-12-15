@@ -180,6 +180,11 @@ public:
 	std::optional<TypeSpecifierNode> getForwardingDeductionType(const ASTNode& node) const;
 	std::optional<TypeSpecifierNode> getExpressionType(const ASTNode& node) const;
 	SemanticExprInfo getExpressionSemantics(const ASTNode& node) const;
+	// Boundary-4 captureless closure conversion facts. The first fails closed
+	// for an expression with no published lambda result; the second is a
+	// lowering lookup from a closure value whose syntax node is not in scope.
+	const SemanticLambdaConversionFact* getLambdaClosureConversion(const ASTNode& node) const;
+	const SemanticLambdaConversionFact* findLambdaClosureConversion(TypeIndex closure_type_index) const;
 	ValueCategory getExpressionValueCategory(const ASTNode& node) const;
 	TypeSpecifierNode applyDecltypeAutoReturnValueCategory(
 		const ASTNode& expression,
@@ -866,6 +871,8 @@ private:
 	const ConstructorDeclarationNode* rankSameTypeConstructorCandidates(const StructTypeInfo& struct_info, TypeSpecifierNode argument_type,
 		ValueCategory source_category, bool include_implicit, const Token& source_token, SemanticConstructorSelectionDetails& selection_details);
 	const SemanticConstructorSelectionFact* findPublishedConstructorSelectionFact(const ASTNode& init_expr) const;
+	const SemanticLambdaConversionFact* getPublishedLambdaClosureConversion(const ASTNode& node) const;
+	const SemanticLambdaConversionFact* findPublishedLambdaClosureConversion(TypeIndex closure_type_index) const;
 	bool tryAnnotateSameTypeCopyInitConstructor(const ASTNode& expr_node, CanonicalTypeId arg_type_id, CanonicalTypeId param_type_id,
 		const TypeSpecifierNode& arg_type, const TypeSpecifierNode& param_type, bool allow_implicit_special_member, ValueCategory source_category);
 	void publishInitializerConstructor(const ASTNode& init_expr, const SemanticConstructorSelectionDetails& details, CanonicalTypeId source_type_id,
@@ -879,6 +886,10 @@ private:
 	// The fact is validity-flagged in the scratch-journaled result arena and is
 	// cleared when a later slot refresh changes the operand's semantic type.
 	void publishThrowOperandType(const ASTNode& operand);
+	// [expr.prim.lambda.closure]/8: publish the closure type, category, and the
+	// captureless conversion result on the expression's pinned ExprId. Generic
+	// lambdas keep their target-dependent conversion on boundaries 6 and 8A.
+	void publishLambdaClosureConversion(const ASTNode& node, const LambdaExpressionNode& lambda);
 	void publishBinaryOperationFacts(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
 	// Derive and publish the allocation facts of a normalized new-expression
 	// from canonical array shapes. Fails closed when no structural identity or
