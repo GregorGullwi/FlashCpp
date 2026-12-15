@@ -196,15 +196,6 @@ Remaining low-priority follow-ups:
   regression whose result changes when the canonical cache is removed needs the
   unqualified stem and generated-name paths fixed first and remains open.
 
-Measured with identical `-std=c++20 -Wall -Wextra -Wshadow -Werror
--Wno-missing-braces -g -fstack-usage` flags for this slice, the largest changed
-recursive frame is `Parser::try_instantiate_class_template_body`, 198,264 →
-198,392 bytes (+128, from the RAII cycle guard). The non-recursive inline
-`lookupGatedExactClassSpecialization` grew 200 → 248 bytes (+48). Both sizes are
-constant with logical template depth, so native stack use stays bounded by the
-existing template-depth ceiling and no stack limit was raised. No deep
-source-language recursion was added.
-
 ## Member templates declared in full specializations of a class template still collide
 
 A member template declared inside an explicit full specialization of a class
