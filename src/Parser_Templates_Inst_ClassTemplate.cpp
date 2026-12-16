@@ -6401,43 +6401,42 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				StringHandle owner_handle = StringTable::getOrInternStringHandle(owner_name);
 				const TypeInfo* owner_type_info = findTypeByName(owner_handle);
 				if (owner_type_info != nullptr) {
-					// Try via StructTypeInfo (works if Derived is already fully instantiated).
+					// Resolve an inherited member template through published declaration
+					// identity. A concrete base specialization publishes its primary
+					// TemplateDeclId, which is the enclosing-owner identity for the
+					// member primary; the member name is only an interned lookup key
+					// inside that owner. Neither an unqualified base spelling, a
+					// generated `$hash` label, an AST address nor a flattened TypeIndex
+					// decides this lookup, so same-named bases in different namespaces
+					// cannot share one inherited member. A base with no published
+					// primary fails closed.
 					if (const StructTypeInfo* owner_struct = owner_type_info->getStructInfo()) {
+						const StringHandle member_handle = StringTable::getOrInternStringHandle(member_name);
 						for (const BaseClassSpecifier& base_spec : owner_struct->base_classes) {
-							if (base_spec.is_deferred || base_spec.name.empty()) {
+							if (base_spec.is_deferred || !base_spec.type_index.is_valid()) {
 								continue;
 							}
-							std::string base_member = std::string(StringBuilder()
-								.append(base_spec.name)
-								.append("::")
-								.append(member_name)
-								.commit());
-							if (auto base_opt = gTemplateRegistry.lookupTemplate(base_member); base_opt.has_value()) {
-								FLASH_LOG_FORMAT(Templates, Trace,
-									"Inherited member template lookup: '{}' -> '{}'",
-									template_name, base_member);
-								template_opt = base_opt;
-								break;
+							const TypeInfo* base_type_info = tryGetTypeInfo(base_spec.type_index);
+							if (base_type_info == nullptr) {
+								continue;
 							}
-							// Also try the original (uninstantiated) base template name.
-							if (const TypeInfo* base_type_info = tryGetTypeInfo(base_spec.type_index)) {
-								std::string_view base_orig = StringTable::getStringView(base_type_info->baseTemplateName());
-								if (!base_orig.empty() && base_orig != base_spec.name) {
-									std::string orig_base_member = std::string(StringBuilder()
-										.append(base_orig)
-										.append("::")
-										.append(member_name)
-										.commit());
-									if (auto orig_opt = gTemplateRegistry.lookupTemplate(orig_base_member);
-										orig_opt.has_value()) {
-										FLASH_LOG_FORMAT(Templates, Trace,
-											"Inherited member template lookup (orig): '{}' -> '{}'",
-											template_name, orig_base_member);
-										template_opt = orig_opt;
-										break;
-									}
-								}
+							const std::optional<TemplateDeclId> member_primary = publishedInheritedMemberClassTemplate(
+								requireFrontendContext().templateDecls(), *base_type_info, member_handle);
+							if (!member_primary.has_value()) {
+								continue;
 							}
+							const std::optional<ASTNode> member_pattern =
+								requireFrontendContext().templateDecls().primaryClassTemplatePattern(*member_primary);
+							if (!member_pattern.has_value() || !member_pattern->is<TemplateClassDeclarationNode>()) {
+								continue;
+							}
+							const TemplateClassDeclarationNode& member_decl = member_pattern->as<TemplateClassDeclarationNode>();
+							if (!member_decl.has_template_decl_id() || member_decl.template_decl_id() != *member_primary) {
+								continue;
+							}
+							FLASH_LOG(Templates, Trace, "Inherited member template lookup by published identity for '", template_name, "'");
+							template_opt = member_pattern;
+							break;
 						}
 					}
 					// Resolve the enclosing primary through published declaration

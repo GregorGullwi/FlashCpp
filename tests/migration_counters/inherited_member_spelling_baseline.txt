@@ -1,0 +1,3 @@
+# Unqualified base-spelling deciding lookups in the inherited-member owner fallback.
+# Ratchet: may only decrease from 0; the architecture guard rejects any new site.
+0

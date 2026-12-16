@@ -269,6 +269,34 @@ two distinct specializations share an unqualified spelling and arguments; see
 [KNOWN_ISSUES](../KNOWN_ISSUES.md). Item 5 stays unchecked until the flat
 readers and generated names migrate.
 
+### Concrete-base inherited-member identity (implemented, item not yet complete)
+
+The earlier `StructTypeInfo::base_classes` branch of the use-time owner fallback
+read the unqualified base spelling (`base_spec.name` and the base row's
+unqualified `baseTemplateName`) and used `gTemplateRegistry.lookupTemplate` as
+the deciding lookup for an inherited member template. Same-named bases in
+different namespaces therefore selected one shared `Base::Inner` member. That
+branch is retired. For an already-instantiated owner, each concrete base
+specialization now publishes its primary `TemplateDeclId`; the shared helper
+`publishedInheritedMemberClassTemplate` maps that published primary to the
+enclosing `OwnerId` and finds the member primary's `TemplateDeclId` inside that
+owner, and the caller validates the published pattern before using it. No
+unqualified base spelling, generated `$hash` label, AST address or flattened
+`TypeIndex` is a deciding key; a base with no published primary fails closed.
+The member name stays an interned lookup key within the published owner, not a
+global identity. Generated names remain non-authoritative labels only.
+
+Native regressions cover same-named base families under distinct namespace
+owners, distinct mixed-width/struct/pointer member specializations, reversed
+publication order, an unstamped base that fails closed, transaction rollback and
+separate tables. The `_ret0` regression covers the observable behavior across
+same-named namespaces, mixed native widths, a struct, a pointer, a dependent
+owner and reversed declaration/use order. An architecture guard rejects any
+reintroduction of a spelling or `$hash` deciding lookup in that branch, an
+inventory ratchets the spelling-lookup count at zero, and a behavioral mutation
+that fabricates a global owner is rejected by the native regression. The guard
+and the mutation were each verified to fail on their own bypass.
+
 ### Remaining work explicitly out of this slice
 
 - Retire the remaining flat process-global storage for
@@ -331,9 +359,11 @@ readers and generated names migrate.
   dependent owner's arguments remain dependent and cannot compose concrete
   canonical values, so only the primary is published; that is the documented
   fail-closed decision for the owner-argument component. The `TypeInfo` stamp
-  uses the process-global legacy journal and the earlier
-  `StructTypeInfo::base_classes` branch still reads an unqualified base spelling;
-  both remain boundary-6 handoffs. Partial `$pattern` records, AST-address
+  uses the process-global legacy journal, which remains a boundary-6 handoff.
+  The earlier `StructTypeInfo::base_classes` spelling branch has since been
+  retired (see
+  [Concrete-base inherited-member identity](#concrete-base-inherited-member-identity-implemented-item-not-yet-complete))
+  and is no longer a handoff. Partial `$pattern` records, AST-address
   lazy-member keys and the remaining flat projections still need migration. The
   environment-keyed partial record is guarded as authoritative, but the
   documented name fallback (unnormalizable constraint identities) is
