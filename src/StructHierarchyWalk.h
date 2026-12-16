@@ -73,7 +73,7 @@ public:
 	StructWalkQueue(TemplateVector<const StructTypeInfo*, 8>& pending, TemplateVector<StructWalkEdge, 8>& edges, StructWalkFlags flags)
 		: pending_(pending), edges_(edges), flags_(flags) {}
 
-	bool enqueue(const StructTypeInfo* info, StructWalkEdge edge = StructWalkEdge::Member) {
+	bool enqueue(const StructTypeInfo* info, StructWalkEdge edge) {
 		if (info == nullptr) {
 			if (hasStructWalkFlag(flags_, StructWalkFlags::SkipInvalidChildren)) {
 				return true;
@@ -86,7 +86,7 @@ public:
 		return true;
 	}
 
-	bool enqueue(TypeIndex type_index, StructWalkEdge edge = StructWalkEdge::Member) {
+	bool enqueue(TypeIndex type_index, StructWalkEdge edge) {
 		return enqueue(structInfoFromWalkTypeIndex(type_index), edge);
 	}
 

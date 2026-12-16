@@ -3083,6 +3083,7 @@ SubobjectCopyDecision classifySubobjectCopy(const StructTypeInfo& info, bool via
 	bool usable_copy = false;
 	bool deleted_const_copy = false;
 	bool defaulted_copy = false;
+	bool defaulted_cv_incompatible = false;
 	bool declared_copy = false;
 	for (const StructMemberFunction& function : info.member_functions) {
 		if (!function.is_constructor || !function.function_decl.is<ConstructorDeclarationNode>()) {
@@ -3100,7 +3101,15 @@ SubobjectCopyDecision classifySubobjectCopy(const StructTypeInfo& info, bool via
 			continue;
 		}
 		if (ctor.is_explicitly_defaulted()) {
-			defaulted_copy = true;
+			// A defaulted M& copy is not a transparent edge for a const source:
+			// it cannot bind that source, so its own subobjects are irrelevant.
+			// A cv-compatible defaulted copy still derives its deleted state
+			// from the subobjects the walk visits next.
+			if (referentCoversSourceCv(sameTypeConstructorReferentCv(ctor), source_cv)) {
+				defaulted_copy = true;
+			} else {
+				defaulted_cv_incompatible = true;
+			}
 			continue;
 		}
 		// Friendship is not modeled: a friend enclosing class still sees a
@@ -3130,6 +3139,9 @@ SubobjectCopyDecision classifySubobjectCopy(const StructTypeInfo& info, bool via
 	}
 	if (defaulted_copy) {
 		return SubobjectCopyDecision::InspectSubobjects;
+	}
+	if (defaulted_cv_incompatible) {
+		return SubobjectCopyDecision::BlocksCopy;  // no defaulted copy can bind this source
 	}
 	if (declared_copy) {
 		return SubobjectCopyDecision::BlocksCopy;  // only deleted or inaccessible copies
@@ -3440,7 +3452,7 @@ std::unordered_set<TypeIndex> collectLeadingEmptySubobjectTypes(const StructType
 				continue;
 			}
 			if (const StructTypeInfo* base_info = getBaseStructInfo(base)) {
-				queue.enqueue(base_info);
+				queue.enqueue(base_info, StructWalkEdge::Base);
 			}
 		}
 		for (const StructMember& member : current.members) {
@@ -3449,7 +3461,7 @@ std::unordered_set<TypeIndex> collectLeadingEmptySubobjectTypes(const StructType
 			}
 			if (const StructTypeInfo* member_info = tryGetStructTypeInfo(member.type_index);
 				member_info && member_info->isEmptyLayoutLike()) {
-				queue.enqueue(member_info);
+				queue.enqueue(member_info, StructWalkEdge::Member);
 			}
 		}
 		return StructWalkAction::Continue;

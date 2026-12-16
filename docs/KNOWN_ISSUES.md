@@ -754,12 +754,16 @@ signature work is recorded in [migration progress](MIGRATION_PROGRESS.md).
 
 ## Residual defaulted-copy subobject limitations
 
-Explicitly defaulted copy constructors now inherit subobject deletion, including
-a `D(const D&) = default` whose subobject only offers a mutable `M&` copy or
-whose `const M&` copy is inaccessible. The structural walk still leaves two
-edges unproven: a deferred base (a dependent base whose type is not resolved
-while the pattern is parsed) and a subobject whose `StructTypeInfo` cannot be
-resolved. Such edges are skipped, not dereferenced and not treated as usable
+Explicitly defaulted copy constructors now inherit subobject deletion. For a
+`D(const D&) = default`, the classifier requires each directly classified
+subobject copy to bind a const source: a user-provided `M&` copy, a private
+`M(const M&)`, and an explicitly defaulted `M(M&) = default` all block the
+enclosing const copy, while a cv-compatible defaulted copy still descends into
+its own subobjects. Mutable defaulted copies keep the historical rule. The
+structural walk still leaves two edges unproven: a deferred base (a dependent
+base whose type is not resolved while the pattern is parsed) and a subobject
+whose `StructTypeInfo` cannot be resolved. Such edges are skipped, not
+dereferenced and not treated as usable
 copies; deletion that exists only behind one of them is therefore not detected.
 Non-deferred bases are followed, and inherited data members are reached through
 the base's own `members`; a deferred base's members are necessarily out of
