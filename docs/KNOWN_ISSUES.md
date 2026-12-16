@@ -159,10 +159,8 @@ Bounded gaps that remain:
   transactions from different contexts; moving it to context-owned storage is boundary-6 work. A native
   test rolls that field back inside `beginLegacyTypeRegistryJournal` (nested and targeted restore
   included); `test_dependent_owner_stamp_coverage_ret0.cpp` exercises a partial-specialization stamp
-  site. The `StructTypeInfo::base_classes` branch of the same fallback uses an unqualified base spelling
-  and is reached only for already-instantiated owners. Partial `$pattern` records, AST-address
-  lazy-member keys and the remaining flat projections are the boundary 6/8A work; another spelling suffix
-  is not identity.
+  site. Partial `$pattern` records, AST-address lazy-member keys and the remaining flat projections are
+  the boundary 6/8A work; another spelling suffix is not identity.
 - The exact-specialization top-level cv fallback is unusable when both sides publish canonical identity.
   A reduced trait that relies on `Trait<const T>` reusing `Trait<T>` must publish its own cv
   specialization. Code that genuinely needs cv stripping must go through a published partial
@@ -282,8 +280,8 @@ directly; the original 27-line two-namespace repro also had two specializations
 of the owner. Replacing the member template with a plain static data member
 (`Owner<T>::tag`) compiles, so what was verified is that the member-template
 qualifier under a template-template parameter triggers the loop; inheritance and
-the constexpr initializer alone do not. The loop reproduces on a clean
-`origin/main` build (`b9081bba`) and on the current branch binary; both were
+the constexpr initializer alone do not. The loop reproduces on an origin/main
+build at b9081bba at verification time and on the current branch binary; both were
 killed after a 15 s timeout (20 s for the original shape) with exit 137, and no
 compiler process was left running. It is pre-existing and unrelated to the
 base-class identity change. No regression is added because it would hang CI.
