@@ -152,9 +152,8 @@ Bounded gaps that remain:
   Source-level isolation of that specific branch remains open: supported spellings
   resolve the inherited member under its simple name and collide in the generated
   `Inner$hash` type-map row before the concrete-base branch is consulted, so
-  generated-name retirement (item 6/boundary 8A) must land first.
-  The dependent
-  owner's arguments remain dependent and cannot compose concrete canonical values, so only the primary is
+  generated-name retirement (item 6/boundary 8A) must land first. The dependent owner's arguments remain
+  dependent and cannot compose concrete canonical values, so only the primary is
   published; that is the documented fail-closed decision for the owner-argument component. The `TypeInfo`
   publication uses the process-global legacy type journal, which does not isolate overlapping
   transactions from different contexts; moving it to context-owned storage is boundary-6 work. A native
