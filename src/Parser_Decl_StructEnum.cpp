@@ -900,6 +900,62 @@ ParseResult Parser::parse_anonymous_union_member_body(
 	}
 }
 
+ParseResult Parser::flushDelayedFunctionBodies() {
+	if (delayed_function_bodies_.empty()) {
+		return ParseResult::success();
+	}
+
+	// Body parsing rewinds the lexer repeatedly; remember where the class body
+	// ended so both normal and typedef inline class paths resume at the same
+	// token after the queue is drained.
+	SaveHandle position_after_bodies = save_token_position();
+	for (auto& delayed : delayed_function_bodies_) {
+		// Keep the token-backed definition for every class-template member. The
+		// pattern body is still parsed below for early semantic checks, while lazy
+		// instantiation can replay the definition with concrete template bindings.
+		// This is required for declarations inside the body, including local
+		// classes, whose types belong to the function-template specialization.
+		if (parsing_template_class_ || delayed.is_member_function_template) {
+			if (delayed.is_constructor && delayed.ctor_node) {
+				delayed.ctor_node->set_template_body_position(delayed.body_start);
+				if (delayed.has_initializer_list) {
+					delayed.ctor_node->set_template_initializer_list_position(delayed.initializer_list_start);
+				}
+			} else if (delayed.is_destructor && delayed.dtor_node) {
+				delayed.dtor_node->set_template_body_position(delayed.body_start);
+			} else if (delayed.func_node) {
+				delayed.func_node->set_template_body_position(delayed.body_start);
+			}
+		}
+
+		// Member function templates (e.g., template<typename U> ClassName(U arg) {...})
+		// must always defer body parsing until instantiation. Parsing them while the
+		// surrounding class template still has unbound parameters incorrectly forces
+		// lookup and deduction in a non-instantiated context.
+		if (delayed.is_member_function_template) {
+			continue; // body deferred to instantiation time
+		}
+
+		// Restore token position to the start of the function body
+		restore_token_position(delayed.body_start);
+
+		// Use Phase 5 unified delayed body parsing
+		std::optional<ASTNode> body;
+		auto result = parse_delayed_function_body(delayed, body);
+		if (result.is_error()) {
+			discard_saved_token(position_after_bodies);
+			return result;
+		}
+	}
+
+	// Clear the delayed bodies list for the next class
+	delayed_function_bodies_.clear();
+
+	// Restore token position to right after the class definition
+	restore_token_position(position_after_bodies);
+	return ParseResult::success();
+}
+
 ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, bool pre_is_inline) {
 #if WITH_PARSER_RUNTIME_STATS
 	FLASHCPP_PARSER_RUNTIME_PHASE(StructDeclaration);
@@ -2451,25 +2507,27 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 		}
 
 		// Check for constructor (identifier matching struct name followed by '(').
-		// The shared helper also serves typedef inline struct/union bodies.
-		{
-			SaveHandle ctor_probe = save_token_position();
-			bool is_constructor = false;
-			if (!peek().is_eof() && peek_info().type() == Token::Type::Identifier &&
-				peek_info().value() == struct_name) {
-				advance();
-				is_constructor = peek() == "("_tok;
-			}
-			restore_token_position(ctor_probe);
-			if (is_constructor) {
+		// The shared helper also serves typedef inline struct/union bodies. Use
+		// the same save/discard probe as before: a name that does not start a
+		// constructor is discarded, never replayed, and peek_info(1) is avoided
+		// because its lexer save/restore would count as a token replay.
+		SaveHandle ctor_probe = save_token_position();
+		if (!peek().is_eof() && peek_info().type() == Token::Type::Identifier &&
+			peek_info().value() == struct_name) {
+			Token ctor_name_token = advance();
+			if (peek() == "("_tok) {
+				discard_saved_token(ctor_probe);
 				ParseResult ctor_result = parseConstructorMemberDeclaration(
-					struct_ref, *struct_info, struct_name, qualified_struct_name,
+					struct_ref, *struct_info, struct_name, qualified_struct_name, ctor_name_token,
 					current_access, member_specs, member_explicit_condition, false);
 				if (ctor_result.is_error()) {
 					return ctor_result;
 				}
 				continue;
 			}
+			restore_token_position(ctor_probe);
+		} else {
+			discard_saved_token(ctor_probe);
 		}
 
 		// Check for 'virtual' keyword (for virtual destructors and virtual member functions)
@@ -4337,10 +4395,6 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 		return saved_position.success(struct_node);
 	}
 
-	// Save the current token position (right after the struct definition)
-	// We'll restore this after parsing all delayed bodies
-	SaveHandle position_after_struct = save_token_position();
-
 	// Complete-class body queries need the authoritative base graph before they
 	// deduce types such as decltype of an inherited operator call.
 	stampStructLexicalScope();
@@ -4350,52 +4404,11 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 			CanonicalClassSchemaPublication::BasesOnly);
 	}
 
-	// Parse all delayed function bodies using unified helper (Phase 5)
-	for (auto& delayed : delayed_function_bodies_) {
-		// Keep the token-backed definition for every class-template member. The
-		// pattern body is still parsed below for early semantic checks, while lazy
-		// instantiation can replay the definition with concrete template bindings.
-		// This is required for declarations inside the body, including local
-		// classes, whose types belong to the function-template specialization.
-		if (parsing_template_class_ || delayed.is_member_function_template) {
-			if (delayed.is_constructor && delayed.ctor_node) {
-				delayed.ctor_node->set_template_body_position(delayed.body_start);
-				if (delayed.has_initializer_list) {
-					delayed.ctor_node->set_template_initializer_list_position(delayed.initializer_list_start);
-				}
-			} else if (delayed.is_destructor && delayed.dtor_node) {
-				delayed.dtor_node->set_template_body_position(delayed.body_start);
-			} else if (delayed.func_node) {
-				delayed.func_node->set_template_body_position(delayed.body_start);
-			}
-		}
-
-		// Member function templates (e.g., template<typename U> ClassName(U arg) {...})
-		// must always defer body parsing until instantiation. Parsing them while the
-		// surrounding class template still has unbound parameters incorrectly forces
-		// lookup and deduction in a non-instantiated context.
-		if (delayed.is_member_function_template) {
-			continue; // body deferred to instantiation time
-		}
-
-		// Restore token position to the start of the function body
-		restore_token_position(delayed.body_start);
-
-		// Use Phase 5 unified delayed body parsing
-		std::optional<ASTNode> body;
-		auto result = parse_delayed_function_body(delayed, body);
-		if (result.is_error()) {
-			// Stack will be popped by the RAII guard
-			return result;
-		}
+	// Parse all delayed function bodies using the shared Phase 5 helper
+	if (auto result = flushDelayedFunctionBodies(); result.is_error()) {
+		// Stack will be popped by the RAII guard
+		return result;
 	}
-
-	// Clear the delayed bodies list for the next struct
-	delayed_function_bodies_.clear();
-
-	// Restore token position to right after the struct definition
-	// This ensures the parser continues from the correct position
-	restore_token_position(position_after_struct);
 
 	// Stack will be popped by the RAII guard
 
@@ -5987,12 +6000,13 @@ ParseResult Parser::parseConstructorMemberDeclaration(
 	StructTypeInfo& struct_info,
 	StringHandle struct_name,
 	StringHandle qualified_struct_name,
+	const Token& ctor_name_token,
 	AccessSpecifier current_access,
 	FlashCpp::MemberLeadingSpecifiers member_specs,
 	ExprId member_explicit_condition,
 	bool register_with_struct_info) {
-	// Caller has already matched the injected-class-name followed by '('.
-	Token ctor_name_token = advance();
+	// Caller has already consumed the injected-class-name and verified that the
+	// current token is its parameter-list opening parenthesis.
 	std::string_view ctor_name = ctor_name_token.value();
 	if (peek() != "("_tok) {
 		throw InternalError("Constructor member parse reached without an opening parenthesis");
@@ -6335,7 +6349,12 @@ void Parser::synthesize_implicit_special_members_for_aggregate(
 		struct_ref.add_operator_overload(OverloadableOperator::CopyAssign, func_node, AccessSpecifier::Public);
 	}
 
-	if (!struct_info.hasUserDeclaredConstructor() && !struct_info.hasCopyAssignmentOperator() && !struct_info.hasMoveAssignmentOperator()) {
+	// Match the normal-class rule: only copy/move assignment, copy ctor and
+	// destructor declarations suppress the implicit move constructor. A plain
+	// user-declared default constructor does not.
+	if (!struct_info.findCopyConstructor() && !struct_info.findMoveConstructor() &&
+		!struct_info.findCopyAssignmentOperator() && !struct_info.findMoveAssignmentOperator() &&
+		!struct_info.hasDestructor()) {
 		auto [move_ctor_node, move_ctor_ref] = emplace_node_ref<ConstructorDeclarationNode>(
 			qualified_struct_name,
 			qualified_struct_name);
@@ -6356,7 +6375,11 @@ void Parser::synthesize_implicit_special_members_for_aggregate(
 		struct_ref.add_constructor(move_ctor_node, AccessSpecifier::Public);
 	}
 
-	if (!struct_info.hasUserDeclaredConstructor() && !struct_info.findMoveConstructor() && !struct_info.hasCopyAssignmentOperator()) {
+	// Same rule for implicit move assignment as for the normal class path:
+	// copy/move ctor, copy/move assignment and destructor declarations suppress it.
+	if (!struct_info.findCopyConstructor() && !struct_info.findMoveConstructor() &&
+		!struct_info.findCopyAssignmentOperator() && !struct_info.findMoveAssignmentOperator() &&
+		!struct_info.hasDestructor()) {
 		auto return_type_node = emplace_node<TypeSpecifierNode>(
 			struct_type_index.withCategory(TypeCategory::Struct),
 			struct_info.sizeInBits().value,

@@ -2142,6 +2142,7 @@ private:
 	StructMemberFunction* find_member_function_by_signature(StructTypeInfo& struct_info, StringHandle name, const FlashCpp::MemberQualifiers& quals, size_t param_count);  // Priority 4: Lookup regular member function by name, cv-qualifiers, and parameter count
 	StructMemberFunction* find_ctor_dtor_for_definition(StructTypeInfo& struct_info, bool is_destructor, const FlashCpp::ParsedParameterList& params);  // Priority 4: Lookup constructor/destructor matching the given parameter list
 	ParseResult parse_delayed_function_body(DelayedFunctionBody& delayed, std::optional<ASTNode>& out_body);	 // Phase 5: Unified delayed body parsing
+	ParseResult flushDelayedFunctionBodies();	 // Parse queued class member bodies, clear the queue and restore the token position
 	FlashCpp::SignatureValidationResult validate_signature_match(const FunctionDeclarationNode& declaration, const FunctionDeclarationNode& definition);	 // Phase 7: Unified signature validation
 	void copy_function_properties(FunctionDeclarationNode& dest, const FunctionDeclarationNode& src);  // Copy semantic properties needed before signature finalization/mangling
 	// Copy properties and re-evaluate a retained dependent noexcept operand under
@@ -4313,6 +4314,7 @@ private:
 		StructTypeInfo& struct_info,
 		StringHandle struct_name,
 		StringHandle qualified_struct_name,
+		const Token& ctor_name_token,
 		AccessSpecifier current_access,
 		FlashCpp::MemberLeadingSpecifiers member_specs,
 		ExprId member_explicit_condition,
