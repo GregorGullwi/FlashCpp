@@ -308,6 +308,10 @@ void Parser::synthesize_implicit_copy_constructor_if_needed(
 	TypeIndex self_type_index,
 	const TypeInfo& self_type_info,
 	StringHandle instantiated_name) {
+	// Instantiated members are registered by now, so a cloned defaulted copy
+	// must be rechecked against the substituted subobjects: the pattern itself
+	// can carry a dependent member whose copy deletion was undecidable there.
+	markDefaultedCopyConstructorsDeleted(struct_info);
 	if (!struct_info.hasAnyConstructor()) {
 		return;
 	}

@@ -41,6 +41,11 @@ CVQualifier implicitCopyConstructorReferentCv(const StructTypeInfo& struct_info)
 // potentially constructed subobject cannot be copied from the enclosing class.
 // The same structural walk decides both facts, so parse order cannot change it.
 bool implicitCopyConstructorIsDeleted(const StructTypeInfo& struct_info);
+// [class.copy.ctor]/6: publish the synthesized copy's deleted state on every
+// explicitly defaulted copy declaration of a complete class. The same bounded
+// subobject walk decides the state, so traits, canonical facts, overload
+// resolution and diagnostics all observe the same structural answer.
+void markDefaultedCopyConstructorsDeleted(StructTypeInfo& struct_info);
 // Referent cv of a same-type constructor's first parameter. Used by consumers
 // that must stay in sync with a synthesized implicit copy constructor.
 CVQualifier sameTypeConstructorReferentCv(const ConstructorDeclarationNode& constructor);

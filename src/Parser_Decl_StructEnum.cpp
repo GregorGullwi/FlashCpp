@@ -4090,6 +4090,11 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 		struct_ref.add_constructor(default_ctor_node, AccessSpecifier::Public);
 	}
 
+	// [class.copy.ctor]/6: a defaulted copy declaration inherits the deleted
+	// state of its subobjects. At this point every member and constructor of
+	// the class is registered, so the walk is independent of parse order.
+	markDefaultedCopyConstructorsDeleted(*struct_info);
+
 	// Generate copy constructor if no user-defined copy constructor exists
 	// According to C++ rules, copy constructor is implicitly generated unless:
 	// - User declared a move constructor or move assignment operator
@@ -6251,6 +6256,10 @@ void Parser::synthesize_implicit_special_members_for_aggregate(
 		struct_info.addConstructor(default_ctor_node, AccessSpecifier::Public);
 		struct_ref.add_constructor(default_ctor_node, AccessSpecifier::Public);
 	}
+
+	// Inline aggregate bodies can declare a defaulted copy too; publish its
+	// deleted state from the same complete-class subobject walk.
+	markDefaultedCopyConstructorsDeleted(struct_info);
 
 	{
 		auto [copy_ctor_node, copy_ctor_ref] = emplace_node_ref<ConstructorDeclarationNode>(

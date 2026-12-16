@@ -3189,6 +3189,28 @@ bool implicitCopyConstructorIsDeleted(const StructTypeInfo& struct_info) {
 	return is_deleted;
 }
 
+void markDefaultedCopyConstructorsDeleted(StructTypeInfo& struct_info) {
+	// A defaulted copy is defined as deleted under the same [class.copy.ctor]/6
+	// conditions as the synthesized copy. Reuse the bounded walk instead of a
+	// second classifier so aliases, arrays, bases and template instantiations
+	// cannot disagree about the answer. Only the deleted bit changes: the
+	// class-level user-deleted flag stays reserved for explicit `= delete`, so
+	// implicit-twin suppression keeps its existing shape-based rule.
+	if (!implicitCopyConstructorIsDeleted(struct_info)) {
+		return;
+	}
+	for (StructMemberFunction& function : struct_info.member_functions) {
+		if (!function.is_constructor || !function.function_decl.is<ConstructorDeclarationNode>()) {
+			continue;
+		}
+		ConstructorDeclarationNode& constructor = function.function_decl.as<ConstructorDeclarationNode>();
+		if (!constructor.is_explicitly_defaulted() || !isDeclaredCopyConstructor(struct_info, constructor)) {
+			continue;
+		}
+		constructor.set_is_deleted(true);
+	}
+}
+
 namespace {
 ConstructorDeclarationNode* createImplicitSameTypeConstructor(
 	StructTypeInfo& struct_info,
