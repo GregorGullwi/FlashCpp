@@ -8756,6 +8756,46 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 	return {TypeSpecifierQueryResult::State::Available, type};
 }
 
+std::optional<TypeSpecifierNode> SemanticAnalysis::publishSubstitutedReceiverType(
+	const ASTNode& receiver,
+	const TypeSpecifierNode& receiver_type,
+	ValueCategory source_category) {
+	if (!receiver.is<ExpressionNode>()) {
+		throw InternalError("Template-substituted receiver is not an expression");
+	}
+	const CanonicalTypeId type_id = canonicalizeType(receiver_type);
+	if (!type_id) {
+		throw InternalError("Template-substituted receiver type could not be canonicalized");
+	}
+	auto& results = requireFrontendContext().semanticExpressionResults();
+	SemanticSlot published = getSlot(receiver).value_or(SemanticSlot{});
+	published.type_id = type_id;
+	published.value_category = source_category;
+	if (published.expression_result_id) {
+		if (SemanticExprInfo* existing = results.findMutable(published.expression_result_id); existing != nullptr) {
+			existing->type_id = type_id;
+			existing->value_category = source_category;
+			existing->source_value_category = source_category;
+			existing->flags = existing->flags | SemanticExprFlags::IsResultPublished;
+		} else {
+			throw InternalError("Template-substituted receiver result arena record is missing");
+		}
+	} else {
+		SemanticExprInfo info;
+		info.type_id = type_id;
+		info.value_category = source_category;
+		info.source_value_category = source_category;
+		info.flags = SemanticExprFlags::IsResultPublished;
+		published.expression_result_id = results.publish(info);
+		setSlot(receiver, published);
+	}
+	TypeSpecifierQueryResult query = getExpressionTypeQuery(receiver);
+	if (!query.hasValue()) {
+		throw InternalError("Published template-substituted receiver type query has no type");
+	}
+	return query.type;
+}
+
 TypeSpecifierQueryResult SemanticAnalysis::analyzeExpressionTypeQuery(const ASTNode& node) {
 	SemanticContext ctx;
 	normalizeExpression(node, ctx);

@@ -4145,6 +4145,24 @@ ASTNode ExpressionSubstitutor::substituteFunctionCallImpl(const CallExprNode& ca
 	return materializeSubstitutedUnresolvedCall(std::move(substituted_fallback_args));
 }
 
+std::optional<TypeSpecifierNode> ExpressionSubstitutor::publishedReceiverType(const ASTNode& receiver) {
+	// A substituted receiver is not a pending semantic root yet, so sema cannot
+	// normalize `this` before the instantiated body is annotated. This is the
+	// one explicit publication point for template deduction: the parser typing
+	// result is published once and every consumer reads the pinned record. An
+	// untypable receiver stays unpublished; receiver rebinding skips its narrow
+	// lazy-instantiation step instead of inventing a different answer.
+	const std::optional<TypeSpecifierNode> receiver_type = parser_.get_expression_type(receiver);
+	if (!receiver_type.has_value()) {
+		return std::nullopt;
+	}
+	const ValueCategory source_category = receiver_type->runtime_pointer_depth() > 0 || receiver_type->is_lvalue_reference() ||
+		orderedDeclaratorIsLvalueReference(*receiver_type)
+		? ValueCategory::LValue
+		: receiver_type->is_rvalue_reference() ? ValueCategory::XValue : ValueCategory::PRValue;
+	return parser_.semanticAnalysis().publishSubstitutedReceiverType(receiver, *receiver_type, source_category);
+}
+
 ASTNode ExpressionSubstitutor::substituteCallExpr(const CallExprNode& call) {
 	if (!call.has_receiver()) {
 		return substituteFunctionCallImpl(call);
@@ -4156,6 +4174,7 @@ ASTNode ExpressionSubstitutor::substituteCallExpr(const CallExprNode& call) {
 
 	if ((call.callee().is_member() || call.callee().is_static_member()) &&
 		call.called_from().kind().is_identifier()) {
+		const std::optional<TypeSpecifierNode> published_receiver_type = publishedReceiverType(substituted_receiver);
 		auto resolveUniqueFunctionOverload = [&](
 			std::span<const ASTNode> candidates) -> const FunctionDeclarationNode* {
 			if (candidates.empty()) {
@@ -4167,21 +4186,17 @@ ASTNode ExpressionSubstitutor::substituteCallExpr(const CallExprNode& call) {
 					substituted_arg_types)) {
 				return nullptr;
 			}
-			OverloadResolutionResult resolution;
-			if (auto object_type =
-					parser_.get_expression_type(substituted_receiver);
-				object_type.has_value()) {
-				resolution = resolve_member_overload_with_argument_nodes(
-					candidates,
-					*object_type,
-					substituted_arg_types,
-					std::span<const ASTNode>{});
-			} else {
-				resolution = resolve_overload_with_argument_nodes(
-					candidates,
-					substituted_arg_types,
-					std::span<const ASTNode>{});
+			const ValueCategory receiver_category = parser_.semanticAnalysis().expressionValueCategory(substituted_receiver);
+			const ParserSemanticServices sema_services = parser_.semanticAnalysis().parserSemanticServices();
+			std::optional<TypeSpecifierNode> object_type = sema_services.getExpressionTypeWithCategory(substituted_receiver, receiver_category);
+			if (!object_type.has_value()) {
+				throw InternalError("Published member-call receiver type is unavailable");
 			}
+			const OverloadResolutionResult resolution = resolve_member_overload_with_argument_nodes(
+				candidates,
+				*object_type,
+				substituted_arg_types,
+				std::span<const ASTNode>{});
 			if (resolution.has_match &&
 				!resolution.is_ambiguous &&
 				resolution.selected_overload != nullptr &&
@@ -4331,12 +4346,10 @@ ASTNode ExpressionSubstitutor::substituteCallExpr(const CallExprNode& call) {
 				parser_.tryResolveConcreteMemberFunction(
 					substituted_receiver,
 					call.called_from().value());
-			if (auto receiver_type =
-					parser_.get_expression_type(substituted_receiver);
-				receiver_type.has_value() &&
-				is_struct_type(receiver_type->category())) {
+			if (published_receiver_type.has_value() &&
+				is_struct_type(published_receiver_type->category())) {
 				if (const TypeInfo* receiver_type_info =
-						tryGetTypeInfo(receiver_type->type_index());
+						tryGetTypeInfo(published_receiver_type->type_index());
 					receiver_type_info != nullptr) {
 					std::string_view class_name =
 						StringTable::getStringView(

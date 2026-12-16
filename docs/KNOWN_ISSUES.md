@@ -700,8 +700,10 @@ category. A returned parameter is not an elision candidate, so its constructor i
 [class.copy.elision]/3 rvalue-first phase for by-value parameters and the lvalue phase for reference
 parameters. Calls nested under member access, casts or subscripts and ternary arguments read the shared
 expression-type query, with casts using the published source category. Remaining parser-local type walks
-are genuinely unpublished constexpr operand shapes and the parser's own template deduction; they are
-explicit paths, not silent fallbacks.
+are for genuinely unpublished constexpr operand shapes; they are explicit paths, not silent fallbacks.
+Template substitution has one explicit publication point that publishes a member-call receiver's type
+and value category into the pinned `SemanticExprInfo` arena; overload resolution and receiver rebinding
+consume that published result rather than walking the parser AST again.
 
 Remaining gaps:
 
