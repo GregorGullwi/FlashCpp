@@ -24,6 +24,7 @@ struct PublishedOuter {
 int main() {
 	const int narrow = PublishedOuter<int>{}.run(3);
 	const int wide = PublishedOuter<long>{}.run(5L);
+	const int expected_wide = static_cast<int>(sizeof(long)) + 5;
 
-	return narrow == 7 && wide == 13 ? 0 : 1;
+	return narrow == 7 && wide == expected_wide ? 0 : 1;
 }
