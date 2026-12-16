@@ -161,20 +161,24 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    where keyable; for identity-less member-owned requests the owner-qualified
    label only disambiguates the flat instantiation cache key. Use-time
    generated-name validation now resolves the enclosing primary from published
-   declaration identity instead of stripping a `$hash` suffix. A dependent or
-   in-flight class-template owner publishes its resolved primary
-   `TemplateDeclId` on the `TypeInfo` row at every class-instantiation stamp
-   site; a completed owner publishes it on its declaration node. The fallback
-   recovers the declared primary pattern through `TemplateDeclTable` and walks
-   its deferred bases, qualifying the unqualified base name with the deferred
-   base's published definition namespace. An owner with no published primary
-   fails closed. The inherited-member regression
+   declaration identity instead of stripping a `$hash` suffix. Every stamp site
+   passes its resolved primary explicitly to `TypeInfo::setTemplateInstantiationInfo`
+   (no default parameter), so a dependent or in-flight class-template owner
+   publishes its primary `TemplateDeclId` on the `TypeInfo` row even without a
+   declaration node; a completed owner publishes it on its declaration node.
+   The fallback recovers the declared primary pattern through `TemplateDeclTable`
+   and walks its deferred bases, qualifying the unqualified base name with the
+   deferred base's published definition namespace. An owner with no published
+   primary fails closed. The inherited-member regression
    `test_template_dependent_base_member_template_static_value_ret0.cpp` stays
    green, and `test_dependent_owner_inherited_member_identity_ret0.cpp` proves
    the fix: same-spelled owners in three namespaces used to collapse to the
-   first namespace's member value and now resolve their own. A native regression
-   covers field-first publication, distinct same-named owners, mixed widths and
-   pointer arguments, reversed order, rollback and context isolation; a
+   first namespace's member value and now resolve their own; a second regression
+   exercises a partial-specialization stamp path. A native regression covers
+   field-first publication, distinct same-named owners, mixed widths and pointer
+   arguments, reversed order, and rollback plus isolation of the context-owned
+   specialization registry; the new `TypeInfo` field's rollback uses the separate
+   process-global legacy type journal and is covered by its own native test. A
    behavioral mutation that ignores the published primary is rejected. The
    dollar-inventory ratchet drops from 16 to 15. Item 5 remains open: the flat
    `TemplateRegistry::specializations_`/`instantiations_` maps and

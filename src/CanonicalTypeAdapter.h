@@ -3148,12 +3148,27 @@ inline TemplateDeclId publishedOwnerClassTemplatePrimary(const TypeInfo& info) {
 	return publishedClassTemplatePrimary(info);
 }
 
-// Stamp the same published primary at every class-template TypeInfo creation
-// site so dependent placeholders and completed instantiations agree on identity.
-inline void publishClassTemplatePrimaryOnTypeInfo(TypeInfo& info, const TemplateClassDeclarationNode* primary) {
-	if (primary != nullptr && primary->has_template_decl_id()) {
-		info.setPublishedClassTemplatePrimary(primary->template_decl_id());
+// Explicit primary for a stamp site that resolved a declaration.
+inline TemplateDeclId publishedPrimaryId(const TemplateClassDeclarationNode* primary) {
+	return primary != nullptr && primary->has_template_decl_id() ? primary->template_decl_id() : TemplateDeclId{};
+}
+inline TemplateDeclId publishedPrimaryId(const TemplateAliasNode* alias) {
+	return alias != nullptr && alias->has_template_decl_id() ? alias->template_decl_id() : TemplateDeclId{};
+}
+inline TemplateDeclId publishedPrimaryId(const ASTNode* node) {
+	if (node == nullptr) {
+		return TemplateDeclId{};
 	}
+	if (node->is<TemplateClassDeclarationNode>()) {
+		return publishedPrimaryId(&node->as<TemplateClassDeclarationNode>());
+	}
+	if (node->is<TemplateAliasNode>()) {
+		return publishedPrimaryId(&node->as<TemplateAliasNode>());
+	}
+	return TemplateDeclId{};
+}
+inline TemplateDeclId publishedPrimaryId(const std::optional<ASTNode>& node) {
+	return node.has_value() ? publishedPrimaryId(&*node) : TemplateDeclId{};
 }
 
 // Compose a class-template specialization identity from published declaration

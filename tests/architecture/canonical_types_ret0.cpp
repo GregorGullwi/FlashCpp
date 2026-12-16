@@ -2,7 +2,9 @@
 
 #include "CanonicalTypeTests.h"
 
+#include <algorithm>
 #include <deque>
+#include <utility>
 #include <vector>
 
 // This host regression links the adapter without AstNodeTypes.cpp.
@@ -52,7 +54,80 @@ void tryBindPublishedMemberClassEntity(TypeSpecifierNode&) {}
 
 void journalLegacyTypeInfoInPlaceMutation(TypeIndex) {}
 
-void journalLegacyTypeInfoInPlaceMutation(const TypeInfo&) {}
+// The production legacy type journal lives in AstNodeTypes.cpp, which this
+// harness deliberately does not link. Model only the field under test: each
+// frame captures the previous published primary once per row, restores in
+// reverse on rollback and drops its captures on commit.
+namespace {
+
+struct HarnessPrimaryJournalFrame {
+	std::vector<std::pair<size_t, TemplateDeclId>> previous_primaries;
+};
+
+std::vector<HarnessPrimaryJournalFrame> gHarnessPrimaryJournal;
+
+size_t harnessRowIndex(const TypeInfo& row) {
+	std::deque<TypeInfo>& registry = harnessTypeRegistry();
+	for (size_t index = 0; index < registry.size(); ++index) {
+		if (&registry[index] == &row) {
+			return index;
+		}
+	}
+	return registry.size();
+}
+
+} // namespace
+
+void journalLegacyTypeInfoInPlaceMutation(const TypeInfo& row) {
+	if (gHarnessPrimaryJournal.empty()) {
+		return;
+	}
+	const size_t index = harnessRowIndex(row);
+	if (index >= harnessTypeRegistry().size()) {
+		return;
+	}
+	for (HarnessPrimaryJournalFrame& frame : gHarnessPrimaryJournal) {
+		const bool already_captured = std::any_of(frame.previous_primaries.begin(), frame.previous_primaries.end(),
+			[index](const auto& entry) { return entry.first == index; });
+		if (!already_captured) {
+			frame.previous_primaries.emplace_back(index, row.publishedClassTemplatePrimary());
+		}
+	}
+}
+
+LegacyTypeRegistryJournalMark beginLegacyTypeRegistryJournal() {
+	gHarnessPrimaryJournal.emplace_back();
+	return gHarnessPrimaryJournal.size();
+}
+
+void commitLegacyTypeRegistryJournal(LegacyTypeRegistryJournalMark mark) {
+	if (mark == 0 || mark != gHarnessPrimaryJournal.size()) {
+		throw InternalError("harness legacy type journal: out-of-order commit");
+	}
+	gHarnessPrimaryJournal.pop_back();
+}
+
+void rollbackLegacyTypeRegistryJournal(LegacyTypeRegistryJournalMark mark) {
+	if (mark == 0 || mark != gHarnessPrimaryJournal.size()) {
+		throw InternalError("harness legacy type journal: out-of-order rollback");
+	}
+	HarnessPrimaryJournalFrame frame = std::move(gHarnessPrimaryJournal.back());
+	gHarnessPrimaryJournal.pop_back();
+	std::deque<TypeInfo>& registry = harnessTypeRegistry();
+	for (auto it = frame.previous_primaries.rbegin(); it != frame.previous_primaries.rend(); ++it) {
+		if (it->first < registry.size()) {
+			registry[it->first].published_class_primary_ = it->second;
+		}
+	}
+}
+
+namespace CanonicalTypeTests {
+
+TypeInfo& publishHarnessDependentOwnerRow(StringHandle name) {
+	return harnessTypeRegistry().emplace_back(name, TypeIndex{}, 0);
+}
+
+} // namespace CanonicalTypeTests
 
 // FunctionSignature identity only consults dependent expression identity for a
 // dependent noexcept clause. The identity-pair check uses signatures without

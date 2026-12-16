@@ -657,10 +657,19 @@ void TypeInfo::clearTemplateArgs() {
 }
 
 void TypeInfo::setTemplateInstantiationInfo(QualifiedIdentifier base_template,
-											TemplateArgInfoVector args) {
+											TemplateArgInfoVector args,
+											TemplateDeclId published_primary) {
 	journalLegacyTypeInfoInPlaceMutation(*this);
 	base_template_ = base_template;
 	template_args_index_ = storeTypeInfoTemplateArgs(std::move(args));
+	// Every instantiation row decides its published primary at the stamp site.
+	// A site that cannot resolve one passes an empty id and the row stays
+	// unpublishable; a later stamp with a resolved primary fills it in. Keeping
+	// an earlier id when the new one is empty avoids losing a publication when
+	// a dependent placeholder is restamped with the same resolved primary.
+	if (published_primary) {
+		published_class_primary_ = published_primary;
+	}
 }
 
 template <typename... Args>

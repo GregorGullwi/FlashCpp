@@ -2496,7 +2496,8 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 				auto template_args_info = convertToTemplateArgInfo(template_args);
 				struct_type_info.setTemplateInstantiationInfo(
 					QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()),
-					template_args_info);
+					template_args_info,
+					publishedPrimaryId(primary));
 				struct_type_info.setInstantiationContext({}, template_args_info, nullptr);
 
 				// Register the specialization with the template registry and publish its
@@ -2530,7 +2531,8 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			auto template_args_info = convertToTemplateArgInfo(template_args);
 			struct_type_info.setTemplateInstantiationInfo(
 				QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()),
-				template_args_info);
+				template_args_info,
+				publishedPrimaryId(primary));
 			struct_type_info.setInstantiationContext({}, template_args_info, nullptr);
 
 			// Create struct info in the cold arena - required before parsing static members
@@ -3991,7 +3993,8 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			// This allows constructor detection (e.g., template<typename U> allocator(const allocator<U>&))
 			// to find the base template name and match it against the constructor name
 			struct_type_info.setTemplateInstantiationInfo(
-				QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()), {});
+				QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()), {},
+				publishedPrimaryId(&primary));
 			struct_type_info.setInstantiationContext({}, {}, nullptr);
 
 			// Create StructTypeInfo for this specialization in the cold arena

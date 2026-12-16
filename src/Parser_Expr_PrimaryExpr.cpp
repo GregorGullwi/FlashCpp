@@ -4894,7 +4894,9 @@ Parser::ensureIncompleteClassTemplateSpecializationPlaceholder(
 			placeholder_param_names.push_back(param_name);
 		}
 	}
-	info->setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()), template_args_info);
+	info->setTemplateInstantiationInfo(
+		QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()),
+		template_args_info, publishedPrimaryId(primary));
 	info->setInstantiationContext(std::move(placeholder_param_names), template_args_info, nullptr);
 
 	FLASH_LOG_FORMAT(
@@ -5064,7 +5066,8 @@ ParseResult Parser::parseExplicitTemplateTypeConstruction(
 				gSymbolTable.get_current_namespace_handle());
 		dependent_type_info->setTemplateInstantiationInfo(
 			base_template_name,
-			dependent_template_args);
+			dependent_template_args,
+			TemplateDeclId{});
 		dependent_type_info->setInstantiationContext(
 			{},
 			dependent_template_args,
@@ -10273,7 +10276,8 @@ ParseResult Parser::parse_primary_expression(ExpressionContext context) {
 											QualifiedIdentifier::fromQualifiedName(
 												qualified_template_name,
 												NamespaceRegistry::GLOBAL_NAMESPACE),
-											toTemplateArgInfoList(*explicit_template_args));
+											toTemplateArgInfoList(*explicit_template_args),
+											publishedPrimaryId(findClassTemplatePatternBySpelling(qualified_template_name)));
 										getTypesByNameMap()[dependent_owner_handle] = &placeholder_type;
 									}
 
@@ -11478,7 +11482,8 @@ ParseResult Parser::parse_primary_expression(ExpressionContext context) {
 									QualifiedIdentifier::fromQualifiedName(
 										qualified_template_name,
 										NamespaceRegistry::GLOBAL_NAMESPACE),
-									toTemplateArgInfoList(*explicit_template_args));
+									toTemplateArgInfoList(*explicit_template_args),
+									publishedPrimaryId(findClassTemplatePatternBySpelling(qualified_template_name)));
 								getTypesByNameMap()[dependent_owner_handle] = &placeholder_type;
 							}
 

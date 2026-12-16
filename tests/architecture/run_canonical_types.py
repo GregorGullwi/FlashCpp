@@ -89,6 +89,34 @@ def function_body(text, signature):
     raise RuntimeError("unterminated function body: " + signature)
 
 
+def split_call_arguments(text, start):
+    """Arguments of the call whose name ends just before start's '('."""
+    index = text.index("(", start)
+    depth = 0
+    arguments = []
+    current = []
+    while index < len(text):
+        char = text[index]
+        if char == "(":
+            depth += 1
+            if depth == 1:
+                index += 1
+                continue
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                arguments.append("".join(current).strip())
+                break
+        elif char == "," and depth == 1:
+            arguments.append("".join(current).strip())
+            current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    return arguments
+
+
 def check_guards():
     for source in (HEADER, IMPL):
         code = re.sub(r"//[^\n]*", "", read_text(source))
@@ -386,6 +414,56 @@ def check_guards():
             "right_value == 214 && late_value == 314" not in dependent_test or
             "right_value != 214 || late_value != 314" not in dependent_test):
         raise RuntimeError("dependent-owner regression lost its namespace-collision shape")
+    # A $hash-named TypeInfo row can be created by any of the setTemplateInstantiationInfo
+    # stamp sites. The setter has no default primary, so every site must decide one
+    # explicitly; this guard enumerates all call sites and rejects a two-argument
+    # stamp (a row that would leave publishedOwnerClassTemplatePrimary empty).
+    decl = read_text(ROOT / "src/AstNodeTypes_DeclNodes.h")
+    if "void setTemplateInstantiationInfo(QualifiedIdentifier base_template, TemplateArgInfoVector args, TemplateDeclId published_primary);" not in decl:
+        raise RuntimeError("TypeInfo stamp signature must require an explicit published primary")
+    setter_start = decl.index("void setPublishedClassTemplatePrimary(")
+    setter = decl[setter_start:decl.index("\n\t}", setter_start)]
+    if "journalLegacyTypeInfoInPlaceMutation(*this);" not in setter:
+        raise RuntimeError("published primary must be journaled in the legacy type registry")
+    ast_source = read_text(ROOT / "src/AstNodeTypes.cpp")
+    if (ast_source.count("published_class_primary = row.published_class_primary_;") != 1 or
+            ast_source.count("row.published_class_primary_ = snapshot.published_class_primary;") != 1):
+        raise RuntimeError("published primary must be captured and restored by legacy rollback")
+    stamp_sites = []
+    for source in sorted((ROOT / "src").glob("*.cpp")):
+        text = re.sub(r"//[^\n]*", "", read_text(source))
+        search_from = 0
+        while True:
+            found = text.find("setTemplateInstantiationInfo(", search_from)
+            if found < 0:
+                break
+            if source.name != "AstNodeTypes.cpp":
+                stamp_sites.append((source.name, split_call_arguments(text, found)))
+            search_from = found + len("setTemplateInstantiationInfo(")
+    if len(stamp_sites) != 20 or any(len(arguments) != 3 for _, arguments in stamp_sites):
+        raise RuntimeError("TypeInfo stamp coverage changed: " + repr([(name, len(args)) for name, args in stamp_sites]))
+    # Enumerate the dependent-placeholder stamp sites the use-time owner path
+    # can reach and require each to publish from a resolved declaration.
+    for name, arguments in stamp_sites:
+        if name == "Parser_TypeSpecifiers.cpp" and "publishedPrimaryId(placeholder_template_opt)" in "".join(arguments):
+            break
+    else:
+        raise RuntimeError("dependent template placeholder must stamp its resolved primary")
+    for name, arguments in stamp_sites:
+        if name == "Parser_Templates_Inst_Substitution.cpp" and "publishedPrimaryId(&alias_node)" in "".join(arguments):
+            break
+    else:
+        raise RuntimeError("dependent alias placeholder must stamp its resolved primary")
+    expr_stamped = [arguments for name, arguments in stamp_sites
+                    if name == "Parser_Expr_PrimaryExpr.cpp" and "findClassTemplatePatternBySpelling(qualified_template_name)" in "".join(arguments)]
+    if len(expr_stamped) != 2:
+        raise RuntimeError("dependent qualified-owner placeholders must stamp their resolved primary")
+    extra_stamp_test = read_text(ROOT / "tests/test_dependent_owner_stamp_coverage_ret0.cpp")
+    if ("NON-VACUITY" not in extra_stamp_test or
+            "StampHostA<char*>::template Inner<int>::tag" not in extra_stamp_test or
+            "StampHostB<char*>::template Inner<int>::tag" not in extra_stamp_test or
+            "stamp_first == 14 && stamp_second == 24 && stamp_repeat == 14" not in extra_stamp_test):
+        raise RuntimeError("non-2105 stamp regression lost its shape")
     # Partial `$pattern` records: a published canonical pattern environment is
     # the identity and a name lookup is only the documented fallback for
     # unnormalizable constraint identities. The environment record must fail
@@ -548,6 +626,20 @@ def run_template_owner_tag_mutation():
     for sibling in PROJECT_FILES:
         text = read_text(ROOT / "src" / sibling)
         if sibling == "TemplateDeclTable.h":
+            text = text.replace(before, after)
+        write_text(directory / sibling, text)
+    return (name, directory, 1)
+
+
+def run_header_mutation(name, filename, before, after):
+    """Mutate one project header; the native regression must reject it."""
+    directory = OUTPUT / name
+    directory.mkdir(parents=True, exist_ok=True)
+    for sibling in PROJECT_FILES:
+        text = read_text(ROOT / "src" / sibling)
+        if sibling == filename:
+            if text.count(before) != 1:
+                raise RuntimeError("mutation anchor changed: " + name)
             text = text.replace(before, after)
         write_text(directory / sibling, text)
     return (name, directory, 1)

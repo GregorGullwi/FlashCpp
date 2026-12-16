@@ -14,6 +14,10 @@
 
 namespace CanonicalTypeTests {
 
+#if defined(FLASHCPP_CANONICAL_IDENTITY_HARNESS)
+TypeInfo& publishHarnessDependentOwnerRow(StringHandle name);
+#endif
+
 inline void require(bool condition,
 	std::source_location location = std::source_location::current()) {
 	if (!condition) {
@@ -704,6 +708,50 @@ inline void checkDependentOwnerPublishedPrimaryIdentity() {
 
 	TypeInfo isolated(owner_name, TypeIndex{}, 0);
 	require(publishedOwnerClassTemplatePrimary(isolated) == TemplateDeclId{});
+}
+
+// The new TypeInfo field is journaled in the legacy type registry, not in the
+// context-owned registry exercised above. A speculative primary is restored on
+// rollback, a committed nested frame keeps its value, and only journaled rows
+// are restored. Out-of-order completion is rejected.
+inline void checkPublishedPrimaryJournalRollback() {
+#if defined(FLASHCPP_CANONICAL_IDENTITY_HARNESS)
+	TypeInfo& row = publishHarnessDependentOwnerRow(StringTable::getOrInternStringHandle("journal_owner"));
+	TypeInfo& other = publishHarnessDependentOwnerRow(StringTable::getOrInternStringHandle("journal_other"));
+	const TemplateDeclId initial{48001};
+	const TemplateDeclId speculative{48002};
+	const TemplateDeclId nested{48003};
+	const TemplateDeclId untouched{48004};
+	row.setPublishedClassTemplatePrimary(initial);
+	other.setPublishedClassTemplatePrimary(initial);
+
+	{
+		const auto outer = beginLegacyTypeRegistryJournal();
+		row.setPublishedClassTemplatePrimary(speculative);
+		require(row.publishedClassTemplatePrimary() == speculative);
+		{
+			const auto inner = beginLegacyTypeRegistryJournal();
+			row.setPublishedClassTemplatePrimary(nested);
+			commitLegacyTypeRegistryJournal(inner);
+		}
+		require(row.publishedClassTemplatePrimary() == nested);
+		rollbackLegacyTypeRegistryJournal(outer);
+	}
+	require(row.publishedClassTemplatePrimary() == initial);
+
+	{
+		const auto mark = beginLegacyTypeRegistryJournal();
+		row.setPublishedClassTemplatePrimary(speculative);
+		other.setPublishedClassTemplatePrimary(untouched);
+		rollbackLegacyTypeRegistryJournal(mark);
+	}
+	require(row.publishedClassTemplatePrimary() == initial);
+	require(other.publishedClassTemplatePrimary() == initial);
+
+	const auto live_mark = beginLegacyTypeRegistryJournal();
+	rejects([&] { commitLegacyTypeRegistryJournal(live_mark + 1); });
+	rollbackLegacyTypeRegistryJournal(live_mark);
+#endif
 }
 
 inline void checkPublishedValueLifetime() {
@@ -5462,6 +5510,7 @@ inline int run() {
 	checkSameSpellDistinctOwnerSpecialization();
 	checkMemberOwnedGeneratedNameAuthority();
 	checkDependentOwnerPublishedPrimaryIdentity();
+	checkPublishedPrimaryJournalRollback();
 	checkPointerShapeQuery();
 	checkCvSimilarityQuery();
 	checkFunctionIdentityIndependence();

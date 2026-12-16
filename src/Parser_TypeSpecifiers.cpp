@@ -2226,7 +2226,8 @@ ParseResult Parser::parse_type_specifier() {
 						if (alias_target_info->isTemplateInstantiation()) {
 							placeholder_type.setTemplateInstantiationInfo(
 								alias_target_info->base_template_,
-								alias_target_info->templateArgs());
+								alias_target_info->templateArgs(),
+								publishedOwnerClassTemplatePrimary(*alias_target_info));
 						}
 						if (alias_target_info->hasInstantiationContext()) {
 							const TypeInfo::InstantiationContext* target_context = alias_target_info->instantiationContext();
@@ -3453,7 +3454,8 @@ ParseResult Parser::parse_type_specifier() {
 							placeholder_type.setDependentQualifiedName(dependent_name_record);
 							placeholder_type.setTemplateInstantiationInfo(
 								QualifiedIdentifier::fromQualifiedName(type_name, gSymbolTable.get_current_namespace_handle()),
-								convertToTemplateArgInfo(*template_args));
+								convertToTemplateArgInfo(*template_args),
+								TemplateDeclId{});
 							getTypesByNameMap()[type_handle] = &placeholder_type;
 							type_idx = placeholder_type.type_index_;
 							FLASH_LOG(Templates, Trace, "Created placeholder for dependent nested type: ", dependent_type_name);
@@ -3501,8 +3503,8 @@ ParseResult Parser::parse_type_specifier() {
 
 						auto template_args_info = convertToTemplateArgInfo(*template_args);
 						TemplateParamNameVector placeholder_param_names;
-						if (auto placeholder_template_opt = findClassTemplatePatternBySpelling(type_name);
-							placeholder_template_opt.has_value() && placeholder_template_opt->is<TemplateClassDeclarationNode>()) {
+						std::optional<ASTNode> placeholder_template_opt = findClassTemplatePatternBySpelling(type_name);
+						if (placeholder_template_opt.has_value() && placeholder_template_opt->is<TemplateClassDeclarationNode>()) {
 							const auto& placeholder_params = placeholder_template_opt->as<TemplateClassDeclarationNode>().template_parameters();
 							size_t count = std::min(placeholder_params.size(), template_args->size());
 							placeholder_param_names.reserve(count);
@@ -3515,7 +3517,8 @@ ParseResult Parser::parse_type_specifier() {
 						}
 						type_info.setTemplateInstantiationInfo(
 							QualifiedIdentifier::fromQualifiedName(type_name, gSymbolTable.get_current_namespace_handle()),
-							template_args_info);
+							template_args_info,
+							publishedPrimaryId(placeholder_template_opt));
 						type_info.setInstantiationContext(
 							std::move(placeholder_param_names),
 							template_args_info,
@@ -4114,13 +4117,15 @@ ParseResult Parser::parse_type_specifier() {
 								QualifiedIdentifier::fromQualifiedName(
 									terminal_template_name_builder.commit(),
 									gSymbolTable.get_current_namespace_handle()),
-								*all_segment_infos[*terminal_template_member_index].template_args);
+								*all_segment_infos[*terminal_template_member_index].template_args,
+								TemplateDeclId{});
 						} else if (dependent_member_template_base.has_value() && dependent_member_template_args.has_value()) {
 							type_info.setTemplateInstantiationInfo(
 								QualifiedIdentifier::fromQualifiedName(
 									StringTable::getStringView(*dependent_member_template_base),
 									gSymbolTable.get_current_namespace_handle()),
-								*dependent_member_template_args);
+								*dependent_member_template_args,
+								TemplateDeclId{});
 						}
 						size_t sep_pos = qualified_type_name.rfind("::");
 						if (sep_pos != std::string_view::npos) {
@@ -4134,7 +4139,8 @@ ParseResult Parser::parse_type_specifier() {
 								base_type_it->second->isTemplateInstantiation()) {
 								type_info.setTemplateInstantiationInfo(
 									base_type_it->second->base_template_,
-									base_type_it->second->templateArgs());
+									base_type_it->second->templateArgs(),
+									publishedOwnerClassTemplatePrimary(*base_type_it->second));
 							}
 							if (base_type_it != getTypesByNameMap().end() && base_type_it->second->hasInstantiationContext()) {
 								const auto* base_ctx = base_type_it->second->instantiationContext();
@@ -4911,7 +4917,9 @@ ParseResult Parser::parse_type_specifier() {
 					} else {
 						template_args_info = convertToTemplateArgInfo(*template_args);
 					}
-					type_info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName(type_name, gSymbolTable.get_current_namespace_handle()), template_args_info);
+					type_info.setTemplateInstantiationInfo(
+						QualifiedIdentifier::fromQualifiedName(type_name, gSymbolTable.get_current_namespace_handle()),
+						template_args_info, publishedPrimaryId(template_opt));
 					type_info.setInstantiationContext(
 						std::move(placeholder_param_names),
 						template_args_info,
