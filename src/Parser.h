@@ -114,8 +114,7 @@ void tripTemplateInstantiationLimit(std::string_view reason);
 
 // Exact specialization lookup for spelling-only readers. Defined in
 // Parser_Templates_Class.cpp, which owns the shared class-template helpers.
-std::optional<ASTNode> lookupExactClassSpecializationForReader(Parser& parser, std::string_view template_name,
-	std::span<const TemplateTypeArg> arguments);
+std::optional<ASTNode> lookupExactClassSpecializationForReader(Parser& parser, std::string_view template_name, std::span<const TemplateTypeArg> arguments);
 
 // RAII scope that counts one instantiation attempt and nesting level.
 // Check allowed() immediately after construction; if false, do not instantiate.

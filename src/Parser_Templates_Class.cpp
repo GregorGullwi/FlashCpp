@@ -6037,13 +6037,24 @@ std::optional<ASTNode> Parser::findClassTemplatePatternBySpelling(
 // published primary and converted arguments. A shape that cannot publish keeps
 // the flat compatibility map authoritative; no spelling or flat projection
 // becomes identity here.
-std::optional<ASTNode> lookupExactClassSpecializationForReader(Parser& parser, std::string_view template_name,
-	std::span<const TemplateTypeArg> arguments) {
+std::optional<ASTNode> lookupExactClassSpecializationForReader(Parser& parser, std::string_view template_name, std::span<const TemplateTypeArg> arguments) {
 	const std::optional<ASTNode> primary_node = parser.findClassTemplatePatternBySpelling(template_name);
 	if (primary_node.has_value() && primary_node->is<TemplateClassDeclarationNode>()) {
 		const TemplateClassDeclarationNode& primary = primary_node->as<TemplateClassDeclarationNode>();
 		std::vector<TemplateTypeArg> converted(arguments.begin(), arguments.end());
 		normalizeClassIntegralArguments(converted, primary.template_parameters());
+		CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+		for (TemplateTypeArg& argument : converted) {
+			const CanonicalValueBinding& binding = argument.class_value_binding;
+			if (!binding.isUnbound() && !binding.isDeferred() && !table.resolveValue(binding)) {
+				// A speculative pass may have published a binding that its
+				// rollback invalidated. tryConvertClassTemplateValue preserves a
+				// prior unsupported binding, so clear it on this local copy and
+				// rebuild from the argument's published facts instead of letting
+				// a stale slot silently fail the canonical key.
+				argument.class_value_binding = CanonicalValueBinding{};
+			}
+		}
 		bindClassTemplateValues(primary.template_parameters(), converted);
 		if (const auto found = lookupExactClassSpecializationByIdentity(requireFrontendContext(), &primary, converted, TypeId{})) {
 			return found;

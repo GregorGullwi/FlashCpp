@@ -151,7 +151,8 @@ def check_guards():
             re.search(r"StringHandle|TypeIndex|valueIdentity|\$hash", reader_body)):
         raise RuntimeError("spelling-only exact lookup must rebuild the context-owned key from the resolved primary")
     for spelling_reader in ("ConstExprEvaluator_MemberAccess.cpp", "Parser.h", "Parser_Templates_Function.cpp",
-                            "Parser_Templates_Inst_Substitution.cpp", "Parser_Templates_Inst_ClassTemplate.cpp"):
+                            "Parser_Templates_Inst_Substitution.cpp", "Parser_Templates_Inst_ClassTemplate.cpp",
+                            "SemanticAnalysis.cpp"):
         source_code = re.sub(r"//[^\n]*", "", read_text(ROOT / "src" / spelling_reader))
         if "gTemplateRegistry.lookupExactSpecialization" in source_code:
             raise RuntimeError("spelling-only reader bypasses the context-owned exact lookup: " + spelling_reader)
