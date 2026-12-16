@@ -3148,6 +3148,20 @@ inline TemplateDeclId publishedOwnerClassTemplatePrimary(const TypeInfo& info) {
 	return publishedClassTemplatePrimary(info);
 }
 
+// Resolve a member class-template primary inherited from a base specialization
+// through published declaration identity. The base's published primary
+// TemplateDeclId supplies the enclosing OwnerId; the member name is only an
+// interned lookup key inside that owner. No unqualified base spelling, generated
+// `$hash` label, AST address or flattened TypeIndex takes part in the decision.
+// A base that cannot publish a primary fails closed.
+inline std::optional<TemplateDeclId> publishedInheritedMemberClassTemplate(const TemplateDeclTable& decls, const TypeInfo& base, StringHandle member_name) {
+	const TemplateDeclId base_primary = publishedOwnerClassTemplatePrimary(base);
+	if (!base_primary) {
+		return std::nullopt;
+	}
+	return decls.findPrimaryClassTemplate(ownerIdFromTemplateDecl(base_primary), member_name);
+}
+
 // Explicit primary for a stamp site that resolved a declaration.
 inline TemplateDeclId publishedPrimaryId(const TemplateClassDeclarationNode* primary) {
 	return primary != nullptr && primary->has_template_decl_id() ? primary->template_decl_id() : TemplateDeclId{};

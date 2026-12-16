@@ -414,6 +414,52 @@ def check_guards():
             "right_value == 214 && late_value == 314" not in dependent_test or
             "right_value != 214 || late_value != 314" not in dependent_test):
         raise RuntimeError("dependent-owner regression lost its namespace-collision shape")
+    # Boundary-6 concrete-base retirement: an already-instantiated owner resolves
+    # an inherited member template through the base specialization's published
+    # primary TemplateDeclId -> OwnerId -> member TemplateDeclId. The earlier
+    # StructTypeInfo::base_classes branch used an unqualified base spelling (or
+    # an unqualified baseTemplateName) as the deciding lookup; neither may be
+    # reintroduced. Generated names are labels, never the deciding key.
+    concrete = re.sub(r"//[^\n]*", "", instantiation)
+    fallback_start = concrete.index("if (size_t sep = template_name.rfind(\"::\")")
+    fallback_end = concrete.index("No primary class template found for", fallback_start)
+    concrete_start = concrete.index("const StringHandle member_handle = StringTable::getOrInternStringHandle(member_name);", fallback_start)
+    concrete_end = concrete.index("const TemplateDeclId owner_primary =", concrete_start)
+    if concrete_end > fallback_end:
+        raise RuntimeError("concrete inherited member lookup moved out of the owner fallback")
+    concrete_body = concrete[concrete_start:concrete_end]
+    if "publishedInheritedMemberClassTemplate(" not in concrete_body:
+        raise RuntimeError("concrete inherited member lookup must resolve through the published base primary")
+    if ("primaryClassTemplatePattern(*member_primary)" not in concrete_body or
+            "template_decl_id() != *member_primary" not in concrete_body or
+            "owner_struct->base_classes" not in concrete_body):
+        raise RuntimeError("concrete inherited member lookup must anchor the member on its published TemplateDeclId")
+    if re.search(r"lookupTemplate\s*\(|baseTemplateName\s*\(|\.name\b|\$hash", concrete_body):
+        raise RuntimeError("concrete inherited member lookup reintroduced a spelling or generated-name deciding key")
+    inventory = read_text(ROOT / "tests/migration_counters/inherited_member_spelling_baseline.txt")
+    rows = [line.strip() for line in inventory.splitlines() if line.strip() and not line.startswith("#")]
+    if len(rows) != 1 or not rows[0].isdigit():
+        raise RuntimeError("malformed inherited-member spelling baseline")
+    spelling_count = len(re.findall(r"lookupTemplate\s*\(|baseTemplateName\s*\(|\$hash|getStringView\s*\(\s*base_", concrete_body))
+    if spelling_count > int(rows[0]):
+        raise RuntimeError(f"inherited-member spelling deciding lookups regressed to {spelling_count}")
+    print(f"inherited-member spelling inventory: {spelling_count} (baseline {rows[0]})")
+    adapter = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/CanonicalTypeAdapter.h"))
+    helper_start = adapter.index("inline std::optional<TemplateDeclId> publishedInheritedMemberClassTemplate(")
+    helper = adapter[helper_start:adapter.index("\n}", helper_start)]
+    if ("publishedOwnerClassTemplatePrimary(base)" not in helper or
+            "ownerIdFromTemplateDecl(base_primary)" not in helper or
+            "findPrimaryClassTemplate(" not in helper or
+            re.search(r"StringTable|gTypeInfo|raw_pointer|TypeIndex|\$hash", helper)):
+        raise RuntimeError("inherited member helper must map a published base primary to a member TemplateDeclId")
+    base_test = read_text(ROOT / "tests/test_inherited_base_member_identity_ret0.cpp")
+    if ("NON-VACUITY" not in base_test or
+            "left_base::Derived<char>::value" not in base_test or
+            "right_base::Derived<char>::value" not in base_test or
+            "late_base::Derived<long long>::value" not in base_test or
+            "right_value == 204 && right_wide == 216 && right_pointer == 208" not in base_test or
+            "right_value != 204 || right_wide != 216 || right_pointer != 208" not in base_test):
+        raise RuntimeError("inherited-member regression lost its same-name/collision shape")
     # A $hash-named TypeInfo row can be created by any of the setTemplateInstantiationInfo
     # stamp sites. The setter has no default primary, so every site must decide one
     # explicitly; this guard enumerates all call sites and rejects a two-argument
@@ -728,6 +774,23 @@ def main():
                 "}",
                 "inline TemplateDeclId publishedOwnerClassTemplatePrimary(const TypeInfo& info) {\n"
                 "\treturn publishedClassTemplatePrimary(info);\n"
+                "}"),
+            # A concrete base with no resolvable published primary must fail
+            # closed. Dropping the guard makes the same unqualified member name
+            # resolve under a fabricated global owner, which the native
+            # same-name/distinct-owner regression must reject.
+            run_adapter_order_mutation(
+                "inherited_member_ignores_published_primary",
+                "inline std::optional<TemplateDeclId> publishedInheritedMemberClassTemplate(const TemplateDeclTable& decls, const TypeInfo& base, StringHandle member_name) {\n"
+                "\tconst TemplateDeclId base_primary = publishedOwnerClassTemplatePrimary(base);\n"
+                "\tif (!base_primary) {\n"
+                "\t\treturn std::nullopt;\n"
+                "\t}\n"
+                "\treturn decls.findPrimaryClassTemplate(ownerIdFromTemplateDecl(base_primary), member_name);\n"
+                "}",
+                "inline std::optional<TemplateDeclId> publishedInheritedMemberClassTemplate(const TemplateDeclTable& decls, const TypeInfo& base, StringHandle member_name) {\n"
+                "\t(void)base;\n"
+                "\treturn decls.findPrimaryClassTemplate(ownerIdFromNamespaceHandle(NamespaceHandle{}), member_name);\n"
                 "}"),
             run_adapter_order_mutation(
                 "lost_interleaved_member_owner",

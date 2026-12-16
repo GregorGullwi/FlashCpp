@@ -710,6 +710,95 @@ inline void checkDependentOwnerPublishedPrimaryIdentity() {
 	require(publishedOwnerClassTemplatePrimary(isolated) == TemplateDeclId{});
 }
 
+// Base-class inheritance resolution must use published declaration identity. Two
+// same-named base templates in different namespaces publish distinct primaries,
+// so their same-named member templates are distinct too. The member name is only
+// an interned lookup key inside the published owner, never a global spelling. An
+// unstamped base fails closed, identity is publication-order independent, and a
+// speculative member publication rolls back without leaking into another table.
+inline void checkInheritedMemberClassTemplateIdentity() {
+	TemplateDeclTable declarations;
+	const OwnerId left_owner = ownerIdFromNamespaceHandle(NamespaceHandle{31});
+	const OwnerId right_owner = ownerIdFromNamespaceHandle(NamespaceHandle{32});
+	const StringHandle base_name = StringTable::getOrInternStringHandle("InheritBase");
+	const StringHandle member_name = StringTable::getOrInternStringHandle("InheritedMember");
+	const TemplateDeclId left_base = declarations.publishPrimaryClassTemplate(left_owner, base_name);
+	const TemplateDeclId right_base = declarations.publishPrimaryClassTemplate(right_owner, base_name);
+	require(left_base != right_base);
+	const TemplateDeclId left_member = declarations.publishPrimaryClassTemplate(ownerIdFromTemplateDecl(left_base), member_name);
+	const TemplateDeclId right_member = declarations.publishPrimaryClassTemplate(ownerIdFromTemplateDecl(right_base), member_name);
+	require(left_member != right_member);
+
+	TypeInfo left_row(base_name, TypeIndex{}, 0);
+	left_row.setPublishedClassTemplatePrimary(left_base);
+	TypeInfo right_row(base_name, TypeIndex{}, 0);
+	right_row.setPublishedClassTemplatePrimary(right_base);
+	TypeInfo unstamped(base_name, TypeIndex{}, 0);
+	const StringHandle absent_name = StringTable::getOrInternStringHandle("AbsentMember");
+	require(publishedInheritedMemberClassTemplate(declarations, left_row, member_name) == left_member);
+	require(publishedInheritedMemberClassTemplate(declarations, right_row, member_name) == right_member);
+	require(!publishedInheritedMemberClassTemplate(declarations, unstamped, member_name).has_value());
+	require(!publishedInheritedMemberClassTemplate(declarations, left_row, absent_name).has_value());
+
+	// Mixed native widths, a struct and a pointer keep member specializations
+	// distinct under one published owner, and the owner distinction survives the
+	// same argument in either declaration and use order.
+	CanonicalTypeTable table;
+	const TypeId integer = table.builtin(CanonicalBuiltinKind::Int);
+	const TypeId wide = table.builtin(CanonicalBuiltinKind::LongLong);
+	const TypeId pointer = table.pointer(integer);
+	const TypeId record = table.record(EntityId{91001});
+	const TypeId arg_types[] = {integer, wide, pointer, record};
+	TypeId left_specs[4];
+	TypeId right_specs[4];
+	for (size_t index = 0; index < 4; ++index) {
+		const CanonicalTemplateArgument argument = CanonicalTemplateArgument::makeType(arg_types[index]);
+		const std::span<const CanonicalTemplateArgument> one(&argument, 1);
+		left_specs[index] = table.templateSpecialization(left_member, one);
+		right_specs[index] = table.templateSpecialization(right_member, one);
+		require(left_specs[index] != right_specs[index]);
+	}
+	require(left_specs[0] != left_specs[1]);
+	require(left_specs[0] != left_specs[2]);
+	require(left_specs[0] != left_specs[3]);
+	const CanonicalTemplateArgument first_arg[] = {CanonicalTemplateArgument::makeType(integer)};
+	require(left_specs[0] == table.templateSpecialization(left_member, first_arg));
+	require(right_specs[0] == table.templateSpecialization(right_member, first_arg));
+
+	// Reversed publication order and a second table: resolution is driven by the
+	// published owner identity, not by insertion order, and one table never
+	// observes another table's rows. Numeric ids are context-local, so compare
+	// through the table that published them.
+	TemplateDeclTable reversed;
+	const TemplateDeclId reversed_right_base = reversed.publishPrimaryClassTemplate(right_owner, base_name);
+	const TemplateDeclId reversed_left_base = reversed.publishPrimaryClassTemplate(left_owner, base_name);
+	require(reversed_left_base == reversed.findPrimaryClassTemplate(left_owner, base_name));
+	require(reversed_right_base == reversed.findPrimaryClassTemplate(right_owner, base_name));
+	TypeInfo reversed_left_row(base_name, TypeIndex{}, 0);
+	reversed_left_row.setPublishedClassTemplatePrimary(reversed_left_base);
+	TypeInfo reversed_right_row(base_name, TypeIndex{}, 0);
+	reversed_right_row.setPublishedClassTemplatePrimary(reversed_right_base);
+	const TemplateDeclId reversed_left_member = reversed.publishPrimaryClassTemplate(ownerIdFromTemplateDecl(reversed_left_base), member_name);
+	const TemplateDeclId reversed_right_member = reversed.publishPrimaryClassTemplate(ownerIdFromTemplateDecl(reversed_right_base), member_name);
+	require(reversed_left_member != reversed_right_member);
+	require(publishedInheritedMemberClassTemplate(reversed, reversed_left_row, member_name) == reversed_left_member);
+	require(publishedInheritedMemberClassTemplate(reversed, reversed_right_row, member_name) == reversed_right_member);
+	TemplateDeclTable isolated;
+	require(!publishedInheritedMemberClassTemplate(isolated, left_row, member_name).has_value());
+
+	// A speculative member primary is visible inside its transaction and gone
+	// after rollback; a committed prefix in an outer frame stays authoritative.
+	const StringHandle speculative_name = StringTable::getOrInternStringHandle("SpeculativeMember");
+	{
+		TemplateDeclTableTransaction transaction(declarations);
+		const TemplateDeclId speculative = declarations.publishPrimaryClassTemplate(ownerIdFromTemplateDecl(left_base), speculative_name);
+		require(publishedInheritedMemberClassTemplate(declarations, left_row, speculative_name) == speculative);
+		transaction.rollback();
+	}
+	require(!publishedInheritedMemberClassTemplate(declarations, left_row, speculative_name).has_value());
+	require(publishedInheritedMemberClassTemplate(declarations, left_row, member_name) == left_member);
+}
+
 // The new TypeInfo field is journaled in the legacy type registry, not in the
 // context-owned registry exercised above. A speculative primary is restored on
 // rollback, a committed nested frame keeps its value, and only journaled rows
@@ -5510,6 +5599,7 @@ inline int run() {
 	checkSameSpellDistinctOwnerSpecialization();
 	checkMemberOwnedGeneratedNameAuthority();
 	checkDependentOwnerPublishedPrimaryIdentity();
+	checkInheritedMemberClassTemplateIdentity();
 	checkPublishedPrimaryJournalRollback();
 	checkPointerShapeQuery();
 	checkCvSimilarityQuery();

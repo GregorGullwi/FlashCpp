@@ -182,12 +182,21 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    specialization registry; the new `TypeInfo` field's rollback uses the separate
    process-global legacy type journal and is covered by its own native test. A
    behavioral mutation that ignores the published primary is rejected. The
-   dollar-inventory ratchet drops from 16 to 15. Item 5 remains open: the flat
+   dollar-inventory ratchet drops from 16 to 15. The earlier
+   `StructTypeInfo::base_classes` spelling branch of the inherited-member owner
+   fallback is now retired: a concrete base specialization's published primary
+   `TemplateDeclId` supplies the enclosing `OwnerId`, the member primary is
+   resolved through `findPrimaryClassTemplate` inside that owner, and an
+   unstamped base fails closed. Same-named base families under distinct
+   namespace owners keep distinct inherited members; native regressions cover
+   mixed widths/structs/pointers, reversed order, rollback and separate tables,
+   and the source regression covers the observable behavior. The spelling
+   deciding lookup is ratcheted at zero and guarded, with a behavioral mutation
+   rejected by the native harness. Item 5 remains open: the flat
    `TemplateRegistry::specializations_`/`instantiations_` maps and
-   `InstantiationQueue`, the earlier `StructTypeInfo::base_classes` spelling
-   branch, the name-keyed partial-pattern fallback plus AST-address lazy-member
-   keys still need migration, and the dependent owner's arguments still cannot
-   compose concrete canonical values.
+   `InstantiationQueue`, the name-keyed partial-pattern fallback plus
+   AST-address lazy-member keys still need migration, and the dependent owner's
+   arguments still cannot compose concrete canonical values.
    [Implementation plan](2026-12-13-specialization-key-migration-plan.md)
    and [remaining gaps](KNOWN_ISSUES.md#specialization-selection-still-depends-on-the-flat-registry-key).
 6. [ ] **Retire transitional storage.** Remove redundant source projections

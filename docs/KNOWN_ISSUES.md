@@ -141,7 +141,19 @@ Bounded gaps that remain:
   `TypeInfo` keeps the stamped base-template spelling for diagnostics and ordinary lookup, but it is not
   the deciding use-time key; a member lookup with no published primary fails closed. The inherited base
   template name is qualified with the deferred base's published definition namespace before the registry
-  lookup, so two same-named bases in different namespaces cannot share one member row. The dependent
+  lookup, so two same-named bases in different namespaces cannot share one member row.
+  The earlier `StructTypeInfo::base_classes` branch of that fallback is now
+  retired: an already-instantiated owner resolves an inherited member through the
+  base specialization's published primary `TemplateDeclId` -> `OwnerId` -> member
+  `TemplateDeclId`, failing closed when the base has no published primary. Native
+  rollback/isolation, a semantic wiring guard and the
+  `inherited_member_ignores_published_primary` mutation cover that path, and
+  `test_inherited_base_member_identity_ret0.cpp` pins the observable behavior.
+  Source-level isolation of that specific branch remains open: supported spellings
+  resolve the inherited member under its simple name and collide in the generated
+  `Inner$hash` type-map row before the concrete-base branch is consulted, so
+  generated-name retirement (item 6/boundary 8A) must land first.
+  The dependent
   owner's arguments remain dependent and cannot compose concrete canonical values, so only the primary is
   published; that is the documented fail-closed decision for the owner-argument component. The `TypeInfo`
   publication uses the process-global legacy type journal, which does not isolate overlapping
