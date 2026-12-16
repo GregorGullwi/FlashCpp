@@ -132,12 +132,15 @@ Bounded gaps that remain:
   declared inside a concrete class-template specialization likewise keeps the
   owner-qualified generated label, so `Outer<1>::Inner<int>` and
   `Outer<2>::Inner<int>` no longer share one `Inner$hash` row;
-  `test_member_owned_generated_name_identity_ret0.cpp` is load-bearing. In both
-  cases the qualified spelling is a label only, never a lookup or identity key;
-  canonical specialization identity still decides every lookup. Use-time
-  generated-name validation still strips `$hash` to recover an enclosing
-  primary: a dependent `Derived<T>` owner publishes no canonical specialization
-  identity, so resolving the primary from identity broke
+  `test_member_owned_generated_name_identity_ret0.cpp` is load-bearing: a
+  temporary bypass removing only the concrete-owner early return collapsed
+  `second_owner` to 11 and failed its static_assert. In both cases the qualified
+  spelling is a label only, never a lookup or identity key; canonical identity
+  decides lookup/selection/equality where keyable. Member-owned
+  class-instantiation requests are identity-less here, so their label only
+  disambiguates the flat cache key. Use-time generated-name validation still strips
+  `$hash` to recover an enclosing primary: a dependent `Derived<T>` owner publishes
+  no canonical specialization identity, so resolving the primary from identity broke
   `test_template_dependent_base_member_template_static_value_ret0.cpp`. That
   strip stays a compatibility bridge for the unrepresentable dependent-owner
   shape; retiring it needs published primaries for dependent owners (boundary

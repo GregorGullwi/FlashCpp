@@ -338,8 +338,9 @@ def check_guards():
     # primary: OwnerId cannot carry a specialization TypeId, so the declaration
     # table conflates it with the same member name in another specialization.
     # The generated label must keep the owner qualification for those owners so
-    # two member-owned specializations cannot share one type-map row; the
-    # canonical memberTemplateSpecialization identity still decides lookup.
+    # two member-owned specializations cannot share one type-map row; canonical
+    # identity decides lookup/selection/equality where keyable, and this label
+    # only disambiguates the flat cache key for identity-less member requests.
     stem_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_Templates_Inst_Substitution.cpp"))
     stem_body = function_body(stem_source, "Parser::getClassTemplateInstanceKeyStem(")
     if ("findTypeByName(owner_handle)" not in stem_body or
@@ -347,12 +348,15 @@ def check_guards():
             "find('$')" in stem_body or "find(\"$pattern" in stem_body):
         raise RuntimeError("member-owned generated labels must be qualified by a concrete specialization owner")
     # The member-owned source regression must keep its non-vacuous shape: the
-    # same member spelling and argument shape in two enclosing specializations.
+    # same member spelling and argument shape in two enclosing specializations,
+    # with distinct expected tags in both the static_assert and the runtime
+    # check. A bypass that collapses those expectations is caught here.
     member_test = read_text(ROOT / "tests/test_member_owned_generated_name_identity_ret0.cpp")
     if ("NON-VACUITY" not in member_test or
             "Outer<1>::Inner<int>::tag" not in member_test or
             "Outer<2>::Inner<int>::tag" not in member_test or
-            "second_owner" not in member_test):
+            "first_owner == 11 && second_owner == 22" not in member_test or
+            "first_owner != 11 || second_owner != 22" not in member_test):
         raise RuntimeError("member-owned generated-name regression lost its non-vacuous shape")
     # Partial `$pattern` records: a published canonical pattern environment is
     # the identity and a name lookup is only the documented fallback for

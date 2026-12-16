@@ -308,8 +308,11 @@ readers and generated names migrate.
   remaining flat-projection readers (item 6 and boundaries 6/8A). The
   full-specialization declaration label is namespace-disambiguated and the
   member-owned label keeps the concrete specialization owner; both stay
-  non-authoritative labels, not identity. Use-time generated-name validation is
-  handed off: resolving the enclosing primary from canonical identity broke the
+  non-authoritative labels, not identity. The member-owned path's non-vacuity
+  was verified by a temporary bypass that removed only its concrete-owner early
+  return: `Outer<2>::Inner<int>::tag` collapsed to the `Outer<1>` value and the
+  regression failed. Use-time generated-name validation is handed off: resolving
+  the enclosing primary from canonical identity broke the
   dependent-owner inherited-member regression because a dependent `Derived<T>`
   owner publishes no specialization identity, so the `$hash` strip remains a
   compatibility bridge for that shape. Partial `$pattern` records, AST-address

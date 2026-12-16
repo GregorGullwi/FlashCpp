@@ -150,11 +150,18 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    same-named primaries, reversed use order, a partial member pattern and a
    value argument; a native regression adds owner distinction, rollback and
    context isolation. New architecture guards reject a bare member stem and a
-   demoted partial-pattern environment, each verified to fail on its bypass.
+   demoted partial-pattern environment, each verified to fail on its bypass. The
+   non-vacuity evidence is a temporary bypass build that removed only the
+   concrete-owner early return: `second_owner` collapsed to 11 and
+   `static_assert(first_owner == 11 && second_owner == 22)` failed, while the
+   branch present yields 22. Both the stem and the expectation guard fail on
+   their own bypasses.
    Canonical identity (`TemplateDeclId`, converted argument links, owner
-   `TypeId` for members) stays authoritative. Use-time generated-name
-   validation is deliberately handed off: a canonical-identity-only resolution
-   of the enclosing primary broke
+   `TypeId` for members) stays authoritative for lookup, selection and equality
+   where keyable; for identity-less member-owned requests the owner-qualified
+   label only disambiguates the flat instantiation cache key. Use-time
+   generated-name validation is deliberately handed off: a canonical-identity-only
+   resolution of the enclosing primary broke
    `test_template_dependent_base_member_template_static_value_ret0.cpp`, where
    a dependent `Derived<T>` owner publishes no canonical specialization
    identity, so the inherited member template could no longer be found. The
