@@ -50,7 +50,6 @@
 #include "LegacyChunkedAnyStoragePolicyComplete.h"
 #include "NamespaceRegistry.h"
 #include "LazyMemberResolver.h"
-#include "InstantiationQueue.h"
 #include "SemanticAnalysis.h"
 
 // Only include ELF writer on non-Windows platforms

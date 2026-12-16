@@ -534,7 +534,6 @@
     <ClInclude Include="src\IRTypes_Ops.h" />
     <ClInclude Include="src\IRTypes_Registers.h" />
     <ClInclude Include="src\InlineVector.h" />
-    <ClInclude Include="src\InstantiationQueue.h" />
     <ClInclude Include="src\IrGenerator.h" />
     <ClInclude Include="src\IrOperandHelpers.h" />
     <ClInclude Include="src\IrType.h" />

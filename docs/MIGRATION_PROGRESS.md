@@ -118,15 +118,21 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    Exact lookup now consults the context-owned identity registry before the flat
    specialization map, a canonical cache miss is authoritative for keyable
    requests instead of falling through to the flat instantiation entry, and
-   those requests keep cycle/completion state in the context instead of the
-   process-global `InstantiationQueue`. Keyable requests no longer write a flat
+   those requests keep cycle/completion state in the context. The process-global
+   `InstantiationQueue` is now deleted: unkeyable requests use a journaled
+   flat-key in-flight set in `ContextSpecializationRegistry`, so cycle state is
+   context-owned for both keyable and unkeyable shapes and the dead completion
+   queue has no reader. Keyable requests no longer write a flat
    `TemplateInstantiationKey` mirror at either class commit site or in
    `instantiate_full_specialization`, and a keyable exact specialization now
    publishes only to `ContextSpecializationRegistry`; a flat
    `SpecializationKey`/`TemplateInstantiationKey` entry is written only for the
-   documented unkeyable shapes. A source inventory ratchets the remaining flat
-   write sites and a native publication/rollback regression keeps the
-   context-owned maps authoritative. The process-global maps still hold those
+   documented unkeyable shapes. Source inventories ratchet the remaining flat
+   write sites (`specialization_mirror_write_inventory.tsv`) and every remaining
+   read or write of the flat registry maps
+   (`flat_template_storage_inventory.tsv`), and native publication/rollback and
+   flat-cycle regressions keep the context-owned maps authoritative. The
+   process-global `specializations_`/`instantiations_` maps still hold those
    unkeyable compatibility entries and remaining flat consumers still read
    them; generated `$hash`/`$pattern` names can still collide outside the
    namespace-disambiguated full-specialization path. Item 5 stays open until
@@ -192,11 +198,14 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    mixed widths/structs/pointers, reversed order, rollback and separate tables,
    and the source regression covers the observable behavior. The spelling
    deciding lookup is ratcheted at zero and guarded, with a behavioral mutation
-   rejected by the native harness. Item 5 remains open: the flat
-   `TemplateRegistry::specializations_`/`instantiations_` maps and
-   `InstantiationQueue`, the name-keyed partial-pattern fallback plus
-   AST-address lazy-member keys still need migration, and the dependent owner's
-   arguments still cannot compose concrete canonical values.
+   rejected by the native harness. `InstantiationQueue` and its process-global
+   flat key are retired; unkeyable cycle state is a journaled flat-key set in
+   `ContextSpecializationRegistry` with native rollback/isolation coverage, a
+   flat-storage access inventory and a queue-reintroduction guard. Item 5
+   remains open: the flat `TemplateRegistry::specializations_`/`instantiations_`
+   maps, the name-keyed partial-pattern fallback plus AST-address lazy-member
+   keys still need migration, and the dependent owner's arguments still cannot
+   compose concrete canonical values.
    [Implementation plan](2026-12-13-specialization-key-migration-plan.md)
    and [remaining gaps](KNOWN_ISSUES.md#specialization-selection-still-depends-on-the-flat-registry-key).
 6. [ ] **Retire transitional storage.** Remove redundant source projections

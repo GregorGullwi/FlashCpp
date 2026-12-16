@@ -304,21 +304,34 @@ def check_guards():
         raise RuntimeError("context specialization registry maps must be keyed by the canonical TypeId value")
     if re.search(r"findInstantiation\([^)]*TypeIndex|publishInstantiation\([^,]+,[^,]+,[^)]*TypeIndex\s+key", body):
         raise RuntimeError("instantiation identity must not be keyed by a flattened TypeIndex")
-    # In-flight cycle state follows the same identity rule: the context set is
-    # keyed by the canonical TypeId value, and the process-global queue is only
-    # reached for requests that cannot publish one.
+    # In-flight cycle state follows the same identity rule: the canonical set is
+    # keyed by the canonical TypeId value. Requests that cannot publish identity
+    # use a flat-key set that is still owned by the context, so no spelling or
+    # TypeIndex projection reaches process-global storage. Both sets are journaled
+    # through one transaction mark with the same depth/generation rule.
     if ("bool beginInstantiation(TypeId key)" not in body or
             "std::unordered_set<uint32_t> in_flight_" not in body or
-            re.search(r"unordered_set<\s*(?!uint32_t)", body)):
-        raise RuntimeError("context in-flight cycle state must be keyed by the canonical TypeId value")
+            "bool beginFlatInstantiation(" not in body or
+            "std::unordered_set<FlashCpp::FlatClassTemplateCycleKey, FlashCpp::FlatClassTemplateCycleKeyHash> flat_in_flight_" not in body or
+            "size_t flat_journal_size = 0;" not in body or
+            re.search(r"unordered_set<\s*(?!uint32_t|FlashCpp::FlatClassTemplateCycleKey)", body)):
+        raise RuntimeError("context in-flight cycle state must be canonical-keyed, with flat keys confined to the context")
+    for source in (ROOT / "src").rglob("*"):
+        if source.suffix in (".cpp", ".h", ".hpp"):
+            source_code = re.sub(r"//[^\n]*", "", read_text(source))
+            if re.search(r"\bgInstantiationQueue\b|\bclass\s+InstantiationQueue\b|#include\s+\"InstantiationQueue\.h\"", source_code):
+                raise RuntimeError("process-global InstantiationQueue compatibility path was reintroduced: " + source.name)
+    for project in ("FlashCpp.vcxproj", "FlashCppMSVC.vcxproj"):
+        if 'src\\InstantiationQueue.h' in read_text(ROOT / project):
+            raise RuntimeError("retired InstantiationQueue.h is still registered in " + project)
     inst_fn = re.sub(r"//[^\n]*", "", instantiation)
     fn_body = function_body(inst_fn, "Parser::try_instantiate_class_template_body(")
     if ("ScopedClassTemplateInstantiationCycle cycle_guard(cache.identity" not in fn_body or
             "if (!cycle_guard.active())" not in fn_body or
-            "cycle_guard.markComplete(" not in fn_body or
-            "gInstantiationQueue.makeInProgressGuard" in fn_body or
-            "gInstantiationQueue.markComplete(" in fn_body):
-        raise RuntimeError("keyable class-template requests must use context-owned cycle/completion state")
+            "makeFlatClassTemplateCycleKey(template_name, lookup_args)" not in fn_body or
+            "cycle_guard.markComplete(" in fn_body or
+            "gInstantiationQueue" in fn_body):
+        raise RuntimeError("class-template cycle/completion state must be context-owned")
     if "if (!cache.identity) {" not in fn_body:
         raise RuntimeError("flat instantiation cache must be unreachable for identity-keyable requests")
     decls = read_text(ROOT / "src/TemplateDeclTable.h")
@@ -887,6 +900,18 @@ def main():
                 "context_cycle_guard_accepts_reentry",
                 "\t\tconst bool inserted = in_flight_.insert(key.value).second;",
                 "\t\tin_flight_.insert(key.value);\n\t\tconst bool inserted = true;"),
+            # The unkeyable path uses the same context-owned cycle state with a
+            # flat key. Accepting re-entry, or dropping its journal restore,
+            # must fail the native flat-cycle regression rather than only the
+            # static architecture guard.
+            run_context_mutation(
+                "flat_cycle_guard_accepts_reentry",
+                "\t\tconst bool inserted = flat_in_flight_.insert(key).second;",
+                "\t\tflat_in_flight_.insert(key);\n\t\tconst bool inserted = true;"),
+            run_context_mutation(
+                "flat_cycle_rollback_dropped",
+                "\t\tconst size_t journal_mark_flat = mark.flat_journal_size;",
+                "\t\tconst size_t journal_mark_flat = flat_journal_.size();"),
             # A rolled-back speculative publication must not survive as the
             # sole record of a keyable specialization. Dropping either erasure
             # leaves a stale declaration or instantiation and the publication

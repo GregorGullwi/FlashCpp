@@ -347,9 +347,6 @@
     <ClInclude Include="src\InlineVector.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="src\InstantiationQueue.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="src\IrGenerator.h">
       <Filter>Header Files</Filter>
     </ClInclude>

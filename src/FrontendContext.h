@@ -16,6 +16,7 @@
 #include "StringTable.h"
 #include "SyntaxAstTelemetry.h"
 #include "TemplateDeclTable.h"
+#include "TemplateRegistry_Types.h"
 
 #include <array>
 #include <cstddef>
@@ -325,6 +326,48 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 // Entries are journaled so a speculative parse rolls them back with the
 // surrounding frontend transaction; a committed prefix is sealed so a stale
 // mark cannot undo it (the same depth/generation rule TemplateDeclTable uses).
+
+// Cycle-detection key for a class-template request that cannot publish a
+// canonical specialization identity (unresolved primary, pack, dependent
+// argument, template-owned name, unbound concrete value, structurally modified
+// declarator or omitted default argument). The spelling and flat argument
+// projections are an in-flight dedup key inside one context only: they are
+// never a semantic identity, a cache key, a generated name, or a value stored
+// in process-global state. Equality keeps the full argument list, so two
+// distinct arguments to one spelling cannot share a marker.
+namespace FlashCpp {
+
+struct FlatClassTemplateCycleKey {
+	StringHandle template_name{};
+	TemplateArgumentVector arguments{};
+
+	bool operator==(const FlatClassTemplateCycleKey& other) const {
+		return template_name == other.template_name && arguments == other.arguments;
+	}
+};
+
+struct FlatClassTemplateCycleKeyHash {
+	size_t operator()(const FlatClassTemplateCycleKey& key) const {
+		size_t hash = std::hash<StringHandle>{}(key.template_name);
+		for (const TemplateTypeArg& argument : key.arguments) {
+			hash ^= argument.hash() << 1;
+		}
+		return hash;
+	}
+};
+
+inline FlatClassTemplateCycleKey makeFlatClassTemplateCycleKey(std::string_view template_name, std::span<const TemplateTypeArg> arguments) {
+	FlatClassTemplateCycleKey key;
+	key.template_name = StringTable::getOrInternStringHandle(template_name);
+	key.arguments.reserve(arguments.size());
+	for (const TemplateTypeArg& argument : arguments) {
+		key.arguments.push_back(argument.canonicalizeForInstantiationIdentity());
+	}
+	return key;
+}
+
+} // namespace FlashCpp
+
 class ContextSpecializationRegistry {
 public:
 	struct CachedInstantiation {
@@ -335,6 +378,7 @@ public:
 	struct TransactionMark {
 		size_t depth = 0;
 		size_t journal_size = 0;
+		size_t flat_journal_size = 0;
 		uint64_t generation = 0;
 	};
 
@@ -342,7 +386,7 @@ public:
 	// per-registry generation. Depth alone cannot distinguish a stale mark from
 	// a committed outermost transaction from a new one opened at the same depth.
 	TransactionMark beginTransaction() {
-		transaction_marks_.push_back({transaction_marks_.size() + 1, journal_.size(), ++transaction_generation_});
+		transaction_marks_.push_back({transaction_marks_.size() + 1, journal_.size(), flat_journal_.size(), ++transaction_generation_});
 		return transaction_marks_.back();
 	}
 	void validateTransactionDepth(const TransactionMark& mark) const {
@@ -356,11 +400,13 @@ public:
 		transaction_marks_.pop_back();
 		if (transaction_marks_.empty()) {
 			journal_.clear();
+			flat_journal_.clear();
 		}
 	}
 	void rollbackTransaction(const TransactionMark& mark) {
 		validateTransactionDepth(mark);
 		const size_t journal_mark = mark.journal_size;
+		const size_t journal_mark_flat = mark.flat_journal_size;
 		while (journal_.size() > journal_mark) {
 			const JournalEntry& entry = journal_.back();
 			if (entry.kind == JournalKind::Declaration) {
@@ -386,9 +432,19 @@ public:
 			}
 			journal_.pop_back();
 		}
+		while (flat_journal_.size() > journal_mark_flat) {
+			const FlatCycleJournalEntry& entry = flat_journal_.back();
+			if (entry.inserted) {
+				flat_in_flight_.erase(entry.key);
+			} else {
+				flat_in_flight_.insert(entry.key);
+			}
+			flat_journal_.pop_back();
+		}
 		transaction_marks_.pop_back();
 		if (transaction_marks_.empty()) {
 			journal_.clear();
+			flat_journal_.clear();
 		}
 	}
 	void publish(TypeId key, ASTNode declaration) {
@@ -457,11 +513,13 @@ public:
 
 	// In-flight cycle state for one specialization request. The key is the same
 	// canonical TypeId used by the declaration and instantiation maps, so a
-	// request that can publish identity never enters the process-global
-	// InstantiationQueue. Unlike a cache entry an in-flight flag is scope-bound
-	// (the caller removes it when the instantiation ends), but journaling its
-	// previous membership means a speculative probe that re-enters or exits one
-	// cannot leave a stale flag after rollback.
+	// request that can publish identity is keyed only inside this context. A
+	// request that cannot publish identity uses the flat-key set below; neither
+	// set stores a context-local id in process-global state. Unlike a cache
+	// entry an in-flight flag is scope-bound (the caller removes it when the
+	// instantiation ends), but journaling its previous membership means a
+	// speculative probe that re-enters or exits one cannot leave a stale flag
+	// after rollback.
 	bool beginInstantiation(TypeId key) {
 		if (!key) {
 			throw InternalError("context specialization registry: invalid in-flight key");
@@ -486,6 +544,37 @@ public:
 	size_t inFlightCount() const {
 		return in_flight_.size();
 	}
+
+	// Compatibility cycle state for requests that cannot publish a canonical
+	// specialization identity. The spelling/flat-argument key is a dedup key for
+	// one context's in-flight set only; it is never an identity, a generated
+	// name, a cache key, or global state. Membership changes are journaled in a
+	// separate vector so a speculative entry or exit rolls back and a committed
+	// prefix survives the same depth/generation rule as the canonical set.
+	bool beginFlatInstantiation(const FlashCpp::FlatClassTemplateCycleKey& key) {
+		if (!key.template_name.isValid()) {
+			throw InternalError("context specialization registry: invalid flat in-flight key");
+		}
+		const bool inserted = flat_in_flight_.insert(key).second;
+		if (inserted && !transaction_marks_.empty()) {
+			flat_journal_.push_back({key, true});
+		}
+		return inserted;
+	}
+	void endFlatInstantiation(const FlashCpp::FlatClassTemplateCycleKey& key) {
+		if (!key.template_name.isValid()) {
+			throw InternalError("context specialization registry: invalid flat in-flight key");
+		}
+		if (flat_in_flight_.erase(key) != 0 && !transaction_marks_.empty()) {
+			flat_journal_.push_back({key, false});
+		}
+	}
+	bool isFlatInstantiationInProgress(const FlashCpp::FlatClassTemplateCycleKey& key) const {
+		return flat_in_flight_.contains(key);
+	}
+	size_t flatInFlightCount() const {
+		return flat_in_flight_.size();
+	}
 private:
 	enum class JournalKind : uint8_t { Declaration, Instantiation, Cycle };
 	struct JournalEntry {
@@ -494,10 +583,16 @@ private:
 		bool has_previous = false;
 		std::variant<ASTNode, CachedInstantiation> previous;
 	};
+	struct FlatCycleJournalEntry {
+		FlashCpp::FlatClassTemplateCycleKey key;
+		bool inserted = true;
+	};
 	std::unordered_map<uint32_t, ASTNode> declarations_;
 	std::unordered_map<uint32_t, CachedInstantiation> instantiations_;
 	std::unordered_set<uint32_t> in_flight_;
+	std::unordered_set<FlashCpp::FlatClassTemplateCycleKey, FlashCpp::FlatClassTemplateCycleKeyHash> flat_in_flight_;
 	std::vector<JournalEntry> journal_;
+	std::vector<FlatCycleJournalEntry> flat_journal_;
 	std::vector<TransactionMark> transaction_marks_;
 	uint64_t transaction_generation_ = 0;
 };
