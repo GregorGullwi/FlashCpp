@@ -256,6 +256,44 @@ scope. A partial member pattern instantiated with a user-defined struct argument
 `Missing identifier: Wide`; builtin pointer arguments such as `Inner<int*>` work. Both are member-name
 resolution gaps, not generated-name identity failures, and belong to the adjacent boundary.
 
+## Member-template access through a template-template parameter does not terminate
+
+A member class template reached through a template-template parameter qualifier
+does not finish compiling: the front end stays in a non-terminating loop and has
+to be killed by a timeout. The minimized shape is:
+
+```cpp
+template <class T>
+struct Derived {
+	template <class U>
+	struct Inner { static constexpr int tag = 1; };
+};
+
+template <template <class> class Owner, class T>
+struct Read {
+	static constexpr int value = Owner<T>::template Inner<char>::tag;
+};
+
+constexpr int value = Read<Derived, int>::value;
+int main() { return value == 1 ? 0 : 1; }
+```
+
+The same symptom occurs when `Inner` is inherited from a base instead of declared
+directly; the original 27-line two-namespace repro also had two specializations
+of the owner. Replacing the member template with a plain static data member
+(`Owner<T>::tag`) compiles, so what was verified is that the member-template
+qualifier under a template-template parameter triggers the loop; inheritance and
+the constexpr initializer alone do not. The loop reproduces on a clean
+`origin/main` build (`b9081bba`) and on the current branch binary; both were
+killed after a 15 s timeout (20 s for the original shape) with exit 137, and no
+compiler process was left running. It is pre-existing and unrelated to the
+base-class identity change. No regression is added because it would hang CI.
+
+Next investigation: locate the repeated step in member-template name resolution
+or instantiation when the owner is a template-template parameter, using a
+debugger or a temporary bounded worklist guard. The loop cause is not yet known;
+do not raise the CI timeout to accommodate it.
+
 ## Partial-specialization constraint atoms must be proven before selection
 
 An unknown atomic result is not proof of satisfaction, so a
