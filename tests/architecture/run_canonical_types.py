@@ -436,6 +436,35 @@ def check_guards():
         raise RuntimeError("concrete inherited member lookup must anchor the member on its published TemplateDeclId")
     if re.search(r"lookupTemplate\s*\(|baseTemplateName\s*\(|\.name\b|\$hash", concrete_body):
         raise RuntimeError("concrete inherited member lookup reintroduced a spelling or generated-name deciding key")
+    # Token presence alone is not load-bearing: a bypass can keep every token and
+    # still ignore the helper's result or short-circuit a validation. Assert the
+    # whole decision sequence and that template_opt is assigned exactly once,
+    # from the pattern validated against the published member id.
+    wiring = (
+        "const StringHandle member_handle = StringTable::getOrInternStringHandle(member_name);",
+        "for (const BaseClassSpecifier& base_spec : owner_struct->base_classes) {",
+        "const std::optional<TemplateDeclId> member_primary = publishedInheritedMemberClassTemplate(",
+        "if (!member_primary.has_value()) {",
+        "const std::optional<ASTNode> member_pattern =",
+        "requireFrontendContext().templateDecls().primaryClassTemplatePattern(*member_primary);",
+        "if (!member_pattern.has_value() || !member_pattern->is<TemplateClassDeclarationNode>()) {",
+        "const TemplateClassDeclarationNode& member_decl = member_pattern->as<TemplateClassDeclarationNode>();",
+        "if (!member_decl.has_template_decl_id() || member_decl.template_decl_id() != *member_primary) {",
+        "template_opt = member_pattern;",
+    )
+    cursor = -1
+    for token in wiring:
+        found = concrete_body.find(token, cursor + 1)
+        if found < 0:
+            raise RuntimeError("concrete inherited member wiring missing or out of order: " + token)
+        cursor = found
+    if re.search(r"if\s*\(\s*(?:false|true)\b", concrete_body):
+        raise RuntimeError("concrete inherited member validation must not be short-circuited")
+    assignments = re.findall(r"template_opt\s*=\s*([^;]+);", concrete_body)
+    if assignments != ["member_pattern"]:
+        raise RuntimeError("concrete inherited member must assign only the validated pattern: " + repr(assignments))
+    if len(re.findall(r"member_primary\s*=", concrete_body)) != 1:
+        raise RuntimeError("published member primary must not be replaced inside the decision")
     inventory = read_text(ROOT / "tests/migration_counters/inherited_member_spelling_baseline.txt")
     rows = [line.strip() for line in inventory.splitlines() if line.strip() and not line.startswith("#")]
     if len(rows) != 1 or not rows[0].isdigit():
@@ -781,14 +810,16 @@ def main():
             # same-name/distinct-owner regression must reject.
             run_adapter_order_mutation(
                 "inherited_member_ignores_published_primary",
-                "inline std::optional<TemplateDeclId> publishedInheritedMemberClassTemplate(const TemplateDeclTable& decls, const TypeInfo& base, StringHandle member_name) {\n"
+                "inline std::optional<TemplateDeclId> publishedInheritedMemberClassTemplate("
+                "const TemplateDeclTable& decls, const TypeInfo& base, StringHandle member_name) {\n"
                 "\tconst TemplateDeclId base_primary = publishedOwnerClassTemplatePrimary(base);\n"
                 "\tif (!base_primary) {\n"
                 "\t\treturn std::nullopt;\n"
                 "\t}\n"
                 "\treturn decls.findPrimaryClassTemplate(ownerIdFromTemplateDecl(base_primary), member_name);\n"
                 "}",
-                "inline std::optional<TemplateDeclId> publishedInheritedMemberClassTemplate(const TemplateDeclTable& decls, const TypeInfo& base, StringHandle member_name) {\n"
+                "inline std::optional<TemplateDeclId> publishedInheritedMemberClassTemplate("
+                "const TemplateDeclTable& decls, const TypeInfo& base, StringHandle member_name) {\n"
                 "\t(void)base;\n"
                 "\treturn decls.findPrimaryClassTemplate(ownerIdFromNamespaceHandle(NamespaceHandle{}), member_name);\n"
                 "}"),
