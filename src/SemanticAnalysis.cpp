@@ -8756,19 +8756,19 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 	return {TypeSpecifierQueryResult::State::Available, type};
 }
 
-std::optional<TypeSpecifierNode> SemanticAnalysis::publishSubstitutedReceiverType(
-	const ASTNode& receiver,
-	const TypeSpecifierNode& receiver_type,
+std::optional<TypeSpecifierNode> SemanticAnalysis::publishKnownExpressionType(
+	const ASTNode& expression,
+	const TypeSpecifierNode& type,
 	ValueCategory source_category) {
-	if (!receiver.is<ExpressionNode>()) {
-		throw InternalError("Template-substituted receiver is not an expression");
+	if (!expression.is<ExpressionNode>()) {
+		throw InternalError("Published expression is not an expression node");
 	}
-	const CanonicalTypeId type_id = canonicalizeType(receiver_type);
+	const CanonicalTypeId type_id = canonicalizeType(type);
 	if (!type_id) {
-		throw InternalError("Template-substituted receiver type could not be canonicalized");
+		throw InternalError("Published expression type could not be canonicalized");
 	}
 	auto& results = requireFrontendContext().semanticExpressionResults();
-	SemanticSlot published = getSlot(receiver).value_or(SemanticSlot{});
+	SemanticSlot published = getSlot(expression).value_or(SemanticSlot{});
 	published.type_id = type_id;
 	published.value_category = source_category;
 	if (published.expression_result_id) {
@@ -8778,7 +8778,7 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::publishSubstitutedReceiverTyp
 			existing->source_value_category = source_category;
 			existing->flags = existing->flags | SemanticExprFlags::IsResultPublished;
 		} else {
-			throw InternalError("Template-substituted receiver result arena record is missing");
+			throw InternalError("Published expression result arena record is missing");
 		}
 	} else {
 		SemanticExprInfo info;
@@ -8787,13 +8787,47 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::publishSubstitutedReceiverTyp
 		info.source_value_category = source_category;
 		info.flags = SemanticExprFlags::IsResultPublished;
 		published.expression_result_id = results.publish(info);
-		setSlot(receiver, published);
+		setSlot(expression, published);
 	}
-	TypeSpecifierQueryResult query = getExpressionTypeQuery(receiver);
+	TypeSpecifierQueryResult query = getExpressionTypeQuery(expression);
 	if (!query.hasValue()) {
-		throw InternalError("Published template-substituted receiver type query has no type");
+		throw InternalError("Published expression type query has no type");
 	}
 	return query.type;
+}
+
+std::optional<TypeSpecifierNode> SemanticAnalysis::publishConstantOperandType(const ASTNode& operand) {
+	// Constant-expression operands are often evaluated before their enclosing
+	// expression is a pending semantic root. Sema still owns type inference;
+	// publish that derived answer once in the arena so every constexpr query
+	// consumes the same result. An operand sema cannot type stays unpublished.
+	if (!operand.is<ExpressionNode>()) {
+		return std::nullopt;
+	}
+	const ExpressionNode& expression = operand.as<ExpressionNode>();
+	if (const auto* qualified = std::get_if<QualifiedIdentifierNode>(&expression)) {
+		std::optional<ResolvedQualifiedIdentifierInfo> resolved = getResolvedQualifiedIdentifier(qualified);
+		if (!resolved.has_value()) {
+			resolved = tryResolveQualifiedIdentifier(*qualified, QualifiedDataMemberPolicy::Allow);
+		}
+		// [expr.prim.id]: an id-expression naming a non-static data member
+		// without an object is valid inside unevaluated operands such as
+		// sizeof. Sema resolves that member; publish its type here instead of
+		// walking parser syntax for the constant-expression query.
+		if (resolved.has_value() && resolved->kind == ResolvedQualifiedIdentifierInfo::Kind::NonStaticDataMember) {
+			return publishKnownExpressionType(operand, resolved->type, ValueCategory::LValue);
+		}
+	}
+	if (getPublishedExpressionTypeId(operand).has_value()) {
+		TypeSpecifierQueryResult query = getExpressionTypeQuery(operand);
+		return query.hasValue() ? query.type : std::nullopt;
+	}
+	const CanonicalTypeId operand_type_id = inferExpressionType(operand);
+	if (!operand_type_id) {
+		return std::nullopt;
+	}
+	const TypeSpecifierNode operand_type = materializeTypeSpecifier(type_context_.get(operand_type_id));
+	return publishKnownExpressionType(operand, operand_type, inferExpressionValueCategory(operand));
 }
 
 TypeSpecifierQueryResult SemanticAnalysis::analyzeExpressionTypeQuery(const ASTNode& node) {
