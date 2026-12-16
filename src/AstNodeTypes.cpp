@@ -2992,6 +2992,15 @@ bool referentIncludesConst(CVQualifier cv) {
 	return (static_cast<uint8_t>(cv) & static_cast<uint8_t>(CVQualifier::Const)) != 0;
 }
 
+// A subobject copy taking M& is viable only for a mutable source. A defaulted
+// copy taking const M& (or const volatile M&) must find a subobject copy whose
+// referent carries at least the same qualifiers; an unqualified source keeps
+// the historical behavior and accepts any accessible copy.
+bool referentCoversSourceCv(CVQualifier referent, CVQualifier source) {
+	const uint8_t required = static_cast<uint8_t>(source);
+	return (static_cast<uint8_t>(referent) & required) == required;
+}
+
 bool isDeclaredCopyConstructor(const StructTypeInfo& struct_info, const ConstructorDeclarationNode& ctor) {
 	if (ctor.has_template_parameters()) {
 		return false;
@@ -3067,7 +3076,10 @@ enum class SubobjectCopyDecision : uint8_t {
 // deleted state from the subobjects that the walk visits next. A protected copy
 // is callable only through a base subobject; through a data member it is
 // inaccessible from the class whose implicit copy is being synthesized.
-SubobjectCopyDecision classifySubobjectCopy(const StructTypeInfo& info, bool via_base) {
+// source_cv is the referent of the enclosing defaulted copy: a const referent
+// requires a subobject copy that can actually bind a const source. Passing
+// CVQualifier::None retains the synthesized implicit copy's existing rule.
+SubobjectCopyDecision classifySubobjectCopy(const StructTypeInfo& info, bool via_base, CVQualifier source_cv) {
 	bool usable_copy = false;
 	bool deleted_const_copy = false;
 	bool defaulted_copy = false;
@@ -3093,8 +3105,9 @@ SubobjectCopyDecision classifySubobjectCopy(const StructTypeInfo& info, bool via
 		}
 		// Friendship is not modeled: a friend enclosing class still sees a
 		// non-public member copy as blocking. See docs/KNOWN_ISSUES.md.
-		if (function.access == AccessSpecifier::Public ||
-			(function.access == AccessSpecifier::Protected && via_base)) {
+		if ((function.access == AccessSpecifier::Public ||
+				(function.access == AccessSpecifier::Protected && via_base)) &&
+			referentCoversSourceCv(sameTypeConstructorReferentCv(ctor), source_cv)) {
 			usable_copy = true;
 		}
 	}
@@ -3144,61 +3157,49 @@ SubobjectCopyDecision classifySubobjectCopy(const StructTypeInfo& info, bool via
 }
 }
 
-bool implicitCopyConstructorIsDeleted(const StructTypeInfo& struct_info) {
-	struct SubobjectFrame {
-		const StructTypeInfo* info;
-		bool via_base;
-	};
+bool implicitCopyConstructorIsDeleted(const StructTypeInfo& struct_info, CVQualifier source_cv) {
 	bool is_deleted = false;
-	TemplateVector<SubobjectFrame, 8> pending;
-	pending.push_back({&struct_info, false});
-	StructInfoSet visited;
 	bool at_root = true;
-	while (!pending.empty()) {
-		const SubobjectFrame frame = pending.back();
-		pending.pop_back();
-		if (frame.info == nullptr || !visited.insert(frame.info)) {
-			continue;
-		}
-		// The root's own declarations decide whether an implicit copy exists at
-		// all; only its potentially constructed subobjects decide whether that
-		// implicit copy is deleted. Classifying the root here would duplicate an
-		// explicit deleted copy as a second, deleted implicit candidate.
+	// The shared walker owns the worklist, visited set and child edges. The
+	// root is not classified: its own declarations decide whether a copy exists
+	// at all, and classifying it here would duplicate an explicit deleted copy
+	// as a second implicit candidate. Unresolved subobject infos and deferred
+	// bases are skipped by SkipInvalidChildren and by the walker's default
+	// (no FollowDeferredBases); they are not assumed copyable, and the
+	// resulting incomplete answer is recorded as a residual limitation in
+	// docs/KNOWN_ISSUES.md. Inherited members are reached as the base's own
+	// members; a deferred base's members cannot be reached and are skipped.
+	const StructWalkOptions options{StructWalkFlags::FollowMembers | StructWalkFlags::SkipInvalidChildren, StructWalkOrder::MembersFirst};
+	walkStructSubobjects(&struct_info, options, [&](const StructTypeInfo& current, StructWalkQueue& queue) {
 		if (at_root) {
 			at_root = false;
-		} else {
-			const SubobjectCopyDecision decision = classifySubobjectCopy(*frame.info, frame.via_base);
-			if (decision == SubobjectCopyDecision::BlocksCopy) {
-				is_deleted = true;
-			}
-			if (decision != SubobjectCopyDecision::InspectSubobjects) {
-				continue;
-			}
+			return StructWalkAction::Continue;
 		}
-		for (const BaseClassSpecifier& base : frame.info->base_classes) {
-			if (!base.is_deferred) {
-				pending.push_back({structInfoFromWalkTypeIndex(base.type_index), true});
-			}
+		const SubobjectCopyDecision decision = classifySubobjectCopy(current, queue.current_via_base(), source_cv);
+		if (decision == SubobjectCopyDecision::BlocksCopy) {
+			is_deleted = true;
 		}
-		for (const StructMember& member : frame.info->members) {
-			if (member.pointer_depth == 0 && !member.is_reference() && is_struct_type(member.type_index.category())) {
-				pending.push_back({structInfoFromWalkTypeIndex(member.type_index), false});
-			}
+		if (decision != SubobjectCopyDecision::InspectSubobjects) {
+			return StructWalkAction::SkipSubtree;
 		}
-	}
+		return StructWalkAction::Continue;
+	});
 	return is_deleted;
+}
+
+bool implicitCopyConstructorIsDeleted(const StructTypeInfo& struct_info) {
+	return implicitCopyConstructorIsDeleted(struct_info, CVQualifier::None);
 }
 
 void markDefaultedCopyConstructorsDeleted(StructTypeInfo& struct_info) {
 	// A defaulted copy is defined as deleted under the same [class.copy.ctor]/6
 	// conditions as the synthesized copy. Reuse the bounded walk instead of a
 	// second classifier so aliases, arrays, bases and template instantiations
-	// cannot disagree about the answer. Only the deleted bit changes: the
-	// class-level user-deleted flag stays reserved for explicit `= delete`, so
-	// implicit-twin suppression keeps its existing shape-based rule.
-	if (!implicitCopyConstructorIsDeleted(struct_info)) {
-		return;
-	}
+	// cannot disagree about the answer. Each declaration is judged against its
+	// own referent cv, so `D(const D&) = default` needs a const-binding subobject
+	// copy while `D(D&) = default` keeps the mutable rule. Only the deleted bit
+	// changes: the class-level user-deleted flag stays reserved for explicit
+	// `= delete`, so implicit-twin suppression keeps its shape-based rule.
 	for (StructMemberFunction& function : struct_info.member_functions) {
 		if (!function.is_constructor || !function.function_decl.is<ConstructorDeclarationNode>()) {
 			continue;
@@ -3207,7 +3208,10 @@ void markDefaultedCopyConstructorsDeleted(StructTypeInfo& struct_info) {
 		if (!constructor.is_explicitly_defaulted() || !isDeclaredCopyConstructor(struct_info, constructor)) {
 			continue;
 		}
-		constructor.set_is_deleted(true);
+		const CVQualifier referent_cv = sameTypeConstructorReferentCv(constructor);
+		if (implicitCopyConstructorIsDeleted(struct_info, referent_cv)) {
+			constructor.set_is_deleted(true);
+		}
 	}
 }
 

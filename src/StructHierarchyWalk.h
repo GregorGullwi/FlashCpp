@@ -31,6 +31,15 @@ enum class StructWalkOrder : uint8_t {
 	DeclarationPreOrder = 1,
 };
 
+// The edge that reached the node currently being visited. Kept alongside the
+// pending worklist so consumers can distinguish a base subobject from a data
+// member without changing the two-argument visitor signature used elsewhere.
+enum class StructWalkEdge : uint8_t {
+	Root,
+	Base,
+	Member,
+};
+
 constexpr StructWalkFlags operator|(StructWalkFlags lhs, StructWalkFlags rhs) {
 	return static_cast<StructWalkFlags>(static_cast<uint16_t>(lhs) | static_cast<uint16_t>(rhs));
 }
@@ -61,10 +70,10 @@ inline bool structHasDeferredBase(const StructTypeInfo& info) {
 // The visited set keys on resolved StructTypeInfo* identity.
 class StructWalkQueue {
 public:
-	StructWalkQueue(TemplateVector<const StructTypeInfo*, 8>& pending, StructWalkFlags flags)
-		: pending_(pending), flags_(flags) {}
+	StructWalkQueue(TemplateVector<const StructTypeInfo*, 8>& pending, TemplateVector<StructWalkEdge, 8>& edges, StructWalkFlags flags)
+		: pending_(pending), edges_(edges), flags_(flags) {}
 
-	bool enqueue(const StructTypeInfo* info) {
+	bool enqueue(const StructTypeInfo* info, StructWalkEdge edge = StructWalkEdge::Member) {
 		if (info == nullptr) {
 			if (hasStructWalkFlag(flags_, StructWalkFlags::SkipInvalidChildren)) {
 				return true;
@@ -73,21 +82,32 @@ public:
 			return false;
 		}
 		pending_.push_back(info);
+		edges_.push_back(edge);
 		return true;
 	}
 
-	bool enqueue(TypeIndex type_index) {
-		return enqueue(structInfoFromWalkTypeIndex(type_index));
+	bool enqueue(TypeIndex type_index, StructWalkEdge edge = StructWalkEdge::Member) {
+		return enqueue(structInfoFromWalkTypeIndex(type_index), edge);
 	}
 
 	bool invalid() const {
 		return invalid_child_;
 	}
 
+	bool current_via_base() const {
+		return current_edge_ == StructWalkEdge::Base;
+	}
+
+	void set_current_edge(StructWalkEdge edge) {
+		current_edge_ = edge;
+	}
+
 private:
 	TemplateVector<const StructTypeInfo*, 8>& pending_;
+	TemplateVector<StructWalkEdge, 8>& edges_;
 	StructWalkFlags flags_;
 	bool invalid_child_ = false;
+	StructWalkEdge current_edge_ = StructWalkEdge::Root;
 };
 
 template <typename Visitor>
@@ -96,12 +116,17 @@ StructWalkOutcome walkStructSubobjects(const StructTypeInfo* root, StructWalkOpt
 		return StructWalkOutcome::InvalidChild;
 	}
 	TemplateVector<const StructTypeInfo*, 8> pending;
-	pending.push_back(root);
+	TemplateVector<StructWalkEdge, 8> edges;
 	StructInfoSet visited;
-	StructWalkQueue queue(pending, options.flags);
+	StructWalkQueue queue(pending, edges, options.flags);
+	if (!queue.enqueue(root, StructWalkEdge::Root)) {
+		return StructWalkOutcome::InvalidChild;
+	}
 	while (!pending.empty()) {
 		const StructTypeInfo* current = pending.back();
+		const StructWalkEdge edge = edges.back();
 		pending.pop_back();
+		edges.pop_back();
 		if (current == nullptr) {
 			if (hasStructWalkFlag(options.flags, StructWalkFlags::SkipInvalidChildren)) {
 				continue;
@@ -111,6 +136,7 @@ StructWalkOutcome walkStructSubobjects(const StructTypeInfo* root, StructWalkOpt
 		if (!visited.insert(current)) {
 			continue;
 		}
+		queue.set_current_edge(edge);
 		const StructWalkAction action = visitor(*current, queue);
 		if (queue.invalid()) {
 			return StructWalkOutcome::InvalidChild;
@@ -126,13 +152,13 @@ StructWalkOutcome walkStructSubobjects(const StructTypeInfo* root, StructWalkOpt
 			if (base.is_deferred && !hasStructWalkFlag(options.flags, StructWalkFlags::FollowDeferredBases)) {
 				return true;
 			}
-			return queue.enqueue(base.type_index);
+			return queue.enqueue(base.type_index, StructWalkEdge::Base);
 		};
 		auto enqueueMember = [&](const StructMember& member) -> bool {
 			if (member.pointer_depth > 0 || member.is_reference() || !is_struct_type(member.type_index.category())) {
 				return true;
 			}
-			return queue.enqueue(member.type_index);
+			return queue.enqueue(member.type_index, StructWalkEdge::Member);
 		};
 		const bool follow_members = hasStructWalkFlag(options.flags, StructWalkFlags::FollowMembers);
 		if (options.order == StructWalkOrder::DeclarationPreOrder) {

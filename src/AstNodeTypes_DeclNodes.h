@@ -41,6 +41,9 @@ CVQualifier implicitCopyConstructorReferentCv(const StructTypeInfo& struct_info)
 // potentially constructed subobject cannot be copied from the enclosing class.
 // The same structural walk decides both facts, so parse order cannot change it.
 bool implicitCopyConstructorIsDeleted(const StructTypeInfo& struct_info);
+// Same structural decision for a defaulted copy whose first parameter has
+// source_cv qualifiers: a const referent needs a const-binding subobject copy.
+bool implicitCopyConstructorIsDeleted(const StructTypeInfo& struct_info, CVQualifier source_cv);
 // [class.copy.ctor]/6: publish the synthesized copy's deleted state on every
 // explicitly defaulted copy declaration of a complete class. The same bounded
 // subobject walk decides the state, so traits, canonical facts, overload

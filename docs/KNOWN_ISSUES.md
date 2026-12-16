@@ -752,6 +752,27 @@ build now succeeds warning-clean after adding the missing direct includes and
 sharing the previously unity-only helpers. Remaining identity and
 signature work is recorded in [migration progress](MIGRATION_PROGRESS.md).
 
+## Residual defaulted-copy subobject limitations
+
+Explicitly defaulted copy constructors now inherit subobject deletion, including
+a `D(const D&) = default` whose subobject only offers a mutable `M&` copy or
+whose `const M&` copy is inaccessible. The structural walk still leaves two
+edges unproven: a deferred base (a dependent base whose type is not resolved
+while the pattern is parsed) and a subobject whose `StructTypeInfo` cannot be
+resolved. Such edges are skipped, not dereferenced and not treated as usable
+copies; deletion that exists only behind one of them is therefore not detected.
+Non-deferred bases are followed, and inherited data members are reached through
+the base's own `members`; a deferred base's members are necessarily out of
+reach. Making those edges decidable is follow-up work.
+
+`typedef struct Agg { Agg(const Agg&) = default; } Agg;` is valid C++20: clang 18
+and g++ 13 accept it (clang warns that the defaulted copy is implicitly
+deleted). FlashCpp's typedef inline struct/union parser rejects member
+declarations with `Expected declarator` before an explicitly defaulted copy can
+reach `Parser::synthesize_implicit_special_members_for_aggregate`. The hook in
+that function is consequently unreachable for such declarations today; lifting
+that parser limitation is separate follow-up work.
+
 ## Implicit copy of array data members does not copy every element
 
 FlashCpp's synthesized copy constructor does not copy all elements of an array
