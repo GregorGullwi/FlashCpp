@@ -44,6 +44,34 @@ constexpr std::string_view kLambdaDidNotReturnValue = "Constexpr lambda did not 
 
 std::optional<TypeSpecifierNode> tryGetConstexprBoundExpressionType(const ASTNode& expr_node, EvaluationContext& context);
 
+bool isUsablePublishedConstantOperandType(const std::optional<TypeSpecifierNode>& type) {
+	return type.has_value() && type->type() != TypeCategory::Invalid && !isPlaceholderAutoType(type->type());
+}
+
+// Constant-expression queries never walk parser syntax for a type. When sema
+// has not published a result yet, publish its own inferred type in the pinned
+// SemanticExprInfo arena and read that result back. Untypable shapes fail
+// closed instead of inventing a type or falling back to the parser walk.
+std::optional<TypeSpecifierNode> publishedConstantOperandType(const ASTNode& expr, EvaluationContext& context) {
+	std::optional<TypeSpecifierNode> published = context.semanticAnalysis().parserSemanticServices().getForwardingDeductionType(expr);
+	if (isUsablePublishedConstantOperandType(published)) {
+		return published;
+	}
+	context.semanticAnalysis().publishConstantOperandType(expr);
+	published = context.semanticAnalysis().parserSemanticServices().getForwardingDeductionType(expr);
+	return isUsablePublishedConstantOperandType(published) ? published : std::nullopt;
+}
+
+std::optional<TypeSpecifierNode> publishedConstantOverloadArgType(const ASTNode& expr, EvaluationContext& context) {
+	std::optional<TypeSpecifierNode> published = context.semanticAnalysis().getOverloadResolutionArgType(expr);
+	if (isUsablePublishedConstantOperandType(published)) {
+		return published;
+	}
+	context.semanticAnalysis().publishConstantOperandType(expr);
+	published = context.semanticAnalysis().getOverloadResolutionArgType(expr);
+	return isUsablePublishedConstantOperandType(published) ? published : std::nullopt;
+}
+
 // Structural values publish the identity of the objects their pointer members
 // designate. The declaration's own scope is used when the parse recorded one; a
 // declaration reached through instantiation may not carry it, which fails closed.
@@ -3472,12 +3500,7 @@ bool Evaluator::is_expression_noexcept(const ExpressionNode& expr, EvaluationCon
 		// through the receiver's type so its noexcept answer is authoritative.
 		auto tryResolveReceiverMemberNoexcept = [&]() -> std::optional<bool> {
 			const CallInfo call_info = CallInfo::from(*call_expr);
-			std::optional<TypeSpecifierNode> receiver_type;
-			receiver_type = context.semanticAnalysis().getOverloadResolutionArgType(call_info.receiver);
-
-			if (!receiver_type.has_value()) {
-				receiver_type = context.parser.get_expression_type(call_info.receiver);
-			}
+			const std::optional<TypeSpecifierNode> receiver_type = publishedConstantOverloadArgType(call_info.receiver, context);
 			return tryResolveInstantiatedMemberNoexcept(call_info, receiver_type);
 		};
 		if (std::optional<bool> template_noexcept =
@@ -3551,12 +3574,7 @@ bool Evaluator::is_expression_noexcept(const ExpressionNode& expr, EvaluationCon
 		}
 		// A class operand converted to the target type runs a user-defined
 		// conversion function whose exception specification decides the result.
-		std::optional<TypeSpecifierNode> operand_type;
-		operand_type = context.semanticAnalysis().getOverloadResolutionArgType(cast->expr());
-
-		if (!operand_type.has_value()) {
-			operand_type = context.parser.get_expression_type(cast->expr());
-		}
+		std::optional<TypeSpecifierNode> operand_type = publishedConstantOverloadArgType(cast->expr(), context);
 		if (operand_type.has_value()) {
 			operand_type->limit_pointer_depth(0);
 			operand_type->set_reference_qualifier(ReferenceQualifier::None);
@@ -3848,13 +3866,7 @@ std::optional<TypeSpecifierNode> Evaluator::tryGetExpressionType(
 std::optional<TypeSpecifierNode> Evaluator::tryQueryExpressionType(
 	const ASTNode& expr,
 	EvaluationContext& context) {
-	if (std::optional<TypeSpecifierNode> published = context.semanticAnalysis().parserSemanticServices().getForwardingDeductionType(expr);
-		published.has_value() && published->type() != TypeCategory::Invalid && !isPlaceholderAutoType(published->type())) {
-		return published;
-	}
-	// Genuinely parser-only constexpr operands (unpublished AST shapes) keep the
-	// parser's existing type walk; sema has no published result to consume here.
-	return context.parser.get_expression_type(expr);
+	return publishedConstantOperandType(expr, context);
 }
 
 EvalResult Evaluator::evaluate_static_cast(const StaticCastNode& cast_node, EvaluationContext& context) {

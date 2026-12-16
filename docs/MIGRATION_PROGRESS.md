@@ -27,11 +27,13 @@ identifiers and literals without synthesizing a value-category reference marker;
 value-category consumers apply sema's published category explicitly through
 `ParserSemanticServices::getExpressionTypeWithCategory` and
 `getForwardingDeductionType`. All `*FromLowering` query bridges are deleted;
-AST-to-IR, parser, constexpr, and templates use the same semantic queries except
-for the explicitly documented parser-local path for unpublished constexpr
-operands. Template substitution publishes a receiver's type and value category
-into the pinned `SemanticExprInfo` arena before member overload resolution and
-receiver rebinding; both consumers read that published result.
+AST-to-IR, parser, constexpr, and templates use the same semantic queries. Constant-expression operands,
+member-call receivers and cast operands publish their sema-derived types and categories in the pinned
+`SemanticExprInfo` arena before constexpr queries read them; untypable shapes fail closed. The narrow
+publication path resolves a qualified id-expression naming a non-static data member in an unevaluated
+operand. Template substitution publishes a receiver's type and value category into the pinned
+`SemanticExprInfo` arena before member overload resolution and receiver rebinding; both consumers read
+that published result.
 
 Boundary 4 publishes semantic expression results through a pinned `ExprId`-keyed
 arena in `FrontendContext`; the pointer-keyed syntax-handle bridge only maps an

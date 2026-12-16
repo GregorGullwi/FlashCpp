@@ -387,14 +387,18 @@ public:
 	// stays in the append-only arena as an inert shell; queries must fail closed.
 	void retirePublishedResult(ExprId id);
 	TypeSpecifierQueryResult getExpressionTypeQuery(const ASTNode& node) const;
-	// Publish a template-substituted receiver's canonical type and value
-	// category in the pinned result arena, then return its published type.
-	// The caller supplies the derived type because a substituted receiver is
-	// not yet a semantic root; failure to canonicalize fails closed.
-	std::optional<TypeSpecifierNode> publishSubstitutedReceiverType(
-		const ASTNode& receiver,
-		const TypeSpecifierNode& receiver_type,
+	// Publish a caller-derived type and value category in the pinned result
+	// arena, then return the type read back through the semantic query.
+	// Callers whose expression is not yet a semantic root supply the derived
+	// type; failure to canonicalize fails closed.
+	std::optional<TypeSpecifierNode> publishKnownExpressionType(
+		const ASTNode& expression,
+		const TypeSpecifierNode& type,
 		ValueCategory source_category);
+	// Publish a constant-expression operand's sema-inferred type and category
+	// in the pinned result arena. Fails closed for an untypable expression;
+	// queries then read the published result instead of parser syntax.
+	std::optional<TypeSpecifierNode> publishConstantOperandType(const ASTNode& operand);
 	// Validated IsResultPublished type only. Unlike the general query this
 	// never falls back to a legacy slot or parser-inferred type.
 	std::optional<CanonicalTypeId> getPublishedExpressionTypeId(const ASTNode& node) const;

@@ -4160,7 +4160,7 @@ std::optional<TypeSpecifierNode> ExpressionSubstitutor::publishedReceiverType(co
 		orderedDeclaratorIsLvalueReference(*receiver_type)
 		? ValueCategory::LValue
 		: receiver_type->is_rvalue_reference() ? ValueCategory::XValue : ValueCategory::PRValue;
-	return parser_.semanticAnalysis().publishSubstitutedReceiverType(receiver, *receiver_type, source_category);
+	return parser_.semanticAnalysis().publishKnownExpressionType(receiver, *receiver_type, source_category);
 }
 
 ASTNode ExpressionSubstitutor::substituteCallExpr(const CallExprNode& call) {
