@@ -3136,6 +3136,26 @@ inline TemplateDeclId publishedClassTemplatePrimary(const TypeInfo& info) {
 	return TemplateDeclId{};
 }
 
+// Use-time owner resolution: a dependent or in-flight class-template owner has
+// no declaration node yet, so it publishes its resolved primary on the
+// TypeInfo when the dependent placeholder is stamped. A completed owner keeps
+// the declaration-node publication. Both are declaration identities; neither a
+// generated `$hash` label nor an unqualified spelling is consulted here.
+inline TemplateDeclId publishedOwnerClassTemplatePrimary(const TypeInfo& info) {
+	if (const TemplateDeclId published = info.publishedClassTemplatePrimary()) {
+		return published;
+	}
+	return publishedClassTemplatePrimary(info);
+}
+
+// Stamp the same published primary at every class-template TypeInfo creation
+// site so dependent placeholders and completed instantiations agree on identity.
+inline void publishClassTemplatePrimaryOnTypeInfo(TypeInfo& info, const TemplateClassDeclarationNode* primary) {
+	if (primary != nullptr && primary->has_template_decl_id()) {
+		info.setPublishedClassTemplatePrimary(primary->template_decl_id());
+	}
+}
+
 // Compose a class-template specialization identity from published declaration
 // identities and shallow argument identities. Unlike importCanonicalClassTypeInfo
 // this never imports layouts and never walks a nested argument's class source:

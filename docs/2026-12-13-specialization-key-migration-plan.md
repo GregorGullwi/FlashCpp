@@ -311,11 +311,24 @@ readers and generated names migrate.
   non-authoritative labels, not identity. The member-owned path's non-vacuity
   was verified by a temporary bypass that removed only its concrete-owner early
   return: `Outer<2>::Inner<int>::tag` collapsed to the `Outer<1>` value and the
-  regression failed. Use-time generated-name validation is handed off: resolving
-  the enclosing primary from canonical identity broke the
-  dependent-owner inherited-member regression because a dependent `Derived<T>`
-  owner publishes no specialization identity, so the `$hash` strip remains a
-  compatibility bridge for that shape. Partial `$pattern` records, AST-address
+  regression failed. Use-time generated-name validation no longer strips
+  `$hash`: a dependent or in-flight class-template owner publishes its resolved
+  primary `TemplateDeclId` on the `TypeInfo` row at each class-instantiation
+  stamp site, and the fallback recovers the declared primary pattern from that
+  id before walking its deferred bases. The inherited base name is qualified
+  with the deferred base's published definition namespace, so same-named owners
+  in different namespaces keep distinct inherited member rows. An owner with no
+  published primary fails closed.
+  `test_dependent_owner_inherited_member_identity_ret0.cpp` records the
+  load-bearing shape: before the fix its three namespace owners all resolved to
+  the first namespace's member value. A native regression and an architecture
+  mutation that drops the published primary keep the decision on identity. The
+  dependent owner's arguments remain dependent and cannot compose concrete
+  canonical values, so only the primary is published; that is the documented
+  fail-closed decision for the owner-argument component. The `TypeInfo` stamp
+  uses the process-global legacy journal and the earlier
+  `StructTypeInfo::base_classes` branch still reads an unqualified base spelling;
+  both remain boundary-6 handoffs. Partial `$pattern` records, AST-address
   lazy-member keys and the remaining flat projections still need migration. The
   environment-keyed partial record is guarded as authoritative, but the
   documented name fallback (unnormalizable constraint identities) is

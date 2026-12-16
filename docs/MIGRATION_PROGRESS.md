@@ -160,18 +160,28 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    `TypeId` for members) stays authoritative for lookup, selection and equality
    where keyable; for identity-less member-owned requests the owner-qualified
    label only disambiguates the flat instantiation cache key. Use-time
-   generated-name validation is deliberately handed off: a canonical-identity-only
-   resolution of the enclosing primary broke
-   `test_template_dependent_base_member_template_static_value_ret0.cpp`, where
-   a dependent `Derived<T>` owner publishes no canonical specialization
-   identity, so the inherited member template could no longer be found. The
-   `$hash` suffix strip there stays a non-authoritative lookup bridge for that
-   unrepresentable shape; retiring it needs a published primary for dependent
-   owners (boundary 6). The dollar-inventory ratchet stays at 16. Item 5 remains
-   open: the flat `TemplateRegistry::specializations_`/`instantiations_` maps and
-   `InstantiationQueue` still need deletion, and the use-time `$hash` path, the
-   name-keyed partial-pattern fallback plus AST-address lazy-member keys still
-   need migration.
+   generated-name validation now resolves the enclosing primary from published
+   declaration identity instead of stripping a `$hash` suffix. A dependent or
+   in-flight class-template owner publishes its resolved primary
+   `TemplateDeclId` on the `TypeInfo` row at every class-instantiation stamp
+   site; a completed owner publishes it on its declaration node. The fallback
+   recovers the declared primary pattern through `TemplateDeclTable` and walks
+   its deferred bases, qualifying the unqualified base name with the deferred
+   base's published definition namespace. An owner with no published primary
+   fails closed. The inherited-member regression
+   `test_template_dependent_base_member_template_static_value_ret0.cpp` stays
+   green, and `test_dependent_owner_inherited_member_identity_ret0.cpp` proves
+   the fix: same-spelled owners in three namespaces used to collapse to the
+   first namespace's member value and now resolve their own. A native regression
+   covers field-first publication, distinct same-named owners, mixed widths and
+   pointer arguments, reversed order, rollback and context isolation; a
+   behavioral mutation that ignores the published primary is rejected. The
+   dollar-inventory ratchet drops from 16 to 15. Item 5 remains open: the flat
+   `TemplateRegistry::specializations_`/`instantiations_` maps and
+   `InstantiationQueue`, the earlier `StructTypeInfo::base_classes` spelling
+   branch, the name-keyed partial-pattern fallback plus AST-address lazy-member
+   keys still need migration, and the dependent owner's arguments still cannot
+   compose concrete canonical values.
    [Implementation plan](2026-12-13-specialization-key-migration-plan.md)
    and [remaining gaps](KNOWN_ISSUES.md#specialization-selection-still-depends-on-the-flat-registry-key).
 6. [ ] **Retire transitional storage.** Remove redundant source projections

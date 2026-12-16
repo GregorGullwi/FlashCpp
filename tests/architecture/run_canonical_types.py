@@ -358,6 +358,34 @@ def check_guards():
             "first_owner == 11 && second_owner == 22" not in member_test or
             "first_owner != 11 || second_owner != 22" not in member_test):
         raise RuntimeError("member-owned generated-name regression lost its non-vacuous shape")
+    # Boundary-6 dependent-owner identity: use-time generated-name validation
+    # resolves the enclosing primary from the published declaration identity,
+    # never by stripping a `$hash` suffix. A dependent placeholder has no
+    # declaration node, so it stamps its primary on the TypeInfo row; the base
+    # template name is qualified with the published declaration namespace so
+    # same-named owners in different namespaces cannot share one member row.
+    code = re.sub(r"//[^\n]*", "", instantiation)
+    fn_body = function_body(code, "Parser::try_instantiate_class_template_body(")
+    if "publishedOwnerClassTemplatePrimary(*owner_type_info)" not in fn_body:
+        raise RuntimeError("use-time owner resolution must read the published primary")
+    if "primaryClassTemplatePattern(owner_primary)" not in fn_body:
+        raise RuntimeError("use-time owner resolution must recover the declared primary pattern")
+    if "deferred_template_base_classes()" not in fn_body:
+        raise RuntimeError("inherited member lookup must walk the declared primary's deferred bases")
+    if "buildQualifiedIdentifier(base_ns, dtbs.base_template_name)" not in fn_body:
+        raise RuntimeError("inherited member lookup must qualify the base with its declared namespace")
+    owner_resolution = fn_body[fn_body.index("publishedOwnerClassTemplatePrimary(*owner_type_info)"):
+                               fn_body.index("No primary class template found for")]
+    if re.search(r"find\('\$'\)|\$hash|baseTemplateName\(\)", owner_resolution):
+        raise RuntimeError("use-time owner resolution must not fall back to $hash stripping or an unqualified spelling")
+    dependent_test = read_text(ROOT / "tests/test_dependent_owner_inherited_member_identity_ret0.cpp")
+    if ("NON-VACUITY" not in dependent_test or
+            "left::Derived<char>::value" not in dependent_test or
+            "right::Derived<char>::value" not in dependent_test or
+            "late::Derived<char>::value" not in dependent_test or
+            "right_value == 214 && late_value == 314" not in dependent_test or
+            "right_value != 214 || late_value != 314" not in dependent_test):
+        raise RuntimeError("dependent-owner regression lost its namespace-collision shape")
     # Partial `$pattern` records: a published canonical pattern environment is
     # the identity and a name lookup is only the documented fallback for
     # unnormalizable constraint identities. The environment record must fail
@@ -594,6 +622,21 @@ def main():
             # Interleaved member-pointer declarators keep the owner in the
             # canonical node, and structured callable parameters keep their
             # declared order; either change must be rejected by the regression.
+            # A dependent owner has no declaration node; it publishes its primary
+            # on the TypeInfo row. Dropping that publication makes use-time
+            # owner resolution fail closed on every dependent shape and must be
+            # rejected by the native regression.
+            run_adapter_order_mutation(
+                "dependent_owner_ignores_published_primary",
+                "inline TemplateDeclId publishedOwnerClassTemplatePrimary(const TypeInfo& info) {\n"
+                "\tif (const TemplateDeclId published = info.publishedClassTemplatePrimary()) {\n"
+                "\t\treturn published;\n"
+                "\t}\n"
+                "\treturn publishedClassTemplatePrimary(info);\n"
+                "}",
+                "inline TemplateDeclId publishedOwnerClassTemplatePrimary(const TypeInfo& info) {\n"
+                "\treturn publishedClassTemplatePrimary(info);\n"
+                "}"),
             run_adapter_order_mutation(
                 "lost_interleaved_member_owner",
                 "const TypeId owner = component.memberOwnerType()\n"

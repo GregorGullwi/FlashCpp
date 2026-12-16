@@ -2102,6 +2102,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				type_info.setTemplateInstantiationInfo(
 					QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()),
 					template_args_info);
+				publishClassTemplatePrimaryOnTypeInfo(type_info, resolved_primary);
 				type_info.setInstantiationContext(
 					std::move(placeholder_param_names),
 					std::move(placeholder_param_type_indices),
@@ -3491,6 +3492,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			struct_type_info.setTemplateInstantiationInfo(
 				QualifiedIdentifier::fromQualifiedName(template_name, spec_decl_ns),
 				template_args_info);
+			publishClassTemplatePrimaryOnTypeInfo(struct_type_info, resolved_primary);
 
  // Populate type-owned instantiation context
 			auto effective_partial_bindings = buildEffectivePartialSpecTemplateBindings(
@@ -6437,44 +6439,62 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 							}
 						}
 					}
-					// Try via the original (uninstantiated) template declaration — this
-					// works even when Derived's StructTypeInfo is not yet built (e.g.,
-					// when evaluating a static constexpr initializer during Derived's own
-					// instantiation).
+					// Resolve the enclosing primary through published declaration
+					// identity. A dependent or in-flight owner has no declaration
+					// node yet, so its primary TemplateDeclId is published on the
+					// type row when the dependent placeholder is stamped; a
+					// completed owner publishes it on the declaration node. This
+					// works even when the owner's StructTypeInfo is not built (for
+					// example while evaluating a static constexpr initializer
+					// during the owner's own instantiation). Neither a generated
+					// `$hash` suffix nor an unqualified spelling is a deciding key;
+					// an owner with no published primary fails closed.
 					if (!template_opt.has_value()) {
-						std::string_view owner_orig = StringTable::getStringView(owner_type_info->baseTemplateName());
-						if (owner_orig.empty()) {
-							// Fall back to stripping $hash suffix
-							if (size_t dollar = owner_name.find('$'); dollar != std::string_view::npos) {
-								owner_orig = owner_name.substr(0, dollar);
+						const TemplateDeclId owner_primary =
+							publishedOwnerClassTemplatePrimary(*owner_type_info);
+						std::optional<ASTNode> owner_pattern;
+						if (owner_primary) {
+							owner_pattern =
+								requireFrontendContext().templateDecls().primaryClassTemplatePattern(owner_primary);
+							if (owner_pattern.has_value() &&
+								(!owner_pattern->is<TemplateClassDeclarationNode>() ||
+									!owner_pattern->as<TemplateClassDeclarationNode>().has_template_decl_id() ||
+									owner_pattern->as<TemplateClassDeclarationNode>().template_decl_id() != owner_primary)) {
+								owner_pattern.reset();
 							}
 						}
-						if (!owner_orig.empty()) {
-							if (auto orig_tmpl_opt = gTemplateRegistry.lookupTemplate(owner_orig);
-								orig_tmpl_opt.has_value() &&
-								orig_tmpl_opt->is<TemplateClassDeclarationNode>()) {
-								const StructDeclarationNode& orig_decl =
-									orig_tmpl_opt->as<TemplateClassDeclarationNode>().class_decl_node();
-								for (const DeferredTemplateBaseClassSpecifier& dtbs :
-									 orig_decl.deferred_template_base_classes()) {
-									std::string_view base_tmpl =
-										StringTable::getStringView(dtbs.base_template_name);
-									if (base_tmpl.empty()) {
-										continue;
-									}
-									std::string base_member = std::string(StringBuilder()
-										.append(base_tmpl)
-										.append("::")
-										.append(member_name)
-										.commit());
-									if (auto base_opt = gTemplateRegistry.lookupTemplate(base_member);
-										base_opt.has_value()) {
-										FLASH_LOG_FORMAT(Templates, Trace,
-											"Inherited member template lookup (deferred): '{}' -> '{}'",
-											template_name, base_member);
-										template_opt = base_opt;
-										break;
-									}
+						if (owner_pattern.has_value() &&
+							owner_pattern->is<TemplateClassDeclarationNode>()) {
+							const StructDeclarationNode& orig_decl =
+								owner_pattern->as<TemplateClassDeclarationNode>().class_decl_node();
+							for (const DeferredTemplateBaseClassSpecifier& dtbs :
+								 orig_decl.deferred_template_base_classes()) {
+								std::string_view base_tmpl =
+									StringTable::getStringView(dtbs.base_template_name);
+								if (base_tmpl.empty()) {
+									continue;
+								}
+								// The base template name is stored unqualified. Qualify it
+								// with the published declaration's namespace so two
+								// same-named bases in different namespaces cannot share
+								// one member-template row.
+								std::string_view base_member_spelling = base_tmpl;
+								if (const NamespaceHandle base_ns =
+										dtbs.replay_definition_lookup_context.definition_namespace;
+									base_ns.isValid() && !base_ns.isGlobal()) {
+									base_member_spelling = StringTable::getStringView(
+										gNamespaceRegistry.buildQualifiedIdentifier(base_ns, dtbs.base_template_name));
+								}
+								std::string base_member = std::string(StringBuilder()
+									.append(base_member_spelling)
+									.append("::")
+									.append(member_name)
+									.commit());
+								if (auto base_opt = gTemplateRegistry.lookupTemplate(base_member);
+									base_opt.has_value()) {
+									FLASH_LOG(Templates, Trace, "Inherited member template lookup (deferred): '", template_name, "' -> '", base_member, "'");
+									template_opt = base_opt;
+									break;
 								}
 							}
 						}
@@ -7451,6 +7471,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	struct_type_info.setTemplateInstantiationInfo(
 		QualifiedIdentifier::fromQualifiedName(template_name, decl_ns),
 		template_args_info);
+	publishClassTemplatePrimaryOnTypeInfo(struct_type_info, resolved_primary);
 	if (shouldCommitTemplateInstantiationArtifacts() &&
 		template_name.find("::") != std::string_view::npos) {
 		StringHandle qualified_template_name_handle =
