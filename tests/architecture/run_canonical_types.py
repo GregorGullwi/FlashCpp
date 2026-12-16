@@ -333,6 +333,38 @@ def check_guards():
             "two::Local<int>" not in collision_test or
             "one_repeat_int" not in collision_test):
         raise RuntimeError("generated-name collision regression lost its non-vacuous shape")
+    # Boundary-6 member generated-name retirement. A member template
+    # declared inside a concrete class-template specialization is a distinct
+    # primary: OwnerId cannot carry a specialization TypeId, so the declaration
+    # table conflates it with the same member name in another specialization.
+    # The generated label must keep the owner qualification for those owners so
+    # two member-owned specializations cannot share one type-map row; the
+    # canonical memberTemplateSpecialization identity still decides lookup.
+    stem_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_Templates_Inst_Substitution.cpp"))
+    stem_body = function_body(stem_source, "Parser::getClassTemplateInstanceKeyStem(")
+    if ("findTypeByName(owner_handle)" not in stem_body or
+            "owner_type != nullptr && owner_type->isTemplateInstantiation()" not in stem_body or
+            "find('$')" in stem_body or "find(\"$pattern" in stem_body):
+        raise RuntimeError("member-owned generated labels must be qualified by a concrete specialization owner")
+    # The member-owned source regression must keep its non-vacuous shape: the
+    # same member spelling and argument shape in two enclosing specializations.
+    member_test = read_text(ROOT / "tests/test_member_owned_generated_name_identity_ret0.cpp")
+    if ("NON-VACUITY" not in member_test or
+            "Outer<1>::Inner<int>::tag" not in member_test or
+            "Outer<2>::Inner<int>::tag" not in member_test or
+            "second_owner" not in member_test):
+        raise RuntimeError("member-owned generated-name regression lost its non-vacuous shape")
+    # Partial `$pattern` records: a published canonical pattern environment is
+    # the identity and a name lookup is only the documented fallback for
+    # unnormalizable constraint identities. The environment record must fail
+    # closed when missing and must be consulted before the synthesized spelling.
+    partial_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_Templates_Inst_ClassTemplate.cpp"))
+    if ("tryGetPartialPatternStructInfo(pattern_environment)" not in partial_source or
+            "if (pattern_struct_info == nullptr && pattern_environment) {" not in partial_source or
+            "pattern_environment ? getTypesByNameMap().end() : getTypesByNameMap().find(pattern_struct.name())" not in partial_source or
+            partial_source.index("tryGetPartialPatternStructInfo(pattern_environment)") >
+            partial_source.index("getTypesByNameMap().find(pattern_struct.name())")):
+        raise RuntimeError("partial pattern records must be keyed by published environment before spelling fallback")
     # The native harness links only the canonical table and the adapter. A
     # Parser or SemanticAnalysis member-context dependency would be an
     # unresolved link symbol; keep these textual checks so a future probe

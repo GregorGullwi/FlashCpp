@@ -306,9 +306,18 @@ readers and generated names migrate.
 - Retire `$hash` name generation and suffix stripping on the remaining paths,
   the name-keyed partial pattern fallback, AST-address lazy-member keys, and the
   remaining flat-projection readers (item 6 and boundaries 6/8A). The
-  full-specialization declaration label is now namespace-disambiguated but stays
-  a non-authoritative label, not identity; use-time generated-name validation,
-  partial `$pattern` records and member-owned names still need migration.
+  full-specialization declaration label is namespace-disambiguated and the
+  member-owned label keeps the concrete specialization owner; both stay
+  non-authoritative labels, not identity. Use-time generated-name validation is
+  handed off: resolving the enclosing primary from canonical identity broke the
+  dependent-owner inherited-member regression because a dependent `Derived<T>`
+  owner publishes no specialization identity, so the `$hash` strip remains a
+  compatibility bridge for that shape. Partial `$pattern` records, AST-address
+  lazy-member keys and the remaining flat projections still need migration. The
+  environment-keyed partial record is guarded as authoritative, but the
+  documented name fallback (unnormalizable constraint identities) is
+  deliberately left for constraint normalization or boundary-8A replay;
+  fail-closing it broke 27 tests.
 - Migrate legacy Itanium/COFF function-template argument encoders and the
   `CanonicalIdentityCompare` shape fallback where canonical import is still
   unavailable.
