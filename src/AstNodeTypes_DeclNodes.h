@@ -1501,7 +1501,7 @@ struct TypeInfo {
 		return deferred_decltype_expression_.has_value() ? &*deferred_decltype_expression_ : nullptr;
 	}
 
-	void setTemplateInstantiationInfo(QualifiedIdentifier base_template, TemplateArgInfoVector args);
+	void setTemplateInstantiationInfo(QualifiedIdentifier base_template, TemplateArgInfoVector args, TemplateDeclId published_primary);
 
 	void clearAliasTypeSpecifier();
 	void setAliasTypeSpecifier(const TypeSpecifierNode& type_spec);

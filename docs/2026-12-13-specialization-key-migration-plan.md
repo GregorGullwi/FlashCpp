@@ -312,17 +312,22 @@ readers and generated names migrate.
   was verified by a temporary bypass that removed only its concrete-owner early
   return: `Outer<2>::Inner<int>::tag` collapsed to the `Outer<1>` value and the
   regression failed. Use-time generated-name validation no longer strips
-  `$hash`: a dependent or in-flight class-template owner publishes its resolved
-  primary `TemplateDeclId` on the `TypeInfo` row at each class-instantiation
-  stamp site, and the fallback recovers the declared primary pattern from that
-  id before walking its deferred bases. The inherited base name is qualified
-  with the deferred base's published definition namespace, so same-named owners
-  in different namespaces keep distinct inherited member rows. An owner with no
-  published primary fails closed.
+  `$hash`: every `TypeInfo::setTemplateInstantiationInfo` stamp site passes its
+  resolved primary explicitly, so a dependent or in-flight class-template owner
+  publishes its primary `TemplateDeclId` on the row and the fallback recovers
+  the declared primary pattern from that id before walking its deferred bases.
+  The inherited base name is qualified with the deferred base's published
+  definition namespace, so same-named owners in different namespaces keep
+  distinct inherited member rows. An owner with no published primary fails
+  closed and an architecture guard enumerates all stamp sites to reject a row
+  stamped without an explicit primary.
   `test_dependent_owner_inherited_member_identity_ret0.cpp` records the
   load-bearing shape: before the fix its three namespace owners all resolved to
-  the first namespace's member value. A native regression and an architecture
-  mutation that drops the published primary keep the decision on identity. The
+  the first namespace's member value.
+  `test_dependent_owner_stamp_coverage_ret0.cpp` covers a partial-specialization
+  stamp site. Native regressions cover the published field and its legacy-journal
+  rollback; an architecture mutation that drops the published primary and guard
+  bypasses keep the decision on identity. The
   dependent owner's arguments remain dependent and cannot compose concrete
   canonical values, so only the primary is published; that is the documented
   fail-closed decision for the owner-argument component. The `TypeInfo` stamp

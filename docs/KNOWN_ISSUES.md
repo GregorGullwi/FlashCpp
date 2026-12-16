@@ -139,11 +139,15 @@ Bounded gaps that remain:
   decides lookup/selection/equality where keyable. Member-owned
   class-instantiation requests are identity-less here, so their label only
   disambiguates the flat cache key. Use-time generated-name validation no longer
-  strips `$hash`: a dependent or in-flight class-template owner publishes its
-  resolved primary `TemplateDeclId` on the `TypeInfo` row (journaled with the
-  legacy type registry) and the fallback recovers the declared primary pattern
-  from that id through `TemplateDeclTable`. A completed owner publishes the same
-  id on its declaration node. `TypeInfo` keeps the stamped base-template spelling
+  strips `$hash`: every `TypeInfo::setTemplateInstantiationInfo` stamp site passes
+  its resolved primary explicitly (the setter has no default), so a dependent or
+  in-flight class-template owner publishes its primary `TemplateDeclId` on the
+  row (journaled with the legacy type registry) and the fallback recovers the
+  declared primary pattern from that id through `TemplateDeclTable`. A completed
+  owner publishes the same id on its declaration node. Sites that genuinely
+  cannot resolve a primary pass an empty id and stay fail closed; an architecture
+  guard enumerates every stamp site and rejects a two-argument stamp.
+  `TypeInfo` keeps the stamped base-template spelling
   for diagnostics and ordinary lookup, but it is not the deciding use-time key;
   a member lookup with no published primary fails closed. The inherited base
   template name is qualified with the deferred base's published definition
@@ -153,9 +157,13 @@ Bounded gaps that remain:
   published; that is the documented fail-closed decision for the owner-argument
   component. The `TypeInfo` publication uses the process-global legacy type
   journal, which does not isolate overlapping transactions from different
-  contexts; moving it to context-owned storage is boundary-6 work. The earlier
-  `StructTypeInfo::base_classes` branch of the same fallback still uses an
-  unqualified base spelling and is only reached for already-instantiated owners.
+  contexts; moving it to context-owned storage is boundary-6 work. A native test
+  rolls that field back inside `beginLegacyTypeRegistryJournal` (nested and
+  targeted restore included); `test_dependent_owner_stamp_coverage_ret0.cpp`
+  exercises a partial-specialization stamp site rather than the dependent
+  placeholder path. The earlier `StructTypeInfo::base_classes` branch of the
+  same fallback still uses an unqualified base spelling and is only reached for
+  already-instantiated owners.
   Partial `$pattern` records, AST-address lazy-member keys and the remaining flat
   projections are the boundary 6/8A work; another spelling suffix is not identity.
 - The exact-specialization top-level cv fallback is no longer usable when both

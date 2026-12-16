@@ -1926,7 +1926,8 @@ TypeSpecifierNode Parser::buildDependentAliasTemplateTypeSpecifier(
 			QualifiedIdentifier::fromQualifiedName(
 				alias_name,
 				gSymbolTable.get_current_namespace_handle()),
-			alias_args);
+			alias_args,
+			publishedPrimaryId(&alias_node));
 		placeholder_type.setInstantiationContext(
 			std::move(alias_param_names),
 			alias_args,
@@ -6839,7 +6840,9 @@ std::optional<ASTNode> Parser::instantiate_full_specialization(std::string_view 
 	// A full specialization owns its converted primary arguments. The lookup
 	// arguments can be fresh, unbound projections of the same specialization.
 	auto template_args_info = spec_struct.has_canonical_specialization_owner() ? spec_struct.outer_template_args() : convertToTemplateArgInfo(template_args);
-	struct_type_info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName(template_name, decl_ns), template_args_info);
+	struct_type_info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName(template_name, decl_ns),
+		template_args_info,
+		spec_struct.has_canonical_specialization_owner() ? spec_struct.canonical_specialization_owner_template_decl_id() : TemplateDeclId{});
 	struct_type_info.setInstantiationContext({}, template_args_info, nullptr);
 
 	StructTypeInfo* struct_info = &struct_type_info.emplaceStructInfo(StringTable::getOrInternStringHandle(instantiated_name), spec_struct.default_access(), spec_struct.is_union(), decl_ns);

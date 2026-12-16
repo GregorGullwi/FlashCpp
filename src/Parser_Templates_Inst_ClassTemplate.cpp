@@ -2035,7 +2035,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 						auto template_args_info = collectBoundClassArguments(alias->as<TemplateAliasNode>().template_parameters(), template_args);
 						alias_info->setTemplateInstantiationInfo(
 							QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()),
-							template_args_info);
+							template_args_info,
+							publishedPrimaryId(&alias->as<TemplateAliasNode>()));
 					}
 				}
 			}
@@ -2101,8 +2102,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				}
 				type_info.setTemplateInstantiationInfo(
 					QualifiedIdentifier::fromQualifiedName(template_name, gSymbolTable.get_current_namespace_handle()),
-					template_args_info);
-				publishClassTemplatePrimaryOnTypeInfo(type_info, resolved_primary);
+					template_args_info,
+					publishedPrimaryId(resolved_primary));
 				type_info.setInstantiationContext(
 					std::move(placeholder_param_names),
 					std::move(placeholder_param_type_indices),
@@ -3491,8 +3492,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				: toTemplateArgInfoList(filled_args_for_pattern_match);
 			struct_type_info.setTemplateInstantiationInfo(
 				QualifiedIdentifier::fromQualifiedName(template_name, spec_decl_ns),
-				template_args_info);
-			publishClassTemplatePrimaryOnTypeInfo(struct_type_info, resolved_primary);
+				template_args_info,
+				publishedPrimaryId(resolved_primary));
 
  // Populate type-owned instantiation context
 			auto effective_partial_bindings = buildEffectivePartialSpecTemplateBindings(
@@ -6492,7 +6493,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 									.commit());
 								if (auto base_opt = gTemplateRegistry.lookupTemplate(base_member);
 									base_opt.has_value()) {
-									FLASH_LOG(Templates, Trace, "Inherited member template lookup (deferred): '", template_name, "' -> '", base_member, "'");
+									FLASH_LOG_FORMAT(Templates, Trace, "Inherited member template lookup (deferred): '{}' -> '{}'", template_name, base_member);
 									template_opt = base_opt;
 									break;
 								}
@@ -7470,8 +7471,8 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	auto template_args_info = collectEnrichedTemplateArgInfos(local_params, template_args_to_use);
 	struct_type_info.setTemplateInstantiationInfo(
 		QualifiedIdentifier::fromQualifiedName(template_name, decl_ns),
-		template_args_info);
-	publishClassTemplatePrimaryOnTypeInfo(struct_type_info, resolved_primary);
+		template_args_info,
+		publishedPrimaryId(resolved_primary));
 	if (shouldCommitTemplateInstantiationArtifacts() &&
 		template_name.find("::") != std::string_view::npos) {
 		StringHandle qualified_template_name_handle =
