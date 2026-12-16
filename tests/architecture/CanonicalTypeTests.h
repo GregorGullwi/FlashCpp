@@ -483,6 +483,70 @@ inline void checkSpecializationDeclarationPublication() {
 	require(isolated.size() == 0);
 }
 
+// The canonical counterpart of the generated-name namespace-collision source
+// regression. Two distinct primaries publish the same member spelling and are
+// given identical converted arguments; the specialization identity must still
+// differ because the primary TemplateDeclId (and its namespace OwnerId) is part
+// of the key. A label built from the unqualified stem would alias them. The
+// result is independent of publication order, isolated per context, and stable
+// across speculative rollback.
+inline void checkSameSpellDistinctOwnerSpecialization() {
+	CanonicalTypeTable table;
+	const StringHandle shared_name = StringTable::getOrInternStringHandle("Local");
+	const OwnerId one_owner = ownerIdFromNamespaceHandle(NamespaceHandle{11});
+	const OwnerId two_owner = ownerIdFromNamespaceHandle(NamespaceHandle{22});
+	require(one_owner != two_owner);
+	TemplateDeclTable declarations;
+	const TemplateDeclId one_primary = declarations.publishPrimaryClassTemplate(one_owner, shared_name);
+	const TemplateDeclId two_primary = declarations.publishPrimaryClassTemplate(two_owner, shared_name);
+	require(one_primary != two_primary);
+	require(declarations.hasConflictingPrimaryClassTemplate(shared_name, one_primary));
+	require(declarations.hasConflictingPrimaryClassTemplate(shared_name, two_primary));
+
+	const TypeId integer = table.builtin(CanonicalBuiltinKind::Int);
+	const TypeId wide = table.builtin(CanonicalBuiltinKind::LongLong);
+	const CanonicalTemplateArgument int_arg[] = {CanonicalTemplateArgument::makeType(integer)};
+	const CanonicalTemplateArgument wide_arg[] = {CanonicalTemplateArgument::makeType(wide)};
+	const TypeId one_int = table.templateSpecialization(one_primary, int_arg);
+	const TypeId two_int = table.templateSpecialization(two_primary, int_arg);
+	require(one_int != two_int);
+	require(one_int == table.templateSpecialization(one_primary, int_arg));
+	require(two_int == table.templateSpecialization(two_primary, int_arg));
+	require(one_int != table.templateSpecialization(one_primary, wide_arg));
+	require(!canonicalSpecializationSelectionAllowed(one_int, two_int));
+
+	// Reversed publication order: identity is structural, not order-dependent.
+	CanonicalTypeTable reversed;
+	const CanonicalTemplateArgument reversed_int_arg[] = {
+		CanonicalTemplateArgument::makeType(reversed.builtin(CanonicalBuiltinKind::Int))};
+	const TypeId reversed_one = reversed.templateSpecialization(one_primary, reversed_int_arg);
+	const TypeId reversed_two = reversed.templateSpecialization(two_primary, reversed_int_arg);
+	require(reversed_one != reversed_two);
+	require(reversed_one == reversed.templateSpecialization(one_primary, reversed_int_arg));
+	require(reversed_two == reversed.templateSpecialization(two_primary, reversed_int_arg));
+
+	// Two contexts keep independent records for the same canonical keys.
+	ContextSpecializationRegistry first_context;
+	ContextSpecializationRegistry second_context;
+	int one_declaration = 0;
+	int two_declaration = 0;
+	const ASTNode one_node(&one_declaration);
+	const ASTNode two_node(&two_declaration);
+	first_context.publish(one_int, one_node);
+	require(first_context.find(one_int) && !first_context.find(two_int));
+	require(!second_context.find(one_int));
+	{
+		const auto speculative = first_context.beginTransaction();
+		first_context.publish(two_int, two_node);
+		require(first_context.find(two_int).has_value());
+		first_context.rollbackTransaction(speculative);
+	}
+	require(!first_context.find(two_int));
+	second_context.publish(two_int, two_node);
+	require(second_context.find(two_int) && !second_context.find(one_int));
+	require(first_context.find(one_int)->raw_pointer() == one_node.raw_pointer());
+}
+
 inline void checkPublishedValueLifetime() {
 	CanonicalTypeTable table;
 	const auto integer = table.builtin(CanonicalBuiltinKind::Int);
@@ -5236,6 +5300,7 @@ inline int run() {
 	checkSpecializationSelectionGate();
 	checkSpecializationCycleState();
 	checkSpecializationDeclarationPublication();
+	checkSameSpellDistinctOwnerSpecialization();
 	checkPointerShapeQuery();
 	checkCvSimilarityQuery();
 	checkFunctionIdentityIndependence();

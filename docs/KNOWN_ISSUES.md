@@ -123,13 +123,17 @@ names that can still collide for same-spelled, same-argument specializations.
 Bounded gaps that remain:
 
 - Generated `$hash` and `$pattern` names still use the unqualified template
-  spelling. Two distinct specializations with the same spelling and arguments in
-  different namespaces (for example `one::Local<int>` and `two::Local<int>`) can
-  share a type-map name and a static-member symbol, so even a correct selection
-  can be masked by the later registration. The regression therefore varies the
-  argument or pattern shape to isolate the selection gate. Retiring `$hash`
-  generation and suffix stripping is item 6 and boundary 6/8A work; another
-  spelling suffix is not identity.
+  spelling on the remaining paths. A namespace-owned **full specialization**
+  whose member spelling conflicts with a distinct primary now derives its label
+  from the resolved primary's qualified spelling, so `one::Local<int>` and
+  `two::Local<int>` no longer share one type-map row or static-member symbol;
+  `test_specialization_generated_name_namespace_collision_ret0.cpp` is the
+  load-bearing reversed-order regression. The qualified spelling is a label
+  only, never a lookup or identity key. Generated names built elsewhere (partial
+  `$pattern` records, member-owned names, and use-time generated-name validation)
+  can still share an unqualified spelling; retiring `$hash` generation and
+  suffix stripping is item 6 and boundary 6/8A work, and another spelling suffix
+  is not identity.
 - The exact-specialization top-level cv fallback is no longer usable when both
   sides publish canonical identity. A reduced trait that relies on
   `Trait<const T>` reusing `Trait<T>` must publish its own cv specialization;
@@ -218,17 +222,21 @@ Remaining low-priority follow-ups:
   `instantiations_` entry for keyable requests, and those requests use a
   context-owned in-flight set instead of `gInstantiationQueue`. Retiring the
   remaining flat storage and queue compatibility path still belongs to boundary 6.
-- The reversed-order instantiation-cache source regression publishes the second
-  same-spelled primary after the first request, but removing the canonical cache
-  lookup still does not make it fail. The flat stem is disambiguated once both
-  primaries are visible, and generated `$hash` names can reuse a type before the
-  cache is reached. The newer
-  `test_template_identity_cycle_context_ret0.cpp` likewise varies the argument
-  across same-named namespaces because same spelling with identical arguments
-  collides in the generated `$hash` type-map name before identity can decide.
-  Native tests cover distinct primary ids in the cache; a source-level
-  regression whose result changes when the canonical cache is removed needs the
-  unqualified stem and generated-name paths fixed first and remains open.
+- The reversed-order instantiation-cache source regression
+  `test_instantiation_identity_cache_order_ret0.cpp` publishes the second
+  same-spelled primary after the first request and varies the argument across
+  the two namespaces, so removing the canonical cache lookup still does not make
+  it fail. The generated `$hash` type-map collision for identical spelling and
+  arguments is now closed on the full-specialization declaration path, and
+  `test_specialization_generated_name_namespace_collision_ret0.cpp` is the
+  load-bearing source regression: its repeated reads resolved to the later
+  namespace's value before the qualified declaration label landed, and a header
+  note plus architecture guard keep it non-vacuous.
+  `test_template_identity_cycle_context_ret0.cpp` still varies its argument shape
+  for broader cache coverage. Native tests cover distinct primary ids in the
+  cache and reject dropping the primary from a specialization key; a source-level
+  test that isolates the instantiation cache alone (rather than the declaration
+  type-map path) remains open.
 - A member template that names itself through its unqualified injected name
   while another primary with the same member name is visible still resolves the
   alias to a dependent placeholder when the canonical cycle guard rejects the

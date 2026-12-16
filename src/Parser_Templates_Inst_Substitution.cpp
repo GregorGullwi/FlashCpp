@@ -1104,6 +1104,16 @@ std::string_view Parser::get_instantiated_class_name(std::string_view template_n
 	return result;
 }
 
+std::string_view Parser::get_namespace_qualified_specialization_name(StringHandle qualified_primary_name,
+	std::span<const TemplateTypeArg> template_args) {
+	// The qualified spelling is a label derived from the resolved primary's
+	// declaring namespace, not a lookup key. Canonical specialization identity
+	// (published primary TemplateDeclId plus converted argument links) decides
+	// type-map and symbol selection; keeping the namespace in this label only
+	// stops two distinct primaries from overwriting one generated-name row.
+	return FlashCpp::generateInstantiatedNameFromArgs(StringTable::getStringView(qualified_primary_name), template_args);
+}
+
 std::optional<TemplateTypeArg> Parser::materializeDeferredAliasTemplateArg(
 	const ASTNode& arg_node,
 	const TemplateParameterVector& template_parameters,

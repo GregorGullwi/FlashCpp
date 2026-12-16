@@ -126,8 +126,21 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    write sites and a native publication/rollback regression keeps the
    context-owned maps authoritative. The process-global maps still hold those
    unkeyable compatibility entries and remaining flat consumers still read
-   them; generated `$hash`/`$pattern` names can still collide. Item 5 stays
-   open until those readers migrate and generated names stop colliding.
+   them; generated `$hash`/`$pattern` names can still collide outside the
+   namespace-disambiguated full-specialization path. Item 5 stays open until
+   those readers migrate and generated names stop colliding.
+   A namespace-owned full specialization whose member spelling conflicts with a
+   distinct primary now derives its generated label from the resolved primary's
+   qualified spelling instead of the unqualified instance-key stem, so
+   same-spelled, same-argument specializations in different namespaces no longer
+   share one type-map row or static-member symbol. The label stays
+   non-authoritative: canonical specialization identity still decides lookup,
+   selection and caching. An identity-less row still upgrades in place without
+   a conflict, preserving self-referential exact-specialization initializers.
+   The reversed-order `_ret0` regression with identical spelling and arguments
+   across two namespaces is load-bearing; its header records the mutation
+   contract, and a native regression plus architecture guard reject dropping
+   the primary or the identity comparison.
    [Implementation plan](2026-12-13-specialization-key-migration-plan.md)
    and [remaining gaps](KNOWN_ISSUES.md#specialization-selection-still-depends-on-the-flat-registry-key).
 6. [ ] **Retire transitional storage.** Remove redundant source projections

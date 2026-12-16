@@ -9,11 +9,14 @@
 // the first use. Pointer, reference and other structurally modified arguments
 // fail closed to the flat compatibility key rather than trusting a flattened
 // projection.
-// Open item: this does not yet prove the canonical cache is used. The flat
-// instance-key stem and generated `$hash` name reuse can hit an earlier cached
-// type before the canonical cache is reached; see the reversed-order follow-up
-// in docs/KNOWN_ISSUES.md ("Specialization identity registry follow-ups") and
-// docs/2026-12-13-specialization-key-migration-plan.md.
+// This file varies the argument shape across the two namespaces, so it keeps
+// broad cache coverage but cannot isolate the generated-name collision on its
+// own. The load-bearing reversed-order case is
+// test_specialization_generated_name_namespace_collision_ret0.cpp: identical
+// spelling and arguments in two namespaces used to share the unqualified
+// `Local$hash` type-map row, and its repeated reads change when canonical
+// identity or the qualified declaration label is bypassed. See
+// docs/KNOWN_ISSUES.md ("Specialization identity registry follow-ups").
 struct Wide {
 	long long big;
 	unsigned short small;
