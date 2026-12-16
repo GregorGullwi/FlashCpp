@@ -124,16 +124,26 @@ Bounded gaps that remain:
 
 - Generated `$hash` and `$pattern` names still use the unqualified template
   spelling on the remaining paths. A namespace-owned **full specialization**
-  whose member spelling conflicts with a distinct primary now derives its label
-  from the resolved primary's qualified spelling, so `one::Local<int>` and
+  whose member spelling conflicts with a distinct primary derives its label from
+  the resolved primary's qualified spelling, so `one::Local<int>` and
   `two::Local<int>` no longer share one type-map row or static-member symbol;
   `test_specialization_generated_name_namespace_collision_ret0.cpp` is the
-  load-bearing reversed-order regression. The qualified spelling is a label
-  only, never a lookup or identity key. Generated names built elsewhere (partial
-  `$pattern` records, member-owned names, and use-time generated-name validation)
-  can still share an unqualified spelling; retiring `$hash` generation and
-  suffix stripping is item 6 and boundary 6/8A work, and another spelling suffix
-  is not identity.
+  load-bearing reversed-order regression. A **member-owned** specialization
+  declared inside a concrete class-template specialization likewise keeps the
+  owner-qualified generated label, so `Outer<1>::Inner<int>` and
+  `Outer<2>::Inner<int>` no longer share one `Inner$hash` row;
+  `test_member_owned_generated_name_identity_ret0.cpp` is load-bearing. In both
+  cases the qualified spelling is a label only, never a lookup or identity key;
+  canonical specialization identity still decides every lookup. Use-time
+  generated-name validation still strips `$hash` to recover an enclosing
+  primary: a dependent `Derived<T>` owner publishes no canonical specialization
+  identity, so resolving the primary from identity broke
+  `test_template_dependent_base_member_template_static_value_ret0.cpp`. That
+  strip stays a compatibility bridge for the unrepresentable dependent-owner
+  shape; retiring it needs published primaries for dependent owners (boundary
+  6). Partial `$pattern` records, AST-address lazy-member keys and the remaining
+  flat projections are the boundary 6/8A work; another spelling suffix is not
+  identity.
 - The exact-specialization top-level cv fallback is no longer usable when both
   sides publish canonical identity. A reduced trait that relies on
   `Trait<const T>` reusing `Trait<T>` must publish its own cv specialization;
@@ -246,20 +256,6 @@ Remaining low-priority follow-ups:
   in-flight outer specialization when the guard returns a cycle; until then,
   keep the qualified spelling in self-referential member-template aliases.
 
-## Member templates declared in full specializations of a class template still collide
-
-A member template declared inside an explicit full specialization of a class
-template is a distinct declaration, but its static members and member functions
-are still reached through an instantiation name keyed by the member-template
-base name and its own arguments. Two enclosing specializations that each declare
-`Inner` with the same member-template arguments can therefore share one
-`Inner$hash` slot: `Outer<1>::Inner<int>::tag` and `Outer<2>::Inner<int>::tag`
-collapse when both specializations declare `Inner` themselves. The primary
-template's member pattern already keeps enclosing arguments distinct. Fixing
-this needs owner-keyed static-member and member-function lookup in the
-specialization registry, not another spelling suffix; it remains boundary 6
-work.
-
 ## Partial-specialization constraint atoms must be proven before selection
 
 An unknown atomic result is not proof of satisfaction, so a
@@ -281,7 +277,10 @@ The lookup remains only for named-concept and `requires`-clause bodies whose
 constraint identity cannot be normalized, and for deferred dependent-alias forms
 that cannot be reduced. Making that path fail closed broke 27 tests; deleting it
 needs constraint normalization or boundary-8A replay work, not a spelling
-heuristic.
+heuristic. An architecture guard now rejects removing the environment-keyed
+record or promoting the synthesized spelling to the deciding record, but it does
+not retire this documented fallback; `partial_pattern_name_fallback` still
+counts the remaining name lookups.
 
 The class adapter still infers the enclosing-owner argument prefix by
 subtracting the member template-id argument count from

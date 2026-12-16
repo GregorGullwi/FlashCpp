@@ -547,6 +547,77 @@ inline void checkSameSpellDistinctOwnerSpecialization() {
 	require(first_context.find(one_int)->raw_pointer() == one_node.raw_pointer());
 }
 
+// The canonical counterpart of the member-owned generated-name source
+// regression. Two full specializations of one class template each declare a
+// member template with the same simple spelling and identical converted member
+// arguments. Their enclosing owner specialization TypeIds differ, so the
+// memberTemplateSpecialization identities must differ regardless of declaration
+// or use order. A bare `Inner$hash` label would alias them; canonical identity
+// (member TemplateDeclId + converted argument links + owner TypeId) must decide.
+inline void checkMemberOwnedGeneratedNameAuthority() {
+	CanonicalTypeTable table;
+	const TemplateDeclId member_primary{46001};
+	const TemplateDeclId outer_primary{46002};
+	const TypeId integer = table.builtin(CanonicalBuiltinKind::Int);
+	const TypeId wide = table.builtin(CanonicalBuiltinKind::LongLong);
+	const CanonicalTemplateArgument outer_one_arg[] = {CanonicalTemplateArgument::makeValue(table.integralValue(integer, 1))};
+	const CanonicalTemplateArgument outer_two_arg[] = {CanonicalTemplateArgument::makeValue(table.integralValue(integer, 2))};
+	const CanonicalTemplateArgument member_arg[] = {CanonicalTemplateArgument::makeType(integer)};
+	const CanonicalTemplateArgument member_wide_arg[] = {CanonicalTemplateArgument::makeType(wide)};
+	const TypeId owner_one = table.templateSpecialization(outer_primary, outer_one_arg);
+	const TypeId owner_two = table.templateSpecialization(outer_primary, outer_two_arg);
+	require(owner_one != owner_two);
+	const TypeId member_one = table.memberTemplateSpecialization(member_primary, owner_one, member_arg);
+	const TypeId member_two = table.memberTemplateSpecialization(member_primary, owner_two, member_arg);
+	require(member_one != member_two);
+	require(member_one == table.memberTemplateSpecialization(member_primary, owner_one, member_arg));
+	require(member_two == table.memberTemplateSpecialization(member_primary, owner_two, member_arg));
+	require(table.templateSpecializationOwner(member_one) == owner_one);
+	require(table.templateSpecializationOwner(member_two) == owner_two);
+	require(table.memberTemplateSpecialization(member_primary, owner_one, member_wide_arg) != member_one);
+	require(!canonicalSpecializationOwnerShapeAllows(table, member_one, member_two));
+
+	// Reversed publication order: identity is structural, not order-dependent.
+	CanonicalTypeTable reversed;
+	const TypeId reversed_int = reversed.builtin(CanonicalBuiltinKind::Int);
+	const CanonicalTemplateArgument reversed_outer_one_arg[] = {
+		CanonicalTemplateArgument::makeValue(reversed.integralValue(reversed_int, 1))};
+	const CanonicalTemplateArgument reversed_outer_two_arg[] = {
+		CanonicalTemplateArgument::makeValue(reversed.integralValue(reversed_int, 2))};
+	const CanonicalTemplateArgument reversed_member_arg[] = {CanonicalTemplateArgument::makeType(reversed_int)};
+	const TypeId reversed_owner_one = reversed.templateSpecialization(outer_primary, reversed_outer_one_arg);
+	const TypeId reversed_owner_two = reversed.templateSpecialization(outer_primary, reversed_outer_two_arg);
+	require(reversed_owner_one != reversed_owner_two);
+	const TypeId reversed_member_two = reversed.memberTemplateSpecialization(member_primary, reversed_owner_two, reversed_member_arg);
+	const TypeId reversed_member_one = reversed.memberTemplateSpecialization(member_primary, reversed_owner_one, reversed_member_arg);
+	require(reversed_member_one != reversed_member_two);
+	require(reversed_member_one == reversed.memberTemplateSpecialization(member_primary, reversed_owner_one, reversed_member_arg));
+	require(reversed_member_two == reversed.memberTemplateSpecialization(member_primary, reversed_owner_two, reversed_member_arg));
+
+	// Context isolation and speculative rollback: a member-owned declaration
+	// published in one context is invisible in another and a rolled-back
+	// speculative publication leaves no stale authority behind.
+	ContextSpecializationRegistry first_context;
+	ContextSpecializationRegistry second_context;
+	int first_node = 0;
+	int second_node = 0;
+	const ASTNode first_declaration(&first_node);
+	const ASTNode second_declaration(&second_node);
+	first_context.publish(member_one, first_declaration);
+	require(first_context.find(member_one) && !first_context.find(member_two));
+	require(!second_context.find(member_one));
+	{
+		const auto speculative = first_context.beginTransaction();
+		first_context.publish(member_two, second_declaration);
+		require(first_context.find(member_two).has_value());
+		first_context.rollbackTransaction(speculative);
+	}
+	require(!first_context.find(member_two));
+	second_context.publish(member_two, second_declaration);
+	require(second_context.find(member_two) && !second_context.find(member_one));
+	require(first_context.find(member_one)->raw_pointer() == first_declaration.raw_pointer());
+}
+
 inline void checkPublishedValueLifetime() {
 	CanonicalTypeTable table;
 	const auto integer = table.builtin(CanonicalBuiltinKind::Int);
@@ -5301,6 +5372,7 @@ inline int run() {
 	checkSpecializationCycleState();
 	checkSpecializationDeclarationPublication();
 	checkSameSpellDistinctOwnerSpecialization();
+	checkMemberOwnedGeneratedNameAuthority();
 	checkPointerShapeQuery();
 	checkCvSimilarityQuery();
 	checkFunctionIdentityIndependence();

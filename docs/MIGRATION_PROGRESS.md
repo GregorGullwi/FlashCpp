@@ -141,6 +141,30 @@ Apply step 7 throughout. Check off each step when its exit criterion holds.
    across two namespaces is load-bearing; its header records the mutation
    contract, and a native regression plus architecture guard reject dropping
    the primary or the identity comparison.
+   The remaining use/member generated-name paths are now narrowed. A member
+   template declared inside a concrete class-template specialization keeps the
+   owner-qualified generated label, so two enclosing specializations that each
+   declare the same member name no longer share one type-map row. The new
+   `test_member_owned_generated_name_identity_ret0.cpp` covers two enclosing
+   specializations, mixed native widths and struct arguments, namespace-owned
+   same-named primaries, reversed use order, a partial member pattern and a
+   value argument; a native regression adds owner distinction, rollback and
+   context isolation. New architecture guards reject a bare member stem and a
+   demoted partial-pattern environment, each verified to fail on its bypass.
+   Canonical identity (`TemplateDeclId`, converted argument links, owner
+   `TypeId` for members) stays authoritative. Use-time generated-name
+   validation is deliberately handed off: a canonical-identity-only resolution
+   of the enclosing primary broke
+   `test_template_dependent_base_member_template_static_value_ret0.cpp`, where
+   a dependent `Derived<T>` owner publishes no canonical specialization
+   identity, so the inherited member template could no longer be found. The
+   `$hash` suffix strip there stays a non-authoritative lookup bridge for that
+   unrepresentable shape; retiring it needs a published primary for dependent
+   owners (boundary 6). The dollar-inventory ratchet stays at 16. Item 5 remains
+   open: the flat `TemplateRegistry::specializations_`/`instantiations_` maps and
+   `InstantiationQueue` still need deletion, and the use-time `$hash` path, the
+   name-keyed partial-pattern fallback plus AST-address lazy-member keys still
+   need migration.
    [Implementation plan](2026-12-13-specialization-key-migration-plan.md)
    and [remaining gaps](KNOWN_ISSUES.md#specialization-selection-still-depends-on-the-flat-registry-key).
 6. [ ] **Retire transitional storage.** Remove redundant source projections
