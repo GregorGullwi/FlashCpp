@@ -152,6 +152,9 @@ private:
 
 	ASTNode substituteCallExpr(const CallExprNode& call);
 	ASTNode substituteFunctionCallImpl(const CallExprNode& call);
+	// Publish a substituted member-call receiver in the pinned semantic result
+	// arena so overload resolution and receiver rebinding read one answer.
+	std::optional<TypeSpecifierNode> publishedReceiverType(const ASTNode& receiver);
 
 	ASTNode substituteBinaryOp(const BinaryOperatorNode& binop);
 	ASTNode substituteUnaryOp(const UnaryOperatorNode& unop);
