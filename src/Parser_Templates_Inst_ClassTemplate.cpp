@@ -712,10 +712,7 @@ bool Parser::preinstantiate_class_template_dependencies(std::string_view templat
 	// routine once per base level, consuming native stack proportional to source
 	// depth before inherited aliases can be resolved.
 	if (template_base_worklist_preflight_depth_ == 0 &&
-		!lookupExactClassSpecializationForReader(
-			*this,
-			template_name,
-			filled_args_for_pattern_match).has_value()) {
+		!lookupExactClassSpecializationForReader(*this, template_name, filled_args_for_pattern_match).has_value()) {
 		alignas(std::max_align_t) std::array<std::byte, 4096> worklist_buffer{};
 		std::pmr::monotonic_buffer_resource worklist_resource(worklist_buffer.data(), worklist_buffer.size());
 		BaseInstantiationWorklist worklist(&worklist_resource);

@@ -158,7 +158,23 @@ Bounded gaps that remain:
   A reader that cannot resolve a primary still needs the flat entries, so the
   maps cannot be deleted yet; the unqualified stem and generated-name paths also
   need to stop colliding before a source-level cache regression can isolate the
-  routing decision.
+  routing decision. The reader clears a binding that the current canonical table
+  cannot resolve before rebuilding its key, so a speculative rollback cannot
+  leave a stale slot as the deciding value identity. The regression
+  `tests/test_specialization_reader_speculative_rollback_ret0.cpp` covers the
+  spelling-only read after a rejected probe, but the attempted repros never
+  produced a stale binding in the reader's local arguments (they were unbound),
+  so it guards the end behavior rather than demonstrating that specific failure.
+- An identity-less generated-name TypeInfo row cannot prove a mismatch with a
+  canonical request, so `ClassInstantiationCache::matches()` accepts it for an
+  in-place upgrade. That keeps a self-referential exact specialization's static
+  initializer on the row its earlier type specifiers already reference (the
+  `test_template_cycle_spelling_identity_ret0.cpp` regression), but it also means
+  the pre-existing same-spelling/same-argument cross-namespace collision can let
+  a second request upgrade the shared row. This only affects rows with no
+  published declaration identity; rows that publish identity still fail closed.
+  Process-global generated-name rows are not transaction-rolled back today, which
+  is pre-existing boundary-6 work; do not rely on the upgrade rule for identity.
 
 ## Specialization identity registry follow-ups
 

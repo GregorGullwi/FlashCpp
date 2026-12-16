@@ -23,6 +23,20 @@ def normalize(text: str) -> str:
 	return re.sub(r"\s+", " ", text.strip())
 
 
+def relative_key(root: pathlib.Path, path: pathlib.Path) -> str:
+	# The TSV stores POSIX-style source paths on every platform. On Windows a
+	# relative WindowsPath renders with backslashes, which made every site look
+	# both inventored and stale; always normalize the key before comparing.
+	return path.relative_to(root).as_posix()
+
+
+def check_path_normalization() -> None:
+	# A PureWindowsPath models the CI host on Linux too, so a regression to
+	# str(relative_path) fails locally instead of only on MSVC CI.
+	windows_relative = pathlib.PureWindowsPath("src") / "Parser_Templates_Class.cpp"
+	assert windows_relative.as_posix() == "src/Parser_Templates_Class.cpp"
+
+
 def scan(root: pathlib.Path) -> collections.Counter[tuple[str, str]]:
 	counts: collections.Counter[tuple[str, str]] = collections.Counter()
 	for path in sorted((root / "src").rglob("*")):
@@ -31,7 +45,7 @@ def scan(root: pathlib.Path) -> collections.Counter[tuple[str, str]]:
 		for line in path.read_text(encoding="utf-8").splitlines():
 			code = line.split("//", 1)[0]
 			if WRITE_PATTERN.search(code):
-				counts[(str(path.relative_to(root)), normalize(code))] += 1
+				counts[(relative_key(root, path), normalize(code))] += 1
 	return counts
 
 
@@ -46,6 +60,7 @@ def load(root: pathlib.Path) -> dict[tuple[str, str], tuple[int, str, str]]:
 
 
 def main() -> int:
+	check_path_normalization()
 	entries = load(ROOT)
 	counts = scan(ROOT)
 	failures = []

@@ -784,8 +784,7 @@ inline std::optional<ASTNode> lookupGatedExactClassSpecialization(FrontendContex
 // published primary and converted arguments. A shape that cannot publish keeps
 // the flat compatibility map authoritative; no spelling or flat projection
 // becomes identity here.
-std::optional<ASTNode> lookupExactClassSpecializationForReader(Parser& parser, std::string_view template_name,
-	std::span<const TemplateTypeArg> arguments);
+std::optional<ASTNode> lookupExactClassSpecializationForReader(Parser& parser, std::string_view template_name, std::span<const TemplateTypeArg> arguments);
 
 // Gate a flat partial-specialization selection on the primary published by the
 // matched pattern. A source partial publishes its primary through a context-owned
