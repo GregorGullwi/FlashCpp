@@ -6257,8 +6257,10 @@ void Parser::synthesize_implicit_special_members_for_aggregate(
 		struct_ref.add_constructor(default_ctor_node, AccessSpecifier::Public);
 	}
 
-	// Inline aggregate bodies can declare a defaulted copy too; publish its
-	// deleted state from the same complete-class subobject walk.
+	// Keep the complete-class hook here for when typedef inline bodies can hold
+	// member declarations. Today this parser path rejects a `= default` copy
+	// with "Expected declarator", so no explicit defaulted declaration reaches
+	// this call; see docs/KNOWN_ISSUES.md for the follow-up.
 	markDefaultedCopyConstructorsDeleted(struct_info);
 
 	{
