@@ -784,14 +784,6 @@ Non-deferred bases are followed, and inherited data members are reached through
 the base's own `members`; a deferred base's members are necessarily out of
 reach. Making those edges decidable is follow-up work.
 
-`typedef struct Agg { Agg(const Agg&) = default; } Agg;` is valid C++20: clang 18
-and g++ 13 accept it (clang warns that the defaulted copy is implicitly
-deleted). FlashCpp's typedef inline struct/union parser rejects member
-declarations with `Expected declarator` before an explicitly defaulted copy can
-reach `Parser::synthesize_implicit_special_members_for_aggregate`. The hook in
-that function is consequently unreachable for such declarations today; lifting
-that parser limitation is separate follow-up work.
-
 ## Implicit copy of array data members does not copy every element
 
 FlashCpp's synthesized copy constructor does not copy all elements of an array

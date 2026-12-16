@@ -1568,6 +1568,32 @@ ParseResult Parser::parse_typedef_declaration() {
 		AccessSpecifier current_access = AccessSpecifier::Public;
 
 		while (!peek().is_eof() && peek() != "}"_tok) {
+			// A constructor is announced by the injected-class-name followed by '('.
+			// Recognize it before parse_type_specifier() would consume the class name
+			// as a member type; the shared helper handles parameters, `= default`,
+			// `= delete`, initializer lists and delayed bodies exactly like a
+			// normal class member declaration.
+			{
+				SaveHandle ctor_probe = save_token_position();
+				ExprId ctor_explicit_condition{};
+				FlashCpp::MemberLeadingSpecifiers ctor_specs = parse_member_leading_specifiers(&ctor_explicit_condition);
+				const bool is_constructor = !peek().is_eof() &&
+					peek_info().type() == Token::Type::Identifier &&
+					peek_info().value() == StringTable::getStringView(struct_name_for_typedef) &&
+					peek_info(1).kind() == "("_tok;
+				if (is_constructor) {
+					discard_saved_token(ctor_probe);
+					ParseResult ctor_result = parseConstructorMemberDeclaration(
+						struct_ref, *struct_info, struct_name_for_typedef, struct_name_for_typedef,
+						current_access, ctor_specs, ctor_explicit_condition, true);
+					if (ctor_result.is_error()) {
+						return ctor_result;
+					}
+					continue;
+				}
+				restore_token_position(ctor_probe);
+			}
+
 			// Check for anonymous union/struct (union { ... };)
 			if (peek().is_keyword() &&
 				(peek() == "union"_tok || peek() == "struct"_tok)) {

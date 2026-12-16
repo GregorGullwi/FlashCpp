@@ -4305,6 +4305,18 @@ private:
 		TypeIndex self_type_index, int size_in_bits, StringHandle qualified_struct_name, const Token& name_token);
 	void createImplicitMoveAssignmentOperator(StructTypeInfo& struct_info, StructDeclarationNode* struct_ref,
 		TypeIndex self_type_index, int size_in_bits, StringHandle qualified_struct_name, const Token& name_token);
+	// Parse a constructor declaration inside a class body. Shared by the normal
+	// class member loop and the typedef inline struct/union member loop so both
+	// paths agree on `= default`, `= delete`, initializer lists and delayed bodies.
+	ParseResult parseConstructorMemberDeclaration(
+		StructDeclarationNode& struct_ref,
+		StructTypeInfo& struct_info,
+		StringHandle struct_name,
+		StringHandle qualified_struct_name,
+		AccessSpecifier current_access,
+		FlashCpp::MemberLeadingSpecifiers member_specs,
+		ExprId member_explicit_condition,
+		bool register_with_struct_info);
 	// Synthesize C++20 implicit special members for a class that has no user-declared
 	// constructors/assignment/destructor yet (e.g. typedef struct/union { ... } Alias).
 	void synthesize_implicit_special_members_for_aggregate(

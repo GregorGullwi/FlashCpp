@@ -2450,277 +2450,26 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 			continue;
 		}
 
-		// Check for constructor (identifier matching struct name followed by '(')
-		// Save position BEFORE checking to allow restoration if not a constructor
-		SaveHandle saved_pos = save_token_position();
-		if (!peek().is_eof() && peek_info().type() == Token::Type::Identifier &&
-			peek_info().value() == struct_name) {
-			// Look ahead to see if this is a constructor (next token is '(')
-			// We need to consume the struct name token and check the next token
-			auto name_token_opt = advance();
-			Token ctor_name_token = name_token_opt; // Copy the token to keep it alive
-			std::string_view ctor_name = ctor_name_token.value(); // Get the string_view from the token
-
-			if (peek() == "("_tok) {
-				// Discard saved position since we're using this as a constructor
-				discard_saved_token(saved_pos);
-				// This is a constructor
-				// Use qualified_struct_name for nested classes so the member function references the correct type
-				auto [ctor_node, ctor_ref] = emplace_node_ref<ConstructorDeclarationNode>(qualified_struct_name, StringTable::getOrInternStringHandle(ctor_name));
-
-				// Parse parameters using unified parameter list parsing (Phase 1)
-				FlashCpp::ParsedParameterList params;
-				auto param_result = parse_parameter_list(params);
-				if (param_result.is_error()) {
-					return param_result;
-				}
-
-				// Apply parsed parameters to the constructor
-				for (const auto& param : params.parameters) {
-					ctor_ref.add_parameter_node(param);
-				}
-				ctor_ref.set_is_variadic(params.is_variadic);
-
-				// Apply specifiers from member_specs
-				ctor_ref.set_explicit(member_specs & FlashCpp::MLS_Explicit);
-				ctor_ref.set_explicit_condition(member_explicit_condition);
-				ctor_ref.set_constexpr(member_specs & FlashCpp::MLS_Constexpr);
-				ctor_ref.set_is_inline(member_specs & FlashCpp::MLS_Inline);
-
-				// Enter a temporary scope for parsing the initializer list (Phase 3: RAII)
-				// This allows the initializer expressions to reference the constructor parameters
-				FlashCpp::SymbolTableScope ctor_scope(ScopeType::Function);
-
-				// Add parameters to symbol table so they can be referenced in the initializer list
-				for (const auto& param : ctor_ref.parameter_nodes()) {
-					if (param.is<DeclarationNode>()) {
-						const auto& param_decl_node = param.as<DeclarationNode>();
-						const Token& param_token = param_decl_node.identifier_token();
-						gSymbolTable.insert(param_token.value(), param);
-					}
-				}
-
-				// Parse exception specifier (noexcept or throw()) before initializer list
-				ParseResult exception_specifier_result = parse_constructor_exception_specifier(ctor_ref, ctor_ref.parameter_nodes());
-				if (exception_specifier_result.is_error()) {
-					return exception_specifier_result;
-				}
-
-				// Handle trailing requires clause: pair() requires constraint : first(), second() { }
-				// Skip the constraint expression (we don't enforce constraints yet, but need to parse them)
-				if (peek() == "requires"_tok) {
-					advance(); // consume 'requires'
-
-					// Skip the constraint expression by counting balanced brackets/parens
-					// The constraint expression ends before ':', '{', or ';'
-					int paren_depth = 0;
-					int angle_depth = 0;
-					while (!peek().is_eof()) {
-						std::string_view tok_val = peek_info().value();
-
-						// Track nested brackets
-						if (tok_val == "(")
-							paren_depth++;
-						else if (tok_val == ")")
-							paren_depth--;
-						else
-							update_angle_depth(tok_val, angle_depth);
-
-						// At top level, check for end of constraint
-						if (paren_depth == 0 && angle_depth == 0) {
-							// Initializer list, body, declaration end, or = default/delete
-							if (tok_val == ":" || tok_val == "{" || tok_val == ";" || tok_val == "=") {
-								break;
-							}
-						}
-
-						advance();
-					}
-				}
-
-				// Skip GCC __attribute__ between exception specifier and initializer list
-				// e.g. polymorphic_allocator(memory_resource* __r) noexcept __attribute__((__nonnull__)) : _M_resource(__r) { }
-				skip_gcc_attributes();
-
-				// Check for function-try-block constructor: 'try' before ':' or '{'
-				// e.g. Foo() try : m(1) { body } catch(...) { ... }
-				bool has_function_try = peek() == "try"_tok;
-				if (has_function_try) {
-					advance(); // consume 'try'
-				}
-
-				// Check for member initializer list (: Base(args), member(value), ...)
-				// For delayed parsing, save the position and skip it
-				SaveHandle initializer_list_start;
-				bool has_initializer_list = false;
-				if (peek() == ":"_tok) {
-					// Save position before consuming ':'
-					initializer_list_start = save_token_position();
-					has_initializer_list = true;
-
-					advance(); // consume ':'
-
-					// Skip initializers until we hit '{' or ';' by counting parentheses/braces
-					while (!peek().is_eof() &&
-						   peek() != "{"_tok &&
-						   peek() != ";"_tok) {
-						// Skip initializer name (may be namespace-qualified: std::optional<_Tp>{...})
-						advance();
-
-						// Handle namespace-qualified base class names: ns::Class or std::optional
-						skip_qualified_name_parts();
-
-						// Skip template arguments if present: Base<T>(...)
-						if (peek() == "<"_tok) {
-							skip_template_arguments();
-						}
-
-						// Expect '(' or '{'
-						if (peek() == "("_tok) {
-							skip_balanced_parens();
-						} else if (peek() == "{"_tok) {
-							skip_balanced_braces();
-						} else {
-							return ParseResult::error("Expected '(' or '{' after initializer name", peek_info());
-						}
-
-						// Check for comma (more initializers) or '{'/';' (end of initializer list)
-						if (peek() == ","_tok) {
-							advance(); // consume ','
-						} else {
-							// No comma, so we expect '{' or ';' next
-							break;
-						}
-					}
-				}
-
-				// Check for = default or = delete
-				bool is_defaulted = false;
-				bool is_deleted = false;
-				if (peek() == "="_tok) {
-					advance(); // consume '='
-
-					if (peek().is_keyword()) {
-						if (peek() == "default"_tok) {
-							advance(); // consume 'default'
-							is_defaulted = true;
-
-							// Expect ';'
-							if (!consume(";"_tok)) {
-								// ctor_scope automatically exits scope on return
-								return ParseResult::error("Expected ';' after '= default'", peek_info());
-							}
-
-							// Mark as implicit (same behavior as compiler-generated).
-							// First-declaration `= default` is implicitly inline ([dcl.fct.def.default]).
-							ctor_ref.set_is_implicit(true);
-							ctor_ref.set_is_explicitly_defaulted(true);
-							ctor_ref.set_was_defaulted_on_first_declaration(true);
-							ctor_ref.set_is_inline(true);
-
-							// Create an empty block for the constructor body
-							auto [block_node, block_ref] = create_node_ref(BlockNode());
-							// Generate mangled name for the constructor
-							NameMangling::MangledName mangled = NameMangling::generateMangledNameFromNode(
-								ctor_ref,
-								{},
-								NameMangling::ConstructorVariant::Complete);
-							ctor_ref.set_mangled_name(mangled.view());
-							ctor_ref.set_definition(block_node);
-
-							// ctor_scope automatically exits scope when leaving this branch
-						} else if (peek() == "delete"_tok) {
-							advance(); // consume 'delete'
-							is_deleted = true;
-
-							// Expect ';'
-							if (!consume(";"_tok)) {
-								// ctor_scope automatically exits scope on return
-								return ParseResult::error("Expected ';' after '= delete'", peek_info());
-							}
-
-							// Track deleted constructors to prevent their use
-							if (struct_info) {
-								const DeletedConstructorFlags deleted_kind = classifyDeletedSpecialConstructor(
-									params.parameters, StringTable::getStringView(struct_name), StringTable::getStringView(qualified_struct_name));
-								struct_info->markConstructorDeleted(deleted_kind);
-								struct_info->deleted_constructors.push_back({&ctor_ref, current_access, deleted_kind});
-							}
-
-							// ctor_scope automatically exits scope on continue
-							continue; // Don't add deleted constructor to struct
-						} else {
-							// ctor_scope automatically exits scope on return
-							return ParseResult::error("Expected 'default' or 'delete' after '='", peek_info());
-						}
-					} else {
-						// ctor_scope automatically exits scope on return
-						return ParseResult::error("Expected 'default' or 'delete' after '='", peek_info());
-					}
-				}
-
-				// Parse constructor body if present (and not defaulted/deleted)
-				if (!is_defaulted && !is_deleted && (peek() == "{"_tok || has_function_try)) {
-					// In-class constructor definition is implicitly inline.
-					ctor_ref.set_is_inline(true);
-					// DELAYED PARSING: Save the current position.
-					// If has_function_try, 'try' was already consumed so peek() is at '{'.
-					// We save here at '{', then skip the body and any catch clauses.
-					SaveHandle body_start = save_token_position();
-
-					// Look up the struct type
-					auto type_it = getTypesByNameMap().find(struct_name);
-					TypeIndex struct_type_index{};
-					if (type_it != getTypesByNameMap().end()) {
-						struct_type_index = type_it->second->type_index_;
-					}
-
-					// Skip over the constructor body
-					skip_balanced_braces();
-
-					// If a function-try-block, also skip all following catch clauses
-					if (has_function_try) {
-						skip_catch_clauses();
-					}
-
-					// Dismiss the RAII scope guard - we'll re-enter when parsing the delayed body
-					ctor_scope.dismiss();
-					gSymbolTable.exit_scope();
-
-					// Record this for delayed parsing
-					delayed_function_bodies_.push_back({
-						nullptr, // func_node (not used for constructors)
-						body_start,
-						initializer_list_start, // Save position of initializer list
-						struct_name,
-						struct_type_index,
-						&struct_ref,
-						has_initializer_list, // Flag if initializer list exists
-						true, // is_constructor
-						false, // is_destructor
-						&ctor_ref, // ctor_node
-						nullptr, // dtor_node
-						currentTemplateParamNames(), // template_param_names (class template params needed for NTTP in body)
-						false, // is_member_function_template
-						false, // is_free_function
-						has_function_try, // has_function_try
-					});
-				} else if (!is_defaulted && !is_deleted && !consume(";"_tok)) {
-					// No constructor body - ctor_scope automatically exits scope on return
-					return ParseResult::error("Expected '{', ';', '= default', or '= delete' after constructor declaration", peek_info());
-				}
-				// For all other cases, ctor_scope automatically exits scope at end of block
-
-				// Add constructor to struct
-				struct_ref.add_constructor(ctor_node, current_access);
-				continue;
-			} else {
-				// Not a constructor, restore position and parse as normal member
-				restore_token_position(saved_pos);
+		// Check for constructor (identifier matching struct name followed by '(').
+		// The shared helper also serves typedef inline struct/union bodies.
+		{
+			SaveHandle ctor_probe = save_token_position();
+			bool is_constructor = false;
+			if (!peek().is_eof() && peek_info().type() == Token::Type::Identifier &&
+				peek_info().value() == struct_name) {
+				advance();
+				is_constructor = peek() == "("_tok;
 			}
-		} else {
-			// Token doesn't match struct name, discard saved position
-			discard_saved_token(saved_pos);
+			restore_token_position(ctor_probe);
+			if (is_constructor) {
+				ParseResult ctor_result = parseConstructorMemberDeclaration(
+					struct_ref, *struct_info, struct_name, qualified_struct_name,
+					current_access, member_specs, member_explicit_condition, false);
+				if (ctor_result.is_error()) {
+					return ctor_result;
+				}
+				continue;
+			}
 		}
 
 		// Check for 'virtual' keyword (for virtual destructors and virtual member functions)
@@ -6233,20 +5982,288 @@ ParseResult Parser::parse_template_friend_declaration(StructDeclarationNode& str
 	return saved_position.success(friend_node);
 }
 
+ParseResult Parser::parseConstructorMemberDeclaration(
+	StructDeclarationNode& struct_ref,
+	StructTypeInfo& struct_info,
+	StringHandle struct_name,
+	StringHandle qualified_struct_name,
+	AccessSpecifier current_access,
+	FlashCpp::MemberLeadingSpecifiers member_specs,
+	ExprId member_explicit_condition,
+	bool register_with_struct_info) {
+	// Caller has already matched the injected-class-name followed by '('.
+	Token ctor_name_token = advance();
+	std::string_view ctor_name = ctor_name_token.value();
+	if (peek() != "("_tok) {
+		throw InternalError("Constructor member parse reached without an opening parenthesis");
+	}
+
+	// Use qualified_struct_name for nested classes so the member function references the correct type
+	auto [ctor_node, ctor_ref] = emplace_node_ref<ConstructorDeclarationNode>(qualified_struct_name, StringTable::getOrInternStringHandle(ctor_name));
+
+	// Parse parameters using unified parameter list parsing (Phase 1)
+	FlashCpp::ParsedParameterList params;
+	auto param_result = parse_parameter_list(params);
+	if (param_result.is_error()) {
+		return param_result;
+	}
+
+	// Apply parsed parameters to the constructor
+	for (const auto& param : params.parameters) {
+		ctor_ref.add_parameter_node(param);
+	}
+	ctor_ref.set_is_variadic(params.is_variadic);
+
+	// Apply specifiers from member_specs
+	ctor_ref.set_explicit(member_specs & FlashCpp::MLS_Explicit);
+	ctor_ref.set_explicit_condition(member_explicit_condition);
+	ctor_ref.set_constexpr(member_specs & FlashCpp::MLS_Constexpr);
+	ctor_ref.set_is_inline(member_specs & FlashCpp::MLS_Inline);
+
+	// Enter a temporary scope for parsing the initializer list (Phase 3: RAII)
+	// This allows the initializer expressions to reference the constructor parameters
+	FlashCpp::SymbolTableScope ctor_scope(ScopeType::Function);
+
+	// Add parameters to symbol table so they can be referenced in the initializer list
+	for (const auto& param : ctor_ref.parameter_nodes()) {
+		if (param.is<DeclarationNode>()) {
+			const auto& param_decl_node = param.as<DeclarationNode>();
+			const Token& param_token = param_decl_node.identifier_token();
+			gSymbolTable.insert(param_token.value(), param);
+		}
+	}
+
+	// Parse exception specifier (noexcept or throw()) before initializer list
+	ParseResult exception_specifier_result = parse_constructor_exception_specifier(ctor_ref, ctor_ref.parameter_nodes());
+	if (exception_specifier_result.is_error()) {
+		return exception_specifier_result;
+	}
+
+	// Handle trailing requires clause: pair() requires constraint : first(), second() { }
+	// Skip the constraint expression (we don't enforce constraints yet, but need to parse them)
+	if (peek() == "requires"_tok) {
+		advance(); // consume 'requires'
+
+		// Skip the constraint expression by counting balanced brackets/parens
+		// The constraint expression ends before ':', '{', or ';'
+		int paren_depth = 0;
+		int angle_depth = 0;
+		while (!peek().is_eof()) {
+			std::string_view tok_val = peek_info().value();
+
+			// Track nested brackets
+			if (tok_val == "(")
+				paren_depth++;
+			else if (tok_val == ")")
+				paren_depth--;
+			else
+				update_angle_depth(tok_val, angle_depth);
+
+			// At top level, check for end of constraint
+			if (paren_depth == 0 && angle_depth == 0) {
+				// Initializer list, body, declaration end, or = default/delete
+				if (tok_val == ":" || tok_val == "{" || tok_val == ";" || tok_val == "=") {
+					break;
+				}
+			}
+
+			advance();
+		}
+	}
+
+	// Skip GCC __attribute__ between exception specifier and initializer list
+	// e.g. polymorphic_allocator(memory_resource* __r) noexcept __attribute__((__nonnull__)) : _M_resource(__r) { }
+	skip_gcc_attributes();
+
+	// Check for function-try-block constructor: 'try' before ':' or '{'
+	// e.g. Foo() try : m(1) { body } catch(...) { ... }
+	bool has_function_try = peek() == "try"_tok;
+	if (has_function_try) {
+		advance(); // consume 'try'
+	}
+
+	// Check for member initializer list (: Base(args), member(value), ...)
+	// For delayed parsing, save the position and skip it
+	SaveHandle initializer_list_start;
+	bool has_initializer_list = false;
+	if (peek() == ":"_tok) {
+		// Save position before consuming ':'
+		initializer_list_start = save_token_position();
+		has_initializer_list = true;
+
+		advance(); // consume ':'
+
+		// Skip initializers until we hit '{' or ';' by counting parentheses/braces
+		while (!peek().is_eof() &&
+			   peek() != "{"_tok &&
+			   peek() != ";"_tok) {
+			// Skip initializer name (may be namespace-qualified: std::optional<_Tp>{...})
+			advance();
+
+			// Handle namespace-qualified base class names: ns::Class or std::optional
+			skip_qualified_name_parts();
+
+			// Skip template arguments if present: Base<T>(...)
+			if (peek() == "<"_tok) {
+				skip_template_arguments();
+			}
+
+			// Expect '(' or '{'
+			if (peek() == "("_tok) {
+				skip_balanced_parens();
+			} else if (peek() == "{"_tok) {
+				skip_balanced_braces();
+			} else {
+				return ParseResult::error("Expected '(' or '{' after initializer name", peek_info());
+			}
+
+			// Check for comma (more initializers) or '{'/';' (end of initializer list)
+			if (peek() == ","_tok) {
+				advance(); // consume ','
+			} else {
+				// No comma, so we expect '{' or ';' next
+				break;
+			}
+		}
+	}
+
+	// Check for = default or = delete
+	bool is_defaulted = false;
+	bool is_deleted = false;
+	if (peek() == "="_tok) {
+		advance(); // consume '='
+
+		if (peek().is_keyword()) {
+			if (peek() == "default"_tok) {
+				advance(); // consume 'default'
+				is_defaulted = true;
+
+				// Expect ';'
+				if (!consume(";"_tok)) {
+					// ctor_scope automatically exits scope on return
+					return ParseResult::error("Expected ';' after '= default'", peek_info());
+				}
+
+				// Mark as implicit (same behavior as compiler-generated).
+				// First-declaration `= default` is implicitly inline ([dcl.fct.def.default]).
+				ctor_ref.set_is_implicit(true);
+				ctor_ref.set_is_explicitly_defaulted(true);
+				ctor_ref.set_was_defaulted_on_first_declaration(true);
+				ctor_ref.set_is_inline(true);
+
+				// Create an empty block for the constructor body
+				auto [block_node, block_ref] = create_node_ref(BlockNode());
+				// Generate mangled name for the constructor
+				NameMangling::MangledName mangled = NameMangling::generateMangledNameFromNode(
+					ctor_ref,
+					{},
+					NameMangling::ConstructorVariant::Complete);
+				ctor_ref.set_mangled_name(mangled.view());
+				ctor_ref.set_definition(block_node);
+
+				// ctor_scope automatically exits scope when leaving this branch
+			} else if (peek() == "delete"_tok) {
+				advance(); // consume 'delete'
+				is_deleted = true;
+
+				// Expect ';'
+				if (!consume(";"_tok)) {
+					// ctor_scope automatically exits scope on return
+					return ParseResult::error("Expected ';' after '= delete'", peek_info());
+				}
+
+				// Track deleted constructors to prevent their use
+				const DeletedConstructorFlags deleted_kind = classifyDeletedSpecialConstructor(
+					params.parameters, StringTable::getStringView(struct_name), StringTable::getStringView(qualified_struct_name));
+				struct_info.markConstructorDeleted(deleted_kind);
+				struct_info.deleted_constructors.push_back({&ctor_ref, current_access, deleted_kind});
+
+				// Don't add deleted constructor to struct; ctor_scope exits scope on return
+				return ParseResult::success();
+			} else {
+				// ctor_scope automatically exits scope on return
+				return ParseResult::error("Expected 'default' or 'delete' after '='", peek_info());
+			}
+		} else {
+			// ctor_scope automatically exits scope on return
+			return ParseResult::error("Expected 'default' or 'delete' after '='", peek_info());
+		}
+	}
+
+	// Parse constructor body if present (and not defaulted/deleted)
+	if (!is_defaulted && !is_deleted && (peek() == "{"_tok || has_function_try)) {
+		// In-class constructor definition is implicitly inline.
+		ctor_ref.set_is_inline(true);
+		// DELAYED PARSING: Save the current position.
+		// If has_function_try, 'try' was already consumed so peek() is at '{'.
+		// We save here at '{', then skip the body and any catch clauses.
+		SaveHandle body_start = save_token_position();
+
+		// Look up the struct type
+		auto type_it = getTypesByNameMap().find(struct_name);
+		TypeIndex struct_type_index{};
+		if (type_it != getTypesByNameMap().end()) {
+			struct_type_index = type_it->second->type_index_;
+		}
+
+		// Skip over the constructor body
+		skip_balanced_braces();
+
+		// If a function-try-block, also skip all following catch clauses
+		if (has_function_try) {
+			skip_catch_clauses();
+		}
+
+		// Dismiss the RAII scope guard - we'll re-enter when parsing the delayed body
+		ctor_scope.dismiss();
+		gSymbolTable.exit_scope();
+
+		// Record this for delayed parsing
+		delayed_function_bodies_.push_back({
+			nullptr, // func_node (not used for constructors)
+			body_start,
+			initializer_list_start, // Save position of initializer list
+			struct_name,
+			struct_type_index,
+			&struct_ref,
+			has_initializer_list, // Flag if initializer list exists
+			true, // is_constructor
+			false, // is_destructor
+			&ctor_ref, // ctor_node
+			nullptr, // dtor_node
+			currentTemplateParamNames(), // template_param_names (class template params needed for NTTP in body)
+			false, // is_member_function_template
+			false, // is_free_function
+			has_function_try, // has_function_try
+		});
+	} else if (!is_defaulted && !is_deleted && !consume(";"_tok)) {
+		// No constructor body - ctor_scope automatically exits scope on return
+		return ParseResult::error("Expected '{', ';', '= default', or '= delete' after constructor declaration", peek_info());
+	}
+	// For all other cases, ctor_scope automatically exits scope at end of block
+
+	// Add constructor to struct
+	struct_ref.add_constructor(ctor_node, current_access);
+	if (register_with_struct_info) {
+		struct_info.addConstructor(ctor_node, current_access);
+	}
+	return ParseResult::success();
+}
+
 void Parser::synthesize_implicit_special_members_for_aggregate(
 	StructTypeInfo& struct_info,
 	StructDeclarationNode& struct_ref,
 	TypeIndex struct_type_index,
 	StringHandle qualified_struct_name,
 	const Token& name_token) {
-	// Typedef inline struct/union bodies do not parse member functions, so there are
-	// never user-declared special members here. Still honor C++20 rules and skip
+	// Typedef inline struct/union bodies now parse constructors, so a user may
+	// declare special members here. Mirror normal class synthesis and skip
 	// during class-template pattern parsing (instantiation synthesizes later).
 	if (parsing_template_class_) {
 		return;
 	}
 
-	{
+	if (!struct_info.hasUserDeclaredConstructor()) {
 		auto [default_ctor_node, default_ctor_ref] = emplace_node_ref<ConstructorDeclarationNode>(
 			qualified_struct_name,
 			qualified_struct_name);
@@ -6257,13 +6274,11 @@ void Parser::synthesize_implicit_special_members_for_aggregate(
 		struct_ref.add_constructor(default_ctor_node, AccessSpecifier::Public);
 	}
 
-	// Keep the complete-class hook here for when typedef inline bodies can hold
-	// member declarations. Today this parser path rejects a `= default` copy
-	// with "Expected declarator", so no explicit defaulted declaration reaches
-	// this call; see docs/KNOWN_ISSUES.md for the follow-up.
+	// Every constructor of the aggregate is registered above, so the complete-class
+	// classifier can decide each explicitly defaulted copy from its own referent cv.
 	markDefaultedCopyConstructorsDeleted(struct_info);
 
-	{
+	if (!struct_info.findCopyConstructor() && !struct_info.findMoveConstructor()) {
 		auto [copy_ctor_node, copy_ctor_ref] = emplace_node_ref<ConstructorDeclarationNode>(
 			qualified_struct_name,
 			qualified_struct_name);
@@ -6285,7 +6300,7 @@ void Parser::synthesize_implicit_special_members_for_aggregate(
 		struct_ref.add_constructor(copy_ctor_node, AccessSpecifier::Public);
 	}
 
-	{
+	if (!struct_info.findCopyAssignmentOperator() && !struct_info.findMoveAssignmentOperator()) {
 		auto return_type_node = emplace_node<TypeSpecifierNode>(
 			struct_type_index.withCategory(TypeCategory::Struct),
 			struct_info.sizeInBits().value,
@@ -6320,7 +6335,7 @@ void Parser::synthesize_implicit_special_members_for_aggregate(
 		struct_ref.add_operator_overload(OverloadableOperator::CopyAssign, func_node, AccessSpecifier::Public);
 	}
 
-	{
+	if (!struct_info.hasUserDeclaredConstructor() && !struct_info.hasCopyAssignmentOperator() && !struct_info.hasMoveAssignmentOperator()) {
 		auto [move_ctor_node, move_ctor_ref] = emplace_node_ref<ConstructorDeclarationNode>(
 			qualified_struct_name,
 			qualified_struct_name);
@@ -6341,7 +6356,7 @@ void Parser::synthesize_implicit_special_members_for_aggregate(
 		struct_ref.add_constructor(move_ctor_node, AccessSpecifier::Public);
 	}
 
-	{
+	if (!struct_info.hasUserDeclaredConstructor() && !struct_info.findMoveConstructor() && !struct_info.hasCopyAssignmentOperator()) {
 		auto return_type_node = emplace_node<TypeSpecifierNode>(
 			struct_type_index.withCategory(TypeCategory::Struct),
 			struct_info.sizeInBits().value,
