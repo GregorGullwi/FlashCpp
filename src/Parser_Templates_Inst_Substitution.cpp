@@ -843,9 +843,9 @@ std::string_view Parser::getClassTemplateInstanceKeyStem(std::string_view templa
 	// TemplateDeclTable conflates those primaries and the conflict checks below
 	// cannot see them. Keep the owner-qualified spelling in the generated label
 	// so two member-owned specializations cannot share one type-map row. The
-	// qualified spelling is a label only: canonical memberTemplateSpecialization
-	// identity (member TemplateDeclId + converted argument links + owning
-	// specialization TypeId) still decides lookup, selection and caching.
+	// qualified spelling is a label only: canonical identity decides lookup,
+	// selection and equality where keyable; for identity-less member-owned
+	// requests this label only disambiguates the flat instantiation cache key.
 	if (separator != std::string_view::npos) {
 		const StringHandle owner_handle = StringTable::getOrInternStringHandle(template_name.substr(0, separator));
 		if (const TypeInfo* owner_type = findTypeByName(owner_handle);

@@ -3,15 +3,16 @@
 // member arguments used to share one unqualified `Inner$hash` type-map row, so
 // `Outer<1>::Inner<int>::tag` and `Outer<2>::Inner<int>::tag` collapsed. The
 // generated label is now owner-qualified when the enclosing owner is a concrete
-// class-template specialization; canonical memberTemplateSpecialization identity
-// (member TemplateDeclId + converted argument links + enclosing owner TypeId)
-// still decides lookup, selection, equality and caching.
+// class-template specialization. Canonical identity decides lookup, selection
+// and equality where keyable; for identity-less member-owned requests this label
+// only disambiguates the flat instantiation cache key.
 //
-// NON-VACUITY: before the owner-qualified label, `second_owner` resolved to the
-// first specialization's value and the static_asserts below failed. Restoring
-// the bare `Inner$hash` stem for a specialization owner makes this test fail.
-// Keep the same member spelling and argument shape in both specializations:
-// varying them would hide the collision this regression protects.
+// NON-VACUITY: in a temporary bypass build that removed only the concrete-owner
+// early return in getClassTemplateInstanceKeyStem, `second_owner` resolved to 11
+// (the first specialization's tag) instead of 22 and the first static_assert
+// below failed; with the early return present `second_owner` is 22. Keep the
+// same member spelling and argument shape in both specializations: varying them
+// would hide the collision this regression protects.
 struct Wide {
 	long long big;
 	unsigned short small;
