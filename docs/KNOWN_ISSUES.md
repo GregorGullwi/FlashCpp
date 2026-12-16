@@ -111,11 +111,16 @@ arguments. The process-global `gTemplateRegistry` still stores `SpecializationKe
 argument projections; it never holds a context-local `TypeId`. A keyable request writes neither flat
 mirror: completion and cycle state are context-owned, and a keyable exact specialization is published
 only to `ContextSpecializationRegistry` (a flat `SpecializationKey` is written only when no canonical key
-can be published). The class-template instantiation cache treats a canonical miss as authoritative. The
-remaining boundary-6 work is to migrate the flat readers that still need compatibility entries, retire
-all flat storage so `TemplateRegistry::specializations_`, `instantiations_`, `InstantiationQueue` and
-`TemplateDeclTable` can go away, and remove the generated `$hash`/`$pattern` names that can still collide
-for same-spelled, same-argument specializations.
+can be published). The class-template instantiation cache treats a canonical miss as authoritative.
+The process-global `InstantiationQueue` and its flat `InstantiationKey` are now deleted: cycle state for
+requests that cannot publish identity (unresolved primaries, packs, dependent arguments, template-owned
+names, unbound concrete values, structurally modified declarators and omitted default arguments) is a
+journaled flat-key in-flight set inside `ContextSpecializationRegistry`, so a speculative entry or exit
+rolls back and two frontends never share a marker. The dead completion/failure queue had no reader and
+was removed with it. The remaining boundary-6 work is to migrate the flat readers that still need
+compatibility entries, retire `TemplateRegistry::specializations_`, `instantiations_` and the flat
+`TemplateDeclTable` keys, and remove the generated `$hash`/`$pattern` names that can still collide for
+same-spelled, same-argument specializations.
 
 Bounded gaps that remain:
 
@@ -225,9 +230,11 @@ Remaining low-priority follow-ups:
   rebuilds every `pointer_depth` level with its per-level cv, so the declaration registry keeps
   `identity<int*>` distinct from `identity<int>`; a native regression publishes both through the
   registry. The cache-side structural guard is unchanged and architecture-checked. A canonical miss does
-  not fall through to the flat `instantiations_` entry for keyable requests, and those requests use a
-  context-owned in-flight set instead of `gInstantiationQueue`. Retiring the remaining flat storage and
-  queue compatibility path still belongs to boundary 6.
+  not fall through to the flat `instantiations_` entry for keyable requests. Both keyable and unkeyable
+  requests now use context-owned in-flight sets; the retired `gInstantiationQueue` had no remaining
+  reader. Retiring the flat `specializations_`/`instantiations_` storage still belongs to boundary 6;
+  `tests/architecture/flat_template_storage_inventory.tsv` ratchets every remaining read or write with
+  a `boundary6-specialization-identity` removal target.
 - The reversed-order instantiation-cache source regression
   `test_instantiation_identity_cache_order_ret0.cpp` publishes the second same-spelled primary after the
   first request and varies the argument across the two namespaces, so removing the canonical cache lookup

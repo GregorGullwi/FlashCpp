@@ -11,7 +11,6 @@
 #include "ChunkedAnyVector.h"
 #include "InlineVector.h"
 #include "TemplateRegistry.h"  // Includes ConceptRegistry as well
-#include "InstantiationQueue.h"
 #include "TemplateEngine.h"
 #include <string>
 #include <fstream>

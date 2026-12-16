@@ -15,7 +15,6 @@
 #include "ExpressionSubstitutor.h"
 #include "OverloadResolution.h"
 #include "TypeTraitEvaluator.h"
-#include "InstantiationQueue.h"
 #include "ParserTemplateClassShared.h"
 #include "AstTraversal.h"
 #include "TemplateEnvironment.h"

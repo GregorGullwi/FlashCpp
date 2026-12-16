@@ -13,7 +13,6 @@
 #include "TypeTraitEvaluator.h"
 #include "TemplateInstantiationHelper.h"
 #include "LazyMemberResolver.h"
-#include "InstantiationQueue.h"
 #include "RebindStaticMemberAst.h"
 #include "SemanticAnalysis.h"
 #include "Parser_FunctionTypeHelpers.h"

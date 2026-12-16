@@ -12,7 +12,6 @@
 #include "ExpressionSubstitutor.h"
 #include "OverloadResolution.h"
 #include "TypeTraitEvaluator.h"
-#include "InstantiationQueue.h"
 #include "MigrationStats.h"
 #include "ParserTemplateClassShared.h"
 #include "AstTraversal.h"
@@ -230,25 +229,31 @@ static bool canUseRawClassTemplateCacheKey(const TemplateClassDeclarationNode* p
 
 // RAII cycle guard for one class-template instantiation. A request whose
 // primary and arguments publish a canonical specialization identity uses the
-// context-owned in-flight set keyed by that TypeId; the process-global
-// InstantiationQueue remains only the compatibility path for requests that
-// cannot publish one. Completion is recorded by the context-owned instantiation
-// map, so a keyable request no longer writes a spelling/TypeIndex result into
-// the global queue either. A context-local TypeId never enters global state.
+// context-owned in-flight set keyed by that TypeId. A request that cannot
+// publish one uses the context-owned flat-key in-flight set: its spelling and
+// flat argument projections stay inside this frontend, never in process-global
+// state. Completion is the context-owned instantiation entry; neither path
+// records a spelling/TypeIndex result in a global queue.
 class ScopedClassTemplateInstantiationCycle {
 public:
-	ScopedClassTemplateInstantiationCycle(std::optional<TypeId> canonical_key, FlashCpp::InstantiationKey flat_key)
+	ScopedClassTemplateInstantiationCycle(std::optional<TypeId> canonical_key, FlashCpp::FlatClassTemplateCycleKey flat_key)
 		: canonical_key_(canonical_key), flat_key_(std::move(flat_key)) {
+		ContextSpecializationRegistry& registry = requireFrontendContext().specializationIdentities();
 		if (canonical_key_) {
-			active_ = requireFrontendContext().specializationIdentities().beginInstantiation(*canonical_key_);
+			active_ = registry.beginInstantiation(*canonical_key_);
 		} else {
-			flat_guard_.emplace(FlashCpp::gInstantiationQueue, flat_key_);
-			active_ = flat_guard_->isActive();
+			active_ = registry.beginFlatInstantiation(flat_key_);
 		}
 	}
 	~ScopedClassTemplateInstantiationCycle() {
-		if (canonical_key_ && active_) {
-			requireFrontendContext().specializationIdentities().endInstantiation(*canonical_key_);
+		ContextSpecializationRegistry& registry = requireFrontendContext().specializationIdentities();
+		if (!active_) {
+			return;
+		}
+		if (canonical_key_) {
+			registry.endInstantiation(*canonical_key_);
+		} else {
+			registry.endFlatInstantiation(flat_key_);
 		}
 	}
 	ScopedClassTemplateInstantiationCycle(const ScopedClassTemplateInstantiationCycle&) = delete;
@@ -256,16 +261,9 @@ public:
 	bool active() const {
 		return active_;
 	}
-	void markComplete(TypeIndex type) {
-		if (!canonical_key_) {
-			FlashCpp::gInstantiationQueue.markComplete(flat_key_, type);
-			flat_guard_->dismiss();
-		}
-	}
 private:
 	std::optional<TypeId> canonical_key_;
-	FlashCpp::InstantiationKey flat_key_;
-	std::optional<FlashCpp::InstantiationQueue::InProgressGuard> flat_guard_;
+	FlashCpp::FlatClassTemplateCycleKey flat_key_;
 	bool active_ = false;
 };
 
@@ -2136,11 +2134,11 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 	}
 
 	// Cycle detection uses the canonical specialization identity when the
-	// request can publish one. The process-global flat key is used only on the
-	// compatibility path so a context-local TypeId never reaches global state.
-	FlashCpp::InstantiationKey inst_key = cache.identity ? FlashCpp::InstantiationKey{}
-		: FlashCpp::InstantiationQueue::makeKey(template_name, lookup_args);
-	ScopedClassTemplateInstantiationCycle cycle_guard(cache.identity, std::move(inst_key));
+	// request can publish one. The flat compatibility key stays inside the
+	// owning context so no spelling/TypeIndex projection reaches global state.
+	FlashCpp::FlatClassTemplateCycleKey flat_key = cache.identity ? FlashCpp::FlatClassTemplateCycleKey{}
+		: FlashCpp::makeFlatClassTemplateCycleKey(template_name, lookup_args);
+	ScopedClassTemplateInstantiationCycle cycle_guard(cache.identity, std::move(flat_key));
 	if (!cycle_guard.active()) {
 		FLASH_LOG_FORMAT(Templates, Warning, "Class template instantiation cycle detected for '{}'", template_name);
 		// Re-entering the same specialization while its outer instantiation is still
@@ -6297,10 +6295,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				FLASH_LOG(Templates, Trace, "Deferred static_assert passed during template instantiation");
 			}
 
-			// Completion is the context-owned instantiation entry published below
-			// for keyable requests; only the compatibility path records a global
-			// spelling/TypeIndex result.
-			cycle_guard.markComplete(struct_type_info.type_index_);
+			// Completion is the context-owned instantiation entry published below.
 
 			// Tag the struct with its materialization level before caching.
 			// Commit point: state transition NotMaterialized|ShapeOnly -> ShapeOnly|Materialized.
@@ -15034,9 +15029,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 		FLASH_LOG(Templates, Trace, "Deferred static_assert passed during template instantiation");
 	}
 
-	// Completion is the context-owned instantiation entry published below for
-	// keyable requests; only the compatibility path records a global result.
-	cycle_guard.markComplete(struct_type_info.type_index_);
+	// Completion is the context-owned instantiation entry published below.
 
 	// Tag the struct with its materialization level before caching.
 	// Commit point: state transition NotMaterialized|ShapeOnly -> ShapeOnly|Materialized.

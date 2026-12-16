@@ -1,0 +1,47 @@
+# file	line	count	removal_target
+src/ParserTemplateClassShared.h	const auto node = gTemplateRegistry.getInstantiation(flat, type);	1	boundary6-specialization-identity
+src/ParserTemplateClassShared.h	gTemplateRegistry.registerClassInstantiation(flat, node, type);	1	boundary6-specialization-identity
+src/ParserTemplateClassShared.h	gTemplateRegistry.registerSpecialization(qualified_name, arguments, declaration);	1	boundary6-specialization-identity
+src/ParserTemplateClassShared.h	std::optional<ASTNode> exact_spec = gTemplateRegistry.lookupExactSpecialization(template_name, arguments);	1	boundary6-specialization-identity
+src/Parser_Expr_PrimaryExpr.cpp	!gTemplateRegistry.hasExactSpecializationsForName(	2	boundary6-specialization-identity
+src/Parser_Expr_QualLookup.cpp	explicit_specialization = gTemplateRegistry.lookupSpecialization(	1	boundary6-specialization-identity
+src/Parser_Expr_QualLookup.cpp	gTemplateRegistry.lookupSpecialization(	1	boundary6-specialization-identity
+src/Parser_Templates_Class.cpp	gTemplateRegistry.registerSpecialization(	4	boundary6-specialization-identity
+src/Parser_Templates_Class.cpp	return gTemplateRegistry.lookupExactSpecialization(template_name, arguments);	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	auto cached = gTemplateRegistry.getInstantiation(cache_key, cached_type);	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_ClassTemplate.cpp	gTemplateRegistry.registerClassInstantiation(unfilled_cache_key, declaration, type);	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_Deduction.cpp	auto existing_inst = gTemplateRegistry.getInstantiation(candidate.key);	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_Deduction.cpp	auto existing_inst = gTemplateRegistry.getInstantiation(key);	2	boundary6-specialization-identity
+src/Parser_Templates_Inst_Deduction.cpp	auto specialization_opt = gTemplateRegistry.lookupSpecialization(	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_Deduction.cpp	auto specialization_opt = gTemplateRegistry.lookupSpecialization(template_name, explicit_types, *this);	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_Deduction.cpp	auto specialization_opt = gTemplateRegistry.lookupSpecialization(template_name, template_args, *this);	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_Deduction.cpp	gTemplateRegistry.registerInstantiation(key, new_func_node);	3	boundary6-specialization-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	auto existing_inst = gTemplateRegistry.getInstantiation(key);	2	boundary6-specialization-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	auto specialization_opt = gTemplateRegistry.lookupSpecialization(	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	gTemplateRegistry.registerInstantiation(key, new_func_node);	2	boundary6-specialization-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	gTemplateRegistry.registerInstantiation(requested_key, inst_func_node);	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	if (auto existing_inst = gTemplateRegistry.getInstantiation(requested_key); existing_inst.has_value()) {	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	if (auto existing_inst = gTemplateRegistry.getInstantiation(shape_key);	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_MemberFunc.cpp	specialization_opt = gTemplateRegistry.lookupSpecialization(	2	boundary6-specialization-identity
+src/Parser_Templates_Inst_Substitution.cpp	auto registry_hit = gTemplateRegistry.getInstantiation(	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_Substitution.cpp	gTemplateRegistry.registerClassInstantiation(FlashCpp::makeInstantiationKey(qualified_template_name, template_args), spec_node, class_result_type);	1	boundary6-specialization-identity
+src/Parser_Templates_Inst_Substitution.cpp	gTemplateRegistry.registerClassInstantiation(FlashCpp::makeInstantiationKey(short_name, template_args), spec_node, class_result_type);	1	boundary6-specialization-identity
+src/Parser_Templates_MemberOutOfLine.cpp	gTemplateRegistry.registerSpecialization(	1	boundary6-specialization-identity
+src/SemanticAnalysis.cpp	gTemplateRegistry.findClassTemplateInstantiationDeclaration(	2	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	auto instantiation = instantiations_.find(key);	2	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	auto it = instantiations_.find(key);	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	auto it = specializations_.find(key);	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	auto unqualified_it = specializations_.find(unqualified_key);	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	for (const auto& entry : specializations_) {	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	if (instantiation != instantiations_.end()) {	2	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	if (it != instantiations_.end()) {	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	if (it != specializations_.end()) {	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	if (unqualified_it != specializations_.end()) {	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	instantiations_.clear();	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	instantiations_[key] = {instantiated_node, {}};	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	instantiations_[key] = {node, class_type};	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	return instantiations_.find(key) != instantiations_.end();	2	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	specializations_.clear();	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	specializations_[key] = specialized_node;	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	std::unordered_map<FlashCpp::TemplateInstantiationKey, CachedInstantiation, FlashCpp::TemplateInstantiationKeyHash> instantiations_;	1	boundary6-specialization-identity
+src/TemplateRegistry_Registry.h	std::unordered_map<SpecializationKey, ASTNode, SpecializationKeyHash> specializations_;	1	boundary6-specialization-identity

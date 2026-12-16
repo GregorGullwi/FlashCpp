@@ -389,6 +389,81 @@ inline void checkSpecializationCycleState() {
 	require(!isolated.isInstantiationInProgress(int_key));
 }
 
+// A class-template request that cannot publish canonical identity (unresolved
+// primary, pack, dependent argument, template-owned name, unbound concrete value,
+// structurally modified declarator or omitted default) still needs cycle state.
+// It lives in a flat-key set owned by the same context as the canonical set, so
+// no spelling/TypeIndex projection reaches process-global state. Membership is
+// journaled: a speculative entry or exit rolls back, a committed prefix survives,
+// and a second context never observes the first one's keys.
+inline void checkFlatClassTemplateCycleState() {
+	ContextSpecializationRegistry registry;
+	TemplateTypeArg int_arg(1);
+	TemplateTypeArg wide_arg(1);
+	wide_arg.type_index = nativeTypeIndex(TypeCategory::LongLong);
+	TemplateTypeArg second_arg(2);
+
+	const FlashCpp::FlatClassTemplateCycleKey one = FlashCpp::makeFlatClassTemplateCycleKey("one::Box", std::span<const TemplateTypeArg>(&int_arg, 1));
+	const FlashCpp::FlatClassTemplateCycleKey wide = FlashCpp::makeFlatClassTemplateCycleKey("one::Box", std::span<const TemplateTypeArg>(&wide_arg, 1));
+	const FlashCpp::FlatClassTemplateCycleKey other_value = FlashCpp::makeFlatClassTemplateCycleKey("one::Box", std::span<const TemplateTypeArg>(&second_arg, 1));
+	const FlashCpp::FlatClassTemplateCycleKey two = FlashCpp::makeFlatClassTemplateCycleKey("two::Box", std::span<const TemplateTypeArg>(&int_arg, 1));
+
+	require(!(one == wide) && !(one == other_value) && !(one == two));
+	require(registry.flatInFlightCount() == 0);
+	require(registry.beginFlatInstantiation(one));
+	require(registry.isFlatInstantiationInProgress(one));
+	require(!registry.beginFlatInstantiation(one));
+	require(!registry.isFlatInstantiationInProgress(wide));
+	require(!registry.isFlatInstantiationInProgress(two));
+	registry.endFlatInstantiation(one);
+	require(!registry.isFlatInstantiationInProgress(one));
+	require(registry.beginFlatInstantiation(wide));
+	require(registry.beginFlatInstantiation(two));
+	require(registry.flatInFlightCount() == 2);
+
+	{
+		const auto mark = registry.beginTransaction();
+		registry.endFlatInstantiation(wide);
+		registry.beginFlatInstantiation(other_value);
+		require(!registry.isFlatInstantiationInProgress(wide));
+		require(registry.isFlatInstantiationInProgress(other_value));
+		registry.rollbackTransaction(mark);
+	}
+	require(registry.isFlatInstantiationInProgress(wide));
+	require(!registry.isFlatInstantiationInProgress(other_value));
+
+	{
+		const auto outer = registry.beginTransaction();
+		registry.beginFlatInstantiation(one);
+		{
+			const auto inner = registry.beginTransaction();
+			registry.endFlatInstantiation(two);
+			registry.commitTransaction(inner);
+		}
+		require(!registry.isFlatInstantiationInProgress(two));
+		registry.rollbackTransaction(outer);
+	}
+	require(!registry.isFlatInstantiationInProgress(one));
+	require(registry.isFlatInstantiationInProgress(two));
+
+	{
+		const auto committed = registry.beginTransaction();
+		registry.beginFlatInstantiation(one);
+		registry.commitTransaction(committed);
+	}
+	{
+		const auto speculative = registry.beginTransaction();
+		registry.endFlatInstantiation(one);
+		registry.rollbackTransaction(speculative);
+	}
+	require(registry.isFlatInstantiationInProgress(one));
+	rejects([&] { registry.beginFlatInstantiation(FlashCpp::FlatClassTemplateCycleKey{}); });
+
+	ContextSpecializationRegistry isolated;
+	require(isolated.flatInFlightCount() == 0);
+	require(!isolated.isFlatInstantiationInProgress(one));
+}
+
 // A keyable exact specialization is recorded only in the context-owned
 // registry, so a speculative declaration or instantiation can be withdrawn
 // without leaving a process-global mirror behind. Publication is journaled:
@@ -5595,6 +5670,7 @@ inline int run() {
 	checkSpecializationKeyIdentity();
 	checkSpecializationSelectionGate();
 	checkSpecializationCycleState();
+	checkFlatClassTemplateCycleState();
 	checkSpecializationDeclarationPublication();
 	checkSameSpellDistinctOwnerSpecialization();
 	checkMemberOwnedGeneratedNameAuthority();

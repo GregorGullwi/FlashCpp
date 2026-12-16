@@ -3,7 +3,9 @@
 #include "CanonicalTypeTests.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <deque>
+#include <new>
 #include <utility>
 #include <vector>
 
@@ -53,6 +55,43 @@ size_t getTypeInfoCount() {
 void tryBindPublishedMemberClassEntity(TypeSpecifierNode&) {}
 
 void journalLegacyTypeInfoInPlaceMutation(TypeIndex) {}
+
+// The flat class-template cycle key copies TemplateTypeArg values, whose
+// equality/hash reach the rare-payload arenas and NonTypeValueIdentity's
+// out-of-line members. This harness links neither Globals.cpp nor
+// TemplateExpressionEquivalence.cpp. Its cycle-key probes use only concrete
+// integral arguments, which never publish a rare payload, so model those
+// arenas and the integral identity path directly here.
+namespace FlashCpp {
+
+ChunkedVector<NonTypeValueIdentity, 32> gTemplateValueIdentities;
+ChunkedVector<FunctionSignature, 64> gTemplateFunctionSignatures;
+
+void* allocatePersistentArena(std::size_t size, std::size_t alignment) {
+	return ::operator new(size, std::align_val_t(alignment));
+}
+
+bool NonTypeValueIdentity::operator==(const NonTypeValueIdentity& other) const {
+	if (is_dependent != other.is_dependent) {
+		return false;
+	}
+	if (is_dependent) {
+		return dependent_name == other.dependent_name;
+	}
+	if (kind != other.kind || value_type_index != other.value_type_index) {
+		return false;
+	}
+	return value == other.value;
+}
+
+size_t NonTypeValueIdentity::hash() const {
+	size_t hash = std::hash<bool>{}(is_dependent);
+	hash ^= std::hash<uint8_t>{}(static_cast<uint8_t>(kind)) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
+	hash ^= std::hash<int64_t>{}(value) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
+	return hash;
+}
+
+} // namespace FlashCpp
 
 // The production legacy type journal lives in AstNodeTypes.cpp, which this
 // harness deliberately does not link. Model only the field under test: each

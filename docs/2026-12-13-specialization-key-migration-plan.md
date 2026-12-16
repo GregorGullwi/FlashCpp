@@ -44,10 +44,12 @@ arguments do not produce a concrete `Value` identity.
 Two identity worlds coexist:
 
 - **Projection keys.** `SpecializationKey` (`TemplateRegistry_Pattern.h:1940`),
-  `TemplateInstantiationKey` (`TemplateTypes.h:1071`), `InstantiationKey`
-  (`InstantiationQueue.h:39`) and `TemplateDeclTable::Key` (`TemplateDeclTable.h:361`)
-  use `StringHandle` spelling, `TypeIndexArg`/`NonTypeValueIdentity` projections,
-  and AST-address fragments. They have no `TemplateDeclId` and no owner.
+  `TemplateInstantiationKey` (`TemplateTypes.h:1071`) and `TemplateDeclTable::Key`
+  (`TemplateDeclTable.h:361`) use `StringHandle` spelling,
+  `TypeIndexArg`/`NonTypeValueIdentity` projections, and AST-address fragments.
+  The former `InstantiationKey` and its process-global queue are now deleted;
+  unkeyable cycle state uses a context-owned flat-key set. These projection keys
+  have no `TemplateDeclId` and no owner.
 - **Canonical keys.** `CanonicalTypeTable` interns
   `templateSpecialization(TemplateDeclId, CanonicalTemplateArgument[])` and
   `memberTemplateSpecialization(..., owner)` by structural node equality and
@@ -214,14 +216,13 @@ The declaration registry and instantiation cache now use exact type import for b
 
 ### Context-owned cycle state and identity-first lookup (implemented, item not yet complete)
 
-The process-global `InstantiationQueue` no longer owns cycle or completion
-state for class-template requests that publish a canonical specialization
-identity. `ContextSpecializationRegistry` now carries an in-flight set keyed by
+`ContextSpecializationRegistry` carries an in-flight set keyed by
 the same canonical `TypeId` value as its declaration and instantiation maps,
 with journaled previous membership so speculative entry and exit roll back with
 the frontend transaction. `try_instantiate_class_template_body` wraps keyable
-requests in a context-owned guard; the global queue is built and written only
-for requests that cannot publish identity. Completion is the context-owned
+requests in a context-owned guard; unkeyable requests use the journaled flat-key
+set in the same context (the former process-global `InstantiationQueue` and its
+flat key are now deleted). Completion is the context-owned
 instantiation entry, whose read already precedes the flat key, and a canonical
 miss is now authoritative: the flat `instantiations_` entry is not consulted for
 a keyable request. Exact specialization lookup also consults the context-owned
@@ -249,8 +250,9 @@ Keyable requests now have one record. The two class commit sites and
 `instantiate_full_specialization` already route instantiation completion through
 `ClassInstantiationCache::publish`, which writes only the context-owned
 instantiation map when a canonical key exists; the extra `unfilled_cache_key`
-mirror and the `gInstantiationQueue` cycle/completion path are used only for
-requests that cannot publish identity. This slice closes the exact-specialization
+mirror is used only for requests that cannot publish identity. Those requests
+now keep their cycle marker in the context-owned flat-key set rather than a
+process-global queue. This slice closes the exact-specialization
 side: `publishExactClassSpecializationIdentity` now reports whether it published
 a canonical declaration, and `registerExactClassSpecializationWithIdentity`
 writes the flat `SpecializationKey` only when that publication fails. A
@@ -300,15 +302,18 @@ and the mutation were each verified to fail on their own bypass.
 ### Remaining work explicitly out of this slice
 
 - Retire the remaining flat process-global storage for
-  `TemplateRegistry::specializations_` / `instantiations_` and the `InstantiationQueue`
-  compatibility path (boundary 6). Context-owned identity now precedes both maps
-  and is authoritative for keyable requests; the global queue no longer owns
-  cycle or completion state for those requests, and keyable requests no longer
-  write either flat mirror. The maps still HOLD the compatibility entries written
-  for unresolved primaries, packs, dependent arguments, template-owned names,
-  unbound concrete values, structurally modified declarators and omitted default
-  arguments. Spelling-only readers already resolve the declared primary and
-  rebuild the context-owned key through
+  `TemplateRegistry::specializations_` / `instantiations_` (boundary 6). Context-owned
+  identity now precedes both maps and is authoritative for keyable requests;
+  keyable requests no longer write either flat mirror, and the process-global
+  `InstantiationQueue` compatibility path has been deleted. Cycle state for
+  requests that cannot publish identity (unresolved primaries, packs, dependent
+  arguments, template-owned names, unbound concrete values, structurally modified
+  declarators and omitted default arguments) is now a journaled flat-key in-flight
+  set inside `ContextSpecializationRegistry`, with native rollback/isolation
+  coverage and behavioral mutations; no spelling or flat `TypeIndex` projection
+  reaches process-global state. The maps still HOLD the compatibility entries
+  written for those unkeyable shapes. Spelling-only readers already resolve the
+  declared primary and rebuild the context-owned key through
   `lookupExactClassSpecializationForReader` before using that compatibility
   fallback, but a reader with no resolvable primary still needs the flat
   projection. Deleting the maps needs those remaining projections, the
@@ -317,7 +322,9 @@ and the mutation were each verified to fail on their own bypass.
   declaration registry keys on that faithful import; the instantiation cache still fails
   closed for structurally modified declarators rather than trusting an
   unvalidated import. These maps cannot hold a context-local canonical `TypeId`
-  without breaking frontend isolation.
+  without breaking frontend isolation. `tests/architecture/flat_template_storage_inventory.tsv`
+  ratchets every remaining read or write with a `boundary6-specialization-identity`
+  removal target.
 - The reversed-order instantiation-cache source regression now publishes the
   second same-spelled primary only after the first request. Removing the
   canonical cache lookup still does not make it fail: the flat stem is

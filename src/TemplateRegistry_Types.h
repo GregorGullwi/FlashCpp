@@ -99,7 +99,7 @@ struct TransparentStringEqual {
  *    - Supports Type, Value, and Template template parameters (Kind enum)
  *    - Has both legacy (type_value) and modern (type_specifier) type representation
  *    - Includes TypeIndex for complex types (added in consolidation Task 2)
- *    - Has hash() and operator==() for use in containers (e.g., InstantiationQueue)
+ *    - Has hash() and operator==() for use in flat instantiation-key containers
  *    - Use for: function template deduction, mangling, instantiation tracking
  * 
  * 3. TemplateTypeArg: Rich type representation for template instantiation
@@ -109,7 +109,7 @@ struct TransparentStringEqual {
  *    - Use for: pattern matching, specialization selection, template instantiation
  * 
  * History:
- *   - Original: Duplicate TemplateTypeArg in TemplateRegistry.h and InstantiationQueue.h
+ *   - Original: Duplicate TemplateTypeArg in TemplateRegistry.h and a flat instantiation-key header
  *   - Consolidation (Tasks 1-4): Unified into single TemplateTypeArg with TypeIndex support
  *   - See docs/TEMPLATE_ARGUMENT_CONSOLIDATION_PLAN.md for full details
  */
@@ -515,7 +515,7 @@ struct TemplateTypeArg {
 		return canonical;
 	}
 
-	// Hash for use in maps (used by InstantiationQueue and SpecializationKey)
+	// Hash for use in flat instantiation-key maps and SpecializationKey
 	size_t hash() const {
 		// Value parameters keep exact type identity; hash the effective category
 		// consistently with operator== and valueIdentity().
