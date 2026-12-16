@@ -256,6 +256,19 @@ Remaining low-priority follow-ups:
   in-flight outer specialization when the guard returns a cycle; until then,
   keep the qualified spelling in self-referential member-template aliases.
 
+## Qualified member-template member access still has spelling gaps
+
+Two pre-existing gaps were found while exercising member-owned specialization
+names and reproduce on the compiler before this migration slice. A
+namespace-qualified member class template on a specialization, such as
+`ns::Holder<7>::Slot<int>::tag`, reports `Invalid left operand for '::'` even
+when the same member is reachable through the owner's local scope. A partial
+member pattern instantiated with a user-defined struct argument, such as
+`Outer<1>::Inner<Wide*>` where `Inner<T*>` is declared inside a full
+specialization, reports `Missing identifier: Wide`; builtin pointer arguments
+such as `Inner<int*>` work. Both are member-name resolution gaps, not
+generated-name identity failures, and are left for the adjacent boundary.
+
 ## Partial-specialization constraint atoms must be proven before selection
 
 An unknown atomic result is not proof of satisfaction, so a
