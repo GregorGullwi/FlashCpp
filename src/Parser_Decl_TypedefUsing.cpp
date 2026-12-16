@@ -1577,19 +1577,19 @@ ParseResult Parser::parse_typedef_declaration() {
 				SaveHandle ctor_probe = save_token_position();
 				ExprId ctor_explicit_condition{};
 				FlashCpp::MemberLeadingSpecifiers ctor_specs = parse_member_leading_specifiers(&ctor_explicit_condition);
-				const bool is_constructor = !peek().is_eof() &&
-					peek_info().type() == Token::Type::Identifier &&
-					peek_info().value() == StringTable::getStringView(struct_name_for_typedef) &&
-					peek_info(1).kind() == "("_tok;
-				if (is_constructor) {
-					discard_saved_token(ctor_probe);
-					ParseResult ctor_result = parseConstructorMemberDeclaration(
-						struct_ref, *struct_info, struct_name_for_typedef, struct_name_for_typedef,
-						current_access, ctor_specs, ctor_explicit_condition, true);
-					if (ctor_result.is_error()) {
-						return ctor_result;
+				if (!peek().is_eof() && peek_info().type() == Token::Type::Identifier &&
+					peek_info().value() == StringTable::getStringView(struct_name_for_typedef)) {
+					Token ctor_name_token = advance();
+					if (peek() == "("_tok) {
+						discard_saved_token(ctor_probe);
+						ParseResult ctor_result = parseConstructorMemberDeclaration(
+							struct_ref, *struct_info, struct_name_for_typedef, struct_name_for_typedef, ctor_name_token,
+							current_access, ctor_specs, ctor_explicit_condition, true);
+						if (ctor_result.is_error()) {
+							return ctor_result;
+						}
+						continue;
 					}
-					continue;
 				}
 				restore_token_position(ctor_probe);
 			}
@@ -2197,9 +2197,10 @@ ParseResult Parser::parse_typedef_declaration() {
 			struct_type_info.fallback_size_bits_ = struct_type_info.getStructInfo()->sizeInBits().value;
 		}
 
-		// Typedef inline struct/union parsing does not walk member functions, so
-		// synthesize the C++20 implicit special members that normal class parsing
+		// Synthesize the C++20 implicit special members that a normal class body
 		// would have emitted (needed for MSVC __m128i / wchar.h wmemchr patterns).
+		// Constructors declared above may have queued delayed bodies; drain them
+		// here so inline definitions are emitted before the alias is registered.
 		Token struct_name_token(
 			Token::Type::Identifier,
 			StringTable::getStringView(struct_name_for_typedef),
@@ -2216,6 +2217,9 @@ ParseResult Parser::parse_typedef_declaration() {
 			CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
 			(void)tryPublishCanonicalClassBaseSchema(table, table.record(struct_ref.entity_id()), *struct_info,
 				CanonicalClassSchemaPublication::BasesOnly);
+		}
+		if (auto result = flushDelayedFunctionBodies(); result.is_error()) {
+			return result;
 		}
 
 		// Create type specifier for the struct
