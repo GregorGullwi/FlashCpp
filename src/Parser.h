@@ -4055,6 +4055,11 @@ private:
 	std::string_view getClassTemplateInstanceKeyStem(std::string_view template_name);
 	std::string_view getVariableTemplateInstanceKeyStem(std::string_view template_name);
 	std::string_view get_instantiated_class_name(std::string_view template_name, std::span<const TemplateTypeArg> template_args);	 // NEW: Get mangled name for instantiated class
+	// Non-authoritative label for a namespace-owned full specialization. The
+	// qualified primary spelling keeps same-spelled, same-argument
+	// specializations in distinct namespaces from sharing a generated name;
+	// canonical identity still decides every lookup.
+	std::string_view get_namespace_qualified_specialization_name(StringHandle qualified_primary_name, std::span<const TemplateTypeArg> template_args);
 	std::string_view instantiate_and_register_base_template(std::string_view& base_class_name, std::span<const TemplateTypeArg> template_args);  // Helper: Instantiate base class template and add to AST
 	AliasTemplateMaterializationResult materializeTemplateInstantiationForLookup(
 		std::string_view template_name,

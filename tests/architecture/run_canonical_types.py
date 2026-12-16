@@ -298,6 +298,41 @@ def check_guards():
     body = decls[start:decls.index("\n\t}", start)]
     if "ClassPartialEnvironment" not in body or "templateDeclFromOwnerId" not in body:
         raise RuntimeError("partial environment primary must come from published declaration identity")
+    # Boundary-6 generated-name retirement: a namespace-owned full
+    # specialization whose spelling collides with a distinct primary must derive
+    # its generated label from the resolved primary's qualified spelling. The
+    # label stays non-authoritative; the canonical identity still decides.
+    spec_source = read_text(ROOT / "src/Parser_Templates_Class.cpp")
+    if ("get_namespace_qualified_specialization_name" not in spec_source or
+            spec_source.count("auto instantiated_name = specialization_instance_name();") != 2 or
+            "hasConflictingPrimaryClassTemplate(" not in spec_source or
+            "specialization_qi.identifier_handle, primary->template_decl_id()" not in spec_source):
+        raise RuntimeError("full specialization label must qualify on a same-name primary conflict")
+    stem_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_Templates_Inst_Substitution.cpp"))
+    helper_start = stem_source.index("std::string_view Parser::get_namespace_qualified_specialization_name(")
+    helper_body = stem_source[helper_start:stem_source.index("\n}", helper_start)]
+    if re.search(r"\bfind\s*\(|lookup|\$hash", helper_body):
+        raise RuntimeError("namespace-qualified generated label must not be recovered by spelling lookup")
+    # The type-map upgrade decision still compares published specialization
+    # identity; an identity-less generated-name row stays a compatibility case,
+    # never an authority that can override a canonical request.
+    cache_header = read_text(ROOT / "src/ParserTemplateClassShared.h")
+    start = cache_header.index("bool matches(const TypeInfo& candidate) const {")
+    body = cache_header[start:cache_header.index("\n\t}", start)]
+    if ("tryImportShallowSpecializationIdentity(table, candidate) == identity" not in body or
+            "tryGetPublishedSpecializationIdentity(table, *declaration) == identity" not in body or
+            "!publishedClassTemplatePrimary(candidate)" not in body):
+        raise RuntimeError("generated-name upgrade must stay gated on canonical specialization identity")
+    # The reversed-order source regression must keep its non-vacuous shape:
+    # identical spelling and arguments across two namespaces, with a recorded
+    # mutation contract. Coverage-only variants that vary the argument or the
+    # spelling would hide the collision this guard protects.
+    collision_test = read_text(ROOT / "tests/test_specialization_generated_name_namespace_collision_ret0.cpp")
+    if ("NON-VACUITY" not in collision_test or
+            "one::Local<int>" not in collision_test or
+            "two::Local<int>" not in collision_test or
+            "one_repeat_int" not in collision_test):
+        raise RuntimeError("generated-name collision regression lost its non-vacuous shape")
     # The native harness links only the canonical table and the adapter. A
     # Parser or SemanticAnalysis member-context dependency would be an
     # unresolved link symbol; keep these textual checks so a future probe

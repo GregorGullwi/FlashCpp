@@ -2386,6 +2386,26 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 					specialization.set_outer_template_bindings(primary_class_declaration->outer_template_param_names(), template_args);
 				}
 			};
+			// A namespace-owned full specialization whose name collides with a
+			// distinct primary gets a qualified generated label. The unqualified
+			// stem would give `one::Local<int>` and `two::Local<int>` one
+			// type-map/symbol row before canonical identity is consulted. The
+			// qualified spelling is only a label: the primary TemplateDeclId and
+			// converted arguments still decide lookup, selection and caching.
+			// Without a conflict the legacy name is kept so an identity-less
+			// generated-name row still upgrades in place for self-referential
+			// exact specializations (test_template_cycle_spelling_identity_ret0).
+			const auto specialization_instance_name = [&]() {
+				if (specialization_qi.hasNamespace() && primary_class_declaration != nullptr && !primary_class_declaration->is_nested() &&
+					primary != nullptr && primary->has_template_decl_id() &&
+					requireFrontendContext().templateDecls().hasConflictingPrimaryClassTemplate(
+						specialization_qi.identifier_handle, primary->template_decl_id())) {
+					const StringHandle qualified_primary = gNamespaceRegistry.buildQualifiedIdentifier(
+						specialization_qi.namespace_handle, specialization_qi.identifier_handle);
+					return StringTable::getOrInternStringHandle(get_namespace_qualified_specialization_name(qualified_primary, template_args));
+				}
+				return StringTable::getOrInternStringHandle(get_instantiated_class_name(template_name, template_args));
+			};
 
 			// Check for out-of-line member class definition: template<> class Foo<Args>::Bar { ... }
 			// E.g., template<> class basic_ostream<char, char_traits<char>>::sentry { ... };
@@ -2455,7 +2475,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 
 				// For forward declarations, just register the type name and return
 				// The instantiated name includes the template arguments
-				auto instantiated_name = StringTable::getOrInternStringHandle(get_instantiated_class_name(template_name, template_args));
+				auto instantiated_name = specialization_instance_name();
 
 				// Create a minimal struct node
 				auto [struct_node, struct_ref] = emplace_node_ref<StructDeclarationNode>(
@@ -2490,7 +2510,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 
 			// Now parse the class body as a regular struct
 			// But we need to give it a unique name that includes the template arguments
-			auto instantiated_name = StringTable::getOrInternStringHandle(get_instantiated_class_name(template_name, template_args));
+			auto instantiated_name = specialization_instance_name();
 
 			// Create a struct node with the instantiated name
 			auto [struct_node, struct_ref] = emplace_node_ref<StructDeclarationNode>(

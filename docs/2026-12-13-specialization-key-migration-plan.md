@@ -294,13 +294,21 @@ readers and generated names migrate.
   second same-spelled primary only after the first request. Removing the
   canonical cache lookup still does not make it fail: the flat stem is
   disambiguated once both primaries are visible, and generated `$hash` names can
-  reuse an earlier type before the cache is consulted. The cache itself is
-  covered by native tests with distinct primary ids; a source-level regression
-  that reaches the cache needs the unqualified stem and generated-name paths
-  fixed first and remains open.
-- Retire `$hash` name generation and suffix stripping, the name-keyed partial
-  pattern fallback, AST-address lazy-member keys, and the remaining
-  flat-projection readers (item 6 and boundaries 6/8A).
+  reuse an earlier type before the cache is consulted. The generated-name
+  type-map collision for identical spelling and arguments is now closed on the
+  full-specialization declaration path (qualified label derived from the
+  resolved primary when a same-name conflict exists), and
+  `test_specialization_generated_name_namespace_collision_ret0.cpp` is the
+  load-bearing reversed-order regression with a recorded non-vacuity contract.
+  The cache itself is covered by native tests with distinct primary ids; a
+  source-level regression that isolates the instantiation cache alone remains
+  open.
+- Retire `$hash` name generation and suffix stripping on the remaining paths,
+  the name-keyed partial pattern fallback, AST-address lazy-member keys, and the
+  remaining flat-projection readers (item 6 and boundaries 6/8A). The
+  full-specialization declaration label is now namespace-disambiguated but stays
+  a non-authoritative label, not identity; use-time generated-name validation,
+  partial `$pattern` records and member-owned names still need migration.
 - Migrate legacy Itanium/COFF function-template argument encoders and the
   `CanonicalIdentityCompare` shape fallback where canonical import is still
   unavailable.
