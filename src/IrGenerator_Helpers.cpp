@@ -462,7 +462,7 @@ bool AstToIr::collectStaticVptrRelocations(const StructTypeInfo& struct_info, st
 					eligible = false;
 					return StructWalkAction::Stop;
 				}
-				if (!queue.enqueue(base_info)) {
+				if (!queue.enqueue(base_info, StructWalkEdge::Base)) {
 					eligible = false;
 					return StructWalkAction::Stop;
 				}

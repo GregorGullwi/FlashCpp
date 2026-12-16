@@ -5673,10 +5673,10 @@ bool Parser::hasPublishedQualifiedMemberTemplate(std::string_view qualified_name
 			}
 		}
 		for (auto base_it = current.base_classes.rbegin(); base_it != current.base_classes.rend(); ++base_it) {
-			queue.enqueue(base_it->type_index);
+			queue.enqueue(base_it->type_index, StructWalkEdge::Base);
 		}
 		for (auto base_it = current.virtual_bases.rbegin(); base_it != current.virtual_bases.rend(); ++base_it) {
-			queue.enqueue(base_it->type_index);
+			queue.enqueue(base_it->type_index, StructWalkEdge::Base);
 		}
 		return StructWalkAction::Continue;
 	});

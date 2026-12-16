@@ -73,7 +73,7 @@ void visitStructHierarchyDepthFirst(
 		}
 		for (auto base_it = current_struct_info.base_classes.rbegin(); base_it != current_struct_info.base_classes.rend(); ++base_it) {
 			if (const StructTypeInfo* base_struct_info = tryGetStructTypeInfo(base_it->type_index)) {
-				queue.enqueue(base_struct_info);
+				queue.enqueue(base_struct_info, StructWalkEdge::Base);
 			}
 		}
 		return StructWalkAction::Continue;

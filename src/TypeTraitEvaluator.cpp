@@ -2018,17 +2018,17 @@ bool recordSubobjectsSatisfyDefaultConstruction(
 			if (!recurse) {
 				return StructWalkAction::SkipSubtree;
 			}
-			auto schedule_type = [&](TypeIndex type_index) {
+			auto schedule_type = [&](TypeIndex type_index, StructWalkEdge edge) {
 				if (const std::optional<CanonicalRecordFacts> facts = facts_lookup.forType(type_index); facts.has_value()) {
 					return hasCanonicalRecordFact(*facts, cached_fact);
 				}
-				return queue.enqueue(type_index);
+				return queue.enqueue(type_index, edge);
 			};
 			for (const BaseClassSpecifier& base : info.base_classes) {
 				if (base.is_deferred) {
 					continue;
 				}
-				if (!schedule_type(base.type_index)) {
+				if (!schedule_type(base.type_index, StructWalkEdge::Base)) {
 					return StructWalkAction::Stop;
 				}
 			}
@@ -2048,7 +2048,7 @@ bool recordSubobjectsSatisfyDefaultConstruction(
 					if (recurse_default_initialized_members && member.pointer_depth == 0 && is_struct_type(member.type_index.category())) {
 						const ASTNode& initializer = *member.default_initializer;
 						if (defaultInitializerIsDefaultConstruction(initializer)) {
-							if (!schedule_type(member.type_index)) {
+							if (!schedule_type(member.type_index, StructWalkEdge::Member)) {
 								return StructWalkAction::Stop;
 							}
 						} else if (const StructTypeInfo* member_struct_info = structInfoFromTypeIndex(member.type_index)) {
@@ -2062,9 +2062,9 @@ bool recordSubobjectsSatisfyDefaultConstruction(
 									initializer, *member_struct_info,
 									[&](const StructTypeInfo& element_type) {
 										if (element_type.own_type_index_.has_value()) {
-											return schedule_type(*element_type.own_type_index_);
+											return schedule_type(*element_type.own_type_index_, StructWalkEdge::Member);
 										}
-										queue.enqueue(&element_type);
+										queue.enqueue(&element_type, StructWalkEdge::Member);
 										return true;
 									});
 								if (element_throws) {
@@ -2086,7 +2086,7 @@ bool recordSubobjectsSatisfyDefaultConstruction(
 				if (member.pointer_depth > 0 || !is_struct_type(member.type_index.category())) {
 					continue;
 				}
-				if (!schedule_type(member.type_index)) {
+				if (!schedule_type(member.type_index, StructWalkEdge::Member)) {
 					return StructWalkAction::Stop;
 				}
 			}
@@ -2321,7 +2321,7 @@ bool isStructEmptyImpl(const FactsLookup& facts_lookup, const StructTypeInfo* st
 					const TypeInfo* member_type = tryGetTypeInfo(member.type_index);
 					const StructTypeInfo* member_struct = member_type == nullptr ? nullptr : member_type->getStructInfo();
 					if (member_struct != nullptr) {
-						queue.enqueue(member_struct);
+						queue.enqueue(member_struct, StructWalkEdge::Member);
 						continue;
 					}
 				}
@@ -2346,7 +2346,7 @@ bool isStructEmptyImpl(const FactsLookup& facts_lookup, const StructTypeInfo* st
 				if (base_struct == nullptr) {
 					return StructWalkAction::Stop;
 				}
-				queue.enqueue(base_struct);
+				queue.enqueue(base_struct, StructWalkEdge::Base);
 			}
 			return StructWalkAction::Continue;
 		});
@@ -2961,7 +2961,7 @@ bool hasBaseTypeAmongZeroOffsetMembers(
 					found_missing_member_type = true;
 					return StructWalkAction::Stop;
 				}
-				queue.enqueue(member_struct);
+				queue.enqueue(member_struct, StructWalkEdge::Member);
 			}
 			return StructWalkAction::Continue;
 		});

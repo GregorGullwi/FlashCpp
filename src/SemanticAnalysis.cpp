@@ -978,7 +978,7 @@ const FunctionDeclarationNode* getRangeIteratorDereferenceFunctionForSema(const 
 
 		for (auto base_it = current_struct.base_classes.rbegin(); base_it != current_struct.base_classes.rend(); ++base_it) {
 			if (const StructTypeInfo* base_struct_info = tryGetStructTypeInfo(base_it->type_index)) {
-				queue.enqueue(base_struct_info);
+				queue.enqueue(base_struct_info, StructWalkEdge::Base);
 			}
 		}
 
@@ -15744,14 +15744,14 @@ void SemanticAnalysis::markOdrUsedClassDestructor(const TypeInfo* info) {
 				throw InternalError("Destructor base lookup is missing type metadata");
 			}
 			// A registered base type can still be waiting for its layout during normalization.
-			queue.enqueue(base_info);
+			queue.enqueue(base_info, StructWalkEdge::Base);
 		}
 		if (!current.is_union) {
 			for (const auto& member : current.members) {
 				if (member.pointer_depth != 0 || member.is_reference() || member.anonymous_union_group_index.has_value()) {
 					continue;
 				}
-				queue.enqueue(tryGetStructTypeInfo(member.type_index));
+				queue.enqueue(tryGetStructTypeInfo(member.type_index), StructWalkEdge::Member);
 			}
 		}
 		return StructWalkAction::Continue;
@@ -18742,7 +18742,7 @@ const FunctionDeclarationNode* SemanticAnalysis::resolveCallArgAnnotationTarget(
 				}
 				for (auto base_it = struct_info.base_classes.rbegin(); base_it != struct_info.base_classes.rend(); ++base_it) {
 					if (const StructTypeInfo* base_struct = tryGetStructTypeInfo(base_it->type_index)) {
-						queue.enqueue(base_struct);
+						queue.enqueue(base_struct, StructWalkEdge::Base);
 					}
 				}
 				return StructWalkAction::Continue;
