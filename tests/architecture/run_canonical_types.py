@@ -443,7 +443,9 @@ def check_guards():
     wiring = (
         "const StringHandle member_handle = StringTable::getOrInternStringHandle(member_name);",
         "for (const BaseClassSpecifier& base_spec : owner_struct->base_classes) {",
+        "const TypeInfo* base_type_info = tryGetTypeInfo(base_spec.type_index);",
         "const std::optional<TemplateDeclId> member_primary = publishedInheritedMemberClassTemplate(",
+        "*base_type_info, member_handle);",
         "if (!member_primary.has_value()) {",
         "const std::optional<ASTNode> member_pattern =",
         "requireFrontendContext().templateDecls().primaryClassTemplatePattern(*member_primary);",
@@ -460,6 +462,8 @@ def check_guards():
         cursor = found
     if re.search(r"if\s*\(\s*(?:false|true)\b", concrete_body):
         raise RuntimeError("concrete inherited member validation must not be short-circuited")
+    if len(re.findall(r"tryGetTypeInfo\s*\(", concrete_body)) != 1:
+        raise RuntimeError("concrete inherited member must resolve exactly one base type info")
     assignments = re.findall(r"template_opt\s*=\s*([^;]+);", concrete_body)
     if assignments != ["member_pattern"]:
         raise RuntimeError("concrete inherited member must assign only the validated pattern: " + repr(assignments))
@@ -804,10 +808,10 @@ def main():
                 "inline TemplateDeclId publishedOwnerClassTemplatePrimary(const TypeInfo& info) {\n"
                 "\treturn publishedClassTemplatePrimary(info);\n"
                 "}"),
-            # A concrete base with no resolvable published primary must fail
-            # closed. Dropping the guard makes the same unqualified member name
-            # resolve under a fabricated global owner, which the native
-            # same-name/distinct-owner regression must reject.
+            # The helper must fail closed when the base publishes no primary. The
+            # mutation ignores that guard and looks the member up under an empty
+            # global namespace owner, so the distinct-owner native assertions get
+            # no result instead of their published member; they must reject it.
             run_adapter_order_mutation(
                 "inherited_member_ignores_published_primary",
                 "inline std::optional<TemplateDeclId> publishedInheritedMemberClassTemplate("
