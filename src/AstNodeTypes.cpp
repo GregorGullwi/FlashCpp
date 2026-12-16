@@ -1055,6 +1055,7 @@ struct TypeInfoInPlaceSnapshot {
 	std::unique_ptr<TypeSpecifierNode> alias_type_spec;
 	std::optional<ASTNode> deferred_decltype_expression;
 	QualifiedIdentifier base_template;
+	TemplateDeclId published_class_primary;
 	uint32_t template_args_index = TypeInfo::kNoTemplateArgs;
 	uint32_t dependent_qualified_name_index = TypeInfo::kNoDependentQualifiedName;
 	uint32_t instantiation_context_index = TypeInfo::kNoInstantiationContext;
@@ -1085,6 +1086,7 @@ TypeInfoInPlaceSnapshot captureTypeInfoInPlaceSnapshot(TypeIndex index) {
 	}
 	snapshot.deferred_decltype_expression = row.deferred_decltype_expression_;
 	snapshot.base_template = row.base_template_;
+	snapshot.published_class_primary = row.published_class_primary_;
 	snapshot.template_args_index = row.template_args_index_;
 	snapshot.dependent_qualified_name_index = row.dependent_qualified_name_index_;
 	snapshot.instantiation_context_index = row.instantiation_context_index_;
@@ -1106,6 +1108,7 @@ void restoreTypeInfoInPlaceSnapshot(TypeInfoInPlaceSnapshot&& snapshot) {
 	row.alias_type_spec_ = std::move(snapshot.alias_type_spec);
 	row.deferred_decltype_expression_ = std::move(snapshot.deferred_decltype_expression);
 	row.base_template_ = snapshot.base_template;
+	row.published_class_primary_ = snapshot.published_class_primary;
 	row.template_args_index_ = snapshot.template_args_index;
 	row.dependent_qualified_name_index_ = snapshot.dependent_qualified_name_index;
 	row.instantiation_context_index_ = snapshot.instantiation_context_index;

@@ -138,15 +138,26 @@ Bounded gaps that remain:
   spelling is a label only, never a lookup or identity key; canonical identity
   decides lookup/selection/equality where keyable. Member-owned
   class-instantiation requests are identity-less here, so their label only
-  disambiguates the flat cache key. Use-time generated-name validation still strips
-  `$hash` to recover an enclosing primary: a dependent `Derived<T>` owner publishes
-  no canonical specialization identity, so resolving the primary from identity broke
-  `test_template_dependent_base_member_template_static_value_ret0.cpp`. That
-  strip stays a compatibility bridge for the unrepresentable dependent-owner
-  shape; retiring it needs published primaries for dependent owners (boundary
-  6). Partial `$pattern` records, AST-address lazy-member keys and the remaining
-  flat projections are the boundary 6/8A work; another spelling suffix is not
-  identity.
+  disambiguates the flat cache key. Use-time generated-name validation no longer
+  strips `$hash`: a dependent or in-flight class-template owner publishes its
+  resolved primary `TemplateDeclId` on the `TypeInfo` row (journaled with the
+  legacy type registry) and the fallback recovers the declared primary pattern
+  from that id through `TemplateDeclTable`. A completed owner publishes the same
+  id on its declaration node. `TypeInfo` keeps the stamped base-template spelling
+  for diagnostics and ordinary lookup, but it is not the deciding use-time key;
+  a member lookup with no published primary fails closed. The inherited base
+  template name is qualified with the deferred base's published definition
+  namespace before the registry lookup, so two same-named bases in different
+  namespaces cannot share one member row. The dependent owner's arguments remain
+  dependent and cannot compose concrete canonical values, so only the primary is
+  published; that is the documented fail-closed decision for the owner-argument
+  component. The `TypeInfo` publication uses the process-global legacy type
+  journal, which does not isolate overlapping transactions from different
+  contexts; moving it to context-owned storage is boundary-6 work. The earlier
+  `StructTypeInfo::base_classes` branch of the same fallback still uses an
+  unqualified base spelling and is only reached for already-instantiated owners.
+  Partial `$pattern` records, AST-address lazy-member keys and the remaining flat
+  projections are the boundary 6/8A work; another spelling suffix is not identity.
 - The exact-specialization top-level cv fallback is no longer usable when both
   sides publish canonical identity. A reduced trait that relies on
   `Trait<const T>` reusing `Trait<T>` must publish its own cv specialization;

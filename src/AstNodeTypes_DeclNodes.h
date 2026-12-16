@@ -1454,6 +1454,18 @@ struct TypeInfo {
 	}
 	StringHandle baseTemplateName() const { return base_template_.identifier_handle; }
 	NamespaceHandle sourceNamespace() const { return base_template_.namespace_handle; }
+	// Published primary of a class-template instantiation, including dependent
+	// placeholders that have no declaration node yet. It is a declaration
+	// identity, never a spelling, generated `$hash`, AST address or type slot.
+	// The owner arguments stay on the template-instantiation metadata; a
+	// dependent argument cannot compose a concrete canonical value and fails
+	// closed at import, so only the primary is published here.
+	TemplateDeclId published_class_primary_{};
+	TemplateDeclId publishedClassTemplatePrimary() const { return published_class_primary_; }
+	void setPublishedClassTemplatePrimary(TemplateDeclId id) {
+		journalLegacyTypeInfoInPlaceMutation(*this);
+		published_class_primary_ = id;
+	}
 	const TemplateArgInfoVector& templateArgs() const;
 	void clearTemplateArgs();
 	bool hasDependentQualifiedName() const;

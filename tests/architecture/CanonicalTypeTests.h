@@ -618,6 +618,94 @@ inline void checkMemberOwnedGeneratedNameAuthority() {
 	require(first_context.find(member_one)->raw_pointer() == first_declaration.raw_pointer());
 }
 
+// A dependent or in-flight class-template owner has no declaration node, so it
+// publishes its resolved primary on the TypeInfo row. Use-time owner resolution
+// reads that published declaration identity rather than stripping a generated
+// `$hash` suffix or taking the first unqualified spelling. Same-named owners in
+// different namespaces therefore compose distinct canonical identities, and an
+// owner with no published primary fails closed. Converted owner arguments stay
+// dependent for these shapes, so only the primary is published; a concrete
+// owner keeps its declaration-node publication.
+inline void checkDependentOwnerPublishedPrimaryIdentity() {
+	CanonicalTypeTable table;
+	const TemplateDeclId left_primary{47001};
+	const TemplateDeclId right_primary{47002};
+	const TemplateDeclId late_primary{47003};
+	(void)late_primary;
+	const StringHandle owner_name = StringTable::getOrInternStringHandle("dependent_owner");
+
+	// Dependent-placeholder publication: no StructTypeInfo and no declaration.
+	TypeInfo dependent(owner_name, TypeIndex{}, 0);
+	dependent.setPublishedClassTemplatePrimary(left_primary);
+	require(dependent.getStructInfo() == nullptr);
+	require(publishedOwnerClassTemplatePrimary(dependent) == left_primary);
+	TypeInfo unstamped(owner_name, TypeIndex{}, 0);
+	require(publishedOwnerClassTemplatePrimary(unstamped) == TemplateDeclId{});
+
+	// A completed owner still publishes through its declaration node path; the
+	// field wins when both are present because it is the explicit stamp.
+	TypeInfo completed(owner_name, TypeIndex{}, 0);
+	completed.setPublishedClassTemplatePrimary(right_primary);
+	require(publishedOwnerClassTemplatePrimary(completed) == right_primary);
+
+	// Same unqualified owner spelling, different published primaries: canonical
+	// specialization identity must keep the inherited member targets apart in
+	// either declaration and use order.
+	const TypeId integer = table.builtin(CanonicalBuiltinKind::Int);
+	const std::vector<TypeId> arg_types = {integer, table.builtin(CanonicalBuiltinKind::LongLong),
+		table.pointer(integer)};
+	TypeId left_member[3];
+	TypeId right_member[3];
+	TypeId late_member[3];
+	for (size_t index = 0; index < arg_types.size(); ++index) {
+		const CanonicalTemplateArgument argument = CanonicalTemplateArgument::makeType(arg_types[index]);
+		left_member[index] = table.templateSpecialization(left_primary, std::span<const CanonicalTemplateArgument>(&argument, 1));
+		right_member[index] = table.templateSpecialization(right_primary, std::span<const CanonicalTemplateArgument>(&argument, 1));
+		late_member[index] = table.templateSpecialization(late_primary, std::span<const CanonicalTemplateArgument>(&argument, 1));
+	}
+	require(left_member[0] != right_member[0]);
+	require(left_member[0] != late_member[0]);
+	require(right_member[0] != late_member[0]);
+	require(left_member[0] != left_member[1]);
+	require(left_member[0] != left_member[2]);
+	require(right_member[1] != right_member[2]);
+
+	// A member template owned by each published primary keeps the enclosing
+	// owner distinction even with identical member arguments.
+	const CanonicalTemplateArgument member_arg[] = {CanonicalTemplateArgument::makeType(integer)};
+	const TypeId left_owned = table.memberTemplateSpecialization(left_primary, left_member[0], member_arg);
+	const TypeId right_owned = table.memberTemplateSpecialization(right_primary, right_member[0], member_arg);
+	require(left_owned != right_owned);
+	require(table.templateSpecializationOwner(left_owned) == left_member[0]);
+	require(table.templateSpecializationOwner(right_owned) == right_member[0]);
+
+	// Rollback and context isolation for the owner identity's context-owned
+	// publication: a speculative member-owned declaration is invisible after
+	// rollback and a second context never observes the first context's record.
+	ContextSpecializationRegistry first_context;
+	ContextSpecializationRegistry second_context;
+	int first_node = 0;
+	int second_node = 0;
+	const ASTNode first_declaration(&first_node);
+	const ASTNode second_declaration(&second_node);
+	first_context.publish(left_owned, first_declaration);
+	require(first_context.find(left_owned).has_value());
+	require(!second_context.find(left_owned));
+	{
+		const auto speculative = first_context.beginTransaction();
+		first_context.publish(right_owned, second_declaration);
+		require(first_context.find(right_owned).has_value());
+		first_context.rollbackTransaction(speculative);
+	}
+	require(!first_context.find(right_owned));
+	second_context.publish(right_owned, second_declaration);
+	require(second_context.find(right_owned).has_value());
+	require(!second_context.find(left_owned));
+
+	TypeInfo isolated(owner_name, TypeIndex{}, 0);
+	require(publishedOwnerClassTemplatePrimary(isolated) == TemplateDeclId{});
+}
+
 inline void checkPublishedValueLifetime() {
 	CanonicalTypeTable table;
 	const auto integer = table.builtin(CanonicalBuiltinKind::Int);
@@ -5373,6 +5461,7 @@ inline int run() {
 	checkSpecializationDeclarationPublication();
 	checkSameSpellDistinctOwnerSpecialization();
 	checkMemberOwnedGeneratedNameAuthority();
+	checkDependentOwnerPublishedPrimaryIdentity();
 	checkPointerShapeQuery();
 	checkCvSimilarityQuery();
 	checkFunctionIdentityIndependence();
