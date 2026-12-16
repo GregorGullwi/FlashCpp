@@ -11,7 +11,7 @@ details.
 locals, but not for ordinary namespace-scope variables or functions. IR lowering
 therefore re-runs unqualified lookup through `current_namespace_stack_`, and
 detached static-storage initializer evaluation reconstructs a namespace context
-from that stack. This is the Boundary 5 migration item: publish the resolved
+from that stack. The Boundary 5 fix is to publish the resolved
 declaration/entity identity on the identifier in sema, consume it in
 AST-to-IR, and delete the IR lookup paths. Until then the IR namespace context is
 a transitional bridge, not a second semantic authority.
@@ -54,8 +54,8 @@ distinct objects can instantiate the same specialization. The class-owned forms 
 scope's symbol table; the class member list owns them, and publishing one needs the
 class's declaration-builder entity as its owner. A non-template class declaration
 provides that entity, but an instantiated class has no declaration node, so its
-members have no owner to publish under until template instances carry one. That is
-postponed to boundary 6 rather than solved here: the declaration builder keys a
+members have no owner to publish under until template instances carry one. That needs
+boundary 6: the declaration builder keys a
 class entity by owner, name and a signature that is always zero for classes, and an
 `OwnerId` has no payload for a structural argument identity, so distinguishing two
 instances of one template needs the structural-keyed registry work
@@ -72,7 +72,8 @@ not guess one from a name.
 A member whose pointer has no publishable target makes structural extraction fail.
 The parser can then attempt scalar construction from the same evaluation result;
 whether an unsupported structural value can be accepted through that path needs a
-reduced regression. Resolve the evaluator's own declaration origin into a published `EntityId` for every address-of
+reduced regression. Resolve the evaluator's own declaration origin into a published `EntityId` for every
+address-of
 and subobject form; that carrier change belongs to constexpr evaluation and
 template-argument construction, not to canonical import.
 
@@ -91,7 +92,8 @@ instantiated class-template owner and nontrivial expansion patterns such as
 `Wrapper<Tail>...` still need complete canonical publication. Callable pack
 expansion is separate.
 Member-pointer graphs containing opaque non-type specialization arguments fail
-closed: the canonical substitutor preserves those ExprIds and cannot replace a pattern argument such as `N` with
+closed: the canonical substitutor preserves those ExprIds and cannot replace a pattern argument such as
+`N` with
 its concrete value. Publish substitutable parameter/value identity before
 enabling those graphs; keep evaluator and overload-selection rules separate.
 
@@ -101,195 +103,146 @@ data-member, and complex array-element origins still arrive without a target, as
 recorded above.
 
 ## Specialization selection still depends on the flat registry key
-
-Exact and partial class-template selection gate a flat match on the canonical
-specialization identity when the request and the selected declaration both
-publish one. Exact lookup now consults the context-owned identity registry
-(`ContextSpecializationRegistry`) before `gTemplateRegistry::specializations_`, so
-a spelling/TypeIndex entry cannot override a declaration published under the
-resolved primary and converted arguments. The process-global `gTemplateRegistry`
-still stores `SpecializationKey` by spelling and flat argument projections; it
-never holds a context-local `TypeId`. A keyable request no longer writes either
-flat mirror: completion and cycle state stay context-owned, and a keyable exact
-specialization is published only to `ContextSpecializationRegistry` (a flat
-`SpecializationKey` is written only when no canonical key can be published). The
-class-template instantiation cache treats a canonical miss as authoritative. The
-remaining boundary-6 work is to migrate the flat readers that still need the
-compatibility entries, retire all flat storage so
-`TemplateRegistry::specializations_`, `instantiations_`, `InstantiationQueue` and
-`TemplateDeclTable` can go away, and remove the generated `$hash`/`$pattern`
-names that can still collide for same-spelled, same-argument specializations.
+Exact and partial class-template selection gate a flat match on the canonical specialization identity
+when the request and the selected declaration both publish one. Exact lookup consults the context-owned
+identity registry (`ContextSpecializationRegistry`) before `gTemplateRegistry::specializations_`, so a
+spelling/TypeIndex entry cannot override a declaration published under the resolved primary and converted
+arguments. The process-global `gTemplateRegistry` still stores `SpecializationKey` by spelling and flat
+argument projections; it never holds a context-local `TypeId`. A keyable request writes neither flat
+mirror: completion and cycle state are context-owned, and a keyable exact specialization is published
+only to `ContextSpecializationRegistry` (a flat `SpecializationKey` is written only when no canonical key
+can be published). The class-template instantiation cache treats a canonical miss as authoritative. The
+remaining boundary-6 work is to migrate the flat readers that still need compatibility entries, retire
+all flat storage so `TemplateRegistry::specializations_`, `instantiations_`, `InstantiationQueue` and
+`TemplateDeclTable` can go away, and remove the generated `$hash`/`$pattern` names that can still collide
+for same-spelled, same-argument specializations.
 
 Bounded gaps that remain:
 
-- Generated `$hash` and `$pattern` names still use the unqualified template
-  spelling on the remaining paths. A namespace-owned **full specialization**
-  whose member spelling conflicts with a distinct primary derives its label from
-  the resolved primary's qualified spelling, so `one::Local<int>` and
-  `two::Local<int>` no longer share one type-map row or static-member symbol;
-  `test_specialization_generated_name_namespace_collision_ret0.cpp` is the
-  load-bearing reversed-order regression. A **member-owned** specialization
-  declared inside a concrete class-template specialization likewise keeps the
-  owner-qualified generated label, so `Outer<1>::Inner<int>` and
-  `Outer<2>::Inner<int>` no longer share one `Inner$hash` row;
-  `test_member_owned_generated_name_identity_ret0.cpp` is load-bearing: a
-  temporary bypass removing only the concrete-owner early return collapsed
-  `second_owner` to 11 and failed its static_assert. In both cases the qualified
-  spelling is a label only, never a lookup or identity key; canonical identity
-  decides lookup/selection/equality where keyable. Member-owned
-  class-instantiation requests are identity-less here, so their label only
-  disambiguates the flat cache key. Use-time generated-name validation no longer
-  strips `$hash`: every `TypeInfo::setTemplateInstantiationInfo` stamp site passes
-  its resolved primary explicitly (the setter has no default), so a dependent or
-  in-flight class-template owner publishes its primary `TemplateDeclId` on the
-  row (journaled with the legacy type registry) and the fallback recovers the
-  declared primary pattern from that id through `TemplateDeclTable`. A completed
-  owner publishes the same id on its declaration node. Sites that genuinely
-  cannot resolve a primary pass an empty id and stay fail closed; an architecture
-  guard enumerates every stamp site and rejects a two-argument stamp.
-  `TypeInfo` keeps the stamped base-template spelling
-  for diagnostics and ordinary lookup, but it is not the deciding use-time key;
-  a member lookup with no published primary fails closed. The inherited base
-  template name is qualified with the deferred base's published definition
-  namespace before the registry lookup, so two same-named bases in different
-  namespaces cannot share one member row. The dependent owner's arguments remain
-  dependent and cannot compose concrete canonical values, so only the primary is
-  published; that is the documented fail-closed decision for the owner-argument
-  component. The `TypeInfo` publication uses the process-global legacy type
-  journal, which does not isolate overlapping transactions from different
-  contexts; moving it to context-owned storage is boundary-6 work. A native test
-  rolls that field back inside `beginLegacyTypeRegistryJournal` (nested and
-  targeted restore included); `test_dependent_owner_stamp_coverage_ret0.cpp`
-  exercises a partial-specialization stamp site rather than the dependent
-  placeholder path. The earlier `StructTypeInfo::base_classes` branch of the
-  same fallback still uses an unqualified base spelling and is only reached for
-  already-instantiated owners.
-  Partial `$pattern` records, AST-address lazy-member keys and the remaining flat
-  projections are the boundary 6/8A work; another spelling suffix is not identity.
-- The exact-specialization top-level cv fallback is no longer usable when both
-  sides publish canonical identity. A reduced trait that relies on
-  `Trait<const T>` reusing `Trait<T>` must publish its own cv specialization;
-  `tests/test_class_template_defaulted_bool_selector_ret0.cpp` no longer
-  exercises that case. Code that genuinely needs cv stripping must go through
-  a published partial specialization instead of the flat compatibility key.
-- The identity replacement lookup keys member specializations with an empty
-  enclosing owner at the class-instantiation call site. Member owner shapes are
-  compared separately by the selector, but a gated-out member match whose owner
-  cannot be published here still falls through to the primary.
-- The generic wrapper gates and the partial-environment branch are still guarded
-  textually because they need AST nodes and cannot be linked into the native
-  harness. Every decision they delegate to is now a native helper with behavioral
-  mutation builds: `canonicalSpecializationSelectionAllowed`,
-  `canonicalSpecializationOwnerShapeAllows`, and mutations that accept everything
-  or reject an unpublishable side are all rejected by the harness. End-to-end
-  regressions cover plain-versus-member shapes, two member specializations under
-  one owner, partials under different primaries, and reversed use order.
-  Behavioral mutation of the AST-dependent wrappers themselves remains open.
-- Spelling-only exact-specialization readers now resolve the declared primary
-  and rebuild the context-owned key through
-  `lookupExactClassSpecializationForReader` before falling back to the flat
-  compatibility map. This covers specialization static members in constant
-  evaluation and parser lookup, the structured-binding tuple protocol, the
-  variable-template substitution existence check and the deferred-base worklist.
-  A reader that cannot resolve a primary still needs the flat entries, so the
-  maps cannot be deleted yet; the unqualified stem and generated-name paths also
-  need to stop colliding before a source-level cache regression can isolate the
-  routing decision. The reader clears a binding that the current canonical table
-  cannot resolve before rebuilding its key, so a speculative rollback cannot
-  leave a stale slot as the deciding value identity. The regression
-  `tests/test_specialization_reader_speculative_rollback_ret0.cpp` covers the
-  spelling-only read after a rejected probe, but the attempted repros never
-  produced a stale binding in the reader's local arguments (they were unbound),
-  so it guards the end behavior rather than demonstrating that specific failure.
-- An identity-less generated-name TypeInfo row cannot prove a mismatch with a
-  canonical request, so `ClassInstantiationCache::matches()` accepts it for an
-  in-place upgrade. That keeps a self-referential exact specialization's static
-  initializer on the row its earlier type specifiers already reference (the
-  `test_template_cycle_spelling_identity_ret0.cpp` regression), but it also means
-  the pre-existing same-spelling/same-argument cross-namespace collision can let
-  a second request upgrade the shared row. This only affects rows with no
-  published declaration identity; rows that publish identity still fail closed.
-  Process-global generated-name rows are not transaction-rolled back today, which
-  is pre-existing boundary-6 work; do not rely on the upgrade rule for identity.
+- Generated `$hash` and `$pattern` names still use the unqualified template spelling on the remaining
+  paths. A namespace-owned **full specialization** whose member spelling conflicts with a distinct
+  primary derives its label from the resolved primary's qualified spelling, so `one::Local<int>` and
+  `two::Local<int>` do not share one type-map row or static-member symbol;
+  `test_specialization_generated_name_namespace_collision_ret0.cpp` is the reversed-order regression for
+  that collision. A **member-owned** specialization declared inside a concrete class-template
+  specialization likewise keeps the owner-qualified generated label, so `Outer<1>::Inner<int>` and
+  `Outer<2>::Inner<int>` do not share one `Inner$hash` row;
+  `test_member_owned_generated_name_identity_ret0.cpp` covers this, and the concrete-owner early return
+  is required for it. In both cases the qualified spelling is a label only, never a lookup or identity
+  key; canonical identity decides lookup/selection/equality where keyable. Member-owned
+  class-instantiation requests are identity-less here, so their label only disambiguates the flat cache
+  key. Use-time generated-name validation does not strip `$hash`: every
+  `TypeInfo::setTemplateInstantiationInfo` stamp site passes its resolved primary explicitly (the setter
+  has no default), so a dependent or in-flight class-template owner publishes its primary
+  `TemplateDeclId` on the row (journaled with the legacy type registry) and the fallback recovers the
+  declared primary pattern from that id through `TemplateDeclTable`. A completed owner publishes the same
+  id on its declaration node. Sites that genuinely cannot resolve a primary pass an empty id and stay
+  fail closed; an architecture guard enumerates every stamp site and rejects a two-argument stamp.
+  `TypeInfo` keeps the stamped base-template spelling for diagnostics and ordinary lookup, but it is not
+  the deciding use-time key; a member lookup with no published primary fails closed. The inherited base
+  template name is qualified with the deferred base's published definition namespace before the registry
+  lookup, so two same-named bases in different namespaces cannot share one member row. The dependent
+  owner's arguments remain dependent and cannot compose concrete canonical values, so only the primary is
+  published; that is the documented fail-closed decision for the owner-argument component. The `TypeInfo`
+  publication uses the process-global legacy type journal, which does not isolate overlapping
+  transactions from different contexts; moving it to context-owned storage is boundary-6 work. A native
+  test rolls that field back inside `beginLegacyTypeRegistryJournal` (nested and targeted restore
+  included); `test_dependent_owner_stamp_coverage_ret0.cpp` exercises a partial-specialization stamp
+  site. The `StructTypeInfo::base_classes` branch of the same fallback uses an unqualified base spelling
+  and is reached only for already-instantiated owners. Partial `$pattern` records, AST-address
+  lazy-member keys and the remaining flat projections are the boundary 6/8A work; another spelling suffix
+  is not identity.
+- The exact-specialization top-level cv fallback is unusable when both sides publish canonical identity.
+  A reduced trait that relies on `Trait<const T>` reusing `Trait<T>` must publish its own cv
+  specialization. Code that genuinely needs cv stripping must go through a published partial
+  specialization instead of the flat compatibility key.
+- The identity replacement lookup keys member specializations with an empty enclosing owner at the
+  class-instantiation call site. Member owner shapes are compared separately by the selector, but a
+  gated-out member match whose owner cannot be published here still falls through to the primary.
+- The generic wrapper gates and the partial-environment branch are still guarded textually because they
+  need AST nodes and cannot be linked into the native harness. The decisions they delegate to have native
+  helpers with behavioral mutation builds: `canonicalSpecializationSelectionAllowed`,
+  `canonicalSpecializationOwnerShapeAllows`, and mutations that accept everything or reject an
+  unpublishable side are rejected by the harness. End-to-end regressions cover plain-versus-member
+  shapes, two member specializations under one owner, partials under different primaries and reversed use
+  order. Behavioral mutation of the AST-dependent wrappers themselves remains open.
+- Spelling-only exact-specialization readers resolve the declared primary and rebuild the context-owned
+  key through `lookupExactClassSpecializationForReader` before falling back to the flat compatibility
+  map. This covers specialization static members in constant evaluation and parser lookup, the
+  structured-binding tuple protocol, the variable-template substitution existence check and the
+  deferred-base worklist. A reader that cannot resolve a primary still needs the flat entries, so the
+  maps cannot be deleted yet; the unqualified stem and generated-name paths also need to stop colliding
+  before a source-level cache regression can isolate the routing decision. The reader clears a binding
+  that the current canonical table cannot resolve before rebuilding its key, so a speculative rollback
+  cannot leave a stale slot as the deciding value identity.
+  `tests/test_specialization_reader_speculative_rollback_ret0.cpp` covers the spelling-only read after a
+  rejected probe; it guards the end behavior rather than a stale binding in the reader's local arguments,
+  which were unbound in the attempted repros.
+- An identity-less generated-name TypeInfo row cannot prove a mismatch with a canonical request, so
+  `ClassInstantiationCache::matches()` accepts it for an in-place upgrade. That keeps a self-referential
+  exact specialization's static initializer on the row its earlier type specifiers already reference
+  (`test_template_cycle_spelling_identity_ret0.cpp`), but it also means the same-spelling/same-argument
+  cross-namespace collision can let a second request upgrade the shared row. This only affects rows with
+  no published declaration identity; rows that publish identity still fail closed. Process-global
+  generated-name rows are not transaction-rolled back; that is boundary-6 work, so do not rely on the
+  upgrade rule for identity.
 
 ## Specialization identity registry follow-ups
+`ContextSpecializationRegistry` journals only while a transaction is open, so ordinary parsing does not
+grow the journal; marks carry a nesting depth, the journal length to restore and a generation counter. A
+stale mark from a committed outermost transaction is rejected even when the next transaction has the same
+depth. The two full-specialization publication sites share
+`registerExactClassSpecializationWithIdentity`, and `TemplateDeclTable` keeps `keys_by_id_` for O(1)
+owner/environment reverse lookups with rollback erasure. `JournalEntry` stores one previous value in a
+variant rather than carrying both an `ASTNode` and an instantiation unconditionally.
 
-The registry journal and reverse-lookup follow-ups from the previous slice are
-closed. `ContextSpecializationRegistry` journals only while a transaction is
-open, so ordinary parsing does not grow the journal, and marks carry a nesting
-depth, the journal length to restore and a generation counter. A stale mark from
-a committed outermost transaction is rejected even when the next transaction
-has the same depth. The two full-specialization publication sites share
-`registerExactClassSpecializationWithIdentity`, and `TemplateDeclTable` keeps
-`keys_by_id_` for O(1) owner/environment reverse lookups with rollback erasure.
-`JournalEntry` now stores one previous value in a variant instead of carrying
-both an `ASTNode` and an instantiation unconditionally.
-
-The flat instantiation cache remains for unresolved primaries, packs,
-dependent arguments, template-owned names and unbound values. Unsupported
-type arguments include arrays, member pointers, callables, ordered
-declarators and excess pointer cv annotations.
-Generated names still index type and symbol maps.
-Namespace-order source cases can pass through disambiguated names alone, so
-they cannot isolate the cache routing decision.
+The flat instantiation cache remains for unresolved primaries, packs, dependent arguments, template-owned
+names and unbound values. Unsupported type arguments include arrays, member pointers, callables, ordered
+declarators and excess pointer cv annotations. Generated names still index type and symbol maps.
+Namespace-order source cases can pass through disambiguated names alone, so they cannot isolate the cache
+routing decision.
 
 Remaining low-priority follow-ups:
 
-- Documentation claims must stay narrower than the committed artifacts. Native
-  unit coverage names exact cases (canonical keys, registry rollback/isolation,
-  instantiation cache rollback/isolation, stamped primary selection and
-  publication-order-independent reverse lookups), not every parser path. The
+- Documentation claims must stay narrower than the committed artifacts: native unit coverage names exact
+  cases (canonical keys, registry rollback/isolation, instantiation cache rollback/isolation, stamped
+  primary selection and publication-order-independent reverse lookups), not every parser path. The
   AST-dependent wrapper gates keep textual guards rather than mutation builds.
-- The canonical instantiation cache is authoritative only for concrete,
-  non-template-owned class-template requests whose type arguments have no
-  structurally modified declarator (pointer, reference, array, cv,
-  member-pointer, callable or ordered-declarator shapes fail closed). Requests
-  with an unresolved primary, packs, dependent arguments, template-owned names,
-  concrete values without a published binding, or omitted default arguments
-  still use the process-global flat key. The type-argument projection now rebuilds every `pointer_depth`
-  level with its per-level cv, so the declaration registry keeps
-  `identity<int*>` distinct from `identity<int>`; a native regression publishes
-  both through the registry. The cache-side structural guard is unchanged and
-  architecture-checked. A canonical miss no longer falls through to the flat
-  `instantiations_` entry for keyable requests, and those requests use a
-  context-owned in-flight set instead of `gInstantiationQueue`. Retiring the
-  remaining flat storage and queue compatibility path still belongs to boundary 6.
+- The canonical instantiation cache is authoritative only for concrete, non-template-owned class-template
+  requests whose type arguments have no structurally modified declarator (pointer, reference, array, cv,
+  member-pointer, callable or ordered-declarator shapes fail closed). Requests with an unresolved
+  primary, packs, dependent arguments, template-owned names, concrete values without a published binding,
+  or omitted default arguments still use the process-global flat key. The type-argument projection
+  rebuilds every `pointer_depth` level with its per-level cv, so the declaration registry keeps
+  `identity<int*>` distinct from `identity<int>`; a native regression publishes both through the
+  registry. The cache-side structural guard is unchanged and architecture-checked. A canonical miss does
+  not fall through to the flat `instantiations_` entry for keyable requests, and those requests use a
+  context-owned in-flight set instead of `gInstantiationQueue`. Retiring the remaining flat storage and
+  queue compatibility path still belongs to boundary 6.
 - The reversed-order instantiation-cache source regression
-  `test_instantiation_identity_cache_order_ret0.cpp` publishes the second
-  same-spelled primary after the first request and varies the argument across
-  the two namespaces, so removing the canonical cache lookup still does not make
-  it fail. The generated `$hash` type-map collision for identical spelling and
-  arguments is now closed on the full-specialization declaration path, and
-  `test_specialization_generated_name_namespace_collision_ret0.cpp` is the
-  load-bearing source regression: its repeated reads resolved to the later
-  namespace's value before the qualified declaration label landed, and a header
-  note plus architecture guard keep it non-vacuous.
-  `test_template_identity_cycle_context_ret0.cpp` still varies its argument shape
-  for broader cache coverage. Native tests cover distinct primary ids in the
-  cache and reject dropping the primary from a specialization key; a source-level
-  test that isolates the instantiation cache alone (rather than the declaration
-  type-map path) remains open.
-- A member template that names itself through its unqualified injected name
-  while another primary with the same member name is visible still resolves the
-  alias to a dependent placeholder when the canonical cycle guard rejects the
-  re-entry. Reading a static member through that alias can then yield an
-  incomplete value, whereas the pre-guard spelling-keyed queue happened to
-  materialize a second slot. The alias placeholder must be rebound to the
-  in-flight outer specialization when the guard returns a cycle; until then,
-  keep the qualified spelling in self-referential member-template aliases.
+  `test_instantiation_identity_cache_order_ret0.cpp` publishes the second same-spelled primary after the
+  first request and varies the argument across the two namespaces, so removing the canonical cache lookup
+  does not make it fail. The qualified generated label on the full-specialization declaration path
+  prevents the `$hash` type-map collision for identical spelling and arguments;
+  `test_specialization_generated_name_namespace_collision_ret0.cpp` covers that path, and a header note
+  plus architecture guard keep it non-vacuous. `test_template_identity_cycle_context_ret0.cpp` still
+  varies its argument shape for broader cache coverage. Native tests cover distinct primary ids in the
+  cache and reject dropping the primary from a specialization key; a source-level test that isolates the
+  instantiation cache alone (rather than the declaration type-map path) remains open.
+- A member template that names itself through its unqualified injected name while another primary with
+  the same member name is visible still resolves the alias to a dependent placeholder when the canonical
+  cycle guard rejects the re-entry. Reading a static member through that alias can then yield an
+  incomplete value; materializing a second slot through the spelling-keyed queue is not a valid
+  resolution. The alias placeholder must be rebound to the in-flight outer specialization when the guard
+  returns a cycle; until then, keep the qualified spelling in self-referential member-template aliases.
 
 ## Qualified member-template member access still has spelling gaps
-
-Two pre-existing gaps were found while exercising member-owned specialization
-names and reproduce on the compiler before this migration slice. A
-namespace-qualified member class template on a specialization, such as
-`ns::Holder<7>::Slot<int>::tag`, reports `Invalid left operand for '::'` even
-when the same member is reachable through the owner's local scope. A partial
-member pattern instantiated with a user-defined struct argument, such as
-`Outer<1>::Inner<Wide*>` where `Inner<T*>` is declared inside a full
-specialization, reports `Missing identifier: Wide`; builtin pointer arguments
-such as `Inner<int*>` work. Both are member-name resolution gaps, not
-generated-name identity failures, and are left for the adjacent boundary.
+A namespace-qualified member class template on a specialization, such as `ns::Holder<7>::Slot<int>::tag`,
+reports `Invalid left operand for '::'` even when the same member is reachable through the owner's local
+scope. A partial member pattern instantiated with a user-defined struct argument, such as
+`Outer<1>::Inner<Wide*>` where `Inner<T*>` is declared inside a full specialization, reports
+`Missing identifier: Wide`; builtin pointer arguments such as `Inner<int*>` work. Both are member-name
+resolution gaps, not generated-name identity failures, and belong to the adjacent boundary.
 
 ## Partial-specialization constraint atoms must be proven before selection
 
@@ -310,9 +263,9 @@ missing record for a published environment fails closed.
 
 The lookup remains only for named-concept and `requires`-clause bodies whose
 constraint identity cannot be normalized, and for deferred dependent-alias forms
-that cannot be reduced. Making that path fail closed broke 27 tests; deleting it
-needs constraint normalization or boundary-8A replay work, not a spelling
-heuristic. An architecture guard now rejects removing the environment-keyed
+that cannot be reduced. Deleting it needs constraint normalization or
+boundary-8A replay work, not a spelling heuristic. An architecture guard rejects removing the
+environment-keyed
 record or promoting the synthesized spelling to the deciding record, but it does
 not retire this documented fallback; `partial_pattern_name_fallback` still
 counts the remaining name lookups.
@@ -336,12 +289,12 @@ exists.
   Pack-expanded primary heads (`C<Ts...>`) adopt it in both one-head and
   two-head (`Owner<Ts...>::Box<U>::f`) positions; only a declaratively variadic
   parameter accepts a trailing `...` in the head.
-- A template-head and a trailing `requires`-clause are now merged into one
+- A template-head and a trailing `requires`-clause are merged into one
   associated-constraint formula, so two-head overloads carrying both clauses
   identify their replay target, and three-head definitions with a member-class
   head clause, merged function clauses, or an operator declarator adopt the
   matching declaration. A clause that is present but unparseable still declines.
-  `compareMemberTemplateConstraints` now builds formulas for named concepts
+  `compareMemberTemplateConstraints` builds formulas for named concepts
   whose body is a simple requires-expression. It still fails closed for
   compound and nested requirements, decorated dependent parameter types inside
   an atomic constraint, variadic parameters, and dependent type structures the
@@ -362,7 +315,7 @@ member-name token instead of selecting a body; an `Unknown` outcome with
 structurally dependent arguments only keeps the declaration visible to the
 enclosing requires-expression and cannot choose a body. Address-of and
 conversion-function-template selection use the same proven-only rule, so an
-`Unknown` outcome can no longer make a candidate viable. What remains is
+`Unknown` outcome cannot make a candidate viable. What remains is
 producer-side: a candidate whose constraint depends on an atom the evaluator
 cannot classify is rejected rather than instantiated, so those valid programs
 stay ill-formed until the canonical/constexpr atom path classifies the trait.
@@ -371,7 +324,7 @@ The same conservative rejection applies when partial ordering has no
 cannot key two declarations by corresponding template parameters; none of these
 cases is resolved by spelling-based identity or by selecting a first candidate.
 Explicit calls key each addressed overload by its declaration identity, so
-overloads that take the same template arguments no longer share one cached body.
+overloads that take the same template arguments do not share one cached body.
 A replayed member-template body keeps the identity of its already-instantiated
 owner instead of being rematerialized with the enclosing template's arguments,
 which keeps the owner's static members visible, and substitution forwards the
@@ -392,15 +345,14 @@ through the remaining registry adapters.
 
 ## Legacy owner-relative member template key remains
 
-Namespace-qualified bridge keys now preserve the enclosing namespace for member
+Namespace-qualified bridge keys preserve the enclosing namespace for member
 class templates with a published owner `TemplateDeclId`; plain nested classes
 still resolve by `EntityId`. The legacy `Owner::Box` key stays for callers not yet
 using published owner identity; retire it once they migrate.
 
 ## Nominal import gaps are publication gaps, not importer gaps
 
-`UserDefined` and `TypeAlias` indexes import as `UnmigratedNominal`. Instrumenting the
-adapter over the whole suite shows why a category-dispatch fix cannot help: all 203
+`UserDefined` and `TypeAlias` indexes import as `UnmigratedNominal`. All 203
 distinct `UserDefined` request shapes carry no published declaration `EntityId`, and
 `TypeAlias` never reaches the adapter at all because the parser resolves
 `using`/`typedef` uses to `Struct`/`Enum` before import. There is nothing for an
@@ -457,7 +409,8 @@ Owners outside those stores, such as a `QualifiedIdentifierNode` or a copied
 in-place rewrites of those external owners remain outside the boundary. Legacy
 AST nodes, parser publication, and direct `TypeInfo` field writes that bypass
 the mutable accessor and mutator API still need an owned transaction boundary,
-and production speculative parsing is not yet routed through it. Do not wrap the whole materialization path in the transaction or
+and production speculative parsing is not yet routed through it. Do not wrap the whole materialization
+path in the transaction or
 erase required dependency instantiations. Expansion contexts that still use the
 flat legacy adapter remain dependent
 instead of producing the diagnostic.
@@ -476,7 +429,7 @@ exception context.
 
 ## Complex deep struct aggregate braces still use native parser recursion
 
-The aggregate member-store emitter now traverses bases, members, default member
+The aggregate member-store emitter traverses bases, members, default member
 initializers, struct array elements, array shapes, initializer lists, and
 zero-fill with explicit continuation frames and worklists. Array brace
 initializers keep their dimensions on an explicit parser stack, and single-member
@@ -486,10 +439,9 @@ still recurse through `parse_brace_initializer`.
 
 ## WSL front end crashes while processing the libstdc++ `<typeinfo>` test
 
-Reproduced on 2026-10-06 on Ubuntu 24.04 under WSL2 with a fresh Debug compiler
-build (`make main CXX=clang++`). Running
+On Ubuntu 24.04 under WSL2 with a Debug compiler build (`make main CXX=clang++`), running
 `x64/Debug/FlashCpp tests/std/test_std_typeinfo_ret0.cpp` preprocesses the
-header, then SIGSEGVs (exit 139) before producing an object. GDB places the
+header and then SIGSEGVs (exit 139) before producing an object. GDB places the
 fault in `std::optional<ASTNode>::has_value()` on a null optional, called by
 `ConstExpr::Evaluator::resolve_constexpr_member_source_from_initializer` for
 `__name` while evaluating the array subscript in `type_info::name()`. The
@@ -501,21 +453,21 @@ means the test still does not reach its Itanium symbol-mangling check on WSL.
 
 Canonical `TypeId` identity is authoritative where imported, but unmigrated
 consumers still read flat pointer/array projections. Member layout and constexpr
-member sizing now consume the ordered declarator spine, so an interleaved member
+member sizing consume the ordered declarator spine, so an interleaved member
 such as `int (*cells[3])[4]` keeps pointer-sized elements and pointer alignment
 instead of the flat base element size. Constexpr member typing also prefers the
 published member `TypeId` when one exists.
 
-Local array objects now allocate their full ordered element count and a
+Local array objects allocate their full ordered element count and a
 reference to such an array holds the array address instead of dereferencing it
 as a value. Value `auto`, `auto&`, and `auto*` deduction preserve the ordered
 spine, including array decay and address-of. Identifier lowering asks sema's
 published canonical `TypeId` whether the type denotes an array instead of
 re-reading ordered declarator syntax. Instantiated reference-to-array parameter
 bounds are materialized onto the type specifier before that canonical query.
-Array-member lvalue-address lowering now emits the member address for every
+Array-member lvalue-address lowering emits the member address for every
 array member, so direct member-array reference arguments receive a real address
-instead of an unemitted temporary. Conditional array branches now consume their
+instead of an unemitted temporary. Conditional array branches consume their
 annotated array-to-pointer conversion without dereferencing the materialized
 address again. Subscript lowering distinguishes a pointer-to-array declarator
 from an array object even when the declaration retains array extents for its
@@ -523,7 +475,7 @@ pointee. Builtin unary `*` consumes sema's canonical `[conv.array]` plus
 `[expr.unary.op]` result type, so an interleaved array selects a
 pointer-to-array element instead of the flat base type. Pointer arithmetic
 decays array operands to their ordered element type and scales offsets by the
-canonical pointee size. Identifier and qualified-global array detection now
+canonical pointee size. Identifier and qualified-global array detection
 consults the sema canonical declaration/type predicates instead of the flat or
 ordered projection. Remaining flat readers are compatibility projections for
 non-projectable shapes, with named removal targets and a ratcheted inventory.
@@ -610,14 +562,14 @@ spell a callable with the function-pointer category, 64 are member pointers,
 and 17 are other shapes whose flat runtime depth and canonical chain differ),
 and 0 per-level cv differences where the depth matched. Consumers that need
 presence, depth, or cv read `canonicalPointerShape` directly; trait operand
-classification now does too. The compatibility projection is written from that
+classification does too. The compatibility projection is written from that
 shape in the flat order. Other flat readers still fail closed for non-projectable
 shapes; remove this entry when those consumers migrate and the projection fields
 are deleted.
 
 ## Opaque type-identity terminals still fall back to `TypeIndex`
 
-`equalTypeSpecifierIdentityImpl` and `hashTypeSpecifierIdentityImpl` now share
+`equalTypeSpecifierIdentityImpl` and `hashTypeSpecifierIdentityImpl` share
 one canonical structure: outer-first declarator components (alias-composed, with
 per-level pointer cv and array extents including an unknown bound) plus a
 terminal identity. The terminal is a builtin kind, a published record/enum
@@ -645,7 +597,7 @@ terminal without any signature is a hard error.
 ## Derived pointee readers keep a flat fallback for unimportable types
 
 Indirect-call dereferences, arrow pseudo-destructors, member-access dereferences,
-and QualLookup member-pointer results now project published canonical pointee or
+and QualLookup member-pointer results project published canonical pointee or
 member-pointer shapes. The flat peel remains only for `UnmigratedNominal` and
 `UnmigratedCallable` imports, with `flat-projection-field-deletion` as its removal
 target; other import statuses fail closed. `arrayElementType` and range-for still
@@ -657,7 +609,7 @@ The flat pointer-level and array-dimension fields remain only as compatibility
 projections. Each reader has a named removal target below; migrated canonical
 paths have zero flat reads, and the per-file inventory must keep ratcheting down.
 
-`ConstExprEvaluator.h` has no reader left: same-type constexpr object reuse now
+`ConstExprEvaluator.h` has no reader left: same-type constexpr object reuse
 decides from `canonicalTypeSpecifierIdentityEqual` over the two object types, so
 a typedef spelling of one record shares while a different record, a per-level
 pointer cv difference, or a different array extent does not.
@@ -682,7 +634,7 @@ pointer cv difference, or a different array extent does not.
   value carriers; these are writers for consumers that still read those
   descriptors, so they move with the value model.
 - **`sizeof` over a class member** reads bound expressions from `DeclarationNode::array_dimensions()`;
-  the reader gate now excludes declaration receivers spelled `.` or `->`.
+  the reader gate excludes declaration receivers spelled `.` or `->`.
 
 `Parser_Templates_Function.cpp` keeps three readers that copy
 `TypeInfo::TemplateArgInfo` flat fields into a `TemplateTypeArg` for the legacy
@@ -692,7 +644,7 @@ projection; until then these are writers for a consumer that is not shape-based.
 
 The inventory is 765 type-shape reads across 66 files, all compatibility reads with named
 removal targets in `tests/architecture/check_flat_reader_paths.py`; migrated canonical scopes
-have zero reads. Member array extents in aggregate and static-member initialization now come
+have zero reads. Member array extents in aggregate and static-member initialization come
 from published canonical member `TypeId`s; the flat descriptor remains only when no type was
 published. `TypeTraitEvaluator.cpp` keeps flat reads only for unimportable operands.
 
@@ -727,81 +679,62 @@ also hits a clang-cl out-of-memory failure before reaching test code, so a
 minimal MSVC translation unit is a useful API check.
 
 ## Assignment/init still has unresolved ownership paths
+Built-in assignment and comma result types, forwarding-deduction categories, same-type copy/move
+selection for published glvalue initializers, throw operand canonical types and top-level direct-call
+arguments in forwarding deduction come from semantic analysis. Local copy-initialization from an lvalue
+or xvalue publishes the selected special member on the initializer expression; lowering prefers that fact
+and the published source value category. For published initializer expressions, sema selects the
+same-type constructor by real reference binding: non-explicit own-type reference constructors in
+`member_functions`, retained deleted special-member declarations and materialized constructor templates
+are ranked by conversion rank, referent cv, rvalue-reference binding and non-template preference. The
+published winner carries its ICS, flags and use-site location, and deleted/access diagnoses follow the
+selected declaration on that path; the fact is the sole authority for published initializer expressions.
+Inherited/base constructors are not ranked by this selector (copy/move constructors are not inherited per
+[class.inhctor]/1). Paths without a published initializer expression use a sema-owned class-level view
+over the same candidate set. Deleted and access diagnoses follow the selected declaration in
+constructor-call, initializer-list and codegen paths. Volatile sources are rejected when no same-type
+constructor can bind volatile, including local copy-initialization, member initializers, return
+statements and by-value parameters; by-value parameter annotation keeps the existing plain-object-copy
+ABI. Return statements read the published same-type constructor/selection result and the published source
+category. A returned parameter is not an elision candidate, so its constructor is selected with the
+[class.copy.elision]/3 rvalue-first phase for by-value parameters and the lvalue phase for reference
+parameters. Calls nested under member access, casts or subscripts and ternary arguments read the shared
+expression-type query, with casts using the published source category. Remaining parser-local type walks
+are genuinely unpublished constexpr operand shapes and the parser's own template deduction; they are
+explicit paths, not silent fallbacks.
 
-Built-in assignment and comma result types, forwarding-deduction categories,
-same-type copy/move selection for published glvalue initializers, and throw
-operand canonical types now come from semantic analysis, as do top-level
-direct-call arguments in forwarding deduction. Local copy-initialization from an
-lvalue or xvalue publishes the selected special member on the initializer
-expression, so lowering prefers that semantic fact and the published source
-value category. The demonstrated
-behavior change is xvalue selection of an implicit move constructor. For the
-published-initializer path, sema selects the same-type constructor by real
-reference binding: non-explicit own-type reference constructors in
-`member_functions`, retained deleted special-member declarations, and
-materialized constructor templates are ranked by conversion rank, referent cv,
-rvalue-reference binding, and non-template preference. The published winner
-carries its ICS, flags, and use-site location, and deleted/access diagnoses
-follow the selected declaration on that path. The fact is the sole authority
-for published initializer expressions. Inherited/base constructors are not
-ranked by this selector (copy/move constructors are not inherited per
-[class.inhctor]/1). Paths without a published initializer expression use a
-sema-owned class-level view over the same candidate set, so
-`findPreferredSameTypeConstructor` has been retired. Deleted and access
-diagnoses now follow the selected declaration in constructor-call, initializer-list,
-and codegen paths; the class-wide deleted pre-check and the mutable-referent
-assumption in codegen selection are removed. Volatile sources are rejected when no
-same-type constructor can bind volatile, including local copy-initialization,
-member initializers, return statements, and by-value parameters; by-value parameter
-annotation still keeps the existing plain-object-copy ABI.
-Return statements read the published same-type constructor/selection result and
-the published source category; `AstToIr::getSameTypeConstructorPreference` no
-longer recovers a category from a `TypeSpecifierNode` reference marker. A
-returned parameter is not an elision candidate, so its constructor is selected
-with the [class.copy.elision]/3 rvalue-first phase for by-value parameters and
-the lvalue phase for reference parameters. Calls
-nested under member access, casts, or subscripts and ternary arguments read the
-shared expression-type query, with casts using the published source category.
-`*FromLowering` bridges are deleted. Remaining parser-local type walks are
-genuinely unpublished constexpr operand shapes and the parser's own template
-deduction; they are explicit paths, not silent fallbacks. `--dump-sema-facts` prints the winner fact and candidate ranks
-recomputed from the current AST for a limited set (own-type reference
-constructors currently in `member_functions` and `deleted_constructors`); the
-ranks are not stored in the fact, and inherited/base candidates and template
-provenance are not shown. Canonical record constructor schemas now publish
-deleted copy/move/default declarations from their real signatures with
-reference kind, cv, and the canonical referent as parameter TypeIds, so
-canonical constructibility sees the deleted same-type candidate. Deleted
-special-member classification for the compact class-level flags is still
-spelling-based in `classifyDeletedSpecialConstructor`; alias or qualified
-spellings can leave that mask unset. Sema's implicit-twin filter now compares the
-deleted declaration's real referent shape with the implicit candidate, and the
-canonical schema follows declarations and canonical parameter shapes. Canonical constructibility still defers to the
-compatibility resolver when an argument is a reference to a class-template
-specialization because strict canonical import does not recover its published
-entity. A
-pre-existing `__is_constructible(D, const D&)` case with a deleted noexcept
-copy and a viable template still reports true. The modular `-fstack-usage`
-build now succeeds warning-clean after adding the missing direct includes and
-sharing the previously unity-only helpers. Remaining identity and
-signature work is recorded in [migration progress](MIGRATION_PROGRESS.md).
+Remaining gaps:
+
+- Deleted special-member classification for the compact class-level flags is spelling-based in
+  `classifyDeletedSpecialConstructor`; alias or qualified spellings can leave that mask unset. Sema's
+  implicit-twin filter compares the deleted declaration's real referent shape with the implicit
+  candidate, and the canonical schema follows declarations and canonical parameter shapes.
+- Canonical constructibility defers to the compatibility resolver when an argument is a reference to a
+  class-template specialization because strict canonical import does not recover its published entity.
+  `__is_constructible(D, const D&)` with a deleted noexcept copy and a viable template still reports
+  true.
+- Canonical record constructor schemas publish deleted copy/move/default declarations from their real
+  signatures with reference kind, cv and the canonical referent as parameter TypeIds, so canonical
+  constructibility sees the deleted same-type candidate. `--dump-sema-facts` prints the winner fact and
+  candidate ranks recomputed from the current AST for a limited set (own-type reference constructors
+  currently in `member_functions` and `deleted_constructors`); the ranks are not stored, and
+  inherited/base candidates and template provenance are not shown.
+
+Remaining identity and signature work is recorded in [migration progress](MIGRATION_PROGRESS.md).
 
 ## Residual defaulted-copy subobject limitations
-
-Explicitly defaulted copy constructors now inherit subobject deletion. For a
-`D(const D&) = default`, the classifier requires each directly classified
-subobject copy to bind a const source: a user-provided `M&` copy, a private
-`M(const M&)`, and an explicitly defaulted `M(M&) = default` all block the
-enclosing const copy, while a cv-compatible defaulted copy still descends into
-its own subobjects. Mutable defaulted copies keep the historical rule. The
-structural walk still leaves two edges unproven: a deferred base (a dependent
-base whose type is not resolved while the pattern is parsed) and a subobject
-whose `StructTypeInfo` cannot be resolved. Such edges are skipped, not
-dereferenced and not treated as usable
-copies; deletion that exists only behind one of them is therefore not detected.
-Non-deferred bases are followed, and inherited data members are reached through
-the base's own `members`; a deferred base's members are necessarily out of
-reach. Making those edges decidable is follow-up work.
+Explicitly defaulted copy constructors inherit subobject deletion. For `D(const D&) = default`, the
+classifier requires each directly classified subobject copy to bind a const source: a user-provided `M&`
+copy, a private `M(const M&)` and an explicitly defaulted `M(M&) = default` all block the enclosing const
+copy, while a cv-compatible defaulted copy still descends into its own subobjects. A mutable defaulted
+copy (`M(M&) = default`) still accepts any accessible subobject copy for an unqualified source and
+descends into its own subobjects; the const-binding requirement applies only to const-qualified sources.
+The structural walk still leaves two edges unproven: a deferred base (a dependent base whose type is not
+resolved while the pattern is parsed) and a subobject whose `StructTypeInfo` cannot be resolved. Such
+edges are skipped, not dereferenced and not treated as usable copies; deletion that exists only behind
+one of them is therefore not detected. Non-deferred bases are followed, and inherited data members are
+reached through the base's own `members`; a deferred base's members are necessarily out of reach. Making
+those edges decidable is follow-up work.
 
 ## Implicit copy of array data members does not copy every element
 
@@ -811,13 +744,10 @@ leaves the destination's `a[1]` at its old value. Regressions must not assert
 later array elements until memberwise copy lowering iterates every element.
 
 ## Copying a union with a move-only variant member hits an internal error
-
-Copying a union whose variant member has a deleted copy and a usable move, such
-as `union U { MoveOnly value; };`, fails with
-`Fatal error: ConstructorCallOp missing resolved constructor for 'MoveOnly'`.
-This reproduces on the pre-cv-derivation baseline and is unrelated to
-`[class.copy.ctor]/8` cv derivation. Union copy lowering needs to select and
-emit the variant member's constructor explicitly before this can be supported.
+Copying a union whose variant member has a deleted copy and a usable move, such as
+`union U { MoveOnly value; };`, fails with
+`Fatal error: ConstructorCallOp missing resolved constructor for 'MoveOnly'`. Union copy lowering needs
+to select and emit the variant member's constructor explicitly before this can be supported.
 
 ## Abstract virtual bases keep a mutable referent in implicit copies
 
@@ -845,14 +775,13 @@ and copy a complete aggregate object.
 A comma chain of roughly 2,000 terms segfaults. Bare function identifiers in
 forwarding deduction still decay to `FnPtr` in FlashCpp while clang and GCC
 deduce a function reference; the regression pins the FlashCpp behavior as a
-control, not a C++20 conformance check. Member and free `operator,` overloads
-are now parsed and lowered as calls, so their selected return type and value
-category are authoritative again.
+control, not a C++20 conformance check. Member and free `operator,` overloads are parsed and lowered as
+calls, so their selected return type and value category are authoritative.
 
 ## Published expression result validity
 
 `decltype` calls `SemanticAnalysis::resolveBinaryOperatorOverloadResultType`, and
-normalization exports sema's already-inferred member/free operator result into
+normalization exports sema's inferred member/free operator result into
 the `ExprId` result arena with an `IsOperatorResultPublished` flag. Losing the
 overload or its type clears that flag. A separate `IsResultPublished` flag marks
 every published expression result; it is cleared when the slot loses its type
@@ -955,48 +884,38 @@ explicitly specialized class template) carries no identity and stays on the
 spelling path.
 
 ## NRVO coverage and exception lifetime
+Sema publishes one declaration-keyed NRVO fact per normalized function body, and lowering consumes that
+fact instead of re-deriving identity, return ordering or block ancestry from AST tokens. Safe NRVO covers
+named locals in nested blocks, top-level locals in lambda call operators and regular functions, and
+multiple returns. A candidate is rejected when any other return at or after its declaration can execute,
+because that exit would have to construct a different object over the live local. Returns that precede
+the declaration, throws and returns inside nested lambdas or local classes do not prevent elision;
+returns inside SEH `__try`/`__except`/`__finally` bodies belong to this function and are included in the
+scan. The ordering rule is conservative lexical order rather than full reachability, so a return on a
+mutually exclusive branch after the declaration still blocks elision. The return site claims the hidden
+slot only when the expression's published `ExprId` is in the fact's exit set; a conflicting exit such as
+a return of a catch handler parameter blocks elision for the whole body, including other returns of the
+candidate.
 
-The safe NRVO slice covers named locals in nested blocks as well as top-level
-locals in lambda call operators and regular functions, and it accepts multiple
-returns. Sema publishes one declaration-keyed NRVO fact per normalized function
-body, and lowering consumes that fact instead of re-deriving identity, return
-ordering, or block ancestry from AST tokens. A candidate is rejected when any
-other return at or after its declaration can execute, because that exit would
-have to construct a different object over the live local. Returns that precede
-the declaration, throws, and returns inside nested lambdas or local classes do
-not prevent elision; returns inside SEH `__try`/`__except`/`__finally` bodies
-belong to this function and are included in the scan. The ordering rule is
-conservative lexical order rather than full reachability, so a return on a
-mutually exclusive branch after the declaration still blocks elision. The return
-site claims the hidden slot only when the expression's published `ExprId` is in
-the fact's exit set; a conflicting exit such as a return of a catch handler
-parameter blocks elision for the whole body, including other returns of the
-candidate. Conversion-operator initialization and copy-initialization from a
-function call remain unsupported;
-small aggregates returned in registers still need an accessible copy or move
-constructor.
+Hidden-return calls through free functions, static members, ordinary member functions, virtual dispatch,
+function pointers, function-pointer data members and member-function pointers construct directly in the
+caller destination in both return expressions and local initializers; no temporary return slot or
+caller-side copy is emitted. Conditional receivers forward the destination to the selected branch call.
+Only the expression that constructs the result receives the destination, so receivers and arguments still
+construct into their own storage. Destination matching ignores top-level cv, so `const T x = make();`
+still elides even when `T`'s copy constructor is deleted. Constructor-initialized and call-initialized
+struct locals with destructors reserve a construction flag in the prologue, set it only after
+initialization completes and clear it after destruction; exception cleanup checks that flag so an
+incomplete callee local or caller destination is not destroyed and a later declaration in the same frame
+cannot observe a stale flag. A result constructed into the hidden return slot is also registered as a
+function-scope cleanup action with its own completion flag, so a later destructor or finally action that
+throws destroys the completed result exactly once.
 
-Hidden-return calls through free functions, static members, ordinary member
-functions, virtual dispatch, function pointers, function-pointer data members,
-and member-function pointers now construct directly in the caller destination
-in both return expressions and local initializers; no temporary return slot or
-caller-side copy is emitted. Conditional receivers forward the destination to
-the selected branch call. Only the expression that constructs the result
-receives the destination, so receivers and arguments still construct into their
-own storage. Destination matching ignores top-level cv, so `const T x = make();`
-still elides even when `T`'s copy constructor is deleted. Constructor-initialized
-and call-initialized struct locals with destructors reserve a construction flag
-in the prologue, set it only after initialization completes, and clear it after
-destruction. Exception cleanup checks that flag, so an incomplete callee local
-or caller destination is not destroyed and a later declaration in the same
-frame cannot observe a stale flag. A result constructed into the hidden return
-slot is also registered as a function-scope cleanup action with its own
-completion flag, so a later destructor or finally action that throws destroys
-the completed result exactly once. Remaining lifetime gaps are initialization
-paths that bypass the tracked struct-initialization tail, such as some array and
-member-aggregate forms. Small aggregates returned in registers still initialize
-through the ABI result temporary, so copy-initialization from such a call is not
-elided yet and still requires an accessible copy or move constructor.
+Remaining gaps: conversion-operator initialization and copy-initialization from a function call are
+unsupported; small aggregates returned in registers still initialize through the ABI result temporary, so
+copy-initialization from such a call is not elided and still requires an accessible copy or move
+constructor. Initialization paths that bypass the tracked struct-initialization tail, such as some array
+and member-aggregate forms, leave lifetime gaps.
 
 ## Remaining namespace-scope initializer lowering gaps
 
@@ -1039,7 +958,7 @@ member lookup, needs to keep the namespace-scope object's identity.
 
 ## Subscript storage follow-up architecture
 
-Runtime storage now describes what each temporary holds, but two consumers
+Runtime storage describes what each temporary holds, but two consumers
 still infer semantics from it. `ReturnOp` should carry explicit by-value versus
 reference intent instead of consulting per-function `TempVar` lvalue metadata;
 that is also where direct SysV 9-16-byte aggregate returns from an address need
@@ -1058,14 +977,14 @@ reference conversions, same-class by-value arguments, publicly derived by-value
 arguments whose base publishes a usable public copy or move constructor,
 unrelated class arguments with exactly one viable non-explicit public converting
 constructor, and omitted default arguments from published constructor schemas.
-Direct conversion operators now rank by the standard conversion from their
+Direct conversion operators rank by the standard conversion from their
 result to the parameter; the best inaccessible or deleted operator makes the
 conversion ill-formed, and explicit operators stay out of implicit argument
 conversions. Operators declared on non-virtual bases participate in the same
 ranking, while virtual or deferred bases, multiple or undecidable converting
 candidates, derived bases whose copy/move facts are unpublished or inaccessible,
-incomplete schemas, and unresolved canonical types still defer. Non-public
-constructor candidates now participate in canonical overload ranking, so an
+incomplete schemas, and unresolved canonical types still defer. Non-public constructor candidates
+participate in canonical overload ranking, so an
 inaccessible better match makes the queried construction ill-formed instead of
 letting a worse public candidate decide. Deleted converting constructors are
 published with parameter schemas for non-template classes, so a deleted better
@@ -1073,7 +992,7 @@ match rejects construction. Primary and partial class-template instantiations
 clone and substitute deleted general constructor parameters, including dependent
 parameter types, so the selected specialization publishes rankable deleted
 candidates.
-Constructor schemas now retain ellipsis and rank
+Constructor schemas retain ellipsis and rank
 extra arguments through the ellipsis conversion sequence, including class types.
 Passing a class through `...` is conditionally supported, so constructibility
 adds no copy/move requirement and the selected constructor's exception
@@ -1086,7 +1005,7 @@ Inherited variadic constructors retain ellipsis in their candidate metadata, but
 their synthesized base initializer forwards only named parameters. Runtime
 forwarding of unnamed arguments remains unimplemented; the constructibility
 regressions query the overloads without invoking those wrappers.
-Constructor-template deduction now participates in the constructibility traits
+Constructor-template deduction participates in the constructibility traits
 when every non-defaulted template parameter is deduced directly from a fixed
 parameter and remaining variadic arguments are ranked through the ellipsis
 conversion sequence, including class types. Constrained constructors and
@@ -1102,17 +1021,17 @@ and elements. It also rejects a class-typed default initialized from a
 numeric/bool literal when one canonical constructor matches exactly and is not
 noexcept. Arithmetic/bool literal defaults bound to references and null pointer
 literals bound to pointer defaults are also proven nothrow. Class-typed defaults
-initialized by a constructor call with scalar literal arguments now publish
+initialized by a constructor call with scalar literal arguments publish
 nothrow or known-throwing facts from the unique canonical constructor candidate;
 omitted nested defaults consume the nested constructor's published
-nothrow/known-throwing facts. Canonical record facts now publish
+nothrow/known-throwing facts. Canonical record facts publish
 `NothrowDestructible`. Defaults initialized by a call to a known noexcept
 function with scalar literal arguments are also proven nothrow. A nested
-constructor call whose parameter is a class now proves nothrow when one scalar
+constructor call whose parameter is a class proves nothrow when one scalar
 literal reaches it through the unique public non-explicit `noexcept` converting
 constructor; constructors with user-provided struct parameters use the canonical
 class fallback when the direct parameter import is unavailable. A known-throwing
-scalar-to-class conversion now produces a known-throwing default instead of
+scalar-to-class conversion produces a known-throwing default instead of
 deferring. Deeper class conversions, omitted nested defaults without published
 exception facts, non-literal call arguments, reference defaults requiring general
 conversion analysis, and unresolved operator selections still need initialization
@@ -1123,95 +1042,69 @@ it as satisfaction or failure. Static member semantic identity must remain
 canonical through any remaining flat-consumer migration.
 
 ## Production speculative parsing is not yet integrated with frontend scratch transactions
+`decltype` default-template-argument reparses, including one re-entered from semantic analysis's
+pending-root pass, and speculative constant-expression probes issued by `ExpressionSubstitutor` with an
+active `FrontendContext` commit or roll back through `FrontendScratchTransaction`. The probe transaction
+stays open across constant-expression evaluation and the pending-root normalization that evaluation
+triggers: a failed probe rolls back its expression results, syntax handles, slot projections, dependent
+facts and instantiated AST roots, and nested probe commits stay provisional until the enclosing probe
+commits. Pending roots consumed by a drain inside a probe are journaled on the parser checkpoint,
+restored before AST truncation on rollback and propagated to the parent checkpoint on a nested commit so
+an outer rollback still restores them. Explicit pending-root drains reached through
+`ExpressionSubstitutor::substituteFunctionCallImpl` run inside one `FrontendScratchTransaction` spanning
+the drain, with the same context-less fallback as the constexpr probe helper.
 
-Every `decltype` default-template-argument reparse, including one re-entered from
-semantic analysis's pending-root pass, and every speculative constant-expression
-probe issued by template substitution (`ExpressionSubstitutor`) with an active
-`FrontendContext` now commits or rolls back through `FrontendScratchTransaction`. The probe transaction stays open
-across constant-expression evaluation and the pending-root normalization that
-evaluation triggers: a failed probe rolls back its expression results, syntax
-handles, slot projections, dependent facts, and instantiated AST roots, and
-nested probe commits stay provisional until the enclosing probe commits. Pending
-roots consumed by a drain inside a probe are journaled on the parser checkpoint,
-restored before AST truncation on rollback, and propagated to the parent
-checkpoint on a nested commit so an outer rollback still restores them. Explicit
-pending-root drains reached through `ExpressionSubstitutor::substituteFunctionCallImpl`
-now run inside one `FrontendScratchTransaction` spanning the drain, with the same
-context-less fallback as the constexpr probe helper. Other speculative paths remain
-outside it: canonical-shape probes using `CanonicalTypeTransaction`, lazy member and
-constructor-template materialization probes, substitution/partial-specialization and
-overload-resolution/SFINAE probes outside the constexpr path, and EH/throw-catch paths.
-A live `Parser` binds one append-only root
-publication journal to its `FrontendContext`: transactions restore lexer/token
-state, top-level roots and instantiated tags, pending-root additions, and
-discarded-root handles before global AST storage truncates. Front insertion and
-pre-checkpoint root erasure fail closed; pending-root drains journal the consumed
-roots on the open checkpoint instead of failing. The same
-checkpoint restores the member-function and struct parse-context stack tails,
-the class-template pack and lambda-capture stack tails, pending explicit
-template arguments, the current function/linkage, and the last calling
-convention; commit requires them to return to the checkpoint. The corresponding
-guards pop only frames they pushed after rollback truncation.
-Pre-existing `QualifiedIdentifierNode` dependent-name and template-argument
-rewrites are now snapshotted per transaction segment and restored with rollback.
-Pre-existing AST declaration owners likewise snapshot their outer template
-parameter names, copied `TemplateArgInfo` arguments, and environment snapshot
-before `set_outer_template_bindings` rewrites them. Pre-existing
-`StructDeclarationNode` owners snapshot the whole declaration before member,
-base, nested-class, body-state, or identity rewrites and restore it before AST
-storage truncates. `FunctionDeclarationNode` owners snapshot parameters,
-referenced declaration metadata, definition, lookup context, mangled name, NTTP
-arguments, body state, and flags. Constructor and destructor declaration owners
-snapshot parameters, initializers, definitions, owning types, template and body
-metadata, flags, mangled names, and lazy registry keys. Standalone
-`DeclarationNode`, `EnumDeclarationNode`, and `TypedefDeclarationNode` owners
-snapshot declaration, array, alignment, name, scope, enumerator, underlying-type,
-and identity rewrites. Namespace declaration owners journal their appended
-declaration count. Mutable expression and statement owners share a type-erased
-snapshot journal for `IdentifierNode`, `BlockNode`, `InitializerListNode`,
-`TemplateParameterNode`, `CallExprNode`, `ConstructorCallNode`,
-`RangedForStatementNode`, `TryStatementNode`, `BinaryOperatorNode`,
-`UnaryOperatorNode`, and `IfStatementNode`; rollback restores and releases each
-snapshot before AST truncation. Template function and class declaration owners
-snapshot parameters, declaration IDs, and deferred bodies. Template alias and variable declarations snapshot bounds, replay
-metadata, and declaration IDs; standalone variable declarations snapshot their
-initializer, storage/linkage/constexpr flags, and outer bindings; friend
-declarations snapshot class, template, function, type, and declaration identity
-fields. Pre-existing `TypeSpecifierNode` owners snapshot the whole type shape
-before size, cv/pointer/array, declarator, specialization, dependent-name,
-member-class, or identity rewrites.
-All allow-listed AST owner classes now expose their mutations through journaled
-accessors. Direct `TypeSpecifierNode` mutators and non-const type-specifier view
-accessors journal the type or its owning node before mutation. The direct-write
-audit now finds no unjournaled mutators among allow-listed AST owners. Existing
-`TypeInfo` rows reached
-through the mutable accessor/mutator API are snapshotted and restored with their
-cold records, and legacy AST nodes allocated after the mark are truncated.
+Remaining speculative paths outside `FrontendScratchTransaction` need explicit retirement:
+canonical-shape probes using `CanonicalTypeTransaction`, lazy member and constructor-template
+materialization probes, substitution/partial-specialization and overload-resolution/SFINAE probes outside
+the constexpr path, and EH/throw-catch paths. The semantic expression result arena in `FrontendContext`
+is journaled in `FrontendScratchTransaction`: records are truncated to the mark on rollback, and the
+journaled syntax-handle bridge and slot projections are restored before `ExprId` values are reused;
+binary-operation facts use the same count-based mark. When a handle rewrite retires an existing record,
+facts erased from that record are not snapshot-restored by rollback; only newly published facts are
+covered by `eraseAfter`.
 
-Diagnostic text and note backing storage is still retained
-for borrowed engine-lifetime diagnostic views. Reclaiming speculative payloads
-requires a bounded lifetime contract for those views; record rollback alone
-cannot release that storage safely.
+A live `Parser` binds one append-only root publication journal to its `FrontendContext`: transactions
+restore lexer/token state, top-level roots and instantiated tags, pending-root additions and
+discarded-root handles before global AST storage truncates. Front insertion and pre-checkpoint root
+erasure fail closed; pending-root drains journal the consumed roots on the open checkpoint instead of
+failing. The checkpoint restores the member-function and struct parse-context stack tails, the
+class-template pack and lambda-capture stack tails, pending explicit template arguments, the current
+function/linkage and the last calling convention; commit requires them to return to the checkpoint, and
+the guards pop only frames they pushed after rollback truncation. Qualified-identifier dependent-name and
+template-argument rewrites are snapshotted per transaction segment and restored with rollback. AST
+declaration owners snapshot their outer template parameter names, copied `TemplateArgInfo` arguments and
+environment snapshot before `set_outer_template_bindings` rewrites them; `StructDeclarationNode` owners
+snapshot the whole declaration before member, base, nested-class, body-state or identity rewrites;
+`FunctionDeclarationNode` owners snapshot parameters, referenced declaration metadata, definition, lookup
+context, mangled name, NTTP arguments, body state and flags; constructor and destructor declaration
+owners snapshot parameters, initializers, definitions, owning types, template and body metadata, flags,
+mangled names and lazy registry keys; standalone `DeclarationNode`, `EnumDeclarationNode` and
+`TypedefDeclarationNode` owners snapshot declaration, array, alignment, name, scope, enumerator,
+underlying-type and identity rewrites; namespace declaration owners journal their appended declaration
+count. Mutable expression and statement owners share a type-erased snapshot journal for `IdentifierNode`,
+`BlockNode`, `InitializerListNode`, `TemplateParameterNode`, `CallExprNode`, `ConstructorCallNode`,
+`RangedForStatementNode`, `TryStatementNode`, `BinaryOperatorNode`, `UnaryOperatorNode` and
+`IfStatementNode`, restored and released before AST truncation. Template function and class declaration
+owners snapshot parameters, declaration IDs and deferred bodies; template alias and variable declarations
+snapshot bounds, replay metadata and declaration IDs; standalone variable declarations snapshot their
+initializer, storage/linkage/constexpr flags and outer bindings; friend declarations snapshot class,
+template, function, type and declaration identity fields. `TypeSpecifierNode` owners snapshot the whole
+type shape before size, cv/pointer/array, declarator, specialization, dependent-name, member-class or
+identity rewrites, and its direct mutators and non-const view accessors journal the type or owning node
+before mutation. All allow-listed AST owner classes expose their mutations through journaled accessors,
+and the direct-write audit finds no unjournaled mutators among them. `TypeInfo` rows reached through the
+mutable accessor/mutator API are snapshotted and restored with their cold records, and legacy AST nodes
+allocated after the mark are truncated.
 
-Namespace and legacy type registries remain process-global, while symbol journals
-are enlisted per `FrontendContext`. Ordinary writes from another context are not
-isolated: rolling back the owning context can undo global registry writes whose
-symbol-table writes belong to another. Keep publication work within one context
-until registry ownership or journal enlistment moves to a shared coordinator.
+Diagnostic text and note backing storage is still retained for borrowed engine-lifetime diagnostic views;
+reclaiming speculative payloads requires a bounded lifetime contract for those views, and record rollback
+alone cannot release that storage safely.
 
-The semantic expression result arena in `FrontendContext` is journaled in
-`FrontendScratchTransaction`: records are truncated to the mark on rollback, and
-the journaled syntax-handle bridge and slot projections are restored before
-`ExprId` values are reused. Binary-operation facts use the same count-based
-mark. When a handle rewrite retires an existing record, facts erased from that
-record are not snapshot-restored by rollback; only newly published facts are
-covered by `eraseAfter`. Speculative normalization still reachable outside a
-frontend scratch transaction needs explicit retirement: the remaining paths are
-lazy member and constructor-template materialization, substitution/partial-
-specialization and overload-resolution/SFINAE probes outside the constexpr path,
-and EH/throw-catch paths. Explicit pending-root drains in function-call substitution
-now run inside the same frontend scratch transaction as the normalization they
-trigger.
+Namespace and legacy type registries remain process-global, while symbol journals are enlisted per
+`FrontendContext`. Ordinary writes from another context are not isolated: rolling back the owning context
+can undo global registry writes whose symbol-table writes belong to another. Keep publication work within
+one context until registry ownership or journal enlistment moves to a shared coordinator.
 
 ## Bound symbol tables cannot publish independent scope topologies
 
@@ -1233,8 +1126,7 @@ declaring class's vtable byte offset for a virtual member, `this_adjustment` is
 the published non-virtual base offset from the member-pointer owner to the
 declaring class, and `flags` selects vtable dispatch. Descriptor symbols have
 vague linkage, so equal member pointers compare equal and cross-TU definitions
-merge. Structural NTTP identity for virtual member functions is canonical and
-unchanged.
+merge. Structural NTTP identity for virtual member functions is canonical.
 
 `obj.*p` and `ptr->*p` lower as follows. A value without the tag bit is called
 directly after the existing object-to-member-pointer-owner adjustment. A tagged
@@ -1353,7 +1245,7 @@ A bound result is accepted without replay, including a bound indirect call whose
 callee has no direct `FunctionDeclarationNode`. A genuinely deferred result
 keeps replay available for the definition-context lookup state, the pack-aware
 `Parser::ReplayTemplateBindings` bindings, and point-of-instantiation
-completion. A conclusive lookup failure on a complete class owner now reports
+completion. A conclusive lookup failure on a complete class owner reports
 `UndeclaredQualifiedIdentifier` (or `AmbiguousQualifiedLookup` for an ambiguous
 member) through the normal diagnostic path instead of being replayed into a
 generic non-constant initializer diagnostic. A member template is resolved by its
@@ -1363,14 +1255,14 @@ keeps the result deferred instead of marking it bound.
 Replay remains for dependent unqualified calls needing definition-context lookup
 and for qualified members with no resolvable published declaration. A member
 template published under the owner's canonical identity, directly or through a
-published base, now binds structurally even when the owner's layout is incomplete.
+published base, binds structurally even when the owner's layout is incomplete.
 Qualified result classification performs ordinary member lookup (including base
 classes) rather than inferring the outcome from class layout completeness alone.
 A rebound dependent record is retired only after the terminal member lookup is
 conclusive and its namespace is directly resolvable; otherwise the record stays
 for a later substitution pass.
 
-Point-of-instantiation lookup for dependent unqualified calls now includes
+Point-of-instantiation lookup for dependent unqualified calls includes
 namespace-scope declarations from the argument types' associated namespaces, not
 only hidden friends, so ADL-only callees declared after the template are found
 and the selected function is stamped onto the substituted static-member
@@ -1395,23 +1287,18 @@ four times deeper than `Chain<39>` would still overflow. Slimming the fat frames
 clean diagnostic would remove this ceiling.
 
 ## Current `<any>` / `<deque>` integration stops
-
-The 2026-08-16 standard-header probes still fail outside this Phase 1 scope.
-Both `tests/test_std_any.cpp` and `tests/test_std_deque.cpp` first report that
-all template overloads for `_Seek_to` failed, followed by codegen diagnostics in
-the MSVC `view_interface` implementation because `operator==` is unavailable.
-These are generic constrained iterator/member lookup and operator-materialization
-gaps; the compiler does not special-case those library names.
+Both `tests/test_std_any.cpp` and `tests/test_std_deque.cpp` fail: they first report that all template
+overloads for `_Seek_to` failed, followed by codegen diagnostics in the MSVC `view_interface`
+implementation because `operator==` is unavailable. These are generic constrained iterator/member lookup
+and operator-materialization gaps; the compiler does not special-case those library names. Fixing them
+needs the generic constrained lookup and operator materialization paths, not header-specific handling.
 
 ## constexpr template operator calls crash during evaluation
-
-A `static_assert` over a constexpr call chain through a class template's
-`constexpr operator+` and a constexpr function template taking the operator
-result by value fails with `Fatal error: Bad optional access`. The same snippet
-fails on unmodified `main` and on the boundary-4 result stack, so this is
-pre-existing and unrelated to declaration-facing operator result publication.
-The fault appears to be in constant evaluation of the rewritten template call,
-not in `decltype` or type publication.
+A `static_assert` over a constexpr call chain through a class template's `constexpr operator+` and a
+constexpr function template taking the operator result by value fails with
+`Fatal error: Bad optional access`. The fault is in constant evaluation of the rewritten template call,
+not in `decltype` or type publication, so this is unrelated to declaration-facing operator result
+publication.
 
 ## Non-standard layout/constexpr acceptance gaps tracked as compatibility tests
 These tests are intentionally kept in compatibility form so the current FlashCpp
@@ -1482,8 +1369,8 @@ current backend return-register abstraction cannot represent yet. Aggregate
 parameters containing `long double` are still classified as MEMORY as required.
 
 This gap is specific to `long double` (not `float`/`double` SSE aggregates). Closing
-it is blocked on broader `long double` codegen support. LLP64 sizing and literals
-now consistently use the Microsoft x64 64-bit `double` representation, including
+it is blocked on broader `long double` codegen support. LLP64 sizing and literals consistently use the
+Microsoft x64 64-bit `double` representation, including
 bit-preserving builtin bit-casts, but direct `long double` floating comparisons
 still have an LLP64 lowering discrepancy. LP64 has type identity and some
 constexpr/overload/builtin coverage, but no real x87 load/store/`%st0` emission
@@ -1494,8 +1381,8 @@ fallbacks; wait until `long double` lowering can emit the SysV x87 convention.
 elsewhere. The collapsing is the general model rather than a constant-expression
 corner case: `sizeof(long double) == sizeof(double)` on every target, locked in
 by `tests/test_windows_long_double_abi_bit_cast_ret0.cpp`, which also runs and
-passes in the Linux suite. Measured on 2026-09-30, ordinary runtime arithmetic is
-wrong - `long double a = 3.0L, b = 4.0L; a + b == 7.0L` evaluates false. A
+passes in the Linux suite. Ordinary runtime arithmetic is wrong:
+`long double a = 3.0L, b = 4.0L; a + b == 7.0L` evaluates false. A
 `long double` here is the `double` representation under a distinct name that the
 backend cannot compute with. This also blocks reading or writing a `long double`
 value through a data-member pointer, although the member-pointer offset itself
@@ -1527,11 +1414,10 @@ order-dependent once enough constrained templates coexist in a translation
 unit. With one constrained overload and an unconstrained `...` fallback per
 probe, adding an eighth or ninth constrained probe function makes an earlier
 probe select its fallback, and swapping the declaration order of two
-mutually-exclusive constrained overloads changes the selected candidate. The
-failure is independent of the canonical type work: it reproduces on
-`origin/main`, and it is not tied to which trait the constraint names. Concept
-partial ordering and constraint-based tie-breaking need their own boundary-5
-slice; until then a constrained-overload regression must stay within the
+mutually-exclusive constrained overloads changes the selected candidate. The failure is independent of
+canonical type work and not tied to which trait the constraint names. Concept
+partial ordering and constraint-based tie-breaking need boundary-5 work;
+until then a constrained-overload regression must stay within the
 prose-verified probe count and pair each constrained overload with an
 unconstrained fallback rather than with a second constrained overload.
 
@@ -1649,8 +1535,7 @@ Gate 1 remains open on these active gaps:
 - Out-of-line member definitions of a class template are sometimes not emitted
   (a constructor definition can be missing and the link fails), out-of-line
   definitions of a nested class fail to parse, and function-local classes still
-  publish `$local$` spellings instead of clang's `_ZZmainE...` names. These
-  reproduce on `origin/main`.
+  publish `$local$` spellings instead of clang's `_ZZmainE...` names.
 - A floating non-type template parameter used in an expression aborts with
   `std::get: wrong index for variant` instead of falling back; the instantiating
   symbol itself still mangles through the legacy `$hash` path.
@@ -1708,7 +1593,7 @@ still use separate selection helpers. The architecture inventory
 
 `return global_struct_object;` calls the user-defined copy constructor, and
 `tests/test_global_struct_return_copy_ctor_ret0.cpp` protects that behavior.
-Sema now publishes the selected same-type constructor on the return expression,
+Sema publishes the selected same-type constructor on the return expression,
 and lowering consumes that cast instead of deciding identity or re-selecting an
 overload. The remaining bridge is sema's `lookupLocalType(nameHandle())` probe:
 it still distinguishes a non-local named object by name rather than by a
@@ -1721,8 +1606,7 @@ namespace-scope variables.
 A namespace-scope `Payload global_copy = global_source;` does not call the
 user-defined copy constructor and leaves the copy zero-initialized. A
 same-type prvalue new-expression such as `new Payload(Payload(21))` performs one
-redundant copy. Both behaviors predate initializer-constructor publication and
-remain open; the reduced regression uses other cases and does not pin either.
+redundant copy. Both behaviors remain open; the reduced regression uses other cases and does not pin either.
 
 ## Extra implicit constructors for class-template objects
 
@@ -1740,10 +1624,9 @@ the plain-owner and specialization corpora.
 
 ## ELF class RTTI fails closed on unpublished canonical identity
 
-Name-based `get_or_create_class_typeinfo(std::string_view)` is gone; ELF `typeid`,
-`dynamic_cast`, and vtable emission fail closed when a class has no published
-canonical identity. A user-defined constructor in a class-template specialization
-can still trigger a pre-existing codegen bad cast on RTTI-adjacent shapes; the
+ELF `typeid`, `dynamic_cast`, and vtable emission fail closed when a class has
+no published canonical identity. A user-defined constructor in a class-template specialization
+can still trigger a codegen bad cast on RTTI-adjacent shapes; the
 reduced regression avoids that shape.
 
 ## ELF catch clauses do not match enum operands
@@ -1756,7 +1639,7 @@ EH-table fix.
 ## Function-template declaration identities still have gaps
 
 Calling a static function-template explicit specialization lowers to garbage on
-both ABIs, although its COFF symbol now mangles correctly; the regression pins the
+both ABIs, although its COFF symbol mangles correctly; the regression pins the
 symbol without calling it. Explicit member operator calls with template
 arguments do not parse, and calls to explicit specializations of member operator
 templates still bind to the primary body. Pointer, member-pointer, floating,
@@ -1788,17 +1671,16 @@ labels. Native symbol parity for these cases requires updating the producers.
 
 ## Remaining implicitly deleted copy gaps
 
-Subobject deletion now marks synthesized implicit copies deleted, so the common
+Subobject deletion marks synthesized implicit copies deleted, so the common
 ill-formed copies are diagnosed: direct-initialization, copy-initialization such
 as `Outer copy = source;`, and `throw source` all report
 `DeletedCopyConstructor` (#1316), whether the deleted copy comes from a base or
 from a data member. Two cases are still accepted where clang 18 and g++ 13 reject
 the program. A user-declared move-assignment operator suppresses the implicit
 copy ([class.copy.ctor]/7), but FlashCpp reports
-`__is_constructible(MoveAssignOuter, const MoveAssignOuter&)` as true; this is a
-pre-existing gap, not one introduced by subobject deleted-state propagation, and
-the comment in `tests/implicit_copy_ctor_cv_volatile_deleted_ret0.cpp` labels it
-as such. When same-type selection has no viable candidate at all, such as a
+`__is_constructible(MoveAssignOuter, const MoveAssignOuter&)` as true; the comment in
+`tests/implicit_copy_ctor_cv_volatile_deleted_ret0.cpp` labels this case. When same-type selection has no
+viable candidate at all, such as a
 volatile-qualified throw operand, the ill-formed copy is not diagnosed either.
 Modeling the move-assignment suppression and empty candidate sets as failures is
 the remaining gap.
@@ -1820,7 +1702,7 @@ member regressions pin the current approximation.
 ## Throw codegen selection is not cv-aware
 
 `throw` selection during code generation still asks the class-level view with no
-source cv, while semantic analysis now diagnoses from the cv-qualified operand.
+source cv, while semantic analysis diagnoses from the cv-qualified operand.
 When the correct winner is a viable `const` copy and the cv-less view picks a
 deleted non-const copy, the program is accepted at the throw and codegen then
 references the deleted constructor:
@@ -1875,8 +1757,7 @@ path until the enum terminal publishes a canonical entity there.
 The modular target fails to compile `src/Parser_Templates_Params.cpp`: the
 lambda at line 4180 calls `normalizeClassIntegralArgument`, which is currently
 defined only in `ParserTemplateClassShared.h` and reaches other translation
-units through the unity include path. The break is pre-existing and also
-reproduces on unmodified `origin/main`. Fix it by making the shared helper
+units through the unity include path. Fix it by making the shared helper
 visible to that translation unit (direct include or a lower-level shared
 header) and keep the modular `-std=c++20 -Wall -Wextra -Wshadow -Werror
 -Wno-missing-braces` build green.
