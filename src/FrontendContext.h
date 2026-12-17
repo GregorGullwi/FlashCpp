@@ -753,6 +753,9 @@ public:
 	}
 
 	FrontendScratchTransaction beginScratchTransaction();
+	bool hasOpenPublicationTransaction() const {
+		return publication_transaction_depth_ != 0;
+	}
 
 	// A context has one active Parser; a second instance must wait until it is unbound.
 	void bindParserPublicationJournal(Parser& parser);
@@ -1338,10 +1341,6 @@ private:
 	void journalTypeSpecifierRewrite(TypeSpecifierNode& node);
 	friend void journalTypeSpecifierRewrite(TypeSpecifierNode& node);
 	friend void journalTypeSpecifierRewriteImpl(TypeSpecifierNode& node);
-	bool hasOpenPublicationTransaction() const {
-		return publication_transaction_depth_ != 0;
-	}
-
 	std::array<DomainByteStats, 4> domain_stats_{};
 	std::array<uint64_t, static_cast<std::size_t>(SyntaxAstFamily::Count)> syntax_family_counts_{};
 	std::array<uint64_t, static_cast<std::size_t>(DeclKind::Count)> declaration_kind_counts_{};

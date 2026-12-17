@@ -7580,7 +7580,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				}
 				result.flags = result.flags | SemanticExprFlags::IsResultPublished;
 				auto& results = requireFrontendContext().semanticExpressionResults();
-				SemanticExprInfo* existing = results.findMutable(slot->expression_result_id);
+				SemanticExprInfo* existing = beginExpressionRecordMutation(slot->expression_result_id);
 				if (existing != nullptr) {
 					// A fact published at resolution time stays authoritative when a
 					// later re-normalization cannot re-infer it from syntax.
@@ -7605,8 +7605,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 					setSlot(node, published);
 				}
 			} else if (slot.has_value() && slot->expression_result_id) {
-				if (SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().findMutable(slot->expression_result_id);
-					published != nullptr) {
+				if (SemanticExprInfo* published = beginExpressionRecordMutation(slot->expression_result_id); published != nullptr) {
 					published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
 				}
 			}
@@ -8160,6 +8159,25 @@ void SemanticAnalysis::rollbackExpressionSlotJournal(size_t mark) {
 
 void SemanticAnalysis::clearExpressionSlotJournal() {
 	expression_slot_journal_.clear();
+}
+
+SemanticExprInfo* SemanticAnalysis::beginExpressionRecordMutation(ExprId id) {
+	if (!id) {
+		return nullptr;
+	}
+	FrontendContext& context = requireFrontendContext();
+	SemanticExprInfo* record = context.semanticExpressionResults().findMutable(id);
+	if (record == nullptr) {
+		return nullptr;
+	}
+	if (context.hasOpenPublicationTransaction()) {
+		ExpressionSlotJournalEntry entry;
+		entry.kind = ExpressionSlotJournalEntry::Kind::Record;
+		entry.record_id = id;
+		entry.previous_info = *record;
+		expression_slot_journal_.push_back(entry);
+	}
+	return record;
 }
 
 	void SemanticAnalysis::ensureCallArgConversionsAnnotated(
@@ -8772,7 +8790,7 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::publishKnownExpressionType(
 	published.type_id = type_id;
 	published.value_category = source_category;
 	if (published.expression_result_id) {
-		if (SemanticExprInfo* existing = results.findMutable(published.expression_result_id); existing != nullptr) {
+		if (SemanticExprInfo* existing = beginExpressionRecordMutation(published.expression_result_id); existing != nullptr) {
 			existing->type_id = type_id;
 			existing->value_category = source_category;
 			existing->source_value_category = source_category;
@@ -11563,7 +11581,7 @@ void SemanticAnalysis::publishLambdaClosureConversion(const ASTNode& node, const
 		return;
 	}
 	auto& results = requireFrontendContext().semanticExpressionResults();
-	SemanticExprInfo* published = results.findMutable(slot->expression_result_id);
+	const SemanticExprInfo* published = results.find(slot->expression_result_id);
 	if (published == nullptr || !hasFlag(published->flags, SemanticExprFlags::IsResultPublished)) {
 		return;
 	}
@@ -11607,8 +11625,12 @@ void SemanticAnalysis::publishLambdaClosureConversion(const ASTNode& node, const
 	fact.flags = LambdaConversionFlags::IsCaptureless;
 	fact.invoke_name = StringTable::getOrInternStringHandle(invoke_name);
 	fact.invoke_mangled_name = StringTable::getOrInternStringHandle(mangled);
+	SemanticExprInfo* record = beginExpressionRecordMutation(slot->expression_result_id);
+	if (record == nullptr) {
+		return;
+	}
 	requireFrontendContext().lambdaConversionFacts().publish(fact);
-	published->flags = published->flags | SemanticExprFlags::IsLambdaConversionPublished;
+	record->flags = record->flags | SemanticExprFlags::IsLambdaConversionPublished;
 }
 
 void SemanticAnalysis::publishExpressionAddressability(const ASTNode& node, SemanticAddressability addressability) {
@@ -11618,11 +11640,11 @@ void SemanticAnalysis::publishExpressionAddressability(const ASTNode& node, Sema
 	SemanticSlot slot = getSlot(node).value_or(SemanticSlot{});
 	auto& results = requireFrontendContext().semanticExpressionResults();
 	if (slot.expression_result_id) {
-		if (SemanticExprInfo* existing = results.findMutable(slot.expression_result_id); existing != nullptr) {
+		if (SemanticExprInfo* existing = beginExpressionRecordMutation(slot.expression_result_id); existing != nullptr) {
 			existing->addressability = addressability;
 			existing->flags = existing->flags | SemanticExprFlags::IsAddressabilityPublished;
-			return;
 		}
+		return;
 	}
 	SemanticExprInfo info;
 	info.flags = SemanticExprFlags::IsAddressabilityPublished;
@@ -11652,12 +11674,12 @@ void SemanticAnalysis::publishQualifiedIdentifierAddressability(const ASTNode& n
 		}
 	}
 	if (id) {
-		if (SemanticExprInfo* existing = results.findMutable(id); existing != nullptr) {
+		if (SemanticExprInfo* existing = beginExpressionRecordMutation(id); existing != nullptr) {
 			existing->addressability = addressability;
 			existing->flags = existing->flags | SemanticExprFlags::IsAddressabilityPublished;
 			resolved_it->second.addressability_result_id = id;
-			return;
 		}
+		return;
 	}
 	SemanticExprInfo info;
 	info.flags = SemanticExprFlags::IsAddressabilityPublished;
@@ -11690,7 +11712,7 @@ void SemanticAnalysis::publishThrowOperandType(const ASTNode& operand) {
 	auto& results = requireFrontendContext().semanticExpressionResults();
 	const ValueCategory source_category = inferExpressionValueCategory(operand);
 	if (slot.expression_result_id) {
-		SemanticExprInfo* existing = results.findMutable(slot.expression_result_id);
+		SemanticExprInfo* existing = beginExpressionRecordMutation(slot.expression_result_id);
 		if (existing == nullptr) {
 			return;
 		}
@@ -11908,7 +11930,7 @@ void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, c
 		slot.expression_result_id = results.publish(result);
 		setSlot(init_expr, slot);
 	} else {
-		SemanticExprInfo* existing = results.findMutable(slot.expression_result_id);
+		SemanticExprInfo* existing = beginExpressionRecordMutation(slot.expression_result_id);
 		if (existing == nullptr) {
 			return;
 		}
@@ -12150,9 +12172,8 @@ void SemanticAnalysis::retirePublishedResult(ExprId id) {
 	if (!id) {
 		return;
 	}
-	bool found = false;
-	if (SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().findMutable(id); published != nullptr) {
-		found = true;
+	SemanticExprInfo* published = beginExpressionRecordMutation(id);
+	if (published != nullptr) {
 		// The arena is append-only, so a retired record stays at its index. Clearing
 		// its authority flags makes it inert without ever dereferencing a stale id.
 		published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
@@ -12166,8 +12187,7 @@ void SemanticAnalysis::retirePublishedResult(ExprId id) {
 		published->initializer_constructor_cast_info_index = {};
 		published->throw_operand_type_id = {};
 		published->addressability = {};
-	}
-	if (!found) {
+	} else {
 		return;
 	}
 	requireFrontendContext().binaryOperationFacts().erase(id);
@@ -12203,16 +12223,9 @@ void SemanticAnalysis::setSlotBySyntaxHandle(const void* handle, const SemanticS
 		published_new_record = true;
 	}
 	if (current_id && current_id != stored.expression_result_id) {
-		// A genuinely different result replaces the old handle. Journal the old
-		// record so rollback can restore it, then retire its facts before the
-		// bridge stops reaching it so no authority lingers unreachable.
-		if (const SemanticExprInfo* old = results.find(current_id); old != nullptr) {
-			ExpressionSlotJournalEntry entry;
-			entry.kind = ExpressionSlotJournalEntry::Kind::Record;
-			entry.record_id = current_id;
-			entry.previous_info = *old;
-			expression_slot_journal_.push_back(entry);
-		}
+		// A genuinely different result replaces the old handle. retirePublishedResult
+		// journals the old record before retiring it so rollback can restore it and
+		// no authority lingers unreachable.
 		retirePublishedResult(current_id);
 	}
 	if (!had_previous || current_id != stored.expression_result_id) {
@@ -16791,7 +16804,7 @@ void SemanticAnalysis::publishResolvedBinaryOperatorResult(const ExpressionNode&
 	if (!slot.has_value() || !slot->expression_result_id) {
 		return;
 	}
-	SemanticExprInfo* found = requireFrontendContext().semanticExpressionResults().findMutable(slot->expression_result_id);
+	SemanticExprInfo* found = beginExpressionRecordMutation(slot->expression_result_id);
 	if (found == nullptr) {
 		return;
 	}
