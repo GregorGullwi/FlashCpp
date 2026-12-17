@@ -905,6 +905,7 @@ private:
 	// is the authority; the syntax-handle bridge only resolves an ExprId.
 	void publishExpressionAddressability(const ASTNode& node, SemanticAddressability addressability);
 	void publishQualifiedIdentifierAddressability(const ASTNode& node, SemanticAddressability addressability);
+	void publishQualifiedStaticMemberQueryShape(const ASTNode& node, const QualifiedIdentifierNode& qualified_identifier);
 	// [except.throw]/3: publish the operand's own canonical type before lowering.
 	// The fact is validity-flagged in the scratch-journaled result arena and is
 	// cleared when a later slot refresh changes the operand's semantic type.

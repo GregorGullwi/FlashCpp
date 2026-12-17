@@ -7608,6 +7608,9 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);
 			}
 		}
+		if (const auto* qualified_identifier = std::get_if<QualifiedIdentifierNode>(&expr)) {
+			publishQualifiedStaticMemberQueryShape(node, *qualified_identifier);
+		}
 		if (const auto* binary_expression = std::get_if<BinaryOperatorNode>(&expr)) {
 			publishBinaryOperationFacts(expr, *binary_expression);
 			publishResolvedBinaryOperatorResult(expr, *binary_expression);
@@ -8253,36 +8256,6 @@ const void* getExpressionKey(const ASTNode& node) {
 	return static_cast<const void*>(&node.as<ExpressionNode>());
 }
 
-std::optional<TypeSpecifierNode> tryBuildDirectLiteralQueryType(const ASTNode& node) {
-	if (node.is<NumericLiteralNode>()) {
-		const TypeCategory literal_type = node.as<NumericLiteralNode>().type();
-		return TypeSpecifierNode(
-			literal_type,
-			TypeQualifier::None,
-			get_type_size_bits(literal_type),
-			Token{},
-			CVQualifier::None);
-	}
-	if (node.is<BoolLiteralNode>()) {
-		return TypeSpecifierNode(
-			TypeCategory::Bool,
-			TypeQualifier::None,
-			get_type_size_bits(TypeCategory::Bool),
-			Token{},
-			CVQualifier::None);
-	}
-	if (node.is<StringLiteralNode>()) {
-		// Parser-only spelling for raw literal nodes that never received a
-		// semantic result. Do not fabricate a value-category reference marker;
-		// forwarding consumers apply sema's published category explicitly.
-		const TypeCategory element_type = FlashCpp::getLiteralElementType(node.as<StringLiteralNode>().value());
-		const int element_size_bits = static_cast<int>(get_type_size_bits(element_type));
-		TypeSpecifierNode type(element_type, TypeQualifier::None, element_size_bits, Token{}, CVQualifier::Const);
-		type.add_pointer_level();
-		return type;
-	}
-	return std::nullopt;
-}
 }
 
 CanonicalTypeId SemanticAnalysis::structPointerConversionElementType(CanonicalTypeId return_type_id) {
@@ -8732,42 +8705,21 @@ std::optional<size_t> SemanticAnalysis::getTypeSizeBytes(CanonicalTypeId type_id
 
 TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode& node) const {
 	if (!node.is<ExpressionNode>()) {
-		if (auto literal_type = tryBuildDirectLiteralQueryType(node); literal_type.has_value()) {
-			return {TypeSpecifierQueryResult::State::Available, *literal_type};
-		}
+		// Old-style literal nodes stored outside ExpressionNode have no slot or
+		// ExprId, so there is no published result to answer from. Fail closed
+		// instead of reconstructing a type from parser syntax.
 		return {TypeSpecifierQueryResult::State::AnalyzedAbsent, std::nullopt};
 	}
 
 	const void* key = getExpressionKey(node);
 	const auto slot = getSlot(node);
 	if (!slot.has_value() || !slot->has_type()) {
-		const ExpressionNode& expr = node.as<ExpressionNode>();
-		if (std::holds_alternative<StringLiteralNode>(expr)) {
-			if (auto literal_type = tryBuildDirectLiteralQueryType(node); literal_type.has_value()) {
-				return {TypeSpecifierQueryResult::State::Available, *literal_type};
-			}
-		}
 		if (normalized_ast_nodes_.count(key) > 0) {
 			return {TypeSpecifierQueryResult::State::AnalyzedAbsent, std::nullopt};
 		}
 		return {TypeSpecifierQueryResult::State::NotYetAnalyzed, std::nullopt};
 	}
 
-	const ExpressionNode& expr = node.as<ExpressionNode>();
-	const QualifiedIdentifierNode* qualified_identifier =
-		std::get_if<QualifiedIdentifierNode>(&expr);
-	if (qualified_identifier != nullptr) {
-		const auto resolved = getResolvedQualifiedIdentifier(qualified_identifier);
-		if (resolved.has_value() &&
-			resolved->kind == ResolvedQualifiedIdentifierInfo::Kind::StaticMember) {
-			// The canonical descriptor carries the exact structural identity, but
-			// some callable alias shapes cannot yet be exported back into a flat
-			// TypeSpecifierNode. Keep the already-resolved declaration syntax for
-			// parser-facing type queries such as sizeof. This precedence over the
-			// published result preserves reference static-member declarator shapes.
-			return {TypeSpecifierQueryResult::State::Available, resolved->type};
-		}
-	}
 	// Every normalized expression publishes an ExprId-keyed result. The query
 	// consumes only that validated authority: findUsablePublishedResult checks
 	// the record, the IsResultPublished flag, and the TypeContext range before
@@ -8777,6 +8729,15 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 	if (slot->expression_result_id) {
 		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsResultPublished);
 		if (published != nullptr && published->type_id) {
+			// Qualified static members publish their resolved declaration shape as
+			// an ExprId-keyed fact so parser-facing queries keep reference and
+			// callable-alias declarator details that canonical materialization can
+			// flatten. The fact is only read when the published result is valid.
+			const SemanticStaticMemberQueryFact* static_member =
+				requireFrontendContext().staticMemberQueryFacts().find(slot->expression_result_id);
+			if (static_member != nullptr && static_member->type.category() != TypeCategory::Invalid) {
+				return {TypeSpecifierQueryResult::State::Available, static_member->type};
+			}
 			return {TypeSpecifierQueryResult::State::Available, materializeTypeSpecifier(type_context_.get(published->type_id))};
 		}
 	}
@@ -8821,6 +8782,9 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::publishKnownExpressionType(
 		info.flags = SemanticExprFlags::IsResultPublished;
 		published.expression_result_id = results.publish(info);
 		setSlot(expression, published);
+	}
+	if (const auto* qualified_identifier = std::get_if<QualifiedIdentifierNode>(&expression.as<ExpressionNode>())) {
+		publishQualifiedStaticMemberQueryShape(expression, *qualified_identifier);
 	}
 	TypeSpecifierQueryResult query = getExpressionTypeQuery(expression);
 	if (!query.hasValue()) {
@@ -8962,9 +8926,6 @@ CanonicalTypeId SemanticAnalysis::getCodegenSynthesizedLocalType(StringHandle na
 
 TypeSpecifierQueryResult SemanticAnalysis::getOverloadResolutionArgTypeQuery(const ASTNode& arg) const {
 	if (!arg.is<ExpressionNode>()) {
-		if (auto literal_type = tryBuildDirectLiteralQueryType(arg); literal_type.has_value()) {
-			return {TypeSpecifierQueryResult::State::Available, *literal_type};
-		}
 		if (auto type = getExpressionType(arg); type.has_value()) {
 			return {TypeSpecifierQueryResult::State::Available, type};
 		}
@@ -11727,6 +11688,30 @@ void SemanticAnalysis::publishQualifiedIdentifierAddressability(const ASTNode& n
 	resolved_it->second.addressability_result_id = results.publish(info);
 }
 
+void SemanticAnalysis::publishQualifiedStaticMemberQueryShape(const ASTNode& node, const QualifiedIdentifierNode& qualified_identifier) {
+	if (!node.is<ExpressionNode>()) {
+		return;
+	}
+	const auto resolved = getResolvedQualifiedIdentifier(&qualified_identifier);
+	if (!resolved.has_value() || resolved->kind != ResolvedQualifiedIdentifierInfo::Kind::StaticMember ||
+		resolved->type.category() == TypeCategory::Invalid) {
+		return;
+	}
+	const auto slot = getSlot(node);
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return;
+	}
+	const ExprId id = slot->expression_result_id;
+	const SemanticExprInfo* published = requireFrontendContext().semanticExpressionResults().find(id);
+	if (published == nullptr || !hasFlag(published->flags, SemanticExprFlags::IsResultPublished) || !published->type_id) {
+		return;
+	}
+	SemanticStaticMemberQueryFact fact;
+	fact.expression = id;
+	fact.type = resolved->type;
+	requireFrontendContext().staticMemberQueryFacts().publish(fact);
+}
+
 void SemanticAnalysis::publishThrowOperandType(const ASTNode& operand) {
 	if (!operand.is<ExpressionNode>()) {
 		return;
@@ -12206,6 +12191,7 @@ void SemanticAnalysis::invalidatePublishedResultsAfter(ExprId mark) {
 		clear_stale(entry.second.addressability_result_id);
 	}
 	requireFrontendContext().constructorSelectionFacts().eraseAfter(mark);
+	requireFrontendContext().staticMemberQueryFacts().eraseAfter(mark);
 	requireFrontendContext().newExpressionFacts().eraseAfter(mark);
 	requireFrontendContext().newExpressionInitializerFacts().eraseAfter(mark);
 }
@@ -12235,6 +12221,7 @@ void SemanticAnalysis::retirePublishedResult(ExprId id) {
 	requireFrontendContext().binaryOperationFacts().erase(id);
 	requireFrontendContext().constructorSelectionFacts().erase(id);
 	requireFrontendContext().lambdaConversionFacts().erase(id);
+	requireFrontendContext().staticMemberQueryFacts().erase(id);
 	requireFrontendContext().newExpressionFacts().erase(id);
 	requireFrontendContext().newExpressionInitializerFacts().erase(id);
 }

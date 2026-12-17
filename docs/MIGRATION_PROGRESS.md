@@ -22,11 +22,12 @@ The [class-template value checklist](#class-template-value-checklist) tracks the
 Conversion planning now consumes the source value category published on
 `SemanticExprInfo`; type-level callers without an expression node pass an explicit
 category after peeling the legacy marker, and no marker stripping remains in the
-planner body. `getExpressionTypeQuery` consumes the published expression result for normalized
-expression shapes without synthesizing a value-category reference marker; it
-fails closed for an unpublished or rolled-back slot, except that direct literal
-syntax queries without a typed slot and the resolved static-member syntax branch
-can still answer `Available` without published slot authority;
+planner body. `getExpressionTypeQuery` consumes the published expression result for every
+normalized expression shape without synthesizing a value-category reference marker; it
+fails closed for an unpublished or rolled-back slot. Normalized literals publish their
+canonical type, raw non-`ExpressionNode` literals fail closed, and qualified static members
+publish their resolved declaration shape as an `ExprId`-keyed fact so parser-facing queries
+keep declarator details without bypassing publication authority;
 value-category consumers apply sema's published category explicitly through
 `ParserSemanticServices::getExpressionTypeWithCategory` and
 `getForwardingDeductionType`. All `*FromLowering` query bridges are deleted;
