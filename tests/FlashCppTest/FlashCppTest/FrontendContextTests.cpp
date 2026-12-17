@@ -9,7 +9,6 @@
 #endif
 
 #include "CompilerIncludes.h"
-#include "AstTraversal.h"
 #include "CanonicalTypeAdapter.h"
 #include "FlatHashTable.h"
 #include "ParserTemplateHelpers.h"
@@ -1200,27 +1199,31 @@ TEST_SUITE("FrontendContext") {
 			"int backing = 3; "
 			"struct StaticRefHolder { static int& ref; }; "
 			"int& StaticRefHolder::ref = backing; "
-			"int useStaticRef() { return sizeof(StaticRefHolder::ref) == sizeof(int) ? 1 : 0; }";
+			"int readStaticRef = StaticRefHolder::ref;";
 		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
 		SemanticAnalysis& sema = fixture.semantic_analysis;
 		REQUIRE(!fixture.parser.parse().is_error());
 		sema.run();
 
 		const ASTNode* static_ref_expression = nullptr;
 		for (const ASTNode& root : fixture.parser.get_nodes()) {
-			AstTraversal::visitASTUntil(root, [&](const ASTNode& current) {
-				if (!current.is<ExpressionNode>()) {
-					return false;
-				}
-				const ExpressionNode& expression = current.as<ExpressionNode>();
-				const auto* qualified = std::get_if<QualifiedIdentifierNode>(&expression);
-				if (qualified != nullptr && qualified->identifier_token().value() == "ref"sv) {
-					static_ref_expression = &current;
-					return true;
-				}
-				return false;
-			});
-			if (static_ref_expression != nullptr) {
+			if (!root.is<VariableDeclarationNode>()) {
+				continue;
+			}
+			const VariableDeclarationNode& declaration = root.as<VariableDeclarationNode>();
+			if (declaration.declaration().identifier_token().value() != "readStaticRef"sv ||
+				!declaration.initializer().has_value()) {
+				continue;
+			}
+			const ASTNode& initializer = *declaration.initializer();
+			if (!initializer.is<ExpressionNode>()) {
+				continue;
+			}
+			const ExpressionNode& expression = initializer.as<ExpressionNode>();
+			if (std::holds_alternative<QualifiedIdentifierNode>(expression)) {
+				static_ref_expression = &initializer;
 				break;
 			}
 		}
@@ -1259,7 +1262,7 @@ TEST_SUITE("FrontendContext") {
 		const CanonicalTypeId int_type = fixture.internTypeForTest(TypeSpecifierNode(
 			TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None));
 
-		const Token first_token(Token::Type::Number, std::string_view("7"), 1, 1, 0);
+		const Token first_token(Token::Type::Literal, std::string_view("7"), 1, 1, 0);
 		const ASTNode expression = ASTNode::emplace_node<ExpressionNode>(
 			NumericLiteralNode(first_token, uint64_t{7}, TypeCategory::Int, TypeQualifier::None, 32));
 		SemanticExprInfo original;
@@ -1288,7 +1291,7 @@ TEST_SUITE("FrontendContext") {
 
 		// A genuinely different record without those authority flags must not
 		// inherit the old facts.
-		const Token second_token(Token::Type::Number, std::string_view("8"), 2, 1, 0);
+		const Token second_token(Token::Type::Literal, std::string_view("8"), 2, 1, 0);
 		const ASTNode separate = ASTNode::emplace_node<ExpressionNode>(
 			NumericLiteralNode(second_token, uint64_t{8}, TypeCategory::Int, TypeQualifier::None, 32));
 		SemanticExprInfo plain;
