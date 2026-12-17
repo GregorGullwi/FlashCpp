@@ -2,8 +2,6 @@
 // published semantic result was available now consume normalized published
 // results. Mixed native widths, a struct, a template, and declaration order
 // keep each shape observable on the compiled path.
-#include <typeinfo>
-
 struct Pair {
 	int narrow = 2;
 	long wide = 40;
