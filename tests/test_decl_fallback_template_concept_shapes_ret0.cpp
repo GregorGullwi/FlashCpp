@@ -1,6 +1,6 @@
-// Template counts, concepts, and declaration order exercise formerly
-// unpublished expression shapes without depending on a specific standard
-// library implementation. Both narrow and wide native types are checked.
+// Template counts, concepts, and declaration order exercise expression shapes
+// formerly read through the slot-type fallback without depending on a specific
+// standard library implementation. Both narrow and wide native types are checked.
 struct NarrowWide {
 	short narrow;
 	long long wide;
