@@ -292,16 +292,20 @@ std::optional<AstToIr::MultiDimMemberArrayAccess> AstToIr::resolveMultiDimMember
 
 	MultiDimMemberArrayAccess result;
 	const std::string_view object_name = object_ident->name();
+	const StringHandle object_spelling = StringTable::getOrInternStringHandle(object_name);
+	const std::optional<ASTNode> symbol = lookupSymbol(object_name);
+	result.object_key = resolvedVariableKey(object_spelling);
 	StringBuilder qualified_name_builder;
-	qualified_name_builder.append(object_name);
+	if (const auto* storage_name = std::get_if<StringHandle>(&result.object_key); storage_name != nullptr) {
+		qualified_name_builder.append(storage_name->view());
+	} else {
+		qualified_name_builder.append(object_name);
+	}
 	for (std::string_view path_member : member_path) {
 		qualified_name_builder.append(".").append(path_member);
 	}
 	result.qualified_member_name =
 		StringTable::getOrInternStringHandle(qualified_name_builder.commit());
-	const std::optional<ASTNode> symbol = lookupSymbol(object_name);
-	const StringHandle object_spelling = StringTable::getOrInternStringHandle(object_name);
-	result.object_key = variableKeyForSymbol(symbol.value_or(ASTNode{}), object_spelling);
 	const DeclarationNode* decl_node = symbol.has_value() ? get_decl_from_symbol(*symbol) : nullptr;
 	if (decl_node == nullptr) {
 		return std::nullopt;
@@ -1005,11 +1009,13 @@ ExprResult AstToIr::generateArraySubscriptIr(const ArraySubscriptNode& arraySubs
 											: ExpressionContext::Load);
 									access_member_offset = 0;
 								} else {
-									const VariableKey object_key = variableKeyForSymbol(
-										*symbol,
+									const VariableKey object_key = resolvedVariableKey(
 										StringTable::getOrInternStringHandle(object_name));
 									if (const auto* local_id = std::get_if<LocalVarId>(&object_key)) {
 										base_object = *local_id;
+									} else if (const auto* storage_name = std::get_if<StringHandle>(&object_key); storage_name != nullptr) {
+										base_object = StringTable::getOrInternStringHandle(
+											StringBuilder().append(storage_name->view()).append(".").append(member_name));
 									} else {
 										base_object = StringTable::getOrInternStringHandle(
 											StringBuilder().append(object_name).append(".").append(member_name));
@@ -1052,11 +1058,12 @@ ExprResult AstToIr::generateArraySubscriptIr(const ArraySubscriptNode& arraySubs
 										element_size_bits = base_element_size;
 								}
 
-								StringHandle qualified_name = StringTable::getOrInternStringHandle(
-									StringBuilder()
-										.append(StringTable::getStringView(owner_struct->getName()))
-										.append("::"sv)
-										.append(member_name));
+								const NameMangling::MangledName canonical_static_name =
+									NameMangling::tryGenerateCanonicalDataMemberSymbolName(*owner_struct, *static_member);
+								StringHandle qualified_name = canonical_static_name.empty()
+									? StringTable::getOrInternStringHandle(StringBuilder()
+										.append(StringTable::getStringView(owner_struct->getName())).append("::"sv).append(member_name).commit())
+									: static_cast<StringHandle>(canonical_static_name);
 								return emitResolvedArrayAccess(
 									element_type,
 									element_size_bits,

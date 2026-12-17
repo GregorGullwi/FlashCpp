@@ -600,13 +600,23 @@ VariableKey AstToIr::variableKeyForSymbol(const ASTNode& resolved_symbol, String
 VariableKey AstToIr::resolvedVariableKey(StringHandle name) const {
 	const StringHandle interned = name.isValid() ? name : StringTable::getOrInternStringHandle(StringTable::getStringView(name));
 	const std::optional<ASTNode> symbol = lookupSymbol(interned);
-	return variableKeyForSymbol(symbol.value_or(ASTNode{}), interned);
+	const VariableKey key = variableKeyForSymbol(symbol.value_or(ASTNode{}), interned);
+	if (const auto* local = std::get_if<LocalVarId>(&key); local != nullptr && local->value != 0) {
+		return key;
+	}
+	if (symbol.has_value()) {
+		if (const auto it = global_variable_names_.find(interned); it != global_variable_names_.end()) {
+			return VariableKey{it->second};
+		}
+		if (const DeclarationNode* declaration = get_decl_from_symbol(*symbol); declaration != nullptr && declaration->has_mangled_name()) {
+			return VariableKey{declaration->mangled_name_handle()};
+		}
+	}
+	return key;
 }
 
 VariableKey AstToIr::resolvedVariableKey(std::string_view name) const {
-	const StringHandle interned = StringTable::getOrInternStringHandle(name);
-	const std::optional<ASTNode> symbol = lookupSymbol(interned);
-	return variableKeyForSymbol(symbol.value_or(ASTNode{}), interned);
+	return resolvedVariableKey(StringTable::getOrInternStringHandle(name));
 }
 
 ConstExpr::EvaluationContext AstToIr::makeEvalContext(const SymbolTable& symbols) const {
