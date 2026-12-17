@@ -8140,6 +8140,16 @@ size_t SemanticAnalysis::expressionSlotJournalMark() const {
 	return expression_slot_journal_.size();
 }
 
+size_t SemanticAnalysis::beginExpressionSlotJournalSegment() {
+	const size_t previous_segment_start = expression_slot_journal_segment_start_;
+	expression_slot_journal_segment_start_ = expression_slot_journal_.size();
+	return previous_segment_start;
+}
+
+void SemanticAnalysis::restoreExpressionSlotJournalSegment(size_t segment_start) {
+	expression_slot_journal_segment_start_ = segment_start;
+}
+
 void SemanticAnalysis::rollbackExpressionSlotJournal(size_t mark) {
 	auto& results = requireFrontendContext().semanticExpressionResults();
 	while (expression_slot_journal_.size() > mark) {
@@ -8159,6 +8169,28 @@ void SemanticAnalysis::rollbackExpressionSlotJournal(size_t mark) {
 
 void SemanticAnalysis::clearExpressionSlotJournal() {
 	expression_slot_journal_.clear();
+	expression_slot_journal_segment_start_ = 0;
+}
+
+bool SemanticAnalysis::expressionRecordJournaledInCurrentSegment(ExprId id) const {
+	for (size_t index = expression_slot_journal_segment_start_; index < expression_slot_journal_.size(); ++index) {
+		const ExpressionSlotJournalEntry& entry = expression_slot_journal_[index];
+		if (entry.kind == ExpressionSlotJournalEntry::Kind::Record && entry.record_id == id) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void SemanticAnalysis::journalExpressionRecordMutation(ExprId id, const SemanticExprInfo& previous_info) {
+	if (requireFrontendContext().hasOpenPublicationTransaction() && expressionRecordJournaledInCurrentSegment(id)) {
+		return;
+	}
+	ExpressionSlotJournalEntry entry;
+	entry.kind = ExpressionSlotJournalEntry::Kind::Record;
+	entry.record_id = id;
+	entry.previous_info = previous_info;
+	expression_slot_journal_.push_back(entry);
 }
 
 SemanticExprInfo* SemanticAnalysis::beginExpressionRecordMutation(ExprId id) {
@@ -8171,11 +8203,7 @@ SemanticExprInfo* SemanticAnalysis::beginExpressionRecordMutation(ExprId id) {
 		return nullptr;
 	}
 	if (context.hasOpenPublicationTransaction()) {
-		ExpressionSlotJournalEntry entry;
-		entry.kind = ExpressionSlotJournalEntry::Kind::Record;
-		entry.record_id = id;
-		entry.previous_info = *record;
-		expression_slot_journal_.push_back(entry);
+		journalExpressionRecordMutation(id, *record);
 	}
 	return record;
 }
@@ -12244,11 +12272,7 @@ void SemanticAnalysis::setSlotBySyntaxHandle(const void* handle, const SemanticS
 	const bool fields_differ = published->type_id != stored.type_id || published->cast_info_index != stored.cast_info_index ||
 		published->value_category != stored.value_category;
 	if (!published_new_record && (!slot_type_is_local || fields_differ)) {
-		ExpressionSlotJournalEntry entry;
-		entry.kind = ExpressionSlotJournalEntry::Kind::Record;
-		entry.record_id = stored.expression_result_id;
-		entry.previous_info = *published;
-		expression_slot_journal_.push_back(entry);
+		journalExpressionRecordMutation(stored.expression_result_id, *published);
 	}
 	if (!slot_type_is_local) {
 		published->flags = clearFlag(published->flags, SemanticExprFlags::IsResultPublished);

@@ -265,6 +265,7 @@ struct FrontendPublicationJournalMark {
 	size_t scope_count = 0;
 	TransactionalSemanticExpressionResults::Mark semantic_result_count = 0;
 	size_t expression_slot_journal_count = 0;
+	size_t previous_expression_slot_journal_segment_start = 0;
 	size_t nrvo_fact_count = 0;
 	size_t nrvo_exit_expr_count = 0;
 	size_t new_expression_initializer_leaf_count = 0;

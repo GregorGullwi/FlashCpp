@@ -360,11 +360,13 @@ FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& 
 	context.legacy_variable_declaration_rewrite_segment_start_ = context.legacy_variable_declaration_rewrites_.size();
 	context.legacy_type_specifier_rewrite_segment_start_ = context.legacy_type_specifier_rewrites_.size();
 	size_t expression_slot_journal_count = 0;
+	size_t previous_expression_slot_journal_segment_start = 0;
 	if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
 		expression_slot_journal_count = sema->expressionSlotJournalMark();
+		previous_expression_slot_journal_segment_start = sema->beginExpressionSlotJournalSegment();
 	}
 	return FrontendPublicationJournalMark{context_depth, namespace_depth, legacy_type_registry_depth, context.scope_records_.size(),
-		context.semanticExpressionResults().mark(), expression_slot_journal_count,
+		context.semanticExpressionResults().mark(), expression_slot_journal_count, previous_expression_slot_journal_segment_start,
 		context.nrvoFacts().mark(), context.nrvoExitExprIds().size(),
 		context.newExpressionInitializerLeaves().size(),
 		context.newExpressionInitializerArguments().size(), gChunkedAnyStorage.size(), context.legacy_qualified_identifier_rewrites_.size(),
@@ -465,6 +467,9 @@ void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicat
 		context.legacy_type_specifier_rewrite_segment_start_ = 0;
 		gFrontendPublicationJournalOwner = nullptr;
 	} else {
+		if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
+			sema->restoreExpressionSlotJournalSegment(mark.previous_expression_slot_journal_segment_start);
+		}
 		context.legacy_qualified_identifier_rewrite_segment_start_ = mark.previous_legacy_qualified_identifier_rewrite_segment_start;
 		context.legacy_outer_template_binding_rewrite_segment_start_ = mark.previous_legacy_outer_template_binding_rewrite_segment_start;
 		context.legacy_struct_declaration_rewrite_segment_start_ = mark.previous_legacy_struct_declaration_rewrite_segment_start;
@@ -692,6 +697,9 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 	parser.discardParserCursor(mark.parser_publication_handle);
 	--context.publication_transaction_depth_;
 	if (context.publication_transaction_depth_ == 0) {
+		if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
+			sema->restoreExpressionSlotJournalSegment(0);
+		}
 		context.legacy_qualified_identifier_rewrite_segment_start_ = 0;
 		context.legacy_outer_template_binding_rewrite_segment_start_ = 0;
 		context.legacy_struct_declaration_rewrite_segment_start_ = 0;
@@ -712,6 +720,9 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 		context.legacy_type_specifier_rewrite_segment_start_ = 0;
 		gFrontendPublicationJournalOwner = nullptr;
 	} else {
+		if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
+			sema->restoreExpressionSlotJournalSegment(mark.previous_expression_slot_journal_segment_start);
+		}
 		context.legacy_qualified_identifier_rewrite_segment_start_ = mark.previous_legacy_qualified_identifier_rewrite_segment_start;
 		context.legacy_outer_template_binding_rewrite_segment_start_ = mark.previous_legacy_outer_template_binding_rewrite_segment_start;
 		context.legacy_struct_declaration_rewrite_segment_start_ = mark.previous_legacy_struct_declaration_rewrite_segment_start;
