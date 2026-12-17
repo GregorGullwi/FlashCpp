@@ -31,3 +31,13 @@
 c_linkage_function_pointer
 c_linkage_object
 explicit_asm_data_symbol
+??$global_ttp_holder@UTtpWrap@data_abi@@@data_abi@@3_JA
+??$global_ttp_var@UTtpWrap@data_abi@@@@3_JA
+??$member@UTtpWrap@data_abi@@@TtpOwner@data_abi@@2_JB
+??$member@UTtpWrap@ttp_alt@data_abi@@@TtpOwner@data_abi@@2_JB
+??$other@UTtpWrap@data_abi@@UPayload@2@@TtpOwner@data_abi@@2UPayload@2@B
+??$ttp_binder@UTtpWrap@data_abi@@U?$TtpPair@F_J@2@@data_abi@@3HB
+??$ttp_holder@UTtpWrap@data_abi@@@data_abi@@3_JA
+??$ttp_payload_binder@UTtpWrap@ttp_alt@data_abi@@UPayload@3@@data_abi@@3UPayload@1@B
+??$ttp_payload_holder@UTtpWrap@ttp_alt@data_abi@@@data_abi@@3UPayload@1@A
+??$ttp_two_holder@UTtpPair@data_abi@@U?$TtpPair@F_J@2@UPayload@2@@data_abi@@3UPayload@1@B

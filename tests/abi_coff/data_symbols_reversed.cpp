@@ -1,3 +1,6 @@
+template <template <class> class TT>
+long long global_ttp_var = 29;
+
 namespace data_abi {
 
 struct CallbackOwner {
@@ -64,6 +67,41 @@ template<class T> struct WideHolder {
 	static long long wide;
 };
 template<class T> long long WideHolder<T>::wide = 10;
+
+namespace ttp_alt {
+template <class T>
+struct TtpWrap {
+	T value;
+};
+}
+template <class T, class U>
+struct TtpPair {
+	T first;
+	U second;
+};
+template <class T>
+struct TtpWrap {
+	T value;
+};
+
+template <template <class> class TT>
+long long global_ttp_holder = 28;
+struct TtpOwner {
+	template <template <class> class TT, class U>
+	static constexpr U other = U(27);
+	template <template <class> class TT>
+	static constexpr long long member = 26;
+};
+template <template <class, class> class TT, class T, class U>
+const Payload ttp_two_holder = {24, 25};
+template <template <class> class TT, class U>
+const Payload ttp_payload_binder = {22, 23};
+template <template <class> class TT, class U>
+const int ttp_binder = sizeof(TT<U>);
+template <template <class> class TT>
+Payload ttp_payload_holder = {19, 20};
+template <template <class> class TT>
+long long ttp_holder = 15;
 
 struct PlainOwner {
 	static int small;
@@ -146,5 +184,25 @@ Payload *plain_payload_address() { return &data_abi::plain_payload; }
 long long *plain_wide_address() { return &data_abi::plain_wide; }
 
 int *plain_int_address() { return &data_abi::plain_int; }
+
+long long *global_ttp_var_address() { return &global_ttp_var<TtpWrap>; }
+
+long long *global_ttp_holder_address() { return &data_abi::global_ttp_holder<TtpWrap>; }
+
+const Payload *ttp_owner_other_address() { return &data_abi::TtpOwner::other<TtpWrap, Payload>; }
+
+const long long *ttp_owner_member_alt_address() { return &data_abi::TtpOwner::member<data_abi::ttp_alt::TtpWrap>; }
+
+const long long *ttp_owner_member_address() { return &data_abi::TtpOwner::member<TtpWrap>; }
+
+const Payload *ttp_two_holder_address() { return &data_abi::ttp_two_holder<TtpPair, data_abi::TtpPair<short, long long>, Payload>; }
+
+const Payload *ttp_payload_binder_address() { return &data_abi::ttp_payload_binder<data_abi::ttp_alt::TtpWrap, Payload>; }
+
+const int *ttp_binder_address() { return &data_abi::ttp_binder<TtpWrap, data_abi::TtpPair<short, long long>>; }
+
+Payload *ttp_payload_holder_address() { return &data_abi::ttp_payload_holder<data_abi::ttp_alt::TtpWrap>; }
+
+long long *ttp_holder_address() { return &data_abi::ttp_holder<TtpWrap>; }
 
 }

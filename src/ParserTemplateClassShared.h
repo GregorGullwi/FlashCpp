@@ -405,9 +405,61 @@ inline void normalizeClassIntegralArguments(std::span<TemplateTypeArg> arguments
 }
 
 // Resolve a template-template argument to its published declaration. The name
-// only finds the declaration; identity comes from the declaration's
-// TemplateDeclId, never from the spelling or a type-table slot.
+// only finds the declaration; identity comes from the published TemplateDeclId
+// under its declared namespace owner, never from the spelling or a type slot.
+// A bare name is a global-namespace primary; a namespace-qualified name is
+// resolved component by component so same-named primaries in other namespaces
+// cannot depend on registry insertion order.
 inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(StringHandle name) {
+	if (!name.isValid()) {
+		return std::nullopt;
+	}
+	const std::string_view qualified = StringTable::getStringView(name);
+	if (qualified.empty()) {
+		return std::nullopt;
+	}
+	std::vector<std::string_view> components;
+	size_t start = 0;
+	while (true) {
+		const size_t separator = qualified.find("::", start);
+		const size_t end = separator == std::string_view::npos ? qualified.size() : separator;
+		if (end == start) {
+			components.clear();
+			break;
+		}
+		components.push_back(qualified.substr(start, end - start));
+		if (separator == std::string_view::npos) {
+			break;
+		}
+		start = separator + 2;
+	}
+	if (!components.empty()) {
+		NamespaceHandle ns = NamespaceRegistry::GLOBAL_NAMESPACE;
+		bool namespace_resolved = true;
+		for (size_t index = 0; index + 1 < components.size(); ++index) {
+			ns = gNamespaceRegistry.lookupNamespace(ns, StringTable::getOrInternStringHandle(components[index]));
+			if (!ns.isValid()) {
+				namespace_resolved = false;
+				break;
+			}
+		}
+		if (namespace_resolved) {
+			const StringHandle simple_name = StringTable::getOrInternStringHandle(components.back());
+			const std::optional<TemplateDeclId> published =
+				requireFrontendContext().templateDecls().findPrimaryClassTemplate(ownerIdFromNamespaceHandle(ns), simple_name);
+			if (published.has_value()) {
+				const std::optional<ASTNode> pattern = requireFrontendContext().templateDecls().primaryClassTemplatePattern(*published);
+				if (pattern.has_value() && pattern->is<TemplateClassDeclarationNode>() &&
+					pattern->as<TemplateClassDeclarationNode>().has_template_decl_id() &&
+					pattern->as<TemplateClassDeclarationNode>().template_decl_id() == *published) {
+					return published;
+				}
+			}
+		}
+	}
+	// Class-owned member templates use an enclosing class component in the
+	// qualified spelling. The registered key only locates the candidate; the
+	// result is still the declaration's published TemplateDeclId.
 	const std::optional<ASTNode> pattern = gTemplateRegistry.lookupTemplate(name);
 	if (!pattern.has_value() || !pattern->is<TemplateClassDeclarationNode>()) {
 		return std::nullopt;
@@ -458,6 +510,9 @@ inline std::optional<TypeId> tryBuildCanonicalClassSpecializationKey(CanonicalTy
 			continue;
 		}
 		if (argument.is_template_template_arg) {
+			if (argument.is_dependent) {
+				return std::nullopt;
+			}
 			const std::optional<TemplateDeclId> template_decl = tryResolvePublishedTemplateArgumentDecl(argument.template_name_handle);
 			if (!template_decl.has_value()) {
 				return std::nullopt;

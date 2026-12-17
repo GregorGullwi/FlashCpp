@@ -1502,16 +1502,23 @@ Supported coverage is recorded in
 Gate 1 remains open on these active gaps:
 
 - Namespace/global data symbols, static data members (including alias-owned
-  and unmaterialized owner shapes), and variable templates with type, integral,
-  null-pointer, and encodable address arguments now use published declaration,
-  owner, declared-type, and converted-argument identity on COFF and Itanium.
-  Shapes that still keep compatibility spellings or `$hash` recovery are
-  variable-template template-template arguments; non-type arguments whose
-  canonical value is floating, structural, or lacks an encodable address; and
-  owners or declared types that fail canonical publication. Ordinary COFF
-  namespace/global data uses canonical symbols; anonymous-namespace data
-  intentionally keeps its compatibility spelling until COFF local-binding and
-  anonymous-namespace identity are migrated.
+  and unmaterialized owner shapes), and variable templates with type,
+  template-template (published class-template primary), integral, null-pointer,
+  and encodable address arguments now use published declaration, owner,
+  declared-type, and converted-argument identity on COFF and Itanium.
+  Template-template arguments resolve to a published class-template primary
+  under their declared namespace or plain class owner, so same-named templates
+  in different scopes, same-named global versus namespace templates, and
+  reversed declaration/use orders encode distinctly. Shapes that still keep
+  compatibility spellings or `$hash` recovery are non-type arguments whose
+  canonical value is floating, structural, or lacks an encodable address;
+  alias, template-owned (member of a class template, whose concrete outer
+  specialization arguments the argument link does not carry), or unpublished
+  template-template arguments; and owners or declared types that fail
+  canonical publication. Ordinary COFF namespace/global data
+  uses canonical symbols; anonymous-namespace data intentionally keeps its
+  compatibility spelling until COFF local-binding and anonymous-namespace
+  identity are migrated.
 - Itanium free-function templates still fall back to `$hash` spellings for
   constrained and template-template parameters, static and trailing-return
   shapes, dependent `Box<T>`-style parameter or return types, non-null object,

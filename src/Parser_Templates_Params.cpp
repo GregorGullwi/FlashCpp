@@ -3282,17 +3282,21 @@ try_type_template_argument_parse:
 			arg.dependent_name = dependent_member_probe;
 		}
 		if (!arg.is_template_template_arg && !arg.is_value) {
-			StringHandle template_name_handle = type_node.token().handle();
 			const TypeInfo* parsed_type_info = type_node.type_index().is_valid()
 				? tryGetTypeInfo(type_node.type_index())
 				: nullptr;
+			StringHandle template_name_handle = type_node.token().handle();
+			if (parsed_type_info != nullptr && !parsed_type_info->isDependentPlaceholder() && !parsed_type_info->is_incomplete_instantiation_ &&
+				parsed_type_info->name().isValid()) {
+				template_name_handle = parsed_type_info->name();
+			}
 			const bool parsed_type_is_template_id =
 				parsed_type_info != nullptr && parsed_type_info->isTemplateInstantiation();
-			const bool token_names_entire_type =
-				parsed_type_info == nullptr ||
-				parsed_type_info->name() == template_name_handle;
+			const bool bare_template_name = type_node.runtime_pointer_depth() == 0 && type_node.reference_qualifier() == ReferenceQualifier::None &&
+				type_node.cv_qualifier() == CVQualifier::None && !type_node.is_array() && !type_node.has_ordered_declarator() &&
+				!type_node.has_function_signature() && !type_node.has_template_specialization();
 			if (template_name_handle.isValid() &&
-				token_names_entire_type &&
+				bare_template_name &&
 				!parsed_type_is_template_id &&
 				!source_spells_template_id &&
 				(gTemplateRegistry.lookup_alias_template(template_name_handle).has_value() ||
@@ -3729,11 +3733,12 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 		if (syntax_node != nullptr) {
 			if (syntax_node->is<TypeSpecifierNode>()) {
 				const TypeSpecifierNode& type_spec = syntax_node->as<TypeSpecifierNode>();
+				if (const TypeInfo* type_info = tryGetTypeInfo(type_spec.type_index()); type_info != nullptr && !type_info->isDependentPlaceholder() &&
+					!type_info->is_incomplete_instantiation_ && type_info->name().isValid()) {
+					return type_info->name();
+				}
 				if (!type_spec.token().value().empty()) {
 					return StringTable::getOrInternStringHandle(type_spec.token().value());
-				}
-				if (const TypeInfo* type_info = tryGetTypeInfo(type_spec.type_index())) {
-					return type_info->name();
 				}
 			} else if (syntax_node->is<ExpressionNode>()) {
 				StringHandle expr_name = nameFromExpression(syntax_node->as<ExpressionNode>());
@@ -4155,9 +4160,8 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 			return std::nullopt;
 		}
 		// Concrete templates (alias, class, or registered): not dependent.
-		if (gTemplateRegistry.lookup_alias_template(name).has_value() ||
-			gTemplateRegistry.lookupTemplate(name).has_value() ||
-			gTemplateRegistry.isClassTemplate(name)) {
+		if (gTemplateRegistry.lookup_alias_template(name).has_value() || gTemplateRegistry.lookupTemplate(name).has_value() ||
+			gTemplateRegistry.isClassTemplate(name) || tryResolvePublishedTemplateArgumentDecl(name).has_value()) {
 			return TemplateTypeArg::makeTemplate(name);
 		}
 		// Template template parameter: the name is a bound parameter, not a concrete
@@ -4205,9 +4209,11 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 						 param.type_specifier_node().is_reference_to_array() &&
 						 !param.type_specifier_node().array_dimensions().empty()))) {
 					reclassified = makeValueArgForSyntax(syntax_node, arg, param);
-				} else if (param.kind() == TemplateParameterKind::Template &&
-						   !arg.is_template_template_arg) {
-					reclassified = makeTemplateTemplateArgForName(arg_name);
+				} else if (param.kind() == TemplateParameterKind::Template) {
+					const StringHandle template_name = arg.is_template_template_arg && arg.is_dependent
+						? arg.template_name_handle
+						: arg_name;
+					reclassified = makeTemplateTemplateArgForName(template_name);
 				}
 				if (reclassified.has_value()) {
 					reclassified->is_pack = was_pack;
@@ -4238,9 +4244,11 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 					 param.type_specifier_node().is_reference_to_array() &&
 					 !param.type_specifier_node().array_dimensions().empty()))) {
 			reclassified = makeValueArgForSyntax(syntax_node, arg, param);
-		} else if (param.kind() == TemplateParameterKind::Template &&
-				   !arg.is_template_template_arg) {
-			reclassified = makeTemplateTemplateArgForName(arg_name);
+		} else if (param.kind() == TemplateParameterKind::Template) {
+			const StringHandle template_name = arg.is_template_template_arg && arg.is_dependent
+				? arg.template_name_handle
+				: arg_name;
+			reclassified = makeTemplateTemplateArgForName(template_name);
 		}
 		if (reclassified.has_value()) {
 			reclassified->is_pack = was_pack;

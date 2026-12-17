@@ -268,16 +268,40 @@ def check_anonymous_data_compatibility(command, nm, tmp):
     return compare(sorted(expected), sorted(symbols), 'anonymous namespace data (FlashCpp COFF control)')
 
 
-def check_unsupported_data_builder_fallback(command, nm, tmp):
-    # An unsupported data shape must return through the compatibility path and
-    # release every StringBuilder it created; an uncommitted builder asserts in
-    # debug builds and corrupts allocator state in release builds.
-    fixture = tmp / 'unsupported-data-builder-fallback.cpp'
+def check_template_template_data_canonical(command, nm, tmp):
+    # A variable-template template-template argument publishes its canonical
+    # TemplateDeclId and argument link; the MSVC data symbol must use the
+    # canonical spelling instead of the compatibility `$hash` fallback.
+    fixture = tmp / 'template-template-data-canonical.cpp'
     fixture.write_text(
         'namespace ns {\n'
         'template <template <class> class TT> long long holder = 1;\n'
         'template <class T> struct Wrap { T value; };\n'
         'long long *address() { return &holder<Wrap>; }\n'
+        '}\n'
+        'int main() { return *ns::address() == 1 ? 0 : 1; }\n',
+        encoding='ascii',
+    )
+    obj = tmp / 'template-template-data-canonical.obj'
+    result = subprocess.run([*command, '--fmangling=msvc', '-std=c++20', '-c', fixture, '-o', obj], capture_output=True, text=True)
+    if result.returncode:
+        print(result.stdout + result.stderr)
+        return False
+    data_symbols = defined_data_symbols(nm, obj)
+    expected = ['??$holder@UWrap@ns@@@ns@@3_JA']
+    return compare(expected, data_symbols, 'template-template variable-template data symbol (COFF canonical)')
+
+
+def check_unsupported_data_builder_fallback(command, nm, tmp):
+    # A floating non-type argument still fails canonical publication and returns
+    # through the compatibility path. It must release every StringBuilder it
+    # created; an uncommitted builder asserts in debug builds and corrupts
+    # allocator state in release builds.
+    fixture = tmp / 'unsupported-data-builder-fallback.cpp'
+    fixture.write_text(
+        'namespace ns {\n'
+        'template <double D> long long holder = 1;\n'
+        'long long *address() { return &holder<1.5>; }\n'
         '}\n'
         'int main() { return *ns::address() == 1 ? 0 : 1; }\n',
         encoding='ascii',
@@ -369,6 +393,7 @@ def main():
         passed &= check_nested_destructor_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_nested_constructor_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_partial_specialization_nested_destructor_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
+        passed &= check_template_template_data_canonical([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_unsupported_data_builder_fallback([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
     return 0 if passed else 1
 

@@ -2627,6 +2627,99 @@ inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, Type
 	return tryGetTemplateAddressTarget(table, value).has_value();
 }
 
+// Published class-template primary named by a template-template argument.
+// Components are root-to-leaf namespace/class components followed by the
+// primary spelling; the MSVC tag comes from the declared class key. A
+// template-owned primary needs the concrete outer specialization arguments
+// that a TemplateTemplateArg link does not carry, so it stays fail closed.
+struct CanonicalTemplateTemplateArgumentName {
+	std::vector<std::string_view> components;
+	char msvc_tag = 'U';
+};
+
+inline std::optional<CanonicalTemplateTemplateArgumentName> tryGetPublishedTemplateTemplateArgumentName(TemplateDeclId primary) {
+	if (!primary) {
+		return std::nullopt;
+	}
+	const TemplateDeclTable& declarations = requireFrontendContext().templateDecls();
+	const std::optional<OwnerId> owner = declarations.primaryClassTemplateOwner(primary);
+	const std::optional<ASTNode> pattern = declarations.primaryClassTemplatePattern(primary);
+	if (!owner.has_value() || !pattern.has_value() || !pattern->is<TemplateClassDeclarationNode>()) {
+		return std::nullopt;
+	}
+	const TemplateClassDeclarationNode& template_decl = pattern->as<TemplateClassDeclarationNode>();
+	if (!template_decl.has_template_decl_id() || template_decl.template_decl_id() != primary) {
+		return std::nullopt;
+	}
+	const std::string_view template_name = tryGetClassTemplateDeclarationName(primary);
+	if (template_name.empty() || !isSimplePublishedName(template_name)) {
+		return std::nullopt;
+	}
+	CanonicalTemplateTemplateArgumentName result;
+	const StructDeclarationNode& class_decl = template_decl.class_decl_node();
+	result.msvc_tag = class_decl.is_union() ? 'T' : (class_decl.is_class() ? 'V' : 'U');
+	if (const NamespaceHandle ns = namespaceHandleFromOwnerId(*owner); ns.isValid()) {
+		if (hasAnonymousNamespaceComponent(ns)) {
+			return std::nullopt;
+		}
+		for (const std::string_view component : buildNamespacePathFromHandle(ns)) {
+			if (!isSimplePublishedName(component)) {
+				return std::nullopt;
+			}
+			result.components.push_back(component);
+		}
+		result.components.push_back(template_name);
+		return result;
+	}
+	if (isClassOwnedOwnerId(*owner)) {
+		const TypeInfo* owner_info = tryFindTypeInfoByEntityId(classEntityFromOwnerId(*owner));
+		if (owner_info == nullptr || owner_info->isTemplateInstantiation() || owner_info->isDependentPlaceholder()) {
+			return std::nullopt;
+		}
+		if (hasAnonymousNamespaceComponent(owner_info->namespaceHandle()) || hasAnonymousNamespaceComponent(owner_info->sourceNamespace())) {
+			return std::nullopt;
+		}
+		const std::string_view owner_name = getItaniumQualifiedTypeInfoName(*owner_info);
+		if (owner_name.empty()) {
+			return std::nullopt;
+		}
+		size_t start = 0;
+		while (true) {
+			const size_t separator = owner_name.find("::", start);
+			const size_t end = separator == std::string_view::npos ? owner_name.size() : separator;
+			const std::string_view component = owner_name.substr(start, end - start);
+			if (!isSimplePublishedName(component)) {
+				return std::nullopt;
+			}
+			result.components.push_back(component);
+			if (separator == std::string_view::npos) {
+				break;
+			}
+			start = separator + 2;
+		}
+		result.components.push_back(template_name);
+		return result;
+	}
+	return std::nullopt;
+}
+
+inline std::optional<StringHandle> tryGetPublishedTemplateTemplateArgumentQualifiedName(TemplateDeclId primary) {
+	const std::optional<CanonicalTemplateTemplateArgumentName> resolved = tryGetPublishedTemplateTemplateArgumentName(primary);
+	if (!resolved.has_value()) {
+		return std::nullopt;
+	}
+	StringBuilder builder;
+	bool first = true;
+	for (const std::string_view component : resolved->components) {
+		if (!first) {
+			builder.append("::");
+		}
+		builder.append(component);
+		first = false;
+	}
+	return StringTable::getOrInternStringHandle(builder.commit());
+}
+
 // Namespace-scope and directly member-owned canonical class-template
 // specializations are migrated here. Enclosing owners may be canonical
 // specializations or published plain classes; unresolved, partial, or dependent
@@ -2645,6 +2738,12 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 			}
 			case CanonicalTemplateArgKind::Value: {
 				if (!isEncodableItaniumClassTemplateValue(table, table.templateArgumentValue(link))) {
+					return false;
+				}
+				break;
+			}
+			case CanonicalTemplateArgKind::Template: {
+				if (!tryGetPublishedTemplateTemplateArgumentQualifiedName(table.templateArgumentTemplate(link)).has_value()) {
 					return false;
 				}
 				break;
@@ -2707,16 +2806,20 @@ inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, Type
 		return false;
 	}
 	for (TypeId link = table.templateSpecializationArguments(type); link; link = table.templateArgumentNext(link)) {
-		if (table.templateArgumentKind(link) == CanonicalTemplateArgKind::Type) {
+		const CanonicalTemplateArgKind kind = table.templateArgumentKind(link);
+		if (kind == CanonicalTemplateArgKind::Type) {
 			if (table.hasDependentTypeComponents(table.templateArgumentType(link))) {
 				return false;
 			}
 			continue;
 		}
-		if (table.templateArgumentKind(link) != CanonicalTemplateArgKind::Value) {
-			return false;
+		if (kind == CanonicalTemplateArgKind::Template) {
+			if (!tryGetPublishedTemplateTemplateArgumentQualifiedName(table.templateArgumentTemplate(link)).has_value()) {
+				return false;
+			}
+			continue;
 		}
-		if (!isEncodableItaniumClassTemplateValue(table, table.templateArgumentValue(link))) {
+		if (kind != CanonicalTemplateArgKind::Value || !isEncodableItaniumClassTemplateValue(table, table.templateArgumentValue(link))) {
 			return false;
 		}
 	}
@@ -3122,6 +3225,19 @@ inline void appendCanonicalItaniumTemplateArgs(OutputType& output, CanonicalType
 				output += value_node.array_extent;
 			}
 			output += 'E';
+			break;
+		}
+		case CanonicalTemplateArgKind::Template: {
+			const std::optional<StringHandle> qualified = tryGetPublishedTemplateTemplateArgumentQualifiedName(table.templateArgumentTemplate(link));
+			if (!qualified.has_value()) {
+				throw InternalError("Itanium name mangling: unsupported canonical template template argument");
+			}
+			const std::string_view qualified_name = StringTable::getStringView(*qualified);
+			if constexpr (UseSubstitutions) {
+				appendItaniumTypeNameWithSubstitution(output, qualified_name);
+			} else {
+				appendItaniumQualifiedTypeName(output, qualified_name);
+			}
 			break;
 		}
 		default:
@@ -5122,11 +5238,36 @@ public:
 			appendDataVariableType(data_type);
 			return true;
 		} catch (const InternalError&) {
+			while (!template_scopes_.empty()) {
+				template_scopes_.back().builder.reset();
+				template_scopes_.pop_back();
+			}
 			return false;
 		}
 	}
 
 private:
+	bool canEncodeTemplateTemplateArgument(TypeId argument) {
+		return table_.templateArgumentKind(argument) == CanonicalTemplateArgKind::Template &&
+			tryGetPublishedTemplateTemplateArgumentName(table_.templateArgumentTemplate(argument)).has_value();
+	}
+
+	bool tryAppendTemplateTemplateArgument(TypeId argument) {
+		if (table_.templateArgumentKind(argument) != CanonicalTemplateArgKind::Template) {
+			return false;
+		}
+		const std::optional<CanonicalTemplateTemplateArgumentName> resolved = tryGetPublishedTemplateTemplateArgumentName(table_.templateArgumentTemplate(argument));
+		if (!resolved.has_value()) {
+			return false;
+		}
+		out() += resolved->msvc_tag;
+		for (auto it = resolved->components.rbegin(); it != resolved->components.rend(); ++it) {
+			appendName(*it);
+		}
+		out() += '@';
+		return true;
+	}
+
 	bool canEncodeTemplateArgumentRefs(TypeId arguments_owner) {
 		const CanonicalTypeNode node = table_.node(arguments_owner);
 		if (node.kind != CanonicalTypeKind::TemplateSpecialization && node.kind != CanonicalTypeKind::AliasTemplateSpecialization) {
@@ -5136,6 +5277,12 @@ private:
 			const auto kind = table_.templateArgumentKind(arg);
 			if (kind == CanonicalTemplateArgKind::Type) {
 				if (!canEncode(table_.templateArgumentType(arg))) {
+					return false;
+				}
+				continue;
+			}
+			if (kind == CanonicalTemplateArgKind::Template) {
+				if (!canEncodeTemplateTemplateArgument(arg)) {
 					return false;
 				}
 				continue;
@@ -5162,6 +5309,18 @@ private:
 		out().reset();
 		template_scopes_.pop_back();
 		output_.append(template_id);
+		StringBuilder component_builder;
+		component_builder.append("?$");
+		if (!template_id.empty() && template_id.back() == '@') {
+			component_builder.append(std::string_view(template_id).substr(0, template_id.size() - 1));
+		} else {
+			component_builder.append(template_id);
+		}
+		const std::string component(component_builder.commit());
+		auto& names = references().names;
+		if (std::find(names.begin(), names.end(), component) == names.end() && names.size() < 10) {
+			names.emplace_back(component);
+		}
 		return true;
 	}
 
@@ -5754,6 +5913,10 @@ private:
 					const auto kind = table_.templateArgumentKind(arg);
 					if (kind == CanonicalTemplateArgKind::Type) {
 						pending.push_back(table_.templateArgumentType(arg));
+					} else if (kind == CanonicalTemplateArgKind::Template) {
+						if (!canEncodeTemplateTemplateArgument(arg)) {
+							return false;
+						}
 					} else if (kind != CanonicalTemplateArgKind::Value || (!classTemplateArgumentNumber(arg) && !canEncodeTemplateAddress(arg))) {
 						return false;
 					}
@@ -6013,10 +6176,20 @@ private:
 				if (const TypeId next = table_.templateArgumentNext(work.type)) {
 					pending.push_back({next, Action::TemplateArguments, work.use});
 				}
-				if (table_.templateArgumentKind(work.type) == CanonicalTemplateArgKind::Type) {
+				switch (table_.templateArgumentKind(work.type)) {
+				case CanonicalTemplateArgKind::Type:
 					pending.push_back({table_.templateArgumentType(work.type), Action::Type, work.use});
-				} else if (!tryAppendTemplateNumber(classTemplateArgumentNumber(work.type))) {
-					appendTemplateAddress(pending, work.type);
+					break;
+				case CanonicalTemplateArgKind::Template:
+					if (!tryAppendTemplateTemplateArgument(work.type)) {
+						throw InternalError("MSVC name mangling: unsupported canonical template template argument");
+					}
+					break;
+				default:
+					if (!tryAppendTemplateNumber(classTemplateArgumentNumber(work.type))) {
+						appendTemplateAddress(pending, work.type);
+					}
+					break;
 				}
 				break;
 			case Action::NameComponent:
@@ -6252,10 +6425,14 @@ inline MangledName tryGenerateCanonicalItaniumDataMemberSymbolName(CanonicalType
 		ItaniumManglingCtx context(builder);
 		context += "_Z";
 		appendCanonicalItaniumNameChainWithSuffix<ItaniumManglingCtx, true>(context, table, canonicalItaniumRootNamespace(table, chain.front()), chain, {}, true,
-			[&](ItaniumManglingCtx& out, std::string&) {
+			[&](ItaniumManglingCtx& out, std::string& prefix) {
 				out += static_cast<uint64_t>(name.size());
 				out += name;
 				if (member_template_arguments) {
+					StringBuilder key_builder;
+					key_builder.append(prefix).append(static_cast<uint64_t>(name.size())).append(name);
+					prefix = std::string(key_builder.commit());
+					out.addSubstitution(prefix);
 					appendCanonicalItaniumTemplateArgs<ItaniumManglingCtx, true>(out, table, member_template_arguments);
 				}
 			});
@@ -6283,14 +6460,23 @@ inline MangledName tryGenerateCanonicalItaniumNamespaceDataSymbolName(CanonicalT
 		if (namespace_handle.isGlobal()) {
 			context += static_cast<uint64_t>(name.size());
 			context += name;
-			appendCanonicalItaniumTemplateArgs<ItaniumManglingCtx, true>(context, table, template_arguments);
+			if (template_arguments) {
+				StringBuilder key_builder;
+				key_builder.append(static_cast<uint64_t>(name.size())).append(name);
+				context.addSubstitution(std::string(key_builder.commit()));
+				appendCanonicalItaniumTemplateArgs<ItaniumManglingCtx, true>(context, table, template_arguments);
+			}
 			return commitItaniumFunctionMangledName(builder, context);
 		}
 		appendCanonicalItaniumNameChainWithSuffix<ItaniumManglingCtx, true>(context, table, namespace_handle, std::span<const TypeId>{}, {}, true,
-			[&](ItaniumManglingCtx& out, std::string&) {
+			[&](ItaniumManglingCtx& out, std::string& prefix) {
 				out += static_cast<uint64_t>(name.size());
 				out += name;
 				if (template_arguments) {
+					StringBuilder key_builder;
+					key_builder.append(prefix).append(static_cast<uint64_t>(name.size())).append(name);
+					prefix = std::string(key_builder.commit());
+					out.addSubstitution(prefix);
 					appendCanonicalItaniumTemplateArgs<ItaniumManglingCtx, true>(out, table, template_arguments);
 				}
 			});
@@ -6325,6 +6511,12 @@ inline bool isEncodableItaniumVariableTemplateSpecialization(CanonicalTypeTable&
 			}
 			continue;
 		}
+		if (kind == CanonicalTemplateArgKind::Template) {
+			if (!tryGetPublishedTemplateTemplateArgumentQualifiedName(table.templateArgumentTemplate(arg)).has_value()) {
+				return false;
+			}
+			continue;
+		}
 		if (kind != CanonicalTemplateArgKind::Value ||
 			!isEncodableItaniumClassTemplateValue(table, table.templateArgumentValue(arg))) {
 			return false;
@@ -6354,9 +6546,13 @@ inline MangledName tryGenerateCanonicalItaniumVariableTemplateSymbolName(Canonic
 			ItaniumManglingCtx context(builder);
 			context += "_Z";
 			appendCanonicalItaniumNameChainWithSuffix<ItaniumManglingCtx, true>(context, table, canonicalItaniumRootNamespace(table, chain.front()), chain, {}, true,
-				[&](ItaniumManglingCtx& out, std::string&) {
+				[&](ItaniumManglingCtx& out, std::string& prefix) {
 					out += static_cast<uint64_t>(name.size());
 					out += name;
+					StringBuilder key_builder;
+					key_builder.append(prefix).append(static_cast<uint64_t>(name.size())).append(name);
+					prefix = std::string(key_builder.commit());
+					out.addSubstitution(prefix);
 					appendCanonicalItaniumTemplateArgs<ItaniumManglingCtx, true>(out, table, specialization);
 				});
 			return commitItaniumFunctionMangledName(builder, context);

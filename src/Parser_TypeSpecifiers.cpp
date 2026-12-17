@@ -520,17 +520,11 @@ std::optional<ClassTemplateArgSpecs> collectClassTemplateArgSpecs(
 			if (collected_dependent_template_arg) {
 				continue;
 			}
-			auto template_argument_opt = gTemplateRegistry.lookupTemplate(arg.template_name_handle);
-			if (!template_argument_opt.has_value() ||
-				!template_argument_opt->is<TemplateClassDeclarationNode>()) {
+			const std::optional<TemplateDeclId> template_argument_decl = tryResolvePublishedTemplateArgumentDecl(arg.template_name_handle);
+			if (!template_argument_decl.has_value()) {
 				return std::nullopt;
 			}
-			const TemplateClassDeclarationNode& template_arg =
-				template_argument_opt->as<TemplateClassDeclarationNode>();
-			if (!template_arg.has_template_decl_id()) {
-				return std::nullopt;
-			}
-			collected.args.push_back(template_arg.template_decl_id());
+			collected.args.push_back(*template_argument_decl);
 			continue;
 		}
 		if (arg.is_value && !arg.is_dependent) {

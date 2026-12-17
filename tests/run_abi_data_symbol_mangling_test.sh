@@ -47,6 +47,16 @@ _ZN8data_abi7counterINS_3TagIsEEEE
 _ZN8data_abi7counterINS_7PayloadEEE
 _ZN8data_abi7counterIxEE
 _ZN8data_abi9plain_intE
+_Z14global_ttp_varIN8data_abi7TtpWrapEE
+_ZN8data_abi10ttp_binderINS_7TtpWrapENS_7TtpPairIsxEEEE
+_ZN8data_abi10ttp_holderINS_7TtpWrapEEE
+_ZN8data_abi14ttp_two_holderINS_7TtpPairENS1_IsxEENS_7PayloadEEE
+_ZN8data_abi17global_ttp_holderINS_7TtpWrapEEE
+_ZN8data_abi18ttp_payload_binderINS_7ttp_alt7TtpWrapENS_7PayloadEEE
+_ZN8data_abi18ttp_payload_holderINS_7ttp_alt7TtpWrapEEE
+_ZN8data_abi8TtpOwner5otherINS_7TtpWrapENS_7PayloadEEE
+_ZN8data_abi8TtpOwner6memberINS_7ttp_alt7TtpWrapEEE
+_ZN8data_abi8TtpOwner6memberINS_7TtpWrapEEE
 EOF
 
 data_symbols() {
@@ -54,6 +64,9 @@ data_symbols() {
 }
 
 cat > "$workdir/forward.cpp" <<'EOF'
+template <template <class> class TT>
+long long global_ttp_var = 29;
+
 namespace data_abi {
 
 struct Payload {
@@ -115,6 +128,42 @@ template<class T> struct Vault {
 	template<class U> static constexpr U member = U(17);
 };
 template<class T> using VaultAlias = Vault<T>;
+
+template <class T>
+struct TtpWrap {
+	T value;
+};
+template <class T, class U>
+struct TtpPair {
+	T first;
+	U second;
+};
+namespace ttp_alt {
+template <class T>
+struct TtpWrap {
+	T value;
+};
+}
+
+template <template <class> class TT>
+long long ttp_holder = 15;
+template <template <class> class TT>
+Payload ttp_payload_holder = {19, 20};
+template <template <class> class TT, class U>
+const int ttp_binder = sizeof(TT<U>);
+template <template <class> class TT, class U>
+const Payload ttp_payload_binder = {22, 23};
+template <template <class, class> class TT, class T, class U>
+const Payload ttp_two_holder = {24, 25};
+
+struct TtpOwner {
+	template <template <class> class TT>
+	static constexpr long long member = 26;
+	template <template <class> class TT, class U>
+	static constexpr U other = U(27);
+};
+template <template <class> class TT>
+long long global_ttp_holder = 28;
 
 struct CallbackOwner {
 	int field;
@@ -203,10 +252,33 @@ int *c_linkage_function_pointer_address() { return (int*)&data_abi::c_linkage_fu
 
 int *explicit_asm_address() { return &data_abi::explicit_asm_value; }
 
+long long *ttp_holder_address() { return &data_abi::ttp_holder<TtpWrap>; }
+
+Payload *ttp_payload_holder_address() { return &data_abi::ttp_payload_holder<data_abi::ttp_alt::TtpWrap>; }
+
+const int *ttp_binder_address() { return &data_abi::ttp_binder<TtpWrap, data_abi::TtpPair<short, long long>>; }
+
+const Payload *ttp_payload_binder_address() { return &data_abi::ttp_payload_binder<data_abi::ttp_alt::TtpWrap, Payload>; }
+
+const Payload *ttp_two_holder_address() { return &data_abi::ttp_two_holder<TtpPair, data_abi::TtpPair<short, long long>, Payload>; }
+
+const long long *ttp_owner_member_address() { return &data_abi::TtpOwner::member<TtpWrap>; }
+
+const long long *ttp_owner_member_alt_address() { return &data_abi::TtpOwner::member<data_abi::ttp_alt::TtpWrap>; }
+
+const Payload *ttp_owner_other_address() { return &data_abi::TtpOwner::other<TtpWrap, Payload>; }
+
+long long *global_ttp_holder_address() { return &data_abi::global_ttp_holder<TtpWrap>; }
+
+long long *global_ttp_var_address() { return &global_ttp_var<TtpWrap>; }
+
 }
 EOF
 
 cat > "$workdir/reversed.cpp" <<'EOF'
+template <template <class> class TT>
+long long global_ttp_var = 29;
+
 namespace data_abi {
 
 struct CallbackOwner {
@@ -255,6 +327,41 @@ struct Payload {
 	short narrow;
 };
 template<class T> struct Tag { T value; };
+namespace ttp_alt {
+template <class T>
+struct TtpWrap {
+	T value;
+};
+}
+template <class T, class U>
+struct TtpPair {
+	T first;
+	U second;
+};
+template <class T>
+struct TtpWrap {
+	T value;
+};
+
+template <template <class> class TT>
+long long global_ttp_holder = 28;
+struct TtpOwner {
+	template <template <class> class TT, class U>
+	static constexpr U other = U(27);
+	template <template <class> class TT>
+	static constexpr long long member = 26;
+};
+template <template <class, class> class TT, class T, class U>
+const Payload ttp_two_holder = {24, 25};
+template <template <class> class TT, class U>
+const Payload ttp_payload_binder = {22, 23};
+template <template <class> class TT, class U>
+const int ttp_binder = sizeof(TT<U>);
+template <template <class> class TT>
+Payload ttp_payload_holder = {19, 20};
+template <template <class> class TT>
+long long ttp_holder = 15;
+
 
 template<class T> struct Box {
 	static int value;
@@ -289,6 +396,26 @@ Payload plain_payload = {3, 4};
 int *plain_pointer = nullptr;
 
 int *explicit_asm_address() { return &data_abi::explicit_asm_value; }
+
+long long *global_ttp_var_address() { return &global_ttp_var<TtpWrap>; }
+
+long long *global_ttp_holder_address() { return &data_abi::global_ttp_holder<TtpWrap>; }
+
+const Payload *ttp_owner_other_address() { return &data_abi::TtpOwner::other<TtpWrap, Payload>; }
+
+const long long *ttp_owner_member_alt_address() { return &data_abi::TtpOwner::member<data_abi::ttp_alt::TtpWrap>; }
+
+const long long *ttp_owner_member_address() { return &data_abi::TtpOwner::member<TtpWrap>; }
+
+const Payload *ttp_two_holder_address() { return &data_abi::ttp_two_holder<TtpPair, data_abi::TtpPair<short, long long>, Payload>; }
+
+const Payload *ttp_payload_binder_address() { return &data_abi::ttp_payload_binder<data_abi::ttp_alt::TtpWrap, Payload>; }
+
+const int *ttp_binder_address() { return &data_abi::ttp_binder<TtpWrap, data_abi::TtpPair<short, long long>>; }
+
+Payload *ttp_payload_holder_address() { return &data_abi::ttp_payload_holder<data_abi::ttp_alt::TtpWrap>; }
+
+long long *ttp_holder_address() { return &data_abi::ttp_holder<TtpWrap>; }
 
 int *c_linkage_function_pointer_address() { return (int*)&data_abi::c_linkage_function_pointer; }
 
