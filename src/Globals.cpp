@@ -517,6 +517,7 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 	context.binaryOperationFacts().eraseAfter(semantic_mark);
 	context.constructorSelectionFacts().eraseAfter(semantic_mark);
 	context.lambdaConversionFacts().eraseAfter(semantic_mark);
+	context.staticMemberQueryFacts().eraseAfter(semantic_mark);
 	context.newExpressionFacts().eraseAfter(semantic_mark);
 	context.newExpressionInitializerFacts().eraseAfter(semantic_mark);
 	// NRVO facts and their exit ExprIds are append-only and share the semantic

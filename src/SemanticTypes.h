@@ -786,6 +786,41 @@ public:
 	size_t size() const { return entryCount(); }
 };
 
+// --- Static-member query shape facts ---
+
+// Qualified static-member resolution owns a declaration-shaped TypeSpecifierNode
+// carrying the source token, ordered declarator, legacy projection flag, and
+// callable signature. Materializing the canonical type can lose those parser-
+// facing details, so normalization publishes the resolved shape keyed by the
+// same ExprId as the expression result. The sparse table only holds qualified
+// identifiers naming static data members; rollback and result retirement erase
+// the entry with the result so a reused ExprId fails closed.
+struct SemanticStaticMemberQueryFact {
+	ExprId expression{};
+	TypeSpecifierNode type{};
+};
+
+class SemanticStaticMemberQueryFactsTable : public SparseExprFactsTable<SemanticStaticMemberQueryFact, 16> {
+public:
+	const SemanticStaticMemberQueryFact& publish(const SemanticStaticMemberQueryFact& fact) {
+		if (!fact.expression) {
+			throw InternalError("static-member query fact: invalid ExprId");
+		}
+		return publishEntry(fact.expression, fact);
+	}
+
+	const SemanticStaticMemberQueryFact* find(ExprId id) const {
+		const SemanticStaticMemberQueryFact* fact = findEntry(id);
+		return fact != nullptr && fact->expression == id ? fact : nullptr;
+	}
+
+	void erase(ExprId id) { eraseEntry(id); }
+
+	void eraseAfter(ExprId mark) { eraseEntriesAfter(mark); }
+
+	size_t size() const { return entryCount(); }
+};
+
 // --- Named return value optimization facts ---
 
 // Stable, pointer-free identity of the declarator that owns the NRVO slot.

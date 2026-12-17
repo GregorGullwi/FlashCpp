@@ -1243,6 +1243,251 @@ TEST_SUITE("FrontendContext") {
 		CHECK(components.front().kind == DeclaratorComponentKind::LValueReference);
 	}
 
+	TEST_CASE("Expression type query publishes literal results and fails closed for raw literals") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		SemanticAnalysis& sema = fixture.semantic_analysis;
+
+		const Token numeric_token(Token::Type::Literal, std::string_view("7"), 1, 1, 0);
+		const ASTNode numeric_expression = ASTNode::emplace_node<ExpressionNode>(
+			NumericLiteralNode(numeric_token, uint64_t{7}, TypeCategory::Int, TypeQualifier::None, 32));
+		const Token string_token(Token::Type::StringLiteral, std::string_view("\"abc\""), 2, 1, 0);
+		const ASTNode string_expression = ASTNode::emplace_node<ExpressionNode>(StringLiteralNode(string_token));
+		CHECK(sema.getExpressionTypeQuery(numeric_expression).state == TypeSpecifierQueryResult::State::NotYetAnalyzed);
+		const TypeSpecifierQueryResult before_string = sema.getExpressionTypeQuery(string_expression);
+		CHECK_FALSE(before_string.hasValue());
+		CHECK(before_string.state == TypeSpecifierQueryResult::State::NotYetAnalyzed);
+
+		const TypeSpecifierQueryResult numeric_query = sema.analyzeExpressionTypeQuery(numeric_expression);
+		REQUIRE(numeric_query.hasValue());
+		REQUIRE(numeric_query.type.has_value());
+		CHECK(numeric_query.type->category() == TypeCategory::Int);
+		CHECK(sema.getPublishedExpressionTypeId(numeric_expression).has_value());
+
+		const TypeSpecifierQueryResult string_query = sema.analyzeExpressionTypeQuery(string_expression);
+		REQUIRE(string_query.hasValue());
+		REQUIRE(string_query.type.has_value());
+		CHECK(string_query.type->category() == TypeCategory::Char);
+		CHECK(string_query.type->is_array());
+		CHECK(string_query.type->is_const());
+		REQUIRE(string_query.type->array_dimensions().size() == 1u);
+		CHECK(string_query.type->array_dimensions().front() == 4u);
+		CHECK(sema.getPublishedExpressionTypeId(string_expression).has_value());
+
+		const ASTNode rolled_string = ASTNode::emplace_node<ExpressionNode>(StringLiteralNode(
+			Token(Token::Type::StringLiteral, std::string_view("\"rollback\""), 3, 1, 0)));
+		ExprId rolled_id{};
+		{
+			auto probe = context.beginScratchTransaction();
+			const TypeSpecifierQueryResult inside = sema.analyzeExpressionTypeQuery(rolled_string);
+			REQUIRE(inside.hasValue());
+			const auto slot = sema.getSlot(rolled_string);
+			REQUIRE(slot.has_value());
+			rolled_id = slot->expression_result_id;
+			REQUIRE(rolled_id);
+			probe.rollback();
+		}
+		CHECK_FALSE(sema.getSlot(rolled_string).has_value());
+		CHECK(sema.getExpressionTypeQuery(rolled_string).state == TypeSpecifierQueryResult::State::AnalyzedAbsent);
+		CHECK_FALSE(sema.getPublishedExpressionTypeId(rolled_string).has_value());
+
+		const ASTNode old_numeric = ASTNode::emplace_node<NumericLiteralNode>(
+			Token(Token::Type::Literal, std::string_view("9"), 4, 1, 0), uint64_t{9}, TypeCategory::Int, TypeQualifier::None, 32);
+		const ASTNode old_bool = ASTNode::emplace_node<BoolLiteralNode>(
+			Token(Token::Type::Keyword, std::string_view("true"), 5, 1, 0), true);
+		const ASTNode old_string = ASTNode::emplace_node<StringLiteralNode>(
+			Token(Token::Type::StringLiteral, std::string_view("\"raw\""), 6, 1, 0));
+		for (const ASTNode* old_literal : {&old_numeric, &old_bool, &old_string}) {
+			const TypeSpecifierQueryResult raw_query = sema.getExpressionTypeQuery(*old_literal);
+			CHECK_FALSE(raw_query.hasValue());
+			CHECK(raw_query.state == TypeSpecifierQueryResult::State::AnalyzedAbsent);
+		}
+		const TypeSpecifierQueryResult old_arg_query = sema.getOverloadResolutionArgTypeQuery(old_numeric);
+		CHECK_FALSE(old_arg_query.hasValue());
+		CHECK(old_arg_query.state == TypeSpecifierQueryResult::State::AnalyzedAbsent);
+
+		const ASTNode unpublished_string = ASTNode::emplace_node<ExpressionNode>(StringLiteralNode(
+			Token(Token::Type::StringLiteral, std::string_view("\"unpublished\""), 7, 1, 0)));
+		const CanonicalTypeId int_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None));
+		SemanticSlot legacy;
+		legacy.type_id = int_type;
+		legacy.value_category = ValueCategory::LValue;
+		fixture.setExpressionSlotForTest(unpublished_string, legacy);
+		const TypeSpecifierQueryResult unpublished = sema.getExpressionTypeQuery(unpublished_string);
+		CHECK_FALSE(unpublished.hasValue());
+		CHECK(unpublished.state == TypeSpecifierQueryResult::State::NotYetAnalyzed);
+	}
+
+	TEST_CASE("Expression type query publishes static-member shape authority") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"int backing = 3; "
+			"long long wide_backing = 5; "
+			"using InnerFunction = int(double); "
+			"using OuterFunction = InnerFunction*(int); "
+			"struct StaticShapeHolder { "
+			"static int& ref; "
+			"static long long& wide_ref; "
+			"static inline OuterFunction* (*callable)[3] = nullptr; "
+			"}; "
+			"int& StaticShapeHolder::ref = backing; "
+			"long long& StaticShapeHolder::wide_ref = wide_backing; "
+			"int readRef = StaticShapeHolder::ref; "
+			"long long readWide = StaticShapeHolder::wide_ref; "
+			"OuterFunction* (*readCallable)[3] = StaticShapeHolder::callable;";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		SemanticAnalysis& sema = fixture.semantic_analysis;
+		REQUIRE(!fixture.parser.parse().is_error());
+
+		const auto find_initializer = [&](std::string_view variable_name) -> const ASTNode* {
+			for (const ASTNode& root : fixture.parser.get_nodes()) {
+				if (!root.is<VariableDeclarationNode>()) {
+					continue;
+				}
+				const VariableDeclarationNode& declaration = root.as<VariableDeclarationNode>();
+				if (declaration.declaration().identifier_token().value() != variable_name ||
+					!declaration.initializer().has_value()) {
+					continue;
+				}
+				const ASTNode& initializer = *declaration.initializer();
+				if (initializer.is<ExpressionNode>()) {
+					return &initializer;
+				}
+			}
+			return nullptr;
+		};
+
+		const ASTNode* ref_expression = find_initializer("readRef");
+		const ASTNode* wide_expression = find_initializer("readWide");
+		const ASTNode* callable_expression = find_initializer("readCallable");
+		REQUIRE(ref_expression != nullptr);
+		REQUIRE(wide_expression != nullptr);
+		REQUIRE(callable_expression != nullptr);
+		CHECK(sema.getExpressionTypeQuery(*ref_expression).state == TypeSpecifierQueryResult::State::NotYetAnalyzed);
+
+		const TypeSpecifierQueryResult wide_query = sema.analyzeExpressionTypeQuery(*wide_expression);
+		REQUIRE(wide_query.hasValue());
+		REQUIRE(wide_query.type.has_value());
+		CHECK(wide_query.type->token().value() == "wide_ref"sv);
+		CHECK(wide_query.type->reference_qualifier() == ReferenceQualifier::LValueReference);
+		REQUIRE(wide_query.type->has_ordered_declarator());
+		CHECK(wide_query.type->ordered_declarator_has_legacy_projection());
+		const auto wide_slot = sema.getSlot(*wide_expression);
+		REQUIRE(wide_slot.has_value());
+		REQUIRE(wide_slot->expression_result_id);
+		const SemanticStaticMemberQueryFact* wide_fact = context.staticMemberQueryFacts().find(wide_slot->expression_result_id);
+		REQUIRE(wide_fact != nullptr);
+		CHECK(wide_fact->type.token().value() == "wide_ref"sv);
+		CHECK(wide_fact->type.reference_qualifier() == ReferenceQualifier::LValueReference);
+
+		const TypeSpecifierQueryResult callable_query = sema.analyzeExpressionTypeQuery(*callable_expression);
+		REQUIRE(callable_query.hasValue());
+		REQUIRE(callable_query.type.has_value());
+		CHECK(callable_query.type->token().value() == "callable"sv);
+		REQUIRE(callable_query.type->has_ordered_declarator());
+		CHECK_FALSE(callable_query.type->ordered_declarator_has_legacy_projection());
+		const auto callable_slot = sema.getSlot(*callable_expression);
+		REQUIRE(callable_slot.has_value());
+		const SemanticStaticMemberQueryFact* callable_fact =
+			context.staticMemberQueryFacts().find(callable_slot->expression_result_id);
+		REQUIRE(callable_fact != nullptr);
+		CHECK(callable_fact->type.token().value() == "callable"sv);
+		CHECK_FALSE(callable_fact->type.ordered_declarator_has_legacy_projection());
+
+		// A typed slot without published authority must fail closed even though
+		// the qualified resolution table still knows the static member.
+		SemanticExprInfo& unpublished_record =
+			context.semanticExpressionResults().getMutable(wide_slot->expression_result_id);
+		unpublished_record.flags = clearFlag(unpublished_record.flags, SemanticExprFlags::IsResultPublished);
+		const TypeSpecifierQueryResult unpublished = sema.getExpressionTypeQuery(*wide_expression);
+		CHECK_FALSE(unpublished.hasValue());
+		CHECK(unpublished.state == TypeSpecifierQueryResult::State::AnalyzedAbsent);
+	}
+
+	TEST_CASE("Expression type query rolls back static-member query facts with result ids") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		SemanticAnalysis& sema = fixture.semantic_analysis;
+		const CanonicalTypeId int_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None));
+		const ASTNode expression = ASTNode::emplace_node<ExpressionNode>(NumericLiteralNode(
+			Token(Token::Type::Literal, std::string_view("5"), 1, 1, 0), uint64_t{5}, TypeCategory::Int, TypeQualifier::None, 32));
+
+		ExprId provisional_id{};
+		{
+			auto probe = context.beginScratchTransaction();
+			SemanticExprInfo published_info;
+			published_info.type_id = int_type;
+			published_info.value_category = ValueCategory::PRValue;
+			published_info.source_value_category = ValueCategory::PRValue;
+			published_info.flags = SemanticExprFlags::IsResultPublished;
+			provisional_id = context.semanticExpressionResults().publish(published_info);
+			SemanticSlot slot;
+			slot.type_id = int_type;
+			slot.value_category = ValueCategory::PRValue;
+			slot.expression_result_id = provisional_id;
+			fixture.setExpressionSlotForTest(expression, slot);
+			SemanticStaticMemberQueryFact fact;
+			fact.expression = provisional_id;
+			fact.type = TypeSpecifierNode(TypeCategory::LongLong, TypeQualifier::None, 64,
+				Token(Token::Type::Identifier, std::string_view("stale_static_ref"), 1, 1, 0), CVQualifier::None);
+			context.staticMemberQueryFacts().publish(fact);
+			const TypeSpecifierQueryResult inside = sema.getExpressionTypeQuery(expression);
+			REQUIRE(inside.hasValue());
+			REQUIRE(inside.type.has_value());
+			CHECK(inside.type->token().value() == "stale_static_ref"sv);
+			probe.rollback();
+		}
+		CHECK(context.staticMemberQueryFacts().find(provisional_id) == nullptr);
+		CHECK(context.staticMemberQueryFacts().size() == 0);
+		CHECK_FALSE(sema.getSlot(expression).has_value());
+
+		const TypeSpecifierQueryResult reused_query = sema.analyzeExpressionTypeQuery(expression);
+		REQUIRE(reused_query.hasValue());
+		REQUIRE(reused_query.type.has_value());
+		CHECK(reused_query.type->category() == TypeCategory::Int);
+		const auto reused_slot = sema.getSlot(expression);
+		REQUIRE(reused_slot.has_value());
+		CHECK(reused_slot->expression_result_id == provisional_id);
+		CHECK(context.staticMemberQueryFacts().find(provisional_id) == nullptr);
+	}
+
 	TEST_CASE("Standalone expression re-normalization preserves specialized published facts") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();
