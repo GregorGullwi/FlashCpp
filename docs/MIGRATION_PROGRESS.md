@@ -316,23 +316,36 @@ unmaterialized-owner shapes, scalars of multiple native widths, records,
 pointers, references, qualified and multidimensional arrays, pointer-to-array
 data, function pointers, and member pointers all use the canonical encoders.
 Variable templates publish their primary declaration and canonical
-specialization, including template-type arguments and owner specializations;
-MSVC data encoding uses the storage/access kind, then applies the data-object
-trailing qualifier and pointer/reference/member-pointer and array rules with
-qualification carried on canonical array elements. Unpublishable shapes fail
-closed to the compatibility path; both the MSVC and Itanium data entry points
-convert encoder `InternalError` failures into an empty compatibility result.
+specialization, including template-type arguments, template-template arguments
+resolved to a published class-template primary under its declared namespace or
+plain class owner (template-owned primaries stay fail closed), and owner
+specializations; MSVC data encoding uses the
+storage/access kind, then applies the data-object trailing qualifier and
+pointer/reference/member-pointer and array rules with qualification carried on
+canonical array elements. Both encoders consume canonical template-template
+links: Itanium writes the template name with the same substitution candidates
+as a template-id prefix, and MSVC writes the template name with the declaration
+tag. Unpublishable shapes fail closed to the compatibility path; both the MSVC
+and Itanium data entry points convert encoder `InternalError` failures into an
+empty compatibility result.
 
 The COFF corpus pins forward and dependency-preserving reversed declaration
-groups in `tests/abi_coff/data_symbols*`; the Itanium corpus
-`tests/run_abi_data_symbol_mangling_test.sh` checks the same two orders
-byte-for-byte against clang, including `extern "C"` and explicit asm data.
-`tests/test_canonical_data_symbol_identity_ret0.cpp` exercises mixed widths,
-records, aliases, static members, and variable templates at runtime across two
-scopes with reversed declaration groups and verifies writes through
-alias-owned addresses and cross-scope isolation. The explicit-name and
-same-arity owner-order regressions pin direct C/asm symbols and reversed
-specialization materialization.
+groups in `tests/abi_coff/data_symbols*`, including namespace/global/member
+variable templates whose template-template arguments select same-named wrapper
+templates from different scopes and mixed native widths and records; the
+Itanium corpus `tests/run_abi_data_symbol_mangling_test.sh` checks the same two
+orders byte-for-byte against clang, including `extern "C"` and explicit asm
+data. `tests/test_canonical_data_symbol_identity_ret0.cpp` exercises mixed
+widths, records, aliases, static members, and variable templates at runtime
+across two scopes with reversed declaration groups and verifies writes through
+alias-owned addresses and cross-scope isolation.
+`tests/test_canonical_variable_template_template_arg_ret0.cpp` covers
+same-spelled wrapper templates in reversed declaration and use orders,
+global-versus-namespace unqualified selection, member variable templates and
+class-template-owned variable templates, and rejects pointer aliasing between
+distinct specializations. The explicit-name and same-arity owner-order
+regressions pin direct C/asm symbols and reversed specialization
+materialization.
 
 ### Itanium template owners and arguments
 

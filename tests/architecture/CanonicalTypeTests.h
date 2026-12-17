@@ -2670,8 +2670,12 @@ inline void checkNttpSpecArgs() {
 	const TypeId spec_float = table.templateSpecialization(TemplateDeclId{11}, mixed_float);
 	const TypeId spec_nttp = table.templateSpecialization(TemplateDeclId{11}, nttp_only);
 	const TypeId spec_template = table.templateSpecialization(TemplateDeclId{11}, template_arg);
+	const CanonicalTemplateArgument template_arg_other[] = {
+		CanonicalTemplateArgument::makeTemplate(TemplateDeclId{14}),
+	};
+	const TypeId spec_template_other = table.templateSpecialization(TemplateDeclId{11}, template_arg_other);
 	require(spec_a != spec_b && spec_a != spec_float && spec_a != spec_nttp &&
-		spec_a != spec_template);
+		spec_a != spec_template && spec_template != spec_template_other);
 	require(table.templateSpecialization(TemplateDeclId{11}, mixed_a) == spec_a);
 	require(table.templateSpecializationDecl(spec_a) == TemplateDeclId{11});
 	const TypeId first = table.templateSpecializationArguments(spec_a);
@@ -2722,6 +2726,11 @@ inline void checkNttpSpecArgs() {
 	const TypeId reordered_spec =
 		reordered.templateSpecialization(TemplateDeclId{11}, reordered_mixed);
 	require(sameStructure(table, spec_a, reordered, reordered_spec));
+	const TypeId reordered_template_link =
+		reordered.templateSpecialization(TemplateDeclId{11}, template_arg_other);
+	require(sameStructure(table, spec_template_other, reordered, reordered_template_link));
+	require(reordered.templateArgumentTemplate(
+		reordered.templateSpecializationArguments(reordered_template_link)) == TemplateDeclId{14});
 
 	std::printf("nttp spec args: node=%zu\n", sizeof(CanonicalTypeNode));
 }
