@@ -1154,6 +1154,77 @@ TEST_SUITE("FrontendContext") {
 		CHECK(!sema.getSlotBySyntaxHandle(handle).has_value());
 	}
 
+	TEST_CASE("Expression type query publishes formerly parser-only expression shapes") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		SemanticAnalysis& sema = fixture.semantic_analysis;
+
+		const Token cast_token(Token::Type::Operator, std::string_view("static_cast"), 1, 1, 0);
+		const ASTNode literal = ASTNode::emplace_node<ExpressionNode>(NumericLiteralNode(Token{}, uint64_t{1}, TypeCategory::Int, TypeQualifier::None, 32));
+		const TypeSpecifierNode target_type(TypeCategory::LongLong, TypeQualifier::None, 64, Token{}, CVQualifier::None);
+		const ASTNode cast = ASTNode::emplace_node<ExpressionNode>(StaticCastNode(target_type, literal, cast_token, StaticCastNode::Form::StaticCast));
+
+		const TypeSpecifierQueryResult query = sema.analyzeExpressionTypeQuery(cast);
+		REQUIRE(query.hasValue());
+		REQUIRE(query.type.has_value());
+		CHECK(query.type->category() == TypeCategory::LongLong);
+		CHECK(sema.getPublishedExpressionTypeId(cast).has_value());
+	}
+
+	TEST_CASE("Expression type query fails closed for unpublished and rolled-back slots") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		SemanticAnalysis& sema = fixture.semantic_analysis;
+
+		const Token token(Token::Type::Identifier, std::string_view("unpublished_query_slot"), 2, 1, 0);
+		const ASTNode expression = ASTNode::emplace_node<ExpressionNode>(IdentifierNode(token));
+		const CanonicalTypeId long_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::LongLong, TypeQualifier::None, 64, Token{}, CVQualifier::None));
+		SemanticSlot legacy;
+		legacy.type_id = long_type;
+		legacy.value_category = ValueCategory::LValue;
+		{
+			auto probe = context.beginScratchTransaction();
+			fixture.setExpressionSlotForTest(expression, legacy);
+			const TypeSpecifierQueryResult speculative = sema.getExpressionTypeQuery(expression);
+			CHECK_FALSE(speculative.hasValue());
+			CHECK(speculative.state == TypeSpecifierQueryResult::State::NotYetAnalyzed);
+			probe.rollback();
+		}
+		CHECK(!sema.getSlot(expression).has_value());
+		CHECK(!sema.getExpressionTypeQuery(expression).hasValue());
+		{
+			auto committed = context.beginScratchTransaction();
+			fixture.setExpressionSlotForTest(expression, legacy);
+			committed.commit();
+		}
+		const TypeSpecifierQueryResult queried = sema.getExpressionTypeQuery(expression);
+		CHECK_FALSE(queried.hasValue());
+		CHECK(queried.state == TypeSpecifierQueryResult::State::NotYetAnalyzed);
+	}
+
 	TEST_CASE("Published cast info accessor validates authority and cast index") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();

@@ -849,9 +849,7 @@ A slot refresh reuses the `ExprId` it already carries, so a conversion annotatio
 cannot orphan its arena record; a refresh that changes type, category, or cast
 also clears the specialized authority flags. When a slot is genuinely replaced by
 a different result id, the old record's authority flags and dependent
-ExprId-keyed facts are retired before the slot stops reaching it. The
-declaration-based fallback is still retained for parser-only shapes whose
-expressions were never normalized.
+ExprId-keyed facts are retired before the slot stops reaching it.
 
 A slot can also carry an `ExprId` or `CanonicalTypeId` minted by a different
 semantic arena during template replay or speculative parsing. Queries validate

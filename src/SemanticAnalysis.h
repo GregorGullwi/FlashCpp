@@ -403,8 +403,8 @@ public:
 	// in the pinned result arena. Fails closed for an untypable expression;
 	// queries then read the published result instead of parser syntax.
 	std::optional<TypeSpecifierNode> publishConstantOperandType(const ASTNode& operand);
-	// Validated IsResultPublished type only. Unlike the general query this
-	// never falls back to a legacy slot or parser-inferred type.
+	// Validated IsResultPublished type only; the general expression type query
+	// consumes the same authority and fails closed for an unpublished slot.
 	std::optional<CanonicalTypeId> getPublishedExpressionTypeId(const ASTNode& node) const;
 	// Validated cast info for an expression with a published result. Fails closed
 	// for a missing/stale ExprId, an unpublished result, or an out-of-range index;
