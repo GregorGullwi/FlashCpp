@@ -2648,110 +2648,133 @@ inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, Type
 	return tryGetTemplateAddressTarget(table, value).has_value();
 }
 
-// Published class-template primary named by a template-template argument.
-// Components are root-to-leaf namespace/class components followed by the
-// primary spelling; the MSVC tag comes from the declared class key. A
+// Published class-template or alias-template primary named by a
+// template-template argument. Components are root-to-leaf namespace/class
+// components followed by the primary spelling; the MSVC tag comes from the
+// declared class key and alias templates use the MSVC `$$Y` alias prefix. A
 // template-owned primary needs the concrete outer specialization arguments
 // that a TemplateTemplateArg link does not carry, so it stays fail closed.
 struct CanonicalTemplateTemplateArgumentName {
 	std::vector<std::string_view> components;
 	char msvc_tag = 'U';
+	bool is_alias_template = false;
 };
+
+inline bool tryAppendPublishedTemplateTemplateOwnerPath(OwnerId owner, std::vector<std::string_view>& components) {
+	if (const NamespaceHandle ns = namespaceHandleFromOwnerId(owner); ns.isValid()) {
+		if (hasAnonymousNamespaceComponent(ns)) {
+			return false;
+		}
+		for (const std::string_view component : buildNamespacePathFromHandle(ns)) {
+			if (!isAbiIdentifierComponent(component)) {
+				return false;
+			}
+			components.push_back(component);
+		}
+		return true;
+	}
+	if (!isClassOwnedOwnerId(owner)) {
+		return false;
+	}
+	const EntityId entity = classEntityFromOwnerId(owner);
+	const DeclarationBuilder& declaration_builder = requireFrontendContext().declarationBuilder();
+	if (!entity || entity.value > declaration_builder.entityCount()) {
+		return false;
+	}
+	const TypeInfo* owner_info = tryFindTypeInfoByEntityId(entity);
+	if (owner_info == nullptr || owner_info->isTemplateInstantiation() || owner_info->isDependentPlaceholder() ||
+		owner_info->is_incomplete_instantiation_) {
+		return false;
+	}
+	const StructTypeInfo* owner_struct = owner_info->getStructInfo();
+	if (owner_struct == nullptr || !owner_struct->layout_is_complete || owner_struct->declaration_node == nullptr ||
+		!owner_struct->declaration_node->has_entity_id() || owner_struct->declaration_node->entity_id() != entity) {
+		return false;
+	}
+	const NamespaceHandle declared_namespace = owner_info->namespaceHandle().isValid()
+		? owner_info->namespaceHandle() : owner_info->sourceNamespace();
+	if (!declared_namespace.isValid() || hasAnonymousNamespaceComponent(declared_namespace) ||
+		(owner_info->namespaceHandle().isValid() && hasAnonymousNamespaceComponent(owner_info->namespaceHandle())) ||
+		(owner_info->sourceNamespace().isValid() && hasAnonymousNamespaceComponent(owner_info->sourceNamespace()))) {
+		return false;
+	}
+	std::vector<std::string_view> class_components;
+	EntityId current = entity;
+	while (true) {
+		if (!current || current.value > declaration_builder.entityCount()) {
+			return false;
+		}
+		const EntityRecord& record = declaration_builder.entity(current);
+		if (record.kind != static_cast<uint8_t>(DeclKind::Class)) {
+			return false;
+		}
+		const std::string_view component = StringTable::getStringView(record.name);
+		if (!isAbiIdentifierComponent(component)) {
+			return false;
+		}
+		class_components.push_back(component);
+		if (isClassOwnedOwnerId(record.owner_id)) {
+			current = classEntityFromOwnerId(record.owner_id);
+			continue;
+		}
+		const NamespaceHandle record_namespace = namespaceHandleFromOwnerId(record.owner_id);
+		if (!record_namespace.isValid() || record_namespace != declared_namespace || hasAnonymousNamespaceComponent(record_namespace)) {
+			return false;
+		}
+		for (const std::string_view namespace_component : buildNamespacePathFromHandle(record_namespace)) {
+			if (!isAbiIdentifierComponent(namespace_component)) {
+				return false;
+			}
+			components.push_back(namespace_component);
+		}
+		for (auto it = class_components.rbegin(); it != class_components.rend(); ++it) {
+			components.push_back(*it);
+		}
+		return true;
+	}
+}
 
 inline std::optional<CanonicalTemplateTemplateArgumentName> tryGetPublishedTemplateTemplateArgumentName(TemplateDeclId primary) {
 	if (!primary) {
 		return std::nullopt;
 	}
 	const TemplateDeclTable& declarations = requireFrontendContext().templateDecls();
-	const std::optional<OwnerId> owner = declarations.primaryClassTemplateOwner(primary);
-	const std::optional<ASTNode> pattern = declarations.primaryClassTemplatePattern(primary);
-	if (!owner.has_value() || !pattern.has_value() || !pattern->is<TemplateClassDeclarationNode>()) {
-		return std::nullopt;
-	}
-	const TemplateClassDeclarationNode& template_decl = pattern->as<TemplateClassDeclarationNode>();
-	if (!template_decl.has_template_decl_id() || template_decl.template_decl_id() != primary) {
-		return std::nullopt;
-	}
-	const std::string_view template_name = tryGetClassTemplateDeclarationName(primary);
-	if (!isAbiIdentifierComponent(template_name)) {
-		return std::nullopt;
-	}
+	OwnerId owner{};
+	std::string_view template_name;
 	CanonicalTemplateTemplateArgumentName result;
-	const StructDeclarationNode& class_decl = template_decl.class_decl_node();
-	result.msvc_tag = class_decl.is_union() ? 'T' : (class_decl.is_class() ? 'V' : 'U');
-	if (const NamespaceHandle ns = namespaceHandleFromOwnerId(*owner); ns.isValid()) {
-		if (hasAnonymousNamespaceComponent(ns)) {
+	if (const std::optional<OwnerId> class_owner = declarations.primaryClassTemplateOwner(primary); class_owner.has_value()) {
+		const std::optional<ASTNode> pattern = declarations.primaryClassTemplatePattern(primary);
+		if (!pattern.has_value() || !pattern->is<TemplateClassDeclarationNode>()) {
 			return std::nullopt;
 		}
-		for (const std::string_view component : buildNamespacePathFromHandle(ns)) {
-			if (!isAbiIdentifierComponent(component)) {
-				return std::nullopt;
-			}
-			result.components.push_back(component);
+		const TemplateClassDeclarationNode& template_decl = pattern->as<TemplateClassDeclarationNode>();
+		if (!template_decl.has_template_decl_id() || template_decl.template_decl_id() != primary) {
+			return std::nullopt;
 		}
-		result.components.push_back(template_name);
-		return result;
+		owner = *class_owner;
+		template_name = tryGetClassTemplateDeclarationName(primary);
+		const StructDeclarationNode& class_decl = template_decl.class_decl_node();
+		result.msvc_tag = class_decl.is_union() ? 'T' : (class_decl.is_class() ? 'V' : 'U');
+	} else if (const std::optional<OwnerId> alias_owner = declarations.primaryAliasTemplateOwner(primary); alias_owner.has_value()) {
+		const std::optional<ASTNode> pattern = declarations.primaryAliasPattern(primary);
+		if (!pattern.has_value() || !pattern->is<TemplateAliasNode>()) {
+			return std::nullopt;
+		}
+		const TemplateAliasNode& alias_decl = pattern->as<TemplateAliasNode>();
+		if (!alias_decl.has_template_decl_id() || alias_decl.template_decl_id() != primary) {
+			return std::nullopt;
+		}
+		owner = *alias_owner;
+		template_name = alias_decl.alias_name();
+		result.is_alias_template = true;
+	} else {
+		return std::nullopt;
 	}
-	if (isClassOwnedOwnerId(*owner)) {
-		const EntityId entity = classEntityFromOwnerId(*owner);
-		const DeclarationBuilder& declaration_builder = requireFrontendContext().declarationBuilder();
-		if (!entity || entity.value > declaration_builder.entityCount()) {
-			return std::nullopt;
-		}
-		const TypeInfo* owner_info = tryFindTypeInfoByEntityId(entity);
-		if (owner_info == nullptr || owner_info->isTemplateInstantiation() || owner_info->isDependentPlaceholder() ||
-			owner_info->is_incomplete_instantiation_) {
-			return std::nullopt;
-		}
-		const StructTypeInfo* owner_struct = owner_info->getStructInfo();
-		if (owner_struct == nullptr || !owner_struct->layout_is_complete || owner_struct->declaration_node == nullptr ||
-			!owner_struct->declaration_node->has_entity_id() || owner_struct->declaration_node->entity_id() != entity) {
-			return std::nullopt;
-		}
-		const NamespaceHandle declared_namespace = owner_info->namespaceHandle().isValid()
-			? owner_info->namespaceHandle() : owner_info->sourceNamespace();
-		if (!declared_namespace.isValid() || hasAnonymousNamespaceComponent(declared_namespace) ||
-			(owner_info->namespaceHandle().isValid() && hasAnonymousNamespaceComponent(owner_info->namespaceHandle())) ||
-			(owner_info->sourceNamespace().isValid() && hasAnonymousNamespaceComponent(owner_info->sourceNamespace()))) {
-			return std::nullopt;
-		}
-		std::vector<std::string_view> class_components;
-		EntityId current = entity;
-		while (true) {
-			if (!current || current.value > declaration_builder.entityCount()) {
-				return std::nullopt;
-			}
-			const EntityRecord& record = declaration_builder.entity(current);
-			if (record.kind != static_cast<uint8_t>(DeclKind::Class)) {
-				return std::nullopt;
-			}
-			const std::string_view component = StringTable::getStringView(record.name);
-			if (!isAbiIdentifierComponent(component)) {
-				return std::nullopt;
-			}
-			class_components.push_back(component);
-			if (isClassOwnedOwnerId(record.owner_id)) {
-				current = classEntityFromOwnerId(record.owner_id);
-				continue;
-			}
-			const NamespaceHandle record_namespace = namespaceHandleFromOwnerId(record.owner_id);
-			if (!record_namespace.isValid() || record_namespace != declared_namespace || hasAnonymousNamespaceComponent(record_namespace)) {
-				return std::nullopt;
-			}
-			for (const std::string_view namespace_component : buildNamespacePathFromHandle(record_namespace)) {
-				if (!isAbiIdentifierComponent(namespace_component)) {
-					return std::nullopt;
-				}
-				result.components.push_back(namespace_component);
-			}
-			for (auto it = class_components.rbegin(); it != class_components.rend(); ++it) {
-				result.components.push_back(*it);
-			}
-			result.components.push_back(template_name);
-			return result;
-		}
+	if (!isAbiIdentifierComponent(template_name) || !tryAppendPublishedTemplateTemplateOwnerPath(owner, result.components)) {
+		return std::nullopt;
 	}
-	return std::nullopt;
+	result.components.push_back(template_name);
+	return result;
 }
 
 inline std::optional<StringHandle> tryGetPublishedTemplateTemplateArgumentQualifiedName(TemplateDeclId primary) {
@@ -5320,7 +5343,11 @@ private:
 		if (!resolved.has_value()) {
 			return false;
 		}
-		out() += resolved->msvc_tag;
+		if (resolved->is_alias_template) {
+			out() += "$$Y";
+		} else {
+			out() += resolved->msvc_tag;
+		}
 		for (auto it = resolved->components.rbegin(); it != resolved->components.rend(); ++it) {
 			appendName(*it);
 		}

@@ -57,6 +57,20 @@ _ZN8data_abi18ttp_payload_holderINS_7ttp_alt7TtpWrapEEE
 _ZN8data_abi8TtpOwner5otherINS_7TtpWrapENS_7PayloadEEE
 _ZN8data_abi8TtpOwner6memberINS_7ttp_alt7TtpWrapEEE
 _ZN8data_abi8TtpOwner6memberINS_7TtpWrapEEE
+_Z14global_ttp_varIN8data_abi12TtpWrapAliasEE
+_ZN8data_abi10ttp_binderINS_12TtpWrapAliasENS_7TtpPairIsxEEEE
+_ZN8data_abi10ttp_binderINS_13TtpFixedAliasENS_7PayloadEEE
+_ZN8data_abi10ttp_holderINS_12TtpWrapAliasEEE
+_ZN8data_abi10ttp_holderINS_13TtpAliasOwner5AliasEEE
+_ZN8data_abi10ttp_holderINS_15ttp_alias_scope5AliasEEE
+_ZN8data_abi10ttp_holderINS_15ttp_alias_scope5inner5AliasEEE
+_ZN8data_abi14ttp_two_holderINS_12TtpPairAliasENS_7TtpPairIsxEENS_7PayloadEEE
+_ZN8data_abi17global_ttp_holderINS_12TtpWrapAliasEEE
+_ZN8data_abi18ttp_payload_binderINS_13ttp_alias_alt12TtpWrapAliasENS_7PayloadEEE
+_ZN8data_abi18ttp_payload_holderINS_13ttp_alias_alt12TtpWrapAliasEEE
+_ZN8data_abi8TtpOwner5otherINS_12TtpWrapAliasENS_7PayloadEEE
+_ZN8data_abi8TtpOwner6memberINS_12TtpWrapAliasEEE
+_ZN8data_abi8TtpOwner6memberINS_13ttp_alias_alt12TtpWrapAliasEEE
 EOF
 
 data_symbols() {
@@ -270,7 +284,67 @@ const Payload *ttp_owner_other_address() { return &data_abi::TtpOwner::other<Ttp
 
 long long *global_ttp_holder_address() { return &data_abi::global_ttp_holder<TtpWrap>; }
 
+template <class T>
+using TtpWrapAlias = TtpWrap<T>;
+template <class T, class U>
+using TtpPairAlias = TtpPair<T, U>;
+namespace ttp_alias_alt {
+template <class T>
+using TtpWrapAlias = TtpWrap<T>;
+}
+namespace ttp_alias_scope {
+template <class T>
+struct Wrap {
+	T value;
+};
+template <class T>
+using Alias = Wrap<T>;
+namespace inner {
+template <class T>
+struct Wrap {
+	T value;
+	long long extra;
+};
+template <class T>
+using Alias = Wrap<T>;
+}
+}
+template <class T>
+using TtpFixedAlias = TtpWrap<long long>;
+struct TtpAliasOwner {
+	template <class T>
+	using Alias = TtpWrap<T>;
+};
+
 long long *global_ttp_var_address() { return &global_ttp_var<TtpWrap>; }
+
+long long *global_ttp_var_alias_address() { return &global_ttp_var<TtpWrapAlias>; }
+
+long long *ttp_holder_alias_address() { return &data_abi::ttp_holder<TtpWrapAlias>; }
+
+Payload *ttp_payload_holder_alias_address() { return &data_abi::ttp_payload_holder<data_abi::ttp_alias_alt::TtpWrapAlias>; }
+
+const int *ttp_binder_alias_address() { return &data_abi::ttp_binder<TtpWrapAlias, data_abi::TtpPair<short, long long>>; }
+
+const Payload *ttp_payload_binder_alias_address() { return &data_abi::ttp_payload_binder<data_abi::ttp_alias_alt::TtpWrapAlias, Payload>; }
+
+const Payload *ttp_two_holder_alias_address() { return &data_abi::ttp_two_holder<TtpPairAlias, data_abi::TtpPair<short, long long>, Payload>; }
+
+const long long *ttp_owner_member_alias_address() { return &data_abi::TtpOwner::member<TtpWrapAlias>; }
+
+const long long *ttp_owner_member_alt_alias_address() { return &data_abi::TtpOwner::member<data_abi::ttp_alias_alt::TtpWrapAlias>; }
+
+const Payload *ttp_owner_other_alias_address() { return &data_abi::TtpOwner::other<TtpWrapAlias, Payload>; }
+
+long long *global_ttp_holder_alias_address() { return &data_abi::global_ttp_holder<TtpWrapAlias>; }
+
+long long *ttp_holder_scope_alias_address() { return &data_abi::ttp_holder<data_abi::ttp_alias_scope::Alias>; }
+
+long long *ttp_holder_inner_alias_address() { return &data_abi::ttp_holder<data_abi::ttp_alias_scope::inner::Alias>; }
+
+const int *ttp_binder_fixed_alias_address() { return &data_abi::ttp_binder<TtpFixedAlias, Payload>; }
+
+long long *ttp_holder_member_alias_address() { return &data_abi::ttp_holder<data_abi::TtpAliasOwner::Alias>; }
 
 }
 EOF
@@ -397,7 +471,67 @@ int *plain_pointer = nullptr;
 
 int *explicit_asm_address() { return &data_abi::explicit_asm_value; }
 
+template <class T>
+using TtpWrapAlias = TtpWrap<T>;
+template <class T, class U>
+using TtpPairAlias = TtpPair<T, U>;
+namespace ttp_alias_alt {
+template <class T>
+using TtpWrapAlias = TtpWrap<T>;
+}
+namespace ttp_alias_scope {
+template <class T>
+struct Wrap {
+	T value;
+};
+template <class T>
+using Alias = Wrap<T>;
+namespace inner {
+template <class T>
+struct Wrap {
+	T value;
+	long long extra;
+};
+template <class T>
+using Alias = Wrap<T>;
+}
+}
+template <class T>
+using TtpFixedAlias = TtpWrap<long long>;
+struct TtpAliasOwner {
+	template <class T>
+	using Alias = TtpWrap<T>;
+};
+
 long long *global_ttp_var_address() { return &global_ttp_var<TtpWrap>; }
+
+long long *global_ttp_var_alias_address() { return &global_ttp_var<TtpWrapAlias>; }
+
+long long *ttp_holder_alias_address() { return &data_abi::ttp_holder<TtpWrapAlias>; }
+
+Payload *ttp_payload_holder_alias_address() { return &data_abi::ttp_payload_holder<data_abi::ttp_alias_alt::TtpWrapAlias>; }
+
+const int *ttp_binder_alias_address() { return &data_abi::ttp_binder<TtpWrapAlias, data_abi::TtpPair<short, long long>>; }
+
+const Payload *ttp_payload_binder_alias_address() { return &data_abi::ttp_payload_binder<data_abi::ttp_alias_alt::TtpWrapAlias, Payload>; }
+
+const Payload *ttp_two_holder_alias_address() { return &data_abi::ttp_two_holder<TtpPairAlias, data_abi::TtpPair<short, long long>, Payload>; }
+
+const long long *ttp_owner_member_alias_address() { return &data_abi::TtpOwner::member<TtpWrapAlias>; }
+
+const long long *ttp_owner_member_alt_alias_address() { return &data_abi::TtpOwner::member<data_abi::ttp_alias_alt::TtpWrapAlias>; }
+
+const Payload *ttp_owner_other_alias_address() { return &data_abi::TtpOwner::other<TtpWrapAlias, Payload>; }
+
+long long *global_ttp_holder_alias_address() { return &data_abi::global_ttp_holder<TtpWrapAlias>; }
+
+long long *ttp_holder_scope_alias_address() { return &data_abi::ttp_holder<data_abi::ttp_alias_scope::Alias>; }
+
+long long *ttp_holder_inner_alias_address() { return &data_abi::ttp_holder<data_abi::ttp_alias_scope::inner::Alias>; }
+
+const int *ttp_binder_fixed_alias_address() { return &data_abi::ttp_binder<TtpFixedAlias, Payload>; }
+
+long long *ttp_holder_member_alias_address() { return &data_abi::ttp_holder<data_abi::TtpAliasOwner::Alias>; }
 
 long long *global_ttp_holder_address() { return &data_abi::global_ttp_holder<TtpWrap>; }
 

@@ -426,6 +426,28 @@ inline std::optional<TemplateDeclId> verifyPublishedPrimaryClassTemplateDecl(Tem
 	return published;
 }
 
+// Verify that a published alias-template primary is anchored to a matching
+// primary alias pattern node. The table entry supplies identity; the anchored
+// node must agree on its TemplateDeclId before any consumer treats it as usable.
+inline std::optional<TemplateDeclId> verifyPublishedPrimaryAliasTemplateDecl(TemplateDeclId published) {
+	if (!published) {
+		return std::nullopt;
+	}
+	const TemplateDeclTable& declarations = requireFrontendContext().templateDecls();
+	if (!declarations.primaryAliasTemplateOwner(published).has_value()) {
+		return std::nullopt;
+	}
+	const std::optional<ASTNode> pattern = declarations.primaryAliasPattern(published);
+	if (!pattern.has_value() || !pattern->is<TemplateAliasNode>()) {
+		return std::nullopt;
+	}
+	const TemplateAliasNode& declaration = pattern->as<TemplateAliasNode>();
+	if (!declaration.has_template_decl_id() || declaration.template_decl_id() != published) {
+		return std::nullopt;
+	}
+	return published;
+}
+
 // Derive a class-owned owner from a published StructDeclarationNode entity.
 // The TypeInfo row is only a lookup-key bridge to the declaration; identity is
 // the EntityId on the declaration, validated against the declaration builder.
@@ -454,13 +476,13 @@ inline std::optional<OwnerId> tryGetPublishedClassOwnerIdForTemplateArgument(con
 	return ownerIdFromClassEntity(entity);
 }
 
-// Resolve a template-template argument to its published declaration. A bare
-// name is a global-namespace primary; a namespace-qualified name is resolved
-// component by component so same-named primaries in other namespaces cannot
-// depend on registry insertion order. A member template of a plain class
-// resolves through that class's declared EntityId/OwnerId and the published
-// table entry; all other shapes fail closed. Spelling never chooses among
-// candidate declarations.
+// Resolve a template-template argument to its published class-template or
+// alias-template declaration. A bare name is a global-namespace primary; a
+// namespace-qualified name is resolved component by component so same-named
+// primaries in other namespaces cannot depend on registry insertion order. A
+// member template of a plain class resolves through that class's declared
+// EntityId/OwnerId and the published table entry; all other shapes fail closed.
+// Spelling never chooses among candidate declarations.
 inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(StringHandle name) {
 	if (!name.isValid()) {
 		return std::nullopt;
@@ -497,9 +519,17 @@ inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(Str
 	}
 	if (namespace_resolved) {
 		const StringHandle simple_name = StringTable::getOrInternStringHandle(components.back());
-		const std::optional<TemplateDeclId> published =
-			requireFrontendContext().templateDecls().findPrimaryClassTemplate(ownerIdFromNamespaceHandle(ns), simple_name);
-		return published.has_value() ? verifyPublishedPrimaryClassTemplateDecl(*published) : std::nullopt;
+		const OwnerId owner = ownerIdFromNamespaceHandle(ns);
+		const TemplateDeclTable& declarations = requireFrontendContext().templateDecls();
+		if (const std::optional<TemplateDeclId> published = declarations.findPrimaryClassTemplate(owner, simple_name);
+			published.has_value()) {
+			return verifyPublishedPrimaryClassTemplateDecl(*published);
+		}
+		if (const std::optional<TemplateDeclId> published = declarations.findPrimaryAliasTemplate(owner, simple_name);
+			published.has_value()) {
+			return verifyPublishedPrimaryAliasTemplateDecl(*published);
+		}
+		return std::nullopt;
 	}
 	if (components.size() < 2) {
 		return std::nullopt;
@@ -518,8 +548,16 @@ inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(Str
 		return std::nullopt;
 	}
 	const StringHandle member_name = StringTable::getOrInternStringHandle(components.back());
-	const std::optional<TemplateDeclId> published = requireFrontendContext().templateDecls().findPrimaryClassTemplate(*owner, member_name);
-	return published.has_value() ? verifyPublishedPrimaryClassTemplateDecl(*published) : std::nullopt;
+	const TemplateDeclTable& declarations = requireFrontendContext().templateDecls();
+	if (const std::optional<TemplateDeclId> published = declarations.findPrimaryClassTemplate(*owner, member_name);
+		published.has_value()) {
+		return verifyPublishedPrimaryClassTemplateDecl(*published);
+	}
+	if (const std::optional<TemplateDeclId> published = declarations.findPrimaryAliasTemplate(*owner, member_name);
+		published.has_value()) {
+		return verifyPublishedPrimaryAliasTemplateDecl(*published);
+	}
+	return std::nullopt;
 }
 
 // Fail-closed concrete template-template argument resolution shared by class
