@@ -1,7 +1,7 @@
-// Expression shapes that previously read a slot's stored type when no
-// published semantic result was available now consume normalized published
-// results. Mixed native widths, a struct, a template, and declaration order
-// keep each shape observable on the compiled path.
+// Expression shapes that previously read a slot's stored type through the
+// fallback now consume normalized published results. Mixed native widths, a
+// struct, a template, and declaration order keep each shape observable on the
+// compiled path.
 struct Pair {
 	int narrow = 2;
 	long wide = 40;

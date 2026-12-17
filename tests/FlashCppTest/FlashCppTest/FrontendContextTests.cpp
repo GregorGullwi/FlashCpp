@@ -9,6 +9,7 @@
 #endif
 
 #include "CompilerIncludes.h"
+#include "AstTraversal.h"
 #include "CanonicalTypeAdapter.h"
 #include "FlatHashTable.h"
 #include "ParserTemplateHelpers.h"
@@ -1180,6 +1181,134 @@ TEST_SUITE("FrontendContext") {
 		REQUIRE(query.type.has_value());
 		CHECK(query.type->category() == TypeCategory::LongLong);
 		CHECK(sema.getPublishedExpressionTypeId(cast).has_value());
+	}
+
+	TEST_CASE("Expression type query keeps resolved static reference member syntax") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"int backing = 3; "
+			"struct StaticRefHolder { static int& ref; }; "
+			"int& StaticRefHolder::ref = backing; "
+			"int useStaticRef() { return sizeof(StaticRefHolder::ref) == sizeof(int) ? 1 : 0; }";
+		ScratchTransactionParserFixture fixture(context, source);
+		SemanticAnalysis& sema = fixture.semantic_analysis;
+		REQUIRE(!fixture.parser.parse().is_error());
+		sema.run();
+
+		const ASTNode* static_ref_expression = nullptr;
+		for (const ASTNode& root : fixture.parser.get_nodes()) {
+			AstTraversal::visitASTUntil(root, [&](const ASTNode& current) {
+				if (!current.is<ExpressionNode>()) {
+					return false;
+				}
+				const ExpressionNode& expression = current.as<ExpressionNode>();
+				const auto* qualified = std::get_if<QualifiedIdentifierNode>(&expression);
+				if (qualified != nullptr && qualified->identifier_token().value() == "ref"sv) {
+					static_ref_expression = &current;
+					return true;
+				}
+				return false;
+			});
+			if (static_ref_expression != nullptr) {
+				break;
+			}
+		}
+		REQUIRE(static_ref_expression != nullptr);
+		REQUIRE(sema.getPublishedExpressionTypeId(*static_ref_expression).has_value());
+
+		const TypeSpecifierQueryResult query = sema.getExpressionTypeQuery(*static_ref_expression);
+		REQUIRE(query.hasValue());
+		REQUIRE(query.type.has_value());
+		// Base 05207f94 returned the resolved static-member syntax over the
+		// materialized published type, keeping the reference's ordered declarator.
+		CHECK(query.type->token().value() == "ref"sv);
+		CHECK(query.type->reference_qualifier() == ReferenceQualifier::LValueReference);
+		REQUIRE(query.type->has_ordered_declarator());
+		const std::span<const DeclaratorComponent> components = query.type->declarator_components();
+		REQUIRE(components.size() == 1u);
+		CHECK(components.front().kind == DeclaratorComponentKind::LValueReference);
+	}
+
+	TEST_CASE("Standalone expression re-normalization preserves specialized published facts") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		SemanticAnalysis& sema = fixture.semantic_analysis;
+		auto& results = context.semanticExpressionResults();
+		const CanonicalTypeId int_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None));
+
+		const Token first_token(Token::Type::Number, std::string_view("7"), 1, 1, 0);
+		const ASTNode expression = ASTNode::emplace_node<ExpressionNode>(
+			NumericLiteralNode(first_token, uint64_t{7}, TypeCategory::Int, TypeQualifier::None, 32));
+		SemanticExprInfo original;
+		original.type_id = int_type;
+		original.value_category = ValueCategory::PRValue;
+		original.source_value_category = ValueCategory::PRValue;
+		original.flags = SemanticExprFlags::IsResultPublished | SemanticExprFlags::IsThrowOperandPublished |
+			SemanticExprFlags::IsInitializerConstructorPublished;
+		original.throw_operand_type_id = TypeId{5};
+		original.initializer_constructor_cast_info_index = CastInfoIndex{7};
+		const ExprId published_id = results.publish(original);
+		SemanticSlot slot;
+		slot.type_id = original.type_id;
+		slot.value_category = original.value_category;
+		slot.expression_result_id = published_id;
+		fixture.setExpressionSlotForTest(expression, slot);
+
+		REQUIRE(sema.analyzeExpressionTypeQuery(expression).hasValue());
+		const SemanticExprInfo& refreshed = results.get(published_id);
+		CHECK(refreshed.type_id == int_type);
+		CHECK(hasFlag(refreshed.flags, SemanticExprFlags::IsResultPublished));
+		CHECK(hasFlag(refreshed.flags, SemanticExprFlags::IsThrowOperandPublished));
+		CHECK(hasFlag(refreshed.flags, SemanticExprFlags::IsInitializerConstructorPublished));
+		CHECK(refreshed.throw_operand_type_id == TypeId{5});
+		CHECK(refreshed.initializer_constructor_cast_info_index.value == 7);
+
+		// A genuinely different record without those authority flags must not
+		// inherit the old facts.
+		const Token second_token(Token::Type::Number, std::string_view("8"), 2, 1, 0);
+		const ASTNode separate = ASTNode::emplace_node<ExpressionNode>(
+			NumericLiteralNode(second_token, uint64_t{8}, TypeCategory::Int, TypeQualifier::None, 32));
+		SemanticExprInfo plain;
+		plain.type_id = int_type;
+		plain.value_category = ValueCategory::PRValue;
+		plain.source_value_category = ValueCategory::PRValue;
+		plain.flags = SemanticExprFlags::IsResultPublished;
+		const ExprId plain_id = results.publish(plain);
+		SemanticSlot plain_slot;
+		plain_slot.type_id = plain.type_id;
+		plain_slot.value_category = plain.value_category;
+		plain_slot.expression_result_id = plain_id;
+		fixture.setExpressionSlotForTest(separate, plain_slot);
+
+		REQUIRE(sema.analyzeExpressionTypeQuery(separate).hasValue());
+		const SemanticExprInfo& refreshed_plain = results.get(plain_id);
+		CHECK_FALSE(hasFlag(refreshed_plain.flags, SemanticExprFlags::IsThrowOperandPublished));
+		CHECK_FALSE(hasFlag(refreshed_plain.flags, SemanticExprFlags::IsInitializerConstructorPublished));
+		CHECK(refreshed_plain.throw_operand_type_id == TypeId{});
+		CHECK(refreshed_plain.initializer_constructor_cast_info_index.value == 0);
 	}
 
 	TEST_CASE("Expression type query fails closed for unpublished and rolled-back slots") {

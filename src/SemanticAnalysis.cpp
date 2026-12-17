@@ -7577,6 +7577,17 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 					result.addressability = existing->addressability;
 					result.flags = result.flags | SemanticExprFlags::IsAddressabilityPublished;
 				}
+				// Standalone re-normalization refreshes the same record, so facts
+				// published on it remain authoritative. Only carry a fact when its
+				// authority flag is set so stale payloads cannot be resurrected.
+				if (hasFlag(existing->flags, SemanticExprFlags::IsThrowOperandPublished)) {
+					result.throw_operand_type_id = existing->throw_operand_type_id;
+					result.flags = result.flags | SemanticExprFlags::IsThrowOperandPublished;
+				}
+				if (hasFlag(existing->flags, SemanticExprFlags::IsInitializerConstructorPublished)) {
+					result.initializer_constructor_cast_info_index = existing->initializer_constructor_cast_info_index;
+					result.flags = result.flags | SemanticExprFlags::IsInitializerConstructorPublished;
+				}
 				const SemanticConstructorSelectionFact* prior_selection =
 					requireFrontendContext().constructorSelectionFacts().find(slot->expression_result_id);
 				// Re-normalization (template substitution, generic replay) can
@@ -8743,6 +8754,20 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 	}
 
 	const ExpressionNode& expr = node.as<ExpressionNode>();
+	const QualifiedIdentifierNode* qualified_identifier =
+		std::get_if<QualifiedIdentifierNode>(&expr);
+	if (qualified_identifier != nullptr) {
+		const auto resolved = getResolvedQualifiedIdentifier(qualified_identifier);
+		if (resolved.has_value() &&
+			resolved->kind == ResolvedQualifiedIdentifierInfo::Kind::StaticMember) {
+			// The canonical descriptor carries the exact structural identity, but
+			// some callable alias shapes cannot yet be exported back into a flat
+			// TypeSpecifierNode. Keep the already-resolved declaration syntax for
+			// parser-facing type queries such as sizeof. This precedence over the
+			// published result preserves reference static-member declarator shapes.
+			return {TypeSpecifierQueryResult::State::Available, resolved->type};
+		}
+	}
 	// Every normalized expression publishes an ExprId-keyed result. The query
 	// consumes only that validated authority: findUsablePublishedResult checks
 	// the record, the IsResultPublished flag, and the TypeContext range before
@@ -8753,19 +8778,6 @@ TypeSpecifierQueryResult SemanticAnalysis::getExpressionTypeQuery(const ASTNode&
 		const SemanticExprInfo* published = findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsResultPublished);
 		if (published != nullptr && published->type_id) {
 			return {TypeSpecifierQueryResult::State::Available, materializeTypeSpecifier(type_context_.get(published->type_id))};
-		}
-	}
-	const QualifiedIdentifierNode* qualified_identifier =
-		std::get_if<QualifiedIdentifierNode>(&expr);
-	if (qualified_identifier != nullptr) {
-		const auto resolved = getResolvedQualifiedIdentifier(qualified_identifier);
-		if (resolved.has_value() &&
-			resolved->kind == ResolvedQualifiedIdentifierInfo::Kind::StaticMember) {
-			// The canonical descriptor carries the exact structural identity, but
-			// some callable alias shapes cannot yet be exported back into a flat
-			// TypeSpecifierNode. Keep the already-resolved declaration syntax for
-			// parser-facing type queries such as sizeof.
-			return {TypeSpecifierQueryResult::State::Available, resolved->type};
 		}
 	}
 	// An unpublished or rolled-back slot has no authoritative semantic result.
@@ -11942,6 +11954,8 @@ void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, c
 		// setSlot calls do not drop the constructor authority merely because this
 		// expression was re-normalized.
 		result.addressability = existing->addressability;
+		result.initializer_constructor_cast_info_index = existing->initializer_constructor_cast_info_index;
+		result.throw_operand_type_id = existing->throw_operand_type_id;
 		result.flags = existing->flags | SemanticExprFlags::IsInitializerConstructorPublished;
 		*existing = result;
 	}
