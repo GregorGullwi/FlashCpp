@@ -5101,7 +5101,6 @@ public:
 		try {
 			if (template_arguments_owner) {
 				if (!tryAppendDataTemplateId(primary_name, template_arguments_owner)) {
-					output_.reset();
 					return false;
 				}
 			} else {
@@ -5123,7 +5122,6 @@ public:
 			appendDataVariableType(data_type);
 			return true;
 		} catch (const InternalError&) {
-			output_.reset();
 			return false;
 		}
 	}
@@ -6403,6 +6401,7 @@ inline MangledName tryGenerateCanonicalMsvcDataMemberSymbolName(CanonicalTypeTab
 	StringBuilder builder;
 	MsvcManglingCtx context(builder, table, true);
 	if (!context.tryAppendDataSymbol(name, {}, *owner_type, {}, msvcDataSymbolKindForAccess(access), *data_type)) {
+		builder.reset();
 		return {};
 	}
 	return MangledName(builder.commit());
@@ -6443,6 +6442,7 @@ inline MangledName tryGenerateCanonicalMsvcVariableTemplateSymbolName(CanonicalT
 	StringBuilder builder;
 	MsvcManglingCtx context(builder, table, true);
 	if (!context.tryAppendDataSymbol(name, specialization, owner, namespace_handle, storage_kind, *data_type)) {
+		builder.reset();
 		return {};
 	}
 	return MangledName(builder.commit());
@@ -6460,10 +6460,11 @@ inline MangledName tryGenerateCanonicalMsvcNamespaceDataSymbolName(CanonicalType
 	}
 	StringBuilder builder;
 	MsvcManglingCtx context(builder, table, true);
-	if (!context.tryAppendDataSymbol(name, {}, {}, namespace_handle, MsvcDataSymbolKind::Global, *data_type)) {
-		return {};
+	if (context.tryAppendDataSymbol(name, {}, {}, namespace_handle, MsvcDataSymbolKind::Global, *data_type)) {
+		return MangledName(builder.commit());
 	}
-	return MangledName(builder.commit());
+	builder.reset();
+	return {};
 }
 
 // Public data-symbol entry points. Every migrated shape encodes only from the

@@ -268,6 +268,37 @@ def check_anonymous_data_compatibility(command, nm, tmp):
     return compare(sorted(expected), sorted(symbols), 'anonymous namespace data (FlashCpp COFF control)')
 
 
+def check_unsupported_data_builder_fallback(command, nm, tmp):
+    # An unsupported data shape must return through the compatibility path and
+    # release every StringBuilder it created; an uncommitted builder asserts in
+    # debug builds and corrupts allocator state in release builds.
+    fixture = tmp / 'unsupported-data-builder-fallback.cpp'
+    fixture.write_text(
+        'namespace ns {\n'
+        'template <template <class> class TT> long long holder = 1;\n'
+        'template <class T> struct Wrap { T value; };\n'
+        'long long *address() { return &holder<Wrap>; }\n'
+        '}\n'
+        'int main() { return *ns::address() == 1 ? 0 : 1; }\n',
+        encoding='ascii',
+    )
+    obj = tmp / 'unsupported-data-builder-fallback.obj'
+    result = subprocess.run([*command, '-std=c++20', '-c', fixture, '-o', obj], capture_output=True, text=True)
+    if result.returncode:
+        print(result.stdout + result.stderr)
+        return False
+    listing = subprocess.check_output([nm, '--defined-only', obj], text=True)
+    data_symbols = []
+    for line in listing.splitlines():
+        parts = line.split(maxsplit=2)
+        if len(parts) == 3 and parts[1] in {'B', 'D', 'R'}:
+            data_symbols.append(parts[2])
+    if len(data_symbols) != 1 or not re.fullmatch(r'holder\$[0-9a-f]+', data_symbols[0]):
+        print(f'unsupported data fallback changed: {data_symbols}')
+        return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description='Compare x64 COFF function symbols with pinned Clang/MSVC names.')
     parser.add_argument('corpora', nargs='*', help='Fixture stems from tests/abi_coff (default: all)')
@@ -338,6 +369,7 @@ def main():
         passed &= check_nested_destructor_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_nested_constructor_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_partial_specialization_nested_destructor_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
+        passed &= check_unsupported_data_builder_fallback([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
     return 0 if passed else 1
 
 
