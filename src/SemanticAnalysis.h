@@ -376,6 +376,10 @@ public:
 	std::optional<SemanticSlot> getSlotByExprId(ExprId id) const;
 	// Slot journal access used by the frontend publication transaction.
 	size_t expressionSlotJournalMark() const;
+	// Start a new deduplication segment for record snapshots, returning the
+	// enclosing segment start so nested completion can restore it.
+	size_t beginExpressionSlotJournalSegment();
+	void restoreExpressionSlotJournalSegment(size_t segment_start);
 	void rollbackExpressionSlotJournal(size_t mark);
 	void clearExpressionSlotJournal();
 	// Clear stale published IDs held by syntax-handle holders before a scratch
@@ -825,6 +829,8 @@ private:
 	// ordinary parsing does not grow the journal. Returns null for a missing or
 	// stale ExprId so every caller fails closed without writing through it.
 	SemanticExprInfo* beginExpressionRecordMutation(ExprId id);
+	bool expressionRecordJournaledInCurrentSegment(ExprId id) const;
+	void journalExpressionRecordMutation(ExprId id, const SemanticExprInfo& previous_info);
 
 	// Implicit conversions enter through canonical identities; source declaration lookup retains a compatibility bridge.
 	bool tryAnnotateConversionByTypeId(const ASTNode& expr_node, CanonicalTypeId target_type_id, CanonicalTypeId expr_type_id);
@@ -1186,6 +1192,7 @@ private:
 	};
 	std::unordered_map<const void*, ExprId> expression_handle_bridge_;
 	std::vector<ExpressionSlotJournalEntry> expression_slot_journal_;
+	size_t expression_slot_journal_segment_start_ = 0;
 
 	// Side table: call-expression pointer -> resolved operator() declaration.
 	// Populated by tryResolveCallableOperator for struct-typed callable objects.

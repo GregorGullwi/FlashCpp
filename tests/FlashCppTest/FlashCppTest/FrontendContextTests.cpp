@@ -975,6 +975,148 @@ TEST_SUITE("FrontendContext") {
 		CHECK(sema.expressionSlotJournalMark() == journal_before);
 	}
 
+	TEST_CASE("Expression record journal snapshots each record once per transaction segment") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		SemanticAnalysis& sema = fixture.semantic_analysis;
+		auto& results = context.semanticExpressionResults();
+
+		const CanonicalTypeId int_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None));
+		const CanonicalTypeId long_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::LongLong, TypeQualifier::None, 64, Token{}, CVQualifier::None));
+		const CanonicalTypeId short_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::Short, TypeQualifier::None, 16, Token{}, CVQualifier::None));
+		const CanonicalTypeId double_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::Double, TypeQualifier::None, 64, Token{}, CVQualifier::None));
+		const auto make_type = [](TypeCategory category, uint32_t bits) {
+			return TypeSpecifierNode(category, TypeQualifier::None, bits, Token{}, CVQualifier::None);
+		};
+
+		const Token plus_token(Token::Type::Operator, std::string_view("+"), 1, 1, 0);
+		const ASTNode expression = ASTNode::emplace_node<ExpressionNode>(BinaryOperatorNode(plus_token,
+			ASTNode::emplace_node<ExpressionNode>(NumericLiteralNode(Token{}, uint64_t{1}, TypeCategory::Int, TypeQualifier::None, 32)),
+			ASTNode::emplace_node<ExpressionNode>(NumericLiteralNode(Token{}, uint64_t{2}, TypeCategory::Int, TypeQualifier::None, 32))));
+
+		SemanticExprInfo original;
+		original.type_id = int_type;
+		original.value_category = ValueCategory::LValue;
+		original.source_value_category = ValueCategory::XValue;
+		original.flags = SemanticExprFlags::IsResultPublished;
+		original.cast_info_index = CastInfoIndex{3};
+		original.addressability.kind = SemanticAddressability::Kind::StaticDataMember;
+		original.addressability.storage_name = StringTable::getOrInternStringHandle("journal_dedup_original");
+		original.throw_operand_type_id = TypeId{4};
+
+		const ExprId committed_id = results.publish(original);
+		SemanticSlot committed_slot;
+		committed_slot.type_id = original.type_id;
+		committed_slot.cast_info_index = original.cast_info_index;
+		committed_slot.value_category = original.value_category;
+		committed_slot.expression_result_id = committed_id;
+		fixture.setExpressionSlotForTest(expression, committed_slot);
+		const size_t journal_before = sema.expressionSlotJournalMark();
+
+		const auto check_exact = [](const SemanticExprInfo& actual, const SemanticExprInfo& expected) {
+			CHECK(actual.type_id == expected.type_id);
+			CHECK(actual.value_category == expected.value_category);
+			CHECK(actual.source_value_category == expected.source_value_category);
+			CHECK(static_cast<int>(actual.flags) == static_cast<int>(expected.flags));
+			CHECK(actual.cast_info_index.value == expected.cast_info_index.value);
+			CHECK(actual.addressability.kind == expected.addressability.kind);
+			CHECK(actual.addressability.storage_name.handle == expected.addressability.storage_name.handle);
+			CHECK(actual.throw_operand_type_id == expected.throw_operand_type_id);
+		};
+		check_exact(results.get(committed_id), original);
+
+		{
+			auto outer = context.beginScratchTransaction();
+			REQUIRE(sema.publishKnownExpressionType(expression, make_type(TypeCategory::LongLong, 64), ValueCategory::PRValue).has_value());
+			CHECK(sema.expressionSlotJournalMark() == journal_before + 1);
+			REQUIRE(sema.publishKnownExpressionType(expression, make_type(TypeCategory::Double, 64), ValueCategory::XValue).has_value());
+			CHECK(sema.expressionSlotJournalMark() == journal_before + 1);
+
+			SemanticAddressability outer_addressability;
+			outer_addressability.kind = SemanticAddressability::Kind::FunctionLocalStatic;
+			outer_addressability.storage_name = StringTable::getOrInternStringHandle("journal_dedup_outer");
+			fixture.publishExpressionAddressabilityForTest(expression, outer_addressability);
+			CHECK(sema.expressionSlotJournalMark() == journal_before + 1);
+
+			SemanticSlot refreshed_slot;
+			refreshed_slot.type_id = double_type;
+			refreshed_slot.cast_info_index = CastInfoIndex{11};
+			refreshed_slot.value_category = ValueCategory::XValue;
+			refreshed_slot.expression_result_id = committed_id;
+			fixture.setExpressionSlotForTest(expression, refreshed_slot);
+			CHECK(sema.expressionSlotJournalMark() == journal_before + 1);
+
+			fixture.publishThrowOperandTypeForTest(expression);
+			CHECK(sema.expressionSlotJournalMark() == journal_before + 1);
+
+			const SemanticExprInfo outer_state = results.get(committed_id);
+			CHECK(outer_state.type_id == double_type);
+			CHECK(outer_state.cast_info_index.value == 11);
+			CHECK(outer_state.addressability.kind == outer_addressability.kind);
+			CHECK(outer_state.throw_operand_type_id.value != 0);
+			CHECK(hasFlag(outer_state.flags, SemanticExprFlags::IsAddressabilityPublished));
+			CHECK(hasFlag(outer_state.flags, SemanticExprFlags::IsThrowOperandPublished));
+
+			{
+				auto untouched_inner = context.beginScratchTransaction();
+				CHECK(sema.expressionSlotJournalMark() == journal_before + 1);
+				untouched_inner.commit();
+				CHECK(sema.expressionSlotJournalMark() == journal_before + 1);
+			}
+
+			{
+				auto inner = context.beginScratchTransaction();
+				REQUIRE(sema.publishKnownExpressionType(expression, make_type(TypeCategory::Short, 16), ValueCategory::PRValue).has_value());
+				CHECK(sema.expressionSlotJournalMark() == journal_before + 2);
+				REQUIRE(sema.publishKnownExpressionType(expression, make_type(TypeCategory::LongLong, 64), ValueCategory::LValue).has_value());
+				CHECK(sema.expressionSlotJournalMark() == journal_before + 2);
+				SemanticAddressability inner_addressability;
+				inner_addressability.kind = SemanticAddressability::Kind::NamespaceGlobal;
+				inner_addressability.storage_name = StringTable::getOrInternStringHandle("journal_dedup_inner_rollback");
+				fixture.publishExpressionAddressabilityForTest(expression, inner_addressability);
+				CHECK(sema.expressionSlotJournalMark() == journal_before + 2);
+				CHECK(results.get(committed_id).type_id == long_type);
+				CHECK(results.get(committed_id).addressability.kind == inner_addressability.kind);
+				inner.rollback();
+			}
+			check_exact(results.get(committed_id), outer_state);
+			CHECK(sema.expressionSlotJournalMark() == journal_before + 1);
+
+			{
+				auto inner = context.beginScratchTransaction();
+				REQUIRE(sema.publishKnownExpressionType(expression, make_type(TypeCategory::Short, 16), ValueCategory::PRValue).has_value());
+				CHECK(sema.expressionSlotJournalMark() == journal_before + 2);
+				inner.commit();
+			}
+			CHECK(results.get(committed_id).type_id == short_type);
+			CHECK(sema.expressionSlotJournalMark() == journal_before + 2);
+			outer.rollback();
+		}
+		check_exact(results.get(committed_id), original);
+		const auto restored_slot = sema.getSlot(expression);
+		REQUIRE(restored_slot.has_value());
+		CHECK(restored_slot->expression_result_id == committed_id);
+		CHECK(restored_slot->type_id == original.type_id);
+		CHECK(restored_slot->cast_info_index.value == original.cast_info_index.value);
+		CHECK(restored_slot->value_category == original.value_category);
+		CHECK(sema.expressionSlotJournalMark() == journal_before);
+	}
+
 	TEST_CASE("Failed speculative slot publication leaves no syntax handle") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();
