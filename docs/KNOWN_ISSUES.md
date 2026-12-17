@@ -1482,17 +1482,35 @@ from ambiguity checks that traverse implicit anonymous-namespace using-directive
 The ABI fixture uses distinct names within a translation unit until this lookup
 bug is fixed.
 
+## Namespace data lowering edge cases
+
+Unqualified assignment to a namespace-scope variable inside its own namespace
+(`namespace n { int x; int f() { x = 1; } }`) currently fails code generation
+with a zero-bit temporary; qualifying the name works. Same-spelled class
+templates with out-of-line static data definitions in different namespaces
+still collide through the legacy type registry, omitting one namespace's
+symbol and aliasing runtime storage, and a static data member template
+specialization whose address is first taken before its out-of-line definition
+keeps zero-initialized storage. Non-constexpr namespace variable templates are
+lowered into read-only storage, so writing to one faults at runtime. These are
+storage/name-resolution issues outside mangling.
+
 ## Remaining Boundary 3B mangling paths
 
 Supported coverage is recorded in
 [MIGRATION_PROGRESS](MIGRATION_PROGRESS.md#boundary-3b-implemented-coverage).
 Gate 1 remains open on these active gaps:
 
-- Data symbols retain compatibility encoders. Unmigrated alias owners,
-  unmaterialized owner shapes, and unsupported non-type/template-template
-  arguments still depend on legacy spellings and `$hash` recovery. These
-  consumers need published declaration, owner, and argument identities before
-  the legacy paths can be removed.
+- Namespace/global data symbols, static data members (including alias-owned
+  and unmaterialized owner shapes), and variable templates with type, integral,
+  null-pointer, and encodable address arguments now use published declaration,
+  owner, declared-type, and converted-argument identity on COFF and Itanium.
+  Shapes that still keep compatibility spellings or `$hash` recovery are
+  variable-template template-template arguments; non-type arguments whose
+  canonical value is floating, structural, or lacks an encodable address; and
+  owners or declared types that fail canonical publication. COFF
+  anonymous-namespace data intentionally keeps its compatibility spelling until
+  COFF local-binding and anonymous-namespace identity are migrated.
 - Itanium free-function templates still fall back to `$hash` spellings for
   constrained and template-template parameters, static and trailing-return
   shapes, dependent `Box<T>`-style parameter or return types, non-null object,

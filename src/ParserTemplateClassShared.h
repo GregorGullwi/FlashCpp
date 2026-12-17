@@ -366,7 +366,7 @@ inline std::optional<TypeId> tryImportCanonicalTemplateTypeArgument(CanonicalTyp
 	TypeSpecifierNode syntax = typeSpecifierFromTemplateTypeArgProjection(argument);
 	syntax.set_type_index(canonicalizeConcreteTemplateArgumentTypeIndex(argument));
 	tryBindPublishedTypeEntity(syntax);
-	return tryImportSupportedCanonical(table, syntax);
+	return tryImportSupportedCanonicalWithClassFallback(table, syntax, CanonicalTypeImportContext::Exact);
 }
 
 // Convert one integral argument to the declared destination of the resolved

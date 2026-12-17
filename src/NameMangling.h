@@ -4872,6 +4872,9 @@ inline void generateItaniumMangledName(OutputType& output, std::string_view func
 }
 
 enum class MsvcTypeUse : uint8_t { Type, Parameter, Result, Pointee, TemplateArgument };
+// MSVC data-symbol storage class codes: private/protected/public static data
+// members, namespace-scope objects, and function-local statics respectively.
+enum class MsvcDataSymbolKind : uint8_t { PrivateStatic = 0, ProtectedStatic = 1, PublicStatic = 2, Global = 3, StaticLocal = 4 };
 // Offsets from the private, protected, and public member function codes.
 enum class MsvcMemberFunctionKind : uint8_t { NonVirtual = 0, Static = 2, Virtual = 4 };
 enum class MsvcAdjustingThunkKind : uint8_t { NamedMember, Assignment, DeletingDestructor };
@@ -5073,7 +5076,160 @@ public:
 		out() += is_noexcept ? "_E" : "Z";
 	}
 
+	// Encode one data symbol from published declaration and canonical identity.
+	// The owner is a class specialization TypeId or a namespace handle; variable
+	// template arguments, when present, are stored on the canonical argument
+	// list of template_arguments_owner.
+	bool tryAppendDataSymbol(std::string_view primary_name, TypeId template_arguments_owner, TypeId owner_type, NamespaceHandle owner_namespace,
+		MsvcDataSymbolKind storage_kind, TypeId data_type) {
+		if (primary_name.empty() || !data_type) {
+			return false;
+		}
+		if (owner_type) {
+			if (!canEncode(owner_type)) {
+				return false;
+			}
+		} else if (!owner_namespace.isValid() || hasAnonymousNamespaceComponent(owner_namespace)) {
+			return false;
+		}
+		if (template_arguments_owner && !canEncodeTemplateArgumentRefs(template_arguments_owner)) {
+			return false;
+		}
+		if (!canEncode(data_type)) {
+			return false;
+		}
+		try {
+			if (template_arguments_owner) {
+				if (!tryAppendDataTemplateId(primary_name, template_arguments_owner)) {
+					output_.reset();
+					return false;
+				}
+			} else {
+				output_ += '?';
+				appendName(primary_name);
+			}
+			if (owner_type) {
+				std::vector<Work> pending;
+				appendNominal(pending, publishedNominalType(owner_type), false);
+				emitWorklist(pending);
+			} else {
+				const std::vector<std::string_view> namespace_path = buildNamespacePathFromHandle(owner_namespace);
+				for (auto it = namespace_path.rbegin(); it != namespace_path.rend(); ++it) {
+					appendName(*it);
+				}
+				output_ += '@';
+			}
+			output_ += static_cast<char>('0' + static_cast<int>(storage_kind));
+			appendDataVariableType(data_type);
+			return true;
+		} catch (const InternalError&) {
+			output_.reset();
+			return false;
+		}
+	}
+
 private:
+	bool canEncodeTemplateArgumentRefs(TypeId arguments_owner) {
+		const CanonicalTypeNode node = table_.node(arguments_owner);
+		if (node.kind != CanonicalTypeKind::TemplateSpecialization && node.kind != CanonicalTypeKind::AliasTemplateSpecialization) {
+			return false;
+		}
+		for (TypeId arg = table_.templateSpecializationArguments(arguments_owner); arg; arg = table_.templateArgumentNext(arg)) {
+			const auto kind = table_.templateArgumentKind(arg);
+			if (kind == CanonicalTemplateArgKind::Type) {
+				if (!canEncode(table_.templateArgumentType(arg))) {
+					return false;
+				}
+				continue;
+			}
+			if (kind != CanonicalTemplateArgKind::Value ||
+				(!classTemplateArgumentNumber(arg) && !canEncodeTemplateAddress(arg))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool tryAppendDataTemplateId(std::string_view primary_name, TypeId arguments_owner) {
+		output_ += "??$";
+		template_scopes_.emplace_back();
+		appendName(primary_name);
+		std::vector<Work> pending;
+		if (const TypeId args = table_.templateSpecializationArguments(arguments_owner)) {
+			pending.push_back({args, Action::TemplateArguments, MsvcTypeUse::TemplateArgument});
+		}
+		emitWorklist(pending);
+		out() += '@';
+		const std::string template_id(out().preview());
+		out().reset();
+		template_scopes_.pop_back();
+		output_.append(template_id);
+		return true;
+	}
+
+	void appendDataVariableType(TypeId type) {
+		TypeId base = type;
+		CVQualifier root_cv = CVQualifier::None;
+		while (table_.node(base).kind == CanonicalTypeKind::Qualified) {
+			root_cv |= table_.node(base).qualifiers;
+			base = table_.node(base).child;
+		}
+		const CanonicalTypeKind kind = table_.node(base).kind;
+		if (kind == CanonicalTypeKind::Pointer || kind == CanonicalTypeKind::LValueReference || kind == CanonicalTypeKind::RValueReference ||
+			kind == CanonicalTypeKind::MemberObjectPointer || kind == CanonicalTypeKind::MemberFunctionPointer) {
+			encode(type, MsvcTypeUse::Type);
+			out() += 'E';
+			if (kind == CanonicalTypeKind::MemberObjectPointer || kind == CanonicalTypeKind::MemberFunctionPointer) {
+				TypeId pointee = table_.node(base).child;
+				CVQualifier member_cv = CVQualifier::None;
+				while (table_.node(pointee).kind == CanonicalTypeKind::Qualified) {
+					member_cv |= table_.node(pointee).qualifiers;
+					pointee = table_.node(pointee).child;
+				}
+				if (kind == CanonicalTypeKind::MemberFunctionPointer && table_.node(pointee).kind == CanonicalTypeKind::Function) {
+					member_cv |= table_.node(pointee).qualifiers;
+				}
+				out() += static_cast<char>('Q' + static_cast<uint8_t>(member_cv));
+				std::vector<Work> pending;
+				appendNominal(pending, table_.memberPointerOwner(base), false);
+				emitWorklist(pending);
+			} else {
+				TypeId pointee = table_.node(base).child;
+				CVQualifier pointee_cv = CVQualifier::None;
+				while (table_.node(pointee).kind == CanonicalTypeKind::Qualified) {
+					pointee_cv |= table_.node(pointee).qualifiers;
+					pointee = table_.node(pointee).child;
+				}
+				appendCVQualifier(out(), pointee_cv);
+			}
+			return;
+		}
+		if (kind == CanonicalTypeKind::Array) {
+			TypeId element = table_.node(base).child;
+			TypeId element_base = element;
+			CVQualifier element_cv = CVQualifier::None;
+			while (table_.node(element_base).kind == CanonicalTypeKind::Qualified) {
+				element_cv |= table_.node(element_base).qualifiers;
+				element_base = table_.node(element_base).child;
+			}
+			out() += static_cast<char>('P' + static_cast<uint8_t>(element_cv));
+			if (table_.node(element_base).kind == CanonicalTypeKind::Array) {
+				out() += 'A';
+				std::vector<Work> pending;
+				appendArray(pending, element_base, MsvcTypeUse::Type);
+				emitWorklist(pending);
+				out() += 'A';
+			} else {
+				appendCVQualifier(out(), element_cv);
+				encode(element, MsvcTypeUse::Type);
+				appendCVQualifier(out(), root_cv);
+			}
+			return;
+		}
+		encode(type, MsvcTypeUse::Type);
+		appendCVQualifier(out(), root_cv);
+	}
+
 	enum class Action : uint8_t {
 		Type, Parameters, RememberParameter, MemberFunction, FunctionEnd, TemplateArguments, NameComponent, TemplateEnd, TemplateNamespace,
 	};
@@ -5890,6 +6046,468 @@ private:
 	std::unordered_map<TypeId, TypeId> plain_owner_types_;
 	bool use_canonical_signature_;
 };
+
+// Resolve a data symbol's owning canonical class from published declaration and
+// TypeInfo identity. Alias targets, member-owned specializations, and
+// unmaterialized namespace-owned owners are composed from identity only; shapes
+// without a published owner return nullopt and keep the compatibility name.
+inline std::optional<TypeId> tryImportCanonicalDataOwner(CanonicalTypeTable& table, const TypeInfo& owner) {
+	if (!owner.isTemplateInstantiation() || owner.isDependentPlaceholder()) {
+		if (const TypeSpecifierNode* alias_syntax = owner.aliasTypeSpecifier();
+			alias_syntax != nullptr) {
+			CanonicalTypeTransaction transaction(table);
+			const std::optional<TypeId> aliased = tryResolveAliasedMemberSpecialization(table, *alias_syntax, owner);
+			if (aliased.has_value() && isCanonicalClassTypeKind(table.node(*aliased).kind)) {
+				transaction.commit();
+				return aliased;
+			}
+		}
+		CanonicalTypeTransaction transaction(table);
+		const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, owner);
+		if (imported.status != CanonicalTypeImportStatus::Supported) {
+			return std::nullopt;
+		}
+		const TypeId resolved = resolvePublishedCanonicalTarget(imported.type);
+		if (!isCanonicalClassTypeKind(table.node(resolved).kind)) {
+			return std::nullopt;
+		}
+		transaction.commit();
+		return resolved;
+	}
+	if (const TypeSpecifierNode* alias_syntax = owner.aliasTypeSpecifier();
+		alias_syntax != nullptr) {
+		if (const std::optional<TypeId> aliased = tryResolveAliasedMemberSpecialization(table, *alias_syntax, owner)) {
+			return aliased;
+		}
+	}
+	{
+		CanonicalTypeTransaction transaction(table);
+		const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, owner);
+		if (imported.status == CanonicalTypeImportStatus::Supported) {
+			const TypeId surface = resolvePublishedCanonicalTarget(imported.type);
+			TypeId specialization = table.resolveAliasTemplateSpecializations(surface);
+			if (const std::optional<TypeId> plain_owner = tryResolvePlainOwnerMemberSpecialization(table, surface)) {
+				specialization = *plain_owner;
+			}
+			if (specialization && isCanonicalClassTypeKind(table.node(specialization).kind)) {
+				transaction.commit();
+				return specialization;
+			}
+		}
+	}
+	const std::optional<TypeId> shallow = tryImportShallowSpecializationIdentity(table, owner);
+	if (shallow.has_value() && table.node(*shallow).kind == CanonicalTypeKind::TemplateSpecialization) {
+		const TemplateDeclId primary = table.templateSpecializationDecl(*shallow);
+		const std::optional<OwnerId> primary_owner = requireFrontendContext().templateDecls().primaryClassTemplateOwner(primary);
+		if (primary_owner.has_value() && namespaceHandleFromOwnerId(*primary_owner).isValid()) {
+			return shallow;
+		}
+	}
+	return std::nullopt;
+}
+
+inline const TypeInfo* tryFindTypeInfoForStructInfo(const StructTypeInfo& struct_info) {
+	if (struct_info.own_type_index_.has_value()) {
+		if (const TypeInfo* info = tryGetTypeInfo(*struct_info.own_type_index_)) {
+			return info;
+		}
+	}
+	if (struct_info.declaration_node != nullptr && struct_info.declaration_node->has_entity_id()) {
+		if (const TypeInfo* info = tryFindTypeInfoByEntityId(struct_info.declaration_node->entity_id())) {
+			return info;
+		}
+	}
+	const TypeInfo* found = nullptr;
+	for (size_t slot = 1; slot < getTypeInfoCount(); ++slot) {
+		const TypeInfo* info = tryGetTypeInfo(TypeIndex{slot});
+		if (info != nullptr && info->getStructInfo() == &struct_info) {
+			if (found != nullptr && found != info) {
+				return nullptr;
+			}
+			found = info;
+		}
+	}
+	return found;
+}
+
+inline const TypeInfo* tryFindTypeInfoForDataOwnerId(OwnerId owner) {
+	if (!owner) {
+		return nullptr;
+	}
+	if (isClassOwnedOwnerId(owner)) {
+		return tryFindTypeInfoByEntityId(classEntityFromOwnerId(owner));
+	}
+	if (!isTemplateOwnedOwnerId(owner)) {
+		return nullptr;
+	}
+	const TemplateDeclId primary = templateDeclFromOwnerId(owner);
+	for (size_t slot = 1; slot < getTypeInfoCount(); ++slot) {
+		const TypeInfo* info = tryGetTypeInfo(TypeIndex{slot});
+		if (info == nullptr) {
+			continue;
+		}
+		if (info->publishedClassTemplatePrimary() == primary) {
+			return info;
+		}
+		const StructTypeInfo* struct_info = info->getStructInfo();
+		if (struct_info == nullptr || struct_info->declaration_node == nullptr) {
+			continue;
+		}
+		const StructDeclarationNode* pattern = struct_info->declaration_node->injected_class_pattern_declaration();
+		if (pattern != nullptr && pattern->has_template_decl_id() && pattern->template_decl_id() == primary) {
+			return info;
+		}
+	}
+	return nullptr;
+}
+
+inline NamespaceHandle tryGetDeclarationNamespaceHandle(const DeclarationNode& declaration) {
+	if (!declaration.has_lexical_scope_id()) {
+		return NamespaceHandle{};
+	}
+	const ScopeMetadataView metadata = readScopeMetadata(gSymbolTable, declaration.lexical_scope_id());
+	if (metadata.scope_type == ScopeType::Global) {
+		return NamespaceRegistry::GLOBAL_NAMESPACE;
+	}
+	if (metadata.scope_type == ScopeType::Namespace) {
+		return metadata.namespace_handle;
+	}
+	return NamespaceHandle{};
+}
+
+inline std::optional<TypeId> tryImportCanonicalDataObjectType(CanonicalTypeTable& table, TypeId published_type, const TypeSpecifierNode* syntax) {
+	if (published_type) {
+		if (table.hasDependentTypeComponents(published_type)) {
+			return std::nullopt;
+		}
+		return published_type;
+	}
+	if (syntax == nullptr) {
+		return std::nullopt;
+	}
+	CanonicalTypeTransaction transaction(table);
+	TypeSpecifierNode bound = *syntax;
+	tryBindPublishedTypeEntity(bound);
+	const CanonicalTypeImport imported = importCanonicalType(table, bound);
+	if (imported.status != CanonicalTypeImportStatus::Supported || table.hasDependentTypeComponents(imported.type)) {
+		return std::nullopt;
+	}
+	transaction.commit();
+	return imported.type;
+}
+
+inline bool canonicalOwnerUsesAnonymousNamespace(CanonicalTypeTable& table, TypeId owner) {
+	TypeId root = owner;
+	for (size_t depth = 0; root && depth < 128; ++depth) {
+		const CanonicalTypeKind kind = table.node(root).kind;
+		if (kind == CanonicalTypeKind::TemplateSpecialization) {
+			const TypeId owner_link = table.templateSpecializationOwner(root);
+			if (!owner_link) {
+				return hasAnonymousNamespaceComponent(tryGetCanonicalTemplatePrimaryComponents(table.templateSpecializationDecl(root)).ns);
+			}
+			root = resolvePublishedCanonicalOwner(table, owner_link);
+			continue;
+		}
+		if (kind == CanonicalTypeKind::NestedRecord) {
+			root = resolvePublishedCanonicalOwner(table, table.nestedRecordOwner(root));
+			continue;
+		}
+		break;
+	}
+	const TypeInfo* info = tryFindPublishedCanonicalClassTypeInfo(table, root);
+	if (info == nullptr) {
+		return true;
+	}
+	const NamespaceHandle ns = info->namespaceHandle().isValid() ? info->namespaceHandle() : info->sourceNamespace();
+	return hasAnonymousNamespaceComponent(ns);
+}
+
+inline MangledName tryGenerateCanonicalItaniumDataMemberSymbolName(CanonicalTypeTable& table, TypeId owner_type, StringHandle member_name,
+	TypeId member_template_arguments) {
+	const std::string_view name = member_name.isValid() ? member_name.view() : std::string_view{};
+	if (!isOrdinaryAbiFunctionName(name)) {
+		return {};
+	}
+	std::vector<TypeId> chain;
+	if (!tryBuildCanonicalItaniumOwnerChain(table, owner_type, chain)) {
+		return {};
+	}
+	itaniumAnonymousNamespaceComponentSignal() = false;
+	StringBuilder builder;
+	ItaniumManglingCtx context(builder);
+	context += "_Z";
+	appendCanonicalItaniumNameChainWithSuffix<ItaniumManglingCtx, true>(context, table, canonicalItaniumRootNamespace(table, chain.front()), chain, {}, true,
+		[&](ItaniumManglingCtx& out, std::string&) {
+			out += static_cast<uint64_t>(name.size());
+			out += name;
+			if (member_template_arguments) {
+				appendCanonicalItaniumTemplateArgs<ItaniumManglingCtx, true>(out, table, member_template_arguments);
+			}
+		});
+	return commitItaniumFunctionMangledName(builder, context);
+}
+
+inline MangledName tryGenerateCanonicalItaniumNamespaceDataSymbolName(CanonicalTypeTable& table, NamespaceHandle namespace_handle, StringHandle name_handle,
+	TypeId template_arguments) {
+	const std::string_view name = name_handle.isValid() ? name_handle.view() : std::string_view{};
+	if (!namespace_handle.isValid() || !isOrdinaryAbiFunctionName(name)) {
+		return {};
+	}
+	itaniumAnonymousNamespaceComponentSignal() = false;
+	StringBuilder builder;
+	ItaniumManglingCtx context(builder);
+	if (namespace_handle.isGlobal() && !template_arguments) {
+		builder.append(name);
+		return MangledName(builder.commit());
+	}
+	context += "_Z";
+	if (namespace_handle.isGlobal()) {
+		context += static_cast<uint64_t>(name.size());
+		context += name;
+		appendCanonicalItaniumTemplateArgs<ItaniumManglingCtx, true>(context, table, template_arguments);
+		return commitItaniumFunctionMangledName(builder, context);
+	}
+	appendCanonicalItaniumNameChainWithSuffix<ItaniumManglingCtx, true>(context, table, namespace_handle, std::span<const TypeId>{}, {}, true,
+		[&](ItaniumManglingCtx& out, std::string&) {
+			out += static_cast<uint64_t>(name.size());
+			out += name;
+			if (template_arguments) {
+				appendCanonicalItaniumTemplateArgs<ItaniumManglingCtx, true>(out, table, template_arguments);
+			}
+		});
+	return commitItaniumFunctionMangledName(builder, context);
+}
+
+inline std::string_view tryGetPublishedVariableTemplatePrimaryName(TemplateDeclId primary) {
+	const std::optional<ASTNode> pattern = requireFrontendContext().templateDecls().primaryVariablePattern(primary);
+	if (!pattern.has_value() || !pattern->is<TemplateVariableDeclarationNode>()) {
+		return {};
+	}
+	const VariableDeclarationNode& variable = pattern->as<TemplateVariableDeclarationNode>().variable_decl_node();
+	const std::string_view name = variable.declaration().identifier_token().value();
+	if (!isOrdinaryAbiFunctionName(name)) {
+		return {};
+	}
+	return name;
+}
+
+inline bool isEncodableItaniumVariableTemplateSpecialization(CanonicalTypeTable& table, TypeId specialization) {
+	if (table.node(specialization).kind != CanonicalTypeKind::TemplateSpecialization) {
+		return false;
+	}
+	for (TypeId arg = table.templateSpecializationArguments(specialization); arg; arg = table.templateArgumentNext(arg)) {
+		const auto kind = table.templateArgumentKind(arg);
+		if (kind == CanonicalTemplateArgKind::Type) {
+			if (!isItaniumEncodableCanonicalType(table, table.templateArgumentType(arg))) {
+				return false;
+			}
+			continue;
+		}
+		if (kind != CanonicalTemplateArgKind::Value ||
+			!isEncodableItaniumClassTemplateValue(table, table.templateArgumentValue(arg))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+inline MangledName tryGenerateCanonicalItaniumVariableTemplateSymbolName(CanonicalTypeTable& table, TemplateDeclId primary, TypeId specialization) {
+	if (!primary || !specialization || table.node(specialization).kind != CanonicalTypeKind::TemplateSpecialization ||
+		table.templateSpecializationDecl(specialization) != primary) {
+		return {};
+	}
+	const std::string_view name = tryGetPublishedVariableTemplatePrimaryName(primary);
+	if (name.empty() || !isEncodableItaniumVariableTemplateSpecialization(table, specialization)) {
+		return {};
+	}
+	const TypeId owner = table.templateSpecializationOwner(specialization);
+	if (owner) {
+		std::vector<TypeId> chain;
+		if (!tryBuildCanonicalItaniumOwnerChain(table, owner, chain)) {
+			return {};
+		}
+		itaniumAnonymousNamespaceComponentSignal() = false;
+		StringBuilder builder;
+		ItaniumManglingCtx context(builder);
+		context += "_Z";
+		appendCanonicalItaniumNameChainWithSuffix<ItaniumManglingCtx, true>(context, table, canonicalItaniumRootNamespace(table, chain.front()), chain, {}, true,
+			[&](ItaniumManglingCtx& out, std::string&) {
+				out += static_cast<uint64_t>(name.size());
+				out += name;
+				appendCanonicalItaniumTemplateArgs<ItaniumManglingCtx, true>(out, table, specialization);
+			});
+		return commitItaniumFunctionMangledName(builder, context);
+	}
+	const std::optional<OwnerId> primary_owner = requireFrontendContext().templateDecls().primaryVariableTemplateOwner(primary);
+	if (!primary_owner.has_value() || !namespaceHandleFromOwnerId(*primary_owner).isValid()) {
+		return {};
+	}
+	return tryGenerateCanonicalItaniumNamespaceDataSymbolName(table, namespaceHandleFromOwnerId(*primary_owner),
+		StringTable::getOrInternStringHandle(name), specialization);
+}
+
+inline MsvcDataSymbolKind msvcDataSymbolKindForAccess(AccessSpecifier access) {
+	switch (access) {
+	case AccessSpecifier::Private:
+		return MsvcDataSymbolKind::PrivateStatic;
+	case AccessSpecifier::Protected:
+		return MsvcDataSymbolKind::ProtectedStatic;
+	case AccessSpecifier::Public:
+		return MsvcDataSymbolKind::PublicStatic;
+	}
+	return MsvcDataSymbolKind::PublicStatic;
+}
+
+inline MangledName tryGenerateCanonicalMsvcDataMemberSymbolName(CanonicalTypeTable& table, const TypeInfo& owner, StringHandle member_name,
+	AccessSpecifier access, TypeId published_type, const TypeSpecifierNode* type_syntax) {
+	const std::string_view name = member_name.isValid() ? member_name.view() : std::string_view{};
+	if (!isOrdinaryAbiFunctionName(name)) {
+		return {};
+	}
+	const std::optional<TypeId> owner_type = tryImportCanonicalDataOwner(table, owner);
+	if (!owner_type.has_value() || canonicalOwnerUsesAnonymousNamespace(table, *owner_type)) {
+		return {};
+	}
+	const std::optional<TypeId> data_type = tryImportCanonicalDataObjectType(table, published_type, type_syntax);
+	if (!data_type.has_value()) {
+		return {};
+	}
+	StringBuilder builder;
+	MsvcManglingCtx context(builder, table, true);
+	if (!context.tryAppendDataSymbol(name, {}, *owner_type, {}, msvcDataSymbolKindForAccess(access), *data_type)) {
+		return {};
+	}
+	return MangledName(builder.commit());
+}
+
+inline MangledName tryGenerateCanonicalMsvcVariableTemplateSymbolName(CanonicalTypeTable& table, TemplateDeclId primary, TypeId specialization,
+	AccessSpecifier access, TypeId published_type, const TypeSpecifierNode* type_syntax) {
+	if (!primary || !specialization || table.node(specialization).kind != CanonicalTypeKind::TemplateSpecialization ||
+		table.templateSpecializationDecl(specialization) != primary) {
+		return {};
+	}
+	const std::string_view name = tryGetPublishedVariableTemplatePrimaryName(primary);
+	if (name.empty()) {
+		return {};
+	}
+	const std::optional<TypeId> data_type = tryImportCanonicalDataObjectType(table, published_type, type_syntax);
+	if (!data_type.has_value()) {
+		return {};
+	}
+	const TypeId owner = table.templateSpecializationOwner(specialization);
+	MsvcDataSymbolKind storage_kind = MsvcDataSymbolKind::Global;
+	NamespaceHandle namespace_handle{};
+	if (owner) {
+		if (canonicalOwnerUsesAnonymousNamespace(table, owner)) {
+			return {};
+		}
+		storage_kind = msvcDataSymbolKindForAccess(access);
+	} else {
+		const std::optional<OwnerId> primary_owner = requireFrontendContext().templateDecls().primaryVariableTemplateOwner(primary);
+		if (!primary_owner.has_value() || !namespaceHandleFromOwnerId(*primary_owner).isValid()) {
+			return {};
+		}
+		namespace_handle = namespaceHandleFromOwnerId(*primary_owner);
+		if (hasAnonymousNamespaceComponent(namespace_handle)) {
+			return {};
+		}
+	}
+	StringBuilder builder;
+	MsvcManglingCtx context(builder, table, true);
+	if (!context.tryAppendDataSymbol(name, specialization, owner, namespace_handle, storage_kind, *data_type)) {
+		return {};
+	}
+	return MangledName(builder.commit());
+}
+
+inline MangledName tryGenerateCanonicalMsvcNamespaceDataSymbolName(CanonicalTypeTable& table, NamespaceHandle namespace_handle, StringHandle name_handle,
+	const TypeSpecifierNode* type_syntax) {
+	const std::string_view name = name_handle.isValid() ? name_handle.view() : std::string_view{};
+	if (!namespace_handle.isValid() || hasAnonymousNamespaceComponent(namespace_handle) || !isOrdinaryAbiFunctionName(name)) {
+		return {};
+	}
+	const std::optional<TypeId> data_type = tryImportCanonicalDataObjectType(table, {}, type_syntax);
+	if (!data_type.has_value()) {
+		return {};
+	}
+	StringBuilder builder;
+	MsvcManglingCtx context(builder, table, true);
+	if (!context.tryAppendDataSymbol(name, {}, {}, namespace_handle, MsvcDataSymbolKind::Global, *data_type)) {
+		return {};
+	}
+	return MangledName(builder.commit());
+}
+
+// Public data-symbol entry points. Every migrated shape encodes only from the
+// published owner, declaration name, canonical type, and canonical template
+// arguments; an unpublishable shape returns an empty name so the caller keeps
+// the compatibility spelling.
+inline MangledName tryGenerateCanonicalDataMemberSymbolName(const TypeInfo& owner, StringHandle member_name, AccessSpecifier access,
+	TypeId published_type, const TypeSpecifierNode* type_syntax) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	if (g_mangling_style == ManglingStyle::Itanium) {
+		const std::optional<TypeId> owner_type = tryImportCanonicalDataOwner(table, owner);
+		if (!owner_type.has_value()) {
+			return {};
+		}
+		return tryGenerateCanonicalItaniumDataMemberSymbolName(table, *owner_type, member_name, {});
+	}
+	return tryGenerateCanonicalMsvcDataMemberSymbolName(table, owner, member_name, access, published_type, type_syntax);
+}
+
+inline const TypeSpecifierNode* tryGetStaticMemberDeclaredTypeSyntax(const StructStaticMember& member) {
+	if (!member.declaration.has_value()) {
+		return nullptr;
+	}
+	if (const DeclarationNode* declaration = member.declaration->get_if<DeclarationNode>()) {
+		return &declaration->type_specifier_node();
+	}
+	if (const VariableDeclarationNode* variable = member.declaration->get_if<VariableDeclarationNode>()) {
+		return &variable->declaration().type_specifier_node();
+	}
+	return nullptr;
+}
+
+inline MangledName tryGenerateCanonicalDataMemberSymbolName(const TypeInfo& owner, const StructStaticMember& member, const TypeSpecifierNode* type_syntax) {
+	return tryGenerateCanonicalDataMemberSymbolName(owner, member.getName(), member.access, member.canonical_type_id, type_syntax);
+}
+
+inline MangledName tryGenerateCanonicalDataMemberSymbolName(const StructTypeInfo& owner_struct, const StructStaticMember& member) {
+	const TypeInfo* owner = tryFindTypeInfoForStructInfo(owner_struct);
+	if (owner == nullptr) {
+		return {};
+	}
+	return tryGenerateCanonicalDataMemberSymbolName(*owner, member, tryGetStaticMemberDeclaredTypeSyntax(member));
+}
+
+inline MangledName tryGenerateCanonicalVariableTemplateDataSymbolName(const VariableDeclarationNode& variable, const TypeSpecifierNode& type_syntax) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
+	if (!variable.has_variable_template_identity()) {
+		return {};
+	}
+	const TemplateDeclId primary = variable.variable_template_primary();
+	const TypeId specialization = variable.variable_template_specialization();
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	if (g_mangling_style == ManglingStyle::Itanium) {
+		return tryGenerateCanonicalItaniumVariableTemplateSymbolName(table, primary, specialization);
+	}
+	return tryGenerateCanonicalMsvcVariableTemplateSymbolName(table, primary, specialization, variable.access(),
+		variable.variable_template_declared_type(), &type_syntax);
+}
+
+inline MangledName tryGenerateCanonicalNamespaceDataSymbolName(const DeclarationNode& declaration, const TypeSpecifierNode& type_syntax) {
+	FlashCpp::ManglingTelemetryScope telemetry_scope;
+	const NamespaceHandle namespace_handle = tryGetDeclarationNamespaceHandle(declaration);
+	if (!namespace_handle.isValid()) {
+		return {};
+	}
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	if (g_mangling_style == ManglingStyle::Itanium) {
+		return tryGenerateCanonicalItaniumNamespaceDataSymbolName(table, namespace_handle, declaration.identifier_token().handle(), {});
+	}
+	return tryGenerateCanonicalMsvcNamespaceDataSymbolName(table, namespace_handle, declaration.identifier_token().handle(), &type_syntax);
+}
 
 // Encode only the parameter list of a function, for comparing overloads by the
 // MSVC callable identity that conversion ranking already uses.

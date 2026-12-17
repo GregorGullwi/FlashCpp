@@ -458,12 +458,19 @@ public:
 		return variable_declaration_.as<VariableDeclarationNode>();
 	}
 	const VariableDeclarationNode& variable_decl_node() const { return variable_declaration_.as<VariableDeclarationNode>(); }
+	TemplateDeclId template_decl_id() const { return template_decl_id_; }
+	bool has_template_decl_id() const { return static_cast<bool>(template_decl_id_); }
+	void set_template_decl_id(TemplateDeclId template_decl_id) {
+		journalTemplateVariableDeclarationRewrite(*this);
+		template_decl_id_ = template_decl_id;
+	}
 
 private:
 	TemplateParameterVector template_parameters_;
 	ASTNode variable_declaration_;  // VariableDeclarationNode
 	std::optional<SaveHandle> initializer_replay_position_;
 	TemplateDefinitionLookupContext initializer_definition_lookup_context_;
+	TemplateDeclId template_decl_id_;
 };
 
 // Storage class specifiers
@@ -532,6 +539,26 @@ public:
 	}
 	bool is_selectany() const { return is_selectany_; }
 
+	AccessSpecifier access() const { return access_; }
+	void set_access(AccessSpecifier access) {
+		if (access_ == access) {
+			return;
+		}
+		journalVariableDeclarationRewrite(*this);
+		access_ = access;
+	}
+
+	TemplateDeclId variable_template_primary() const { return variable_template_primary_; }
+	TypeId variable_template_specialization() const { return variable_template_specialization_; }
+	TypeId variable_template_declared_type() const { return variable_template_declared_type_; }
+	bool has_variable_template_identity() const { return variable_template_primary_ && variable_template_specialization_; }
+	void set_variable_template_identity(TemplateDeclId primary, TypeId specialization, TypeId declared_type) {
+		journalVariableDeclarationRewrite(*this);
+		variable_template_primary_ = primary;
+		variable_template_specialization_ = specialization;
+		variable_template_declared_type_ = declared_type;
+	}
+
 	template <typename NameContainer, typename ArgContainer>
 	void set_outer_template_bindings(const NameContainer& template_param_names, const ArgContainer& template_args) {
 		journalVariableDeclarationRewrite(*this);
@@ -576,6 +603,10 @@ private:
 	bool is_constexpr_;
 	bool is_constinit_;
 	bool is_selectany_ = false;
+	AccessSpecifier access_ = AccessSpecifier::Public;
+	TemplateDeclId variable_template_primary_;
+	TypeId variable_template_specialization_;
+	TypeId variable_template_declared_type_;
 	const TemplateEnvironmentSnapshotNode* outer_template_environment_snapshot_node_{};
 	TemplateParamNameVector outer_template_param_names_;
 	TemplateArgInfoVector outer_template_args_;

@@ -10,6 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / 'tests' / 'abi_coff'
 STATIC_ADJUSTOR = re.compile(r'@[GOW](?:[0-9]|[A-P]+@)E[GH]?[A-D]')
+DATA_SYMBOL_STEMS = {'data_symbols', 'data_symbols_reversed'}
 CALL_TARGET_PREFIXES = {
     'address_owners': ('??0', '?consume@'),
     'null_member_owners': ('??0?$Typed@',),
@@ -40,6 +41,19 @@ def defined_functions(nm, obj, special_member_prefixes, pinned_names):
         if kind == 'T' and (ordinary or name.startswith(special_member_prefixes)):
             symbols.append(name)
         elif check_type_descriptors and kind == 'D' and name.startswith('??_R0'):
+            symbols.append(name)
+    return sorted(symbols)
+
+
+def defined_data_symbols(nm, obj):
+    listing = subprocess.check_output([nm, '--extern-only', '--defined-only', obj], text=True)
+    symbols = []
+    for line in listing.splitlines():
+        parts = line.split()
+        if len(parts) != 3:
+            continue
+        _, kind, name = parts
+        if kind in {'B', 'D', 'R'} and name.startswith('?'):
             symbols.append(name)
     return sorted(symbols)
 
@@ -283,7 +297,10 @@ def main():
                 if result.returncode:
                     print(result.stdout + result.stderr)
                     return result.returncode
-                actual = [name + '\n' for name in defined_functions(args.nm, obj, special_member_prefixes, set(expected))]
+                if stem in DATA_SYMBOL_STEMS:
+                    actual = [name + '\n' for name in defined_data_symbols(args.nm, obj)]
+                else:
+                    actual = [name + '\n' for name in defined_functions(args.nm, obj, special_member_prefixes, set(expected))]
                 passed &= compare(expected, actual, f'{stem} ({compiler})')
                 # A compiler can emit an unused class's vftable/RTTI even when the
                 # reference compiler does not. Allow a per-compiler pin alongside

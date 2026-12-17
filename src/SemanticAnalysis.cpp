@@ -11390,12 +11390,14 @@ std::optional<SemanticAnalysis::ResolvedQualifiedIdentifierInfo> SemanticAnalysi
 						if (owner_struct->declaration_node != nullptr) {
 							resolved.member_owner_entity = owner_struct->declaration_node->entity_id();
 						}
-						resolved.storage_name = StringTable::getOrInternStringHandle(
-							StringBuilder()
-								.append(owner_struct->getName())
-								.append("::"sv)
-								.append(name_handle)
-								.commit());
+						const NameMangling::MangledName canonical_storage =
+							NameMangling::tryGenerateCanonicalDataMemberSymbolName(*owner_struct, *static_member);
+						if (canonical_storage.empty()) {
+							resolved.storage_name = StringTable::getOrInternStringHandle(
+								StringBuilder().append(owner_struct->getName()).append("::"sv).append(name_handle).commit());
+						} else {
+							resolved.storage_name = static_cast<StringHandle>(canonical_storage);
+						}
 						resolved.type = materializeStaticMemberTypeSpecifier(
 							requireFrontendContext().canonicalTypes(),
 							*static_member,
@@ -11529,9 +11531,26 @@ std::optional<SemanticAnalysis::ResolvedQualifiedIdentifierInfo> SemanticAnalysi
 	}
 
 	if (decl_ptr) {
-		resolved.storage_name = decl_ptr->has_mangled_name()
-									? decl_ptr->mangled_name_handle()
-									: gNamespaceRegistry.buildQualifiedIdentifier(ns_handle, name_handle);
+		if (const VariableDeclarationNode* variable_node = symbol->get_if<VariableDeclarationNode>();
+			variable_node != nullptr && variable_node->has_variable_template_identity()) {
+			const NameMangling::MangledName canonical_storage =
+				NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(*variable_node, decl_ptr->type_specifier_node());
+			if (!canonical_storage.empty()) {
+				resolved.storage_name = static_cast<StringHandle>(canonical_storage);
+			}
+		} else if (!decl_ptr->has_mangled_name() &&
+			(symbol->is<DeclarationNode>() || symbol->is<VariableDeclarationNode>())) {
+			const NameMangling::MangledName canonical_storage =
+				NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(*decl_ptr, decl_ptr->type_specifier_node());
+			if (!canonical_storage.empty()) {
+				resolved.storage_name = static_cast<StringHandle>(canonical_storage);
+			}
+		}
+		if (!resolved.storage_name.isValid()) {
+			resolved.storage_name = decl_ptr->has_mangled_name()
+										? decl_ptr->mangled_name_handle()
+										: gNamespaceRegistry.buildQualifiedIdentifier(ns_handle, name_handle);
+		}
 	}
 
 	return resolved;
