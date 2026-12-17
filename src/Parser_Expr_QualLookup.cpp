@@ -5312,7 +5312,9 @@ ParseResult Parser::parse_extern_block(Linkage linkage) {
 
 	// Save the current linkage and set the new one
 	Linkage saved_linkage = current_linkage_;
+	const bool saved_direct_linkage_specification = direct_linkage_specification_declaration_;
 	current_linkage_ = linkage;
+	direct_linkage_specification_declaration_ = false;
 
 	// Save the current AST size to know which nodes were added by this block
 	size_t ast_size_before = ast_nodes_.size();
@@ -5325,6 +5327,7 @@ ParseResult Parser::parse_extern_block(Linkage linkage) {
 
 		if (result.is_error()) {
 			current_linkage_ = saved_linkage;  // Restore linkage before returning error
+			direct_linkage_specification_declaration_ = saved_direct_linkage_specification;
 			return result;
 		}
 
@@ -5333,6 +5336,7 @@ ParseResult Parser::parse_extern_block(Linkage linkage) {
 
 	// Restore the previous linkage
 	current_linkage_ = saved_linkage;
+	direct_linkage_specification_declaration_ = saved_direct_linkage_specification;
 
 	if (!consume("}"_tok)) {
 		return ParseResult::error("Expected '}' after extern block", current_token_);

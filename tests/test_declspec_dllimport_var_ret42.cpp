@@ -7,8 +7,9 @@
 //
 // After the fix, the dllimport declaration is emitted as an undefined
 // external reference, resolved by the definition in the helper .c file.
+// The C helper defines the object with C language linkage.
 
-__declspec(dllimport) int testDllImportVar;
+extern "C" __declspec(dllimport) int testDllImportVar;
 
 int main() {
 	return testDllImportVar;

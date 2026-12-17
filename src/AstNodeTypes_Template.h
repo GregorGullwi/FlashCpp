@@ -533,6 +533,12 @@ public:
 	}
 	Linkage linkage() const { return linkage_; }
 
+	void set_is_linkage_specification_declaration(bool is_linkage_specification_declaration) {
+		journalVariableDeclarationRewrite(*this);
+		is_linkage_specification_declaration_ = is_linkage_specification_declaration;
+	}
+	bool is_linkage_specification_declaration() const { return is_linkage_specification_declaration_; }
+
 	void set_is_selectany(bool is_selectany) {
 		journalVariableDeclarationRewrite(*this);
 		is_selectany_ = is_selectany;
@@ -599,6 +605,7 @@ private:
 	std::optional<ASTNode> initializer_;
 	StorageClass storage_class_;
 	Linkage linkage_ = Linkage::None;
+	bool is_linkage_specification_declaration_ = false;
 	bool is_thread_local_ = false;
 	bool is_constexpr_;
 	bool is_constinit_;

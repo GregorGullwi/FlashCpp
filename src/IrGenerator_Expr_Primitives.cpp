@@ -2116,14 +2116,45 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 					accessed_type_info = unique_struct;
 				}
 			}
+			if (accessed_type_info->is_incomplete_instantiation_ && accessed_type_info->hasDependentQualifiedName() &&
+				current_struct_name_.isValid()) {
+				const std::string_view placeholder_name = StringTable::getStringView(accessed_type_info->name());
+				const size_t placeholder_separator = placeholder_name.find("::");
+				if (placeholder_separator != std::string_view::npos) {
+					const std::string_view current_name = StringTable::getStringView(current_struct_name_);
+					const size_t current_separator = current_name.find("::");
+					const std::string_view current_root = current_name.substr(0, current_separator);
+					const std::string_view placeholder_root = placeholder_name.substr(0, placeholder_separator);
+					const auto current_struct_it = getTypesByNameMap().find(current_struct_name_);
+					const TypeInfo* current_struct_type = current_struct_it != getTypesByNameMap().end() ? current_struct_it->second : nullptr;
+					const StringHandle current_base_template = current_struct_type != nullptr ? current_struct_type->baseTemplateName() : StringHandle{};
+					if (current_struct_type != nullptr &&
+						(current_struct_type->isTemplateInstantiation() || current_struct_type->hasInstantiationContext()) &&
+						current_base_template.isValid() && current_base_template == accessed_type_info->baseTemplateName() &&
+						current_root != placeholder_root) {
+						const std::string_view remapped_name =
+							StringBuilder().append(current_root).append(placeholder_name.substr(placeholder_separator)).commit();
+						const auto remapped_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(remapped_name));
+						if (remapped_it != getTypesByNameMap().end() && remapped_it->second != nullptr) {
+							accessed_type_info = remapped_it->second;
+						}
+					}
+				}
+			}
 			const StructTypeInfo* struct_info = accessed_type_info->isStruct()
 				? accessed_type_info->getStructInfo()
 				: nullptr;
-			if (!struct_info && accessed_type_info->type_index_.is_valid()) {
-				const TypeInfo* resolved_type = tryGetTypeInfo(accessed_type_info->type_index_);
-				if (resolved_type && resolved_type->isStruct()) {
-					struct_info = resolved_type->getStructInfo();
+			const TypeInfo* resolved_accessed_type = accessed_type_info;
+			for (int alias_depth = 0; struct_info == nullptr && resolved_accessed_type != nullptr && alias_depth < 64; ++alias_depth) {
+				if (!resolved_accessed_type->type_index_.is_valid()) {
+					break;
 				}
+				const TypeInfo* next_type = tryGetTypeInfo(resolved_accessed_type->type_index_);
+				if (next_type == nullptr || next_type == resolved_accessed_type) {
+					break;
+				}
+				resolved_accessed_type = next_type;
+				struct_info = resolved_accessed_type->getStructInfo();
 			}
 			if (struct_info) {
 				FLASH_LOG(Codegen, Debug, "Looking for static member '", qualifiedIdNode.name(), "' in struct '", struct_or_enum_name, "'");
