@@ -21,6 +21,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <type_traits>
@@ -315,18 +316,6 @@ Parser& validateFrontendPublicationJournal(const FrontendContext& context, const
 void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark);
 void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark);
 
-// Context-owned declarations and instantiation cache results for canonical
-// class-specialization identities. The key is a canonical specialization TypeId
-// interned in this context's CanonicalTypeTable: the published primary
-// TemplateDeclId plus its canonical argument links (and an enclosing owner for a
-// member specialization). It is never a spelling, a generated `$hash`/`$pattern`
-// name, an AST address, or a flattened TypeIndex/value projection. Keeping both
-// maps in the context means a process-global registry never stores a
-// context-local TypeId, and two frontends never share a specialization's cache.
-// Entries are journaled so a speculative parse rolls them back with the
-// surrounding frontend transaction; a committed prefix is sealed so a stale
-// mark cannot undo it (the same depth/generation rule TemplateDeclTable uses).
-
 // Cycle-detection key for a class-template request that cannot publish a
 // canonical specialization identity (unresolved primary, pack, dependent
 // argument, template-owned name, unbound concrete value, structurally modified
@@ -368,6 +357,17 @@ inline FlatClassTemplateCycleKey makeFlatClassTemplateCycleKey(std::string_view 
 
 } // namespace FlashCpp
 
+// Context-owned declarations and instantiation cache results for canonical
+// class-specialization identities. The key is a canonical specialization TypeId
+// interned in this context's CanonicalTypeTable: the published primary
+// TemplateDeclId plus its canonical argument links (and an enclosing owner for a
+// member specialization). It is never a spelling, a generated `$hash`/`$pattern`
+// name, an AST address, or a flattened TypeIndex/value projection. Keeping both
+// maps in the context means a process-global registry never stores a
+// context-local TypeId, and two frontends never share a specialization's cache.
+// Entries are journaled so a speculative parse rolls them back with the
+// surrounding frontend transaction; a committed prefix is sealed so a stale
+// mark cannot undo it (the same depth/generation rule TemplateDeclTable uses).
 class ContextSpecializationRegistry {
 public:
 	struct CachedInstantiation {

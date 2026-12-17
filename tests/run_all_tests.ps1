@@ -1188,6 +1188,7 @@ $flatProjectionGate = "skipped"
 $flatReaderPathGate = "skipped"
 $constVoidKeyGate = "skipped"
 $mirrorWriteGate = "skipped"
+$flatStorageGate = "skipped"
 if ($requestedTestNames.Count -eq 0) {
 	$pythonCommand = Get-Command python -ErrorAction SilentlyContinue
 	if (-not $pythonCommand) {
@@ -1232,6 +1233,15 @@ if ($requestedTestNames.Count -eq 0) {
 			$mirrorWriteGate = "ok"
 		}
 	}
+	if ($pythonCommand) {
+		Write-Host "Flat template storage gate..."
+		& $pythonCommand.Source (Join-Path $RepoRoot "tests/architecture/check_flat_template_storage.py")
+		if ($LASTEXITCODE -ne 0) {
+			$flatStorageGate = "failed"
+		} else {
+			$flatStorageGate = "ok"
+		}
+	}
 }
 
 if ($failTestFailed.Count -gt 0) {
@@ -1266,6 +1276,9 @@ if ($constVoidKeyGate -eq "failed") {
 }
 if ($mirrorWriteGate -eq "failed") {
 	$failureReasons += "Specialization mirror write gate failed"
+}
+if ($flatStorageGate -eq "failed") {
+	$failureReasons += "Flat template storage gate failed"
 }
 
 if ($failureReasons.Count -gt 0) {

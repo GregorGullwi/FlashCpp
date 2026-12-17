@@ -78,3 +78,12 @@ jobs:
             Write-Host "Flat projection reader gate failed!" -ForegroundColor Red
             exit 1
           }
+
+      - name: Flat template storage inventory gate
+        shell: pwsh
+        run: |
+          .\tests\run_flat_template_storage.ps1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "Flat template storage gate failed!" -ForegroundColor Red
+            exit 1
+          }
