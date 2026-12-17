@@ -520,7 +520,10 @@ std::optional<ClassTemplateArgSpecs> collectClassTemplateArgSpecs(
 			if (collected_dependent_template_arg) {
 				continue;
 			}
-			const std::optional<TemplateDeclId> template_argument_decl = tryResolvePublishedTemplateArgumentDecl(arg.template_name_handle);
+			if (arg.is_dependent) {
+				return std::nullopt;
+			}
+			const std::optional<TemplateDeclId> template_argument_decl = tryResolveConcreteTemplateTemplateArgument(arg);
 			if (!template_argument_decl.has_value()) {
 				return std::nullopt;
 			}
