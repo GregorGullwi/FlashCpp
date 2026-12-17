@@ -787,8 +787,9 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 			// Use StringBuilder to create a persistent string_view
 			// (string_view in GlobalVariableDeclOp would dangle if we used local std::string)
 		StringHandle canonical_var_name;
+		const bool c_language_linkage = is_global && node.linkage() == Linkage::C;
 		if (is_global && !is_static_local) {
-			if (!decl.has_mangled_name()) {
+			if (!decl.has_mangled_name() && !c_language_linkage) {
 				const NameMangling::MangledName variable_template_name =
 					NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(node, type_node);
 				if (!variable_template_name.empty()) {
@@ -799,7 +800,7 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 						canonical_var_name = static_cast<StringHandle>(canonical);
 					}
 				}
-			} else if (decl.has_qualified_declarator_owner_id()) {
+			} else if (!c_language_linkage && decl.has_qualified_declarator_owner_id()) {
 				const TypeInfo* owner_info = NameMangling::tryFindTypeInfoForDataOwnerId(decl.qualified_declarator_owner_id());
 				const StructTypeInfo* owner_struct = owner_info != nullptr ? owner_info->getStructInfo() : nullptr;
 				const StringHandle member_name = decl.identifier_token().handle();
@@ -822,6 +823,8 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 			sb.append(StringTable::getStringView(canonical_var_name));
 		} else if (decl.has_mangled_name()) {
 			sb.append(decl.mangled_name());
+		} else if (c_language_linkage) {
+			sb.append(decl.identifier_token().value());
 		} else if (is_static_local) {
 				// Use the mangled function name (per instantiation) to ensure uniqueness
 				// across template instantiations (e.g. Box<int>::next vs Box<char>::next).

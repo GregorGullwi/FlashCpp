@@ -2288,8 +2288,7 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 			if (variable_scope == ScopeType::Global || variable_scope == ScopeType::Namespace) {
 				FrontendContext& front_end = requireFrontendContext();
 				const OwnerId owner = ownerIdFromNamespaceHandle(gSymbolTable.get_current_namespace_handle());
-				const TemplateDeclId template_decl =
-					front_end.templateDecls().publishPrimaryVariableTemplate(owner, var_name_token.handle());
+				const TemplateDeclId template_decl = front_end.templateDecls().publishPrimaryVariableTemplate(owner, var_name_token.handle());
 				template_var_node.as<TemplateVariableDeclarationNode>().set_template_decl_id(template_decl);
 				front_end.templateDecls().attachPrimaryVariablePattern(template_decl, template_var_node);
 			}

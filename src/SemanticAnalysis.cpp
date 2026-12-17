@@ -11531,25 +11531,31 @@ std::optional<SemanticAnalysis::ResolvedQualifiedIdentifierInfo> SemanticAnalysi
 	}
 
 	if (decl_ptr) {
-		if (const VariableDeclarationNode* variable_node = symbol->get_if<VariableDeclarationNode>();
-			variable_node != nullptr && variable_node->has_variable_template_identity()) {
-			const NameMangling::MangledName canonical_storage =
-				NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(*variable_node, decl_ptr->type_specifier_node());
-			if (!canonical_storage.empty()) {
-				resolved.storage_name = static_cast<StringHandle>(canonical_storage);
-			}
-		} else if (!decl_ptr->has_mangled_name() &&
-			(symbol->is<DeclarationNode>() || symbol->is<VariableDeclarationNode>())) {
-			const NameMangling::MangledName canonical_storage =
-				NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(*decl_ptr, decl_ptr->type_specifier_node());
-			if (!canonical_storage.empty()) {
-				resolved.storage_name = static_cast<StringHandle>(canonical_storage);
+		const VariableDeclarationNode* variable_node = symbol->get_if<VariableDeclarationNode>();
+		const bool explicit_mangled_name = decl_ptr->has_mangled_name();
+		const bool c_linkage = variable_node != nullptr && variable_node->linkage() == Linkage::C;
+		if (!explicit_mangled_name && !c_linkage) {
+			if (variable_node != nullptr && variable_node->has_variable_template_identity()) {
+				const NameMangling::MangledName canonical_storage =
+					NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(*variable_node, decl_ptr->type_specifier_node());
+				if (!canonical_storage.empty()) {
+					resolved.storage_name = static_cast<StringHandle>(canonical_storage);
+				}
+			} else if (symbol->is<DeclarationNode>() || symbol->is<VariableDeclarationNode>()) {
+				const NameMangling::MangledName canonical_storage = NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(*decl_ptr, decl_ptr->type_specifier_node());
+				if (!canonical_storage.empty()) {
+					resolved.storage_name = static_cast<StringHandle>(canonical_storage);
+				}
 			}
 		}
 		if (!resolved.storage_name.isValid()) {
-			resolved.storage_name = decl_ptr->has_mangled_name()
-										? decl_ptr->mangled_name_handle()
-										: gNamespaceRegistry.buildQualifiedIdentifier(ns_handle, name_handle);
+			if (explicit_mangled_name) {
+				resolved.storage_name = decl_ptr->mangled_name_handle();
+			} else if (c_linkage) {
+				resolved.storage_name = StringTable::getOrInternStringHandle(decl_ptr->identifier_token().value());
+			} else {
+				resolved.storage_name = gNamespaceRegistry.buildQualifiedIdentifier(ns_handle, name_handle);
+			}
 		}
 	}
 

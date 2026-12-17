@@ -135,7 +135,9 @@ public:
 	}
 
 	std::optional<OwnerId> primaryVariableTemplateOwner(TemplateDeclId id) const {
-		if (!id) return std::nullopt;
+		if (!id) {
+			return std::nullopt;
+		}
 		const auto found = keys_by_id_.find(id.value);
 		if (found == keys_by_id_.end() || found->second.kind != DeclarationKind::Variable) {
 			return std::nullopt;

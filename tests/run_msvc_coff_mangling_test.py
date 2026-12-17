@@ -53,7 +53,7 @@ def defined_data_symbols(nm, obj):
         if len(parts) != 3:
             continue
         _, kind, name = parts
-        if kind in {'B', 'D', 'R'} and name.startswith('?'):
+        if kind in {'B', 'D', 'R'}:
             symbols.append(name)
     return sorted(symbols)
 
@@ -235,6 +235,9 @@ def check_secondary_vtable_compatibility(command, nm, tmp):
 
 
 def check_anonymous_data_compatibility(command, nm, tmp):
+    # Ordinary namespace/global data uses canonical COFF names. Anonymous-namespace
+    # data still keeps the documented compatibility spelling until COFF anonymous
+    # owner identity and local binding are migrated.
     fixture = tmp / 'anonymous-data-compatibility.cpp'
     fixture.write_text(
         'namespace { int anon_value = 1; namespace { int nested_value = 2; } }\n'
@@ -259,8 +262,8 @@ def check_anonymous_data_compatibility(command, nm, tmp):
         '::::nested_value',
         '::anon_value',
         'named::::named_value',
-        'ordinary',
-        'ordinary_GLOBAL__N_1',
+        '?ordinary@@3HA',
+        '?ordinary_GLOBAL__N_1@@3HA',
     ]
     return compare(sorted(expected), sorted(symbols), 'anonymous namespace data (FlashCpp COFF control)')
 
