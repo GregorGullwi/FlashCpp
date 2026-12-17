@@ -699,13 +699,9 @@ ABI. Return statements read the published same-type constructor/selection result
 category. A returned parameter is not an elision candidate, so its constructor is selected with the
 [class.copy.elision]/3 rvalue-first phase for by-value parameters and the lvalue phase for reference
 parameters. Calls nested under member access, casts or subscripts and ternary arguments read the shared
-expression-type query, with casts using the published source category. Constexpr operand, member-call receiver
-and cast operand types are published in the pinned `SemanticExprInfo` arena and read through the semantic
-queries; no constexpr type query walks parser syntax. The narrow publication path resolves a qualified
-id-expression naming a non-static data member in an unevaluated operand, where no object expression exists.
-Template substitution has one explicit publication point that publishes a member-call receiver's type
-and value category into the pinned `SemanticExprInfo` arena; overload resolution and receiver rebinding
-consume that published result rather than walking the parser AST again.
+expression-type query, with casts using the published source category. A qualified id-expression naming
+a non-static data member in an unevaluated operand has no object expression and remains resolved through
+the qualified member declaration.
 
 Remaining gaps:
 
