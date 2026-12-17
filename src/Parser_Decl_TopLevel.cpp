@@ -296,7 +296,9 @@ ParseResult Parser::parse_top_level_node() {
 
 			ParseResult decl_result;
 			Linkage saved_linkage = current_linkage_;
+			const bool saved_direct_linkage_specification = direct_linkage_specification_declaration_;
 			current_linkage_ = linkage;
+			direct_linkage_specification_declaration_ = true;
 			if (peek() == "template"_tok) {
 				decl_result = parse_template_declaration();
 			} else {
@@ -304,6 +306,7 @@ ParseResult Parser::parse_top_level_node() {
 				decl_result = parse_declaration_or_function_definition();
 			}
 			current_linkage_ = saved_linkage;
+			direct_linkage_specification_declaration_ = saved_direct_linkage_specification;
 
 			if (decl_result.is_error()) {
 				return decl_result;
@@ -832,7 +835,9 @@ ParseResult Parser::parse_namespace() {
 					decl_result = parse_extern_block(linkage);
 				} else {
 					Linkage saved_linkage = current_linkage_;
+					const bool saved_direct_linkage_specification = direct_linkage_specification_declaration_;
 					current_linkage_ = linkage;
+					direct_linkage_specification_declaration_ = true;
 					if (peek() == "template"_tok) {
 						decl_result = parse_template_declaration();
 					} else {
@@ -840,6 +845,7 @@ ParseResult Parser::parse_namespace() {
 						decl_result = parse_declaration_or_function_definition();
 					}
 					current_linkage_ = saved_linkage;
+					direct_linkage_specification_declaration_ = saved_direct_linkage_specification;
 				}
 			} else if (peek() == "template"_tok) {
 				// extern template class allocator<char>; — explicit instantiation declaration

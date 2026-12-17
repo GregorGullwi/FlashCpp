@@ -566,6 +566,10 @@ private:
 	std::optional<StaticStorageAddress> resolveStaticStorageAddress(const ASTNode& node, ConstExpr::EvaluationContext& evaluation_context);
 	// Emitted storage symbol for a namespace-scope object or static member.
 	StringHandle resolveStaticStorageSymbol(std::string_view name);
+	// Emitted storage symbol for a resolved declaration symbol. Explicit asm
+	// names and C language linkage stay verbatim; other data declarations use
+	// their canonical namespace or static-member data symbol.
+	StringHandle resolveDeclarationStorageSymbol(const ASTNode& symbol);
 	ExprResult generateNumericLiteralIr(const NumericLiteralNode& numericLiteralNode);
 	ExprResult generateTypeConversion(const ExprResult& operands, TypeCategory fromType, TypeCategory toType, const Token& source_token);
 	// Variant that carries the sema cast kind. [conv.bool] is routed to the

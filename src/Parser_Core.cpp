@@ -795,6 +795,7 @@ std::size_t Parser::saveParserCursor() {
 	checkpoint.struct_parsing_context_count = struct_parsing_context_stack_.size();
 	checkpoint.current_function = current_function_;
 	checkpoint.linkage = current_linkage_;
+	checkpoint.direct_linkage_specification_declaration = direct_linkage_specification_declaration_;
 	checkpoint.class_template_pack_stack_count = class_template_pack_stack_.size();
 	checkpoint.lambda_capture_stack_count = lambda_capture_stack_.size();
 	checkpoint.calling_convention = last_calling_convention_;
@@ -891,7 +892,9 @@ void Parser::validateParserPublicationContexts(std::size_t handle, bool rollback
 			struct_parsing_context_stack_.size() != checkpoint.struct_parsing_context_count ||
 			class_template_pack_stack_.size() != checkpoint.class_template_pack_stack_count ||
 			lambda_capture_stack_.size() != checkpoint.lambda_capture_stack_count || current_function_ != checkpoint.current_function ||
-			current_linkage_ != checkpoint.linkage || last_calling_convention_ != checkpoint.calling_convention ||
+			current_linkage_ != checkpoint.linkage ||
+			direct_linkage_specification_declaration_ != checkpoint.direct_linkage_specification_declaration ||
+			last_calling_convention_ != checkpoint.calling_convention ||
 			!pending_args_match) {
 			throw InternalError("Parser: parse context changed before publication commit");
 		}
@@ -987,6 +990,7 @@ void Parser::rollbackParserPublication(std::size_t handle) {
 	}
 	current_function_ = checkpoint.current_function;
 	current_linkage_ = checkpoint.linkage;
+	direct_linkage_specification_declaration_ = checkpoint.direct_linkage_specification_declaration;
 	last_calling_convention_ = checkpoint.calling_convention;
 	pending_explicit_template_args_ = std::move(checkpoint.pending_explicit_template_args);
 }

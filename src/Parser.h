@@ -832,6 +832,9 @@ private:
 
 	// Track current linkage for extern "C" blocks
 	Linkage current_linkage_ = Linkage::None;
+	// True only while parsing the declaration directly following `extern "C"` or
+	// `extern "C++"` (not declarations inside an extern block).
+	bool direct_linkage_specification_declaration_ = false;
 
 	// Track last calling convention found in parse_type_and_name()
 	// This is used to communicate calling convention from type parsing to function declaration
@@ -1920,6 +1923,7 @@ private:
 		StringHandle member_function_context_top_name{};
 		NamespaceHandle struct_parsing_context_top_namespace{};
 		Linkage linkage = Linkage::None;
+		bool direct_linkage_specification_declaration = false;
 		size_t class_template_pack_stack_count = 0;
 		std::vector<ClassTemplatePackInfo> class_template_pack_stack_top;
 		size_t lambda_capture_stack_count = 0;

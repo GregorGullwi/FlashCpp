@@ -512,6 +512,40 @@ static size_t publishedArrayRank(const TypeSpecifierNode& type_node) {
 	return copyRequiredArrayExtents(requireFrontendContext().canonicalTypes(), type_node, storage).size();
 }
 
+StringHandle AstToIr::resolveDeclarationStorageSymbol(const ASTNode& symbol) {
+	if (symbol.is<FunctionDeclarationNode>()) {
+		const FunctionDeclarationNode& function = symbol.as<FunctionDeclarationNode>();
+		return StringTable::getOrInternStringHandle(
+			function.has_mangled_name() ? function.mangled_name() : generateMangledNameForCall(function, StringHandle{}, {}));
+	}
+	const DeclarationNode* declaration = get_decl_from_symbol(symbol);
+	if (declaration == nullptr) {
+		return {};
+	}
+	if (declaration->has_mangled_name()) {
+		return declaration->mangled_name_handle();
+	}
+	const VariableDeclarationNode* variable = symbol.get_if<VariableDeclarationNode>();
+	if (variable != nullptr && variable->linkage() == Linkage::C) {
+		return StringTable::getOrInternStringHandle(declaration->identifier_token().value());
+	}
+	if (variable != nullptr && variable->has_variable_template_identity()) {
+		const NameMangling::MangledName canonical =
+			NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(*variable, declaration->type_specifier_node());
+		if (!canonical.empty()) {
+			return static_cast<StringHandle>(canonical);
+		}
+	}
+	if (symbol.is<DeclarationNode>() || symbol.is<VariableDeclarationNode>()) {
+		const NameMangling::MangledName canonical =
+			NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(*declaration, declaration->type_specifier_node());
+		if (!canonical.empty()) {
+			return static_cast<StringHandle>(canonical);
+		}
+	}
+	return {};
+}
+
 StringHandle AstToIr::resolveStaticStorageSymbol(std::string_view name) {
 	// A function target is stored under its mangled symbol; an object under its
 	// (possibly namespace-mangled or static-member-qualified) variable name.
@@ -519,10 +553,11 @@ StringHandle AstToIr::resolveStaticStorageSymbol(std::string_view name) {
 	if (!symbol.has_value()) {
 		symbol = gSymbolTable.lookup(name);
 	}
-	if (symbol.has_value() && symbol->is<FunctionDeclarationNode>()) {
-		const FunctionDeclarationNode& function = symbol->as<FunctionDeclarationNode>();
-		return StringTable::getOrInternStringHandle(
-			function.has_mangled_name() ? function.mangled_name() : generateMangledNameForCall(function, StringHandle{}, {}));
+	if (symbol.has_value()) {
+		const StringHandle resolved = resolveDeclarationStorageSymbol(*symbol);
+		if (resolved.isValid()) {
+			return resolved;
+		}
 	}
 	const StringHandle simple_name_handle = StringTable::getOrInternStringHandle(name);
 	auto it = global_variable_names_.find(simple_name_handle);
@@ -564,9 +599,10 @@ std::optional<AstToIr::StaticStorageAddress> AstToIr::resolveStaticStorageAddres
 			return resolveStaticStorageAddress(*declaration.initializer(), evaluation_context);
 		}
 		StaticStorageAddress result;
-		result.symbol = declaring_node.has_mangled_name()
-			? StringTable::getOrInternStringHandle(declaring_node.mangled_name())
-			: resolveStaticStorageSymbol(identifier->name());
+		result.symbol = resolveDeclarationStorageSymbol(*symbol);
+		if (!result.symbol.isValid()) {
+			result.symbol = resolveStaticStorageSymbol(identifier->name());
+		}
 		result.is_array_object = sema_.declarationDenotesArrayObject(declaring_node);
 		return result;
 	}
@@ -616,9 +652,10 @@ std::optional<AstToIr::StaticStorageAddress> AstToIr::resolveStaticStorageAddres
 			return resolveStaticStorageAddress(*variable->initializer(), evaluation_context);
 		}
 		StaticStorageAddress result;
-		result.symbol = declaration->has_mangled_name()
-			? StringTable::getOrInternStringHandle(declaration->mangled_name())
-			: resolveStaticStorageSymbol(qualified->full_name());
+		result.symbol = resolveDeclarationStorageSymbol(*symbol);
+		if (!result.symbol.isValid()) {
+			result.symbol = resolveStaticStorageSymbol(qualified->full_name());
+		}
 		result.is_array_object = sema_.declarationDenotesArrayObject(*declaration);
 		return result;
 	}
@@ -800,20 +837,61 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 						canonical_var_name = static_cast<StringHandle>(canonical);
 					}
 				}
-			} else if (!c_language_linkage && decl.has_qualified_declarator_owner_id()) {
-				const TypeInfo* owner_info = NameMangling::tryFindTypeInfoForDataOwnerId(decl.qualified_declarator_owner_id());
-				const StructTypeInfo* owner_struct = owner_info != nullptr ? owner_info->getStructInfo() : nullptr;
-				const StringHandle member_name = decl.identifier_token().handle();
-				const StructStaticMember* member = owner_struct != nullptr ? owner_struct->findStaticMember(member_name) : nullptr;
-				if (owner_info != nullptr && member != nullptr) {
+			} else if (!c_language_linkage && (decl.has_qualified_declarator_owner_id() || decl.has_qualified_declarator_owner() || decl.has_mangled_name())) {
+				auto canonicalStaticMemberDefinitionName = [&](const TypeInfo* owner_info) -> StringHandle {
+					if (owner_info == nullptr) {
+						return {};
+					}
+					const StructTypeInfo* owner_struct = owner_info->getStructInfo();
+					if (owner_struct == nullptr && owner_info->type_index_.is_valid()) {
+						const TypeInfo* resolved_type = tryGetTypeInfo(owner_info->type_index_);
+						if (resolved_type != nullptr && resolved_type != owner_info && resolved_type->getStructInfo() != nullptr) {
+							owner_info = resolved_type;
+							owner_struct = resolved_type->getStructInfo();
+						}
+					}
+					if (owner_struct == nullptr) {
+						return {};
+					}
+					const StringHandle member_name = decl.identifier_token().handle();
+					const StructStaticMember* member = owner_struct->findStaticMember(member_name);
+					if (member == nullptr) {
+						return {};
+					}
 					StringBuilder expected_sb;
 					expected_sb.append(StringTable::getStringView(owner_info->name())).append("::"sv).append(StringTable::getStringView(member_name));
-					if (decl.mangled_name() == expected_sb.commit()) {
-						const NameMangling::MangledName canonical = NameMangling::tryGenerateCanonicalDataMemberSymbolName(
-							*owner_info, *member, NameMangling::tryGetStaticMemberDeclaredTypeSyntax(*member));
-						if (!canonical.empty()) {
-							canonical_var_name = static_cast<StringHandle>(canonical);
-						}
+					if (decl.mangled_name() != expected_sb.commit()) {
+						return {};
+					}
+					const NameMangling::MangledName canonical = NameMangling::tryGenerateCanonicalDataMemberSymbolName(
+						*owner_info, *member, NameMangling::tryGetStaticMemberDeclaredTypeSyntax(*member));
+					return canonical.empty() ? StringHandle{} : static_cast<StringHandle>(canonical);
+				};
+				auto findOwnerTypeBySpelling = [&](StringHandle owner_spelling) -> const TypeInfo* {
+					if (!owner_spelling.isValid()) {
+						return nullptr;
+					}
+					const auto owner_it = getTypesByNameMap().find(owner_spelling);
+					if (owner_it != getTypesByNameMap().end()) {
+						return owner_it->second;
+					}
+					return findTypeByName(owner_spelling);
+				};
+				if (decl.has_qualified_declarator_owner_id()) {
+					const TypeInfo* owner_info = NameMangling::tryFindTypeInfoForDataOwnerId(decl.qualified_declarator_owner_id());
+					canonical_var_name = canonicalStaticMemberDefinitionName(owner_info);
+				}
+				if (!canonical_var_name.isValid() && decl.has_qualified_declarator_owner()) {
+					const TypeInfo* owner_info = findOwnerTypeBySpelling(decl.qualified_declarator_owner());
+					canonical_var_name = canonicalStaticMemberDefinitionName(owner_info);
+				}
+				if (!canonical_var_name.isValid() && decl.has_mangled_name()) {
+					const std::string_view legacy_name = decl.mangled_name();
+					const size_t owner_separator = legacy_name.rfind("::");
+					if (owner_separator != std::string_view::npos) {
+						const TypeInfo* owner_info = findOwnerTypeBySpelling(
+							StringTable::getOrInternStringHandle(legacy_name.substr(0, owner_separator)));
+						canonical_var_name = canonicalStaticMemberDefinitionName(owner_info);
 					}
 				}
 			}
@@ -1931,14 +2009,13 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 					StringHandle reloc;
 					if (func_symbol.has_value() && func_symbol->is<FunctionDeclarationNode>()) {
 							// Direct function name: int (*fp)(int,int) = add;
-						const auto& func_decl = func_symbol->as<FunctionDeclarationNode>();
-						reloc = StringTable::getOrInternStringHandle(generateMangledNameForCall(func_decl, StringHandle{}, {}));
+						reloc = resolveDeclarationStorageSymbol(*func_symbol);
 						FLASH_LOG(Codegen, Debug, "Global function pointer '", decl.identifier_token().value(),
 								  "' initialized with function '", target_id.name(), "' -> '", StringTable::getStringView(reloc), "'");
 					} else {
 							// Possibly another global function pointer variable: int (*fp2)(int,int) = fp1;
-						auto it = global_func_ptr_reloc_map_.find(
-							StringTable::getOrInternStringHandle(target_id.name()));
+						const StringHandle target_key = resolveStaticStorageSymbol(target_id.name());
+						auto it = global_func_ptr_reloc_map_.find(target_key);
 						if (it != global_func_ptr_reloc_map_.end()) {
 							reloc = it->second;
 							FLASH_LOG(Codegen, Debug, "Global function pointer '", decl.identifier_token().value(),
@@ -2160,7 +2237,8 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 		// DLL at runtime — it must never allocate local storage, regardless of
 		// initializer presence (initializers on dllimport are semantically invalid).
 		const bool is_extern_only_declaration = node.linkage() == Linkage::DllImport ||
-			(node.storage_class() == StorageClass::Extern && !node.initializer());
+			(node.storage_class() == StorageClass::Extern && !node.initializer()) ||
+			(node.is_linkage_specification_declaration() && !node.initializer());
 		// A default-initialized static object is zero-initialized before any
 		// dynamic initialization. If its layout contains data-member-pointer
 		// subobjects, the all-zero .bss image is not that zero value: emit the

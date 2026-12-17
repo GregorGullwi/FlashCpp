@@ -1946,7 +1946,7 @@ void AstToIr::generateStaticMemberDeclarations() {
 							// For reference members, the initializer is an identifier whose address
 							// should be stored via a data relocation (like &x for int& ref = x)
 							if (static_member.reference_qualifier != ReferenceQualifier::None) {
-								StringHandle target_handle = StringTable::getOrInternStringHandle(id.name());
+								StringHandle target_handle = resolveStaticStorageSymbol(id.name());
 								op.reloc_target = target_handle;
 								// Zero-fill the slot; the linker fills the actual address
 								size_t byte_count = op.size_in_bits.value / 8;
@@ -2030,7 +2030,7 @@ void AstToIr::generateStaticMemberDeclarations() {
 									const auto& target_id = std::get<IdentifierNode>(inner);
 									FLASH_LOG(Codegen, Debug, "Processing &", target_id.name(), " initializer for static member '",
 											  qualified_name, "'");
-									StringHandle target_handle = target_id.getOrInternNameHandle();
+									StringHandle target_handle = resolveStaticStorageSymbol(target_id.name());
 									op.reloc_target = target_handle;
 									// Zero-fill the pointer slot; the linker fills the actual address
 									size_t byte_count = op.size_in_bits.value / 8;
