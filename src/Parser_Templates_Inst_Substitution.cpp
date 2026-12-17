@@ -6311,8 +6311,7 @@ std::optional<ASTNode> Parser::try_instantiate_variable_template(
 	if (var_template.has_template_decl_id()) {
 		variable_template_primary = var_template.template_decl_id();
 		CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
-		const std::optional<OwnerId> primary_owner =
-			requireFrontendContext().templateDecls().primaryVariableTemplateOwner(variable_template_primary);
+		const std::optional<OwnerId> primary_owner = requireFrontendContext().templateDecls().primaryVariableTemplateOwner(variable_template_primary);
 		CanonicalTypeTransaction transaction(canonical_types);
 		bool owner_resolved = primary_owner.has_value();
 		TypeId owner_specialization{};
@@ -6328,8 +6327,7 @@ std::optional<ASTNode> Parser::try_instantiate_variable_template(
 			}
 		} else if (primary_owner.has_value() && isTemplateOwnedOwnerId(*primary_owner)) {
 			const TemplateDeclId owner_primary = templateDeclFromOwnerId(*primary_owner);
-			const std::optional<ASTNode> owner_pattern =
-				requireFrontendContext().templateDecls().primaryClassTemplatePattern(owner_primary);
+			const std::optional<ASTNode> owner_pattern = requireFrontendContext().templateDecls().primaryClassTemplatePattern(owner_primary);
 			if (owner_pattern.has_value() && owner_pattern->is<TemplateClassDeclarationNode>() && outer_binding != nullptr) {
 				const TemplateParameterNode* params = nullptr;
 				const auto& owner_params = owner_pattern->as<TemplateClassDeclarationNode>().template_parameters();

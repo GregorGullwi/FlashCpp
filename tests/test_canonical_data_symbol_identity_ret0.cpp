@@ -1,9 +1,10 @@
 // Namespace data, static data members and variable templates encode from
 // published owner, declaration and argument identity. The two scopes declare
-// the same-spelled namespace variables and variable templates in opposite
-// declaration order with mixed native widths, structs, templates and aliases.
-// Writes through alias-owned addresses and direct names must observe one
-// symbol within a scope while staying isolated from the other scope.
+// the same-spelled namespace variables and variable templates with reversed
+// declaration groups (where C++ dependencies allow) and mixed native widths,
+// structs, templates and aliases. Writes through alias-owned addresses and
+// direct names must observe one symbol within a scope while staying isolated
+// from the other scope.
 
 namespace forward_scope {
 struct Payload {
@@ -148,53 +149,20 @@ int mutate_and_check() {
 }
 
 namespace reverse_scope {
-struct Payload {
-	long long wide;
-	short narrow;
-};
-
-int plain_int = 21;
-long long plain_wide = 22;
-Payload plain_payload = {23, 24};
-
-struct ReversePlainOwner {
-	static int small;
-	static long long wide;
-	static Payload payload;
-};
-
-int ReversePlainOwner::small = 25;
-long long ReversePlainOwner::wide = 26;
-Payload ReversePlainOwner::payload = {27, 28};
-
+// Declaration groups are ordered in reverse of forward_scope where C++
+// dependencies allow, so both parse-order directions must produce the same
+// canonical identities.
 template <class T>
-struct ReverseTag {
-	T value;
+struct ReverseVault {
+	template <class U>
+	static constexpr U member = U(37);
 };
 
 template <class T>
-struct ReverseBox {
-	static int value;
-};
+using VaultAlias = ReverseVault<T>;
 
 template <class T>
-int ReverseBox<T>::value = 23;
-
-template <class T>
-struct ReverseWideHolder {
-	static long long wide;
-};
-
-template <class T>
-long long ReverseWideHolder<T>::wide = 30;
-
-template <class T>
-struct ReversePayloadHolder {
-	static Payload payload;
-};
-
-template <class T>
-Payload ReversePayloadHolder<T>::payload = {31, 32};
+long long counter = 35;
 
 template <class T>
 struct ReverseOuter {
@@ -209,22 +177,58 @@ template <class U>
 int ReverseOuter<T>::Inner<U>::small = 33;
 
 template <class T>
+struct ReverseBox {
+	static int value;
+};
+
+template <class T>
+int ReverseBox<T>::value = 23;
+
+template <class T>
+struct ReverseTag {
+	T value;
+};
+
+template <class T>
 using BoxAlias = ReverseBox<T>;
 
 template <class U>
 using EarlyInner = typename ReverseOuter<int>::template Inner<U>;
 
-template <class T>
-long long counter = 35;
-
-template <class T>
-struct ReverseVault {
-	template <class U>
-	static constexpr U member = U(37);
+struct Payload {
+	long long wide;
+	short narrow;
 };
 
 template <class T>
-using VaultAlias = ReverseVault<T>;
+struct ReversePayloadHolder {
+	static Payload payload;
+};
+
+template <class T>
+Payload ReversePayloadHolder<T>::payload = {31, 32};
+
+template <class T>
+struct ReverseWideHolder {
+	static long long wide;
+};
+
+template <class T>
+long long ReverseWideHolder<T>::wide = 30;
+
+struct ReversePlainOwner {
+	static int small;
+	static long long wide;
+	static Payload payload;
+};
+
+int ReversePlainOwner::small = 25;
+long long ReversePlainOwner::wide = 26;
+Payload ReversePlainOwner::payload = {27, 28};
+
+int plain_int = 21;
+long long plain_wide = 22;
+Payload plain_payload = {23, 24};
 
 long long *counter_address() { return &reverse_scope::counter<reverse_scope::Payload>; }
 int *reverse_box_int_address() { return &ReverseBox<int>::value; }

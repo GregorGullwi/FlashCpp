@@ -1061,7 +1061,7 @@ ParseResult Parser::parse_variable_declaration() {
 	bool is_constexpr = specs.is_constexpr();
 	bool is_constinit = specs.is_constinit();
 	StorageClass storage_class = specs.storage_class;
-	Linkage linkage = specs.linkage;
+	Linkage linkage = current_linkage_ != Linkage::None ? current_linkage_ : specs.linkage;
 
 	// Parse the type specifier and identifier (name)
 	ParseResult type_and_name_result = parse_type_and_name(specs.cv_qualifier);

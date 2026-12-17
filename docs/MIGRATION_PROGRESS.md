@@ -306,23 +306,30 @@ exception metadata distinguishes named namespace-scope enums.
 
 COFF and Itanium namespace/global variables, static data members, and variable
 templates encode from published declaration, owner, declared-type, and
-converted-template-argument identity. Namespace and nested namespace chains,
-plain and class-template owners, alias-owned and unmaterialized-owner shapes,
-scalars of multiple native widths, records, pointers, references, arrays,
-function pointers, and member pointers all use the canonical encoders. Variable
-templates publish their primary declaration and canonical specialization,
-including template-type arguments and owner specializations; MSVC data encoding
-uses the storage/access kind, then applies the data-object trailing qualifier
-and pointer/reference/member-pointer and array rules. Unpublishable shapes fail
-closed to the compatibility path.
+converted-template-argument identity. Explicit asm names and C language linkage
+keep their direct symbol names instead of entering C++ data mangling. Namespace
+and nested namespace chains, plain and class-template owners, alias-owned and
+unmaterialized-owner shapes, scalars of multiple native widths, records,
+pointers, references, qualified and multidimensional arrays, pointer-to-array
+data, function pointers, and member pointers all use the canonical encoders.
+Variable templates publish their primary declaration and canonical
+specialization, including template-type arguments and owner specializations;
+MSVC data encoding uses the storage/access kind, then applies the data-object
+trailing qualifier and pointer/reference/member-pointer and array rules with
+qualification carried on canonical array elements. Unpublishable shapes fail
+closed to the compatibility path; both the MSVC and Itanium data entry points
+convert encoder `InternalError` failures into an empty compatibility result.
 
-The COFF corpus pins forward and reversed declaration orders in
-`tests/abi_coff/data_symbols*`; the Itanium corpus
-`tests/run_abi_data_symbol_mangling_test.sh` checks both orders byte-for-byte
-against clang. `tests/test_canonical_data_symbol_identity_ret0.cpp` exercises
-mixed widths, records, aliases, static members, and variable templates at
-runtime across two scopes and verifies writes through alias-owned addresses and
-cross-scope isolation.
+The COFF corpus pins forward and dependency-preserving reversed declaration
+groups in `tests/abi_coff/data_symbols*`; the Itanium corpus
+`tests/run_abi_data_symbol_mangling_test.sh` checks the same two orders
+byte-for-byte against clang, including `extern "C"` and explicit asm data.
+`tests/test_canonical_data_symbol_identity_ret0.cpp` exercises mixed widths,
+records, aliases, static members, and variable templates at runtime across two
+scopes with reversed declaration groups and verifies writes through
+alias-owned addresses and cross-scope isolation. The explicit-name and
+same-arity owner-order regressions pin direct C/asm symbols and reversed
+specialization materialization.
 
 ### Itanium template owners and arguments
 

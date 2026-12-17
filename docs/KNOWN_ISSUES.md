@@ -1510,9 +1510,10 @@ Gate 1 remains open on these active gaps:
   Shapes that still keep compatibility spellings or `$hash` recovery are
   variable-template template-template arguments; non-type arguments whose
   canonical value is floating, structural, or lacks an encodable address; and
-  owners or declared types that fail canonical publication. COFF
-  anonymous-namespace data intentionally keeps its compatibility spelling until
-  COFF local-binding and anonymous-namespace identity are migrated.
+  owners or declared types that fail canonical publication. Ordinary COFF
+  namespace/global data uses canonical symbols; anonymous-namespace data
+  intentionally keeps its compatibility spelling until COFF local-binding and
+  anonymous-namespace identity are migrated.
 - Itanium free-function templates still fall back to `$hash` spellings for
   constrained and template-template parameters, static and trailing-return
   shapes, dependent `Box<T>`-style parameter or return types, non-null object,

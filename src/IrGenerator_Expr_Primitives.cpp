@@ -1221,19 +1221,25 @@ ExprResult AstToIr::generateIdentifierIr(const ExpressionNode& exprNode, const I
 		}
 	}
 
-	// Global/namespace storage resolved through a using-declaration or
-	// directive still uses the declaration's canonical data symbol.
+	// Global/namespace storage keeps explicit asm/C-linkage symbols first;
+	// otherwise using-declarations and directives resolve to the declaration's
+	// canonical data symbol.
 	if (symbol.has_value() && is_global) {
 		const DeclarationNode* global_decl = get_decl_from_symbol(*symbol);
-		if (const VariableDeclarationNode* global_variable = symbol->get_if<VariableDeclarationNode>();
-			global_variable != nullptr && global_variable->has_variable_template_identity()) {
+		const VariableDeclarationNode* global_variable = symbol->get_if<VariableDeclarationNode>();
+		const bool explicit_mangled_name = global_decl != nullptr && global_decl->has_mangled_name();
+		const bool c_linkage = global_variable != nullptr && global_variable->linkage() == Linkage::C;
+		if (explicit_mangled_name) {
+			resolved_qualified_name = global_decl->mangled_name_handle();
+		} else if (c_linkage) {
+			resolved_qualified_name = StringTable::getOrInternStringHandle(global_decl->identifier_token().value());
+		} else if (global_variable != nullptr && global_variable->has_variable_template_identity()) {
 			const NameMangling::MangledName canonical = NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(
 				*global_variable, global_variable->declaration().type_specifier_node());
 			if (!canonical.empty()) {
 				resolved_qualified_name = static_cast<StringHandle>(canonical);
 			}
-		} else if (global_decl != nullptr && !global_decl->has_mangled_name() &&
-			(symbol->is<DeclarationNode>() || symbol->is<VariableDeclarationNode>())) {
+		} else if (global_decl != nullptr && (symbol->is<DeclarationNode>() || symbol->is<VariableDeclarationNode>())) {
 			const NameMangling::MangledName canonical = NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(*global_decl, global_decl->type_specifier_node());
 			if (!canonical.empty()) {
 				resolved_qualified_name = static_cast<StringHandle>(canonical);
@@ -2041,23 +2047,73 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 		if (struct_type_it != getTypesByNameMap().end()) {
 			const TypeInfo* accessed_type_info = struct_type_it->second;
 			// Template substitution can leave a qualified owner on a placeholder
-			// TypeInfo keyed by an unsubstituted decltype argument while the
-			// materialized struct specialization lives under its concrete key.
+			// TypeInfo while the materialized struct specialization lives under a
+			// concrete key. Match published canonical arguments; if the placeholder
+			// carries unresolved arguments only an unambiguous single candidate may
+			// stand in. Never select by type-table slot order.
 			if (!accessed_type_info->isStruct() && accessed_type_info->baseTemplateName().isValid()) {
 				const StringHandle base_name = accessed_type_info->baseTemplateName();
-				const size_t argument_count = accessed_type_info->templateArgs().size();
-				uint32_t best_index = std::numeric_limits<uint32_t>::max();
-				const TypeInfo* best_struct = nullptr;
+				const auto& placeholder_args = accessed_type_info->templateArgs();
+				auto matchesPublishedArguments = [&](const TypeInfo& candidate) {
+					if (!candidate.isStruct() || candidate.baseTemplateName() != base_name ||
+						candidate.templateArgs().size() != placeholder_args.size()) {
+						return false;
+					}
+					CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
+					CanonicalTypeTransaction transaction(canonical_types);
+					for (size_t index = 0; index < placeholder_args.size(); ++index) {
+						const TypeInfo::TemplateArgInfo& left = placeholder_args[index];
+						const TypeInfo::TemplateArgInfo& right = candidate.templateArgs()[index];
+						if (left.is_value || right.is_value || left.is_pack || right.is_pack ||
+							left.is_template_template_arg || right.is_template_template_arg) {
+							return false;
+						}
+						const std::optional<TypeSpecifierNode> left_syntax = makeTypeSpecifierFromTemplateArgInfo(left, Token{});
+						const std::optional<TypeSpecifierNode> right_syntax = makeTypeSpecifierFromTemplateArgInfo(right, Token{});
+						if (!left_syntax.has_value() || !right_syntax.has_value()) {
+							return false;
+						}
+						TypeSpecifierNode left_bound = *left_syntax;
+						TypeSpecifierNode right_bound = *right_syntax;
+						tryBindPublishedTypeEntity(left_bound);
+						tryBindPublishedTypeEntity(right_bound);
+						const CanonicalTypeImport left_import = importCanonicalType(canonical_types, left_bound);
+						const CanonicalTypeImport right_import = importCanonicalType(canonical_types, right_bound);
+						if (left_import.status != CanonicalTypeImportStatus::Supported || right_import.status != CanonicalTypeImportStatus::Supported ||
+							canonical_types.hasDependentTypeComponents(left_import.type) ||
+							canonical_types.hasDependentTypeComponents(right_import.type) || left_import.type != right_import.type) {
+							return false;
+						}
+					}
+					return true;
+				};
+				const TypeInfo* canonical_match = nullptr;
+				const TypeInfo* unique_struct = nullptr;
+				bool ambiguous_canonical_match = false;
+				const StructTypeInfo* canonical_match_struct = nullptr;
+				size_t struct_candidate_count = 0;
 				for (const auto& entry : getTypesByNameMap()) {
 					const TypeInfo* candidate = entry.second;
-					if (candidate != nullptr && candidate->isStruct() && candidate->baseTemplateName() == base_name &&
-						candidate->templateArgs().size() == argument_count && candidate->type_index_.index() < best_index) {
-						best_index = candidate->type_index_.index();
-						best_struct = candidate;
+					if (candidate == nullptr || !candidate->isStruct() || candidate->baseTemplateName() != base_name ||
+						candidate->templateArgs().size() != placeholder_args.size()) {
+						continue;
+					}
+					++struct_candidate_count;
+					unique_struct = candidate;
+					if (matchesPublishedArguments(*candidate)) {
+						const StructTypeInfo* info = candidate->getStructInfo();
+						if (canonical_match == nullptr) {
+							canonical_match = candidate;
+							canonical_match_struct = info;
+						} else if (info != canonical_match_struct) {
+							ambiguous_canonical_match = true;
+						}
 					}
 				}
-				if (best_struct != nullptr) {
-					accessed_type_info = best_struct;
+				if (!ambiguous_canonical_match && canonical_match != nullptr) {
+					accessed_type_info = canonical_match;
+				} else if (!ambiguous_canonical_match && struct_candidate_count == 1) {
+					accessed_type_info = unique_struct;
 				}
 			}
 			const StructTypeInfo* struct_info = accessed_type_info->isStruct()
@@ -2398,21 +2454,22 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 			op.result.ir_type = toIrType(type_node.type());
 			op.result.size_in_bits = SizeInBits{static_cast<int>(size_bits)};
 			op.result.value = result_temp;
-			const NameMangling::MangledName canonical_global = [&]() {
-				if (const VariableDeclarationNode* variable_node = found_symbol->get_if<VariableDeclarationNode>();
-					variable_node != nullptr && variable_node->has_variable_template_identity()) {
-					return NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(*variable_node, type_node);
-				}
-				return NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(decl_node, type_node);
-			}();
-			if (!canonical_global.empty()) {
-				op.global_name = static_cast<StringHandle>(canonical_global);
-			} else if (decl_node.has_mangled_name()) {
+			const VariableDeclarationNode* variable_node = found_symbol->get_if<VariableDeclarationNode>();
+			const bool c_linkage = variable_node != nullptr && variable_node->linkage() == Linkage::C;
+			if (decl_node.has_mangled_name()) {
 				op.global_name = decl_node.mangled_name_handle();
+			} else if (c_linkage) {
+				op.global_name = StringTable::getOrInternStringHandle(decl_node.identifier_token().value());
 			} else {
-				op.global_name = gNamespaceRegistry.buildQualifiedIdentifier(
-					qualifiedIdNode.namespace_handle(),
-					StringTable::getOrInternStringHandle(qualifiedIdNode.name()));
+				const NameMangling::MangledName canonical_global = variable_node != nullptr && variable_node->has_variable_template_identity()
+					? NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(*variable_node, type_node)
+					: NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(decl_node, type_node);
+				if (!canonical_global.empty()) {
+					op.global_name = static_cast<StringHandle>(canonical_global);
+				} else {
+					op.global_name = gNamespaceRegistry.buildQualifiedIdentifier(
+						qualifiedIdNode.namespace_handle(), StringTable::getOrInternStringHandle(qualifiedIdNode.name()));
+				}
 			}
 			op.is_array = is_array_type;
 			StringHandle saved_global_name = op.global_name;
@@ -2450,17 +2507,20 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 		op.result.ir_type = toIrType(type_node.type());
 		op.result.size_in_bits = SizeInBits{static_cast<int>(size_bits)};
 		op.result.value = result_temp;
-		const NameMangling::MangledName canonical_global = var_decl_node.has_variable_template_identity()
-			? NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(var_decl_node, type_node)
-			: NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(decl_node, type_node);
-		if (!canonical_global.empty()) {
-			op.global_name = static_cast<StringHandle>(canonical_global);
-		} else if (decl_node.has_mangled_name()) {
+		if (decl_node.has_mangled_name()) {
 			op.global_name = decl_node.mangled_name_handle();
+		} else if (var_decl_node.linkage() == Linkage::C) {
+			op.global_name = StringTable::getOrInternStringHandle(decl_node.identifier_token().value());
 		} else {
-			op.global_name = gNamespaceRegistry.buildQualifiedIdentifier(
-				qualifiedIdNode.namespace_handle(),
-				StringTable::getOrInternStringHandle(qualifiedIdNode.name()));
+			const NameMangling::MangledName canonical_global = var_decl_node.has_variable_template_identity()
+				? NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(var_decl_node, type_node)
+				: NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(decl_node, type_node);
+			if (!canonical_global.empty()) {
+				op.global_name = static_cast<StringHandle>(canonical_global);
+			} else {
+				op.global_name = gNamespaceRegistry.buildQualifiedIdentifier(
+					qualifiedIdNode.namespace_handle(), StringTable::getOrInternStringHandle(qualifiedIdNode.name()));
+			}
 		}
 		op.is_array = is_array_type;
 		StringHandle saved_global_name = op.global_name;
