@@ -318,24 +318,30 @@ pointers, references, qualified and multidimensional arrays, pointer-to-array
 data, function pointers, and member pointers all use the canonical encoders.
 Variable templates publish their primary declaration and canonical
 specialization, including template-type arguments, template-template arguments
-resolved to a published class-template primary under its declared namespace or
-plain class owner (template-owned primaries stay fail closed), and owner
-specializations; the plain-class-owner encoder branch is covered at the
-resolver/encoder level only because the parser currently aborts on that source
-shape, see [known issues](KNOWN_ISSUES.md#member-class-template-argument-triggers-a-parser-fatal-error). MSVC data encoding uses the
-storage/access kind, then applies the data-object trailing qualifier and
-pointer/reference/member-pointer and array rules with qualification carried on
-canonical array elements. Both encoders consume canonical template-template
-links: Itanium writes the template name with the same substitution candidates
-as a template-id prefix, and MSVC writes the template name with the declaration
-tag. Unpublishable shapes fail closed to the compatibility path; both the MSVC
-and Itanium data entry points convert encoder `InternalError` failures into an
+resolved to a published class-template or alias-template primary under its
+declared namespace or plain class owner (template-owned primaries and aliases
+stay fail closed), and owner specializations. Verified Clang/MSVC ABI behavior
+mangles an alias template-template argument with the alias template name (MSVC
+prefixes `$$Y`), not the aliased class-template primary; GCC canonicalizes to
+the target. The canonical argument link therefore stores the published alias
+`TemplateDeclId` and both encoders emit the published alias declaration name;
+plain-class member class-template and member alias-template arguments now parse
+and publish through the same owner/declaration identity path. MSVC data
+encoding uses the storage/access kind, then applies the data-object trailing
+qualifier and pointer/reference/member-pointer and array rules with
+qualification carried on canonical array elements. Both encoders consume
+canonical template-template links: Itanium writes the template name with the
+same substitution candidates as a template-id prefix, and MSVC writes the
+template name with the declaration tag (`$$Y` for alias templates).
+Unpublishable shapes fail closed to the compatibility path; both the MSVC and
+Itanium data entry points convert encoder `InternalError` failures into an
 empty compatibility result.
 
 The COFF corpus pins forward and dependency-preserving reversed declaration
 groups in `tests/abi_coff/data_symbols*`, including namespace/global/member
-variable templates whose template-template arguments select same-named wrapper
-templates from different scopes and mixed native widths and records; the
+variable templates whose template-template arguments select same-named class
+and alias templates from different scopes, alias-to-specialization arguments,
+plain-class member alias arguments, and mixed native widths and records; the
 Itanium corpus `tests/run_abi_data_symbol_mangling_test.sh` checks the same two
 orders byte-for-byte against clang, including `extern "C"` and explicit asm
 data. `tests/test_canonical_data_symbol_identity_ret0.cpp` exercises mixed
@@ -346,9 +352,14 @@ alias-owned addresses and cross-scope isolation.
 same-spelled wrapper templates in reversed declaration and use orders,
 global-versus-namespace unqualified selection, member variable templates and
 class-template-owned variable templates, and rejects pointer aliasing between
-distinct specializations. The explicit-name and same-arity owner-order
-regressions pin direct C/asm symbols and reversed specialization
-materialization.
+distinct specializations.
+`tests/test_canonical_alias_template_template_arg_ret0.cpp` covers same-named
+alias template-template arguments across two scopes with reversed declaration
+and use orders, alias targets of different widths and records, alias-to-
+specialization arguments, plain-class member alias arguments, distinct alias
+and target addresses, and member variable templates. The explicit-name and
+same-arity owner-order regressions pin direct C/asm symbols and reversed
+specialization materialization.
 
 ### Itanium template owners and arguments
 

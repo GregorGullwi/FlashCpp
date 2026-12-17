@@ -218,11 +218,13 @@ def check_guards():
     resolver_body = shared_clean[resolver_start:shared_clean.index("\n}", resolver_start)]
     if "gTemplateRegistry" in resolver_body or "lookupTemplate(" in resolver_body:
         raise RuntimeError("template-template argument resolution must not use spelling-keyed registry lookup")
-    for required in ("findPrimaryClassTemplate(", "verifyPublishedPrimaryClassTemplateDecl(", "tryGetPublishedClassOwnerIdForTemplateArgument("):
+    for required in ("findPrimaryClassTemplate(", "findPrimaryAliasTemplate(", "verifyPublishedPrimaryClassTemplateDecl(",
+                     "verifyPublishedPrimaryAliasTemplateDecl(", "tryGetPublishedClassOwnerIdForTemplateArgument("):
         if required not in resolver_body:
             raise RuntimeError("template-template argument resolution lost published owner resolution: " + required)
-    if "return published.has_value() ? verifyPublishedPrimaryClassTemplateDecl(*published) : std::nullopt;" not in resolver_body:
-        raise RuntimeError("template-template argument resolution must verify the anchored published pattern")
+    if (resolver_body.count("verifyPublishedPrimaryClassTemplateDecl(*published)") < 2 or
+            resolver_body.count("verifyPublishedPrimaryAliasTemplateDecl(*published)") < 2):
+        raise RuntimeError("template-template argument resolution must verify the anchored published class and alias patterns")
     specifiers_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_TypeSpecifiers.cpp"))
     collect_body = function_body(specifiers_source, "std::optional<ClassTemplateArgSpecs> collectClassTemplateArgSpecs(")
     collect_normalized = re.sub(r"\s+", " ", collect_body)

@@ -2355,6 +2355,7 @@ private:
 	std::optional<TemplateArgumentVector> parse_explicit_template_arguments(
 		const TemplateNameLookupResult& template_lookup,
 		TemplateAstNodeVector* out_type_nodes);
+	std::optional<StringHandle> tryConsumePublishedTemplateTemplateArgumentName(Token& resolved_token);
 	void classifyExplicitTemplateArgumentsAgainstParameters(
 		std::span<const TemplateParameterNode> target_template_params,
 		TemplateArgumentVector& template_args,
