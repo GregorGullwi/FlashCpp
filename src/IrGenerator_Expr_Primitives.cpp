@@ -1221,6 +1221,26 @@ ExprResult AstToIr::generateIdentifierIr(const ExpressionNode& exprNode, const I
 		}
 	}
 
+	// Global/namespace storage resolved through a using-declaration or
+	// directive still uses the declaration's canonical data symbol.
+	if (symbol.has_value() && is_global) {
+		const DeclarationNode* global_decl = get_decl_from_symbol(*symbol);
+		if (const VariableDeclarationNode* global_variable = symbol->get_if<VariableDeclarationNode>();
+			global_variable != nullptr && global_variable->has_variable_template_identity()) {
+			const NameMangling::MangledName canonical = NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(
+				*global_variable, global_variable->declaration().type_specifier_node());
+			if (!canonical.empty()) {
+				resolved_qualified_name = static_cast<StringHandle>(canonical);
+			}
+		} else if (global_decl != nullptr && !global_decl->has_mangled_name() &&
+			(symbol->is<DeclarationNode>() || symbol->is<VariableDeclarationNode>())) {
+			const NameMangling::MangledName canonical = NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(*global_decl, global_decl->type_specifier_node());
+			if (!canonical.empty()) {
+				resolved_qualified_name = static_cast<StringHandle>(canonical);
+			}
+		}
+	}
+
 		// Only check if it's a member variable if NOT found in symbol tables
 		// This gives priority to parameters and local variables over member variables
 		// Skip this for [*this] lambdas - they need to access through __copy_this instead
@@ -1276,9 +1296,11 @@ ExprResult AstToIr::generateIdentifierIr(const ExpressionNode& exprNode, const I
 				const StructStaticMember* static_member = struct_info->findStaticMember(var_name_str);
 				if (static_member) {
 						// This is a static member access - generate GlobalLoad IR
-						// Static members are stored as globals with qualified names
-						// Note: Namespaces are already included in current_struct_name_ via mangling
-					auto qualified_name = StringTable::getOrInternStringHandle(StringBuilder().append(current_struct_name_).append("::"sv).append(var_name_str));
+					const NameMangling::MangledName canonical_static_name =
+						NameMangling::tryGenerateCanonicalDataMemberSymbolName(*struct_info, *static_member);
+					auto qualified_name = canonical_static_name.empty()
+						? StringTable::getOrInternStringHandle(StringBuilder().append(current_struct_name_).append("::"sv).append(var_name_str))
+						: static_cast<StringHandle>(canonical_static_name);
 
 					int member_size_bits = static_cast<int>(static_member->size * 8);
 					if (member_size_bits == 0) {
@@ -1393,12 +1415,15 @@ ExprResult AstToIr::generateIdentifierIr(const ExpressionNode& exprNode, const I
 			}
 
 			if (unique_match.has_value()) {
-				StringHandle qualified_name = StringTable::getOrInternStringHandle(
-					StringBuilder()
-						.append(StringTable::getStringView(unique_match->owner_type->name()))
-						.append("::")
-						.append(identifierNode.name())
-						.commit());
+				const NameMangling::MangledName canonical_static_name = NameMangling::tryGenerateCanonicalDataMemberSymbolName(
+					*unique_match->owner_type, *unique_match->static_member, NameMangling::tryGetStaticMemberDeclaredTypeSyntax(*unique_match->static_member));
+				StringHandle qualified_name;
+				if (!canonical_static_name.empty()) {
+					qualified_name = static_cast<StringHandle>(canonical_static_name);
+				} else {
+					qualified_name = StringTable::getOrInternStringHandle(StringBuilder()
+						.append(StringTable::getStringView(unique_match->owner_type->name())).append("::").append(identifierNode.name()).commit());
+				}
 				int member_size_bits = static_cast<int>(unique_match->static_member->size * 8);
 				if (member_size_bits == 0) {
 					member_size_bits = queryConcreteAliasResolvedStaticMemberSizeBits(*unique_match->static_member);
@@ -2015,6 +2040,26 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 
 		if (struct_type_it != getTypesByNameMap().end()) {
 			const TypeInfo* accessed_type_info = struct_type_it->second;
+			// Template substitution can leave a qualified owner on a placeholder
+			// TypeInfo keyed by an unsubstituted decltype argument while the
+			// materialized struct specialization lives under its concrete key.
+			if (!accessed_type_info->isStruct() && accessed_type_info->baseTemplateName().isValid()) {
+				const StringHandle base_name = accessed_type_info->baseTemplateName();
+				const size_t argument_count = accessed_type_info->templateArgs().size();
+				uint32_t best_index = std::numeric_limits<uint32_t>::max();
+				const TypeInfo* best_struct = nullptr;
+				for (const auto& entry : getTypesByNameMap()) {
+					const TypeInfo* candidate = entry.second;
+					if (candidate != nullptr && candidate->isStruct() && candidate->baseTemplateName() == base_name &&
+						candidate->templateArgs().size() == argument_count && candidate->type_index_.index() < best_index) {
+						best_index = candidate->type_index_.index();
+						best_struct = candidate;
+					}
+				}
+				if (best_struct != nullptr) {
+					accessed_type_info = best_struct;
+				}
+			}
 			const StructTypeInfo* struct_info = accessed_type_info->isStruct()
 				? accessed_type_info->getStructInfo()
 				: nullptr;
@@ -2167,8 +2212,11 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 					if (qsm_size_bits == 0) {
 						qsm_size_bits = queryConcreteAliasResolvedStaticMemberSizeBits(*static_member);
 					}
-					const StringHandle qualified_static_name =
-						StringTable::getOrInternStringHandle(StringBuilder().append(qualified_struct_name).append("::"sv).append(qualifiedIdNode.name()));
+					const NameMangling::MangledName canonical_static_name =
+						NameMangling::tryGenerateCanonicalDataMemberSymbolName(*owner_struct, *static_member);
+					const StringHandle qualified_static_name = canonical_static_name.empty()
+						? StringTable::getOrInternStringHandle(StringBuilder().append(qualified_struct_name).append("::"sv).append(qualifiedIdNode.name()))
+						: static_cast<StringHandle>(canonical_static_name);
 					// An aggregate static object is named by its address; a scalar
 					// GlobalLoad would truncate it before a member access can use
 					// the complete layout.
@@ -2350,7 +2398,16 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 			op.result.ir_type = toIrType(type_node.type());
 			op.result.size_in_bits = SizeInBits{static_cast<int>(size_bits)};
 			op.result.value = result_temp;
-			if (decl_node.has_mangled_name()) {
+			const NameMangling::MangledName canonical_global = [&]() {
+				if (const VariableDeclarationNode* variable_node = found_symbol->get_if<VariableDeclarationNode>();
+					variable_node != nullptr && variable_node->has_variable_template_identity()) {
+					return NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(*variable_node, type_node);
+				}
+				return NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(decl_node, type_node);
+			}();
+			if (!canonical_global.empty()) {
+				op.global_name = static_cast<StringHandle>(canonical_global);
+			} else if (decl_node.has_mangled_name()) {
 				op.global_name = decl_node.mangled_name_handle();
 			} else {
 				op.global_name = gNamespaceRegistry.buildQualifiedIdentifier(
@@ -2393,7 +2450,12 @@ ExprResult AstToIr::generateQualifiedIdentifierIr(const QualifiedIdentifierNode&
 		op.result.ir_type = toIrType(type_node.type());
 		op.result.size_in_bits = SizeInBits{static_cast<int>(size_bits)};
 		op.result.value = result_temp;
-		if (decl_node.has_mangled_name()) {
+		const NameMangling::MangledName canonical_global = var_decl_node.has_variable_template_identity()
+			? NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(var_decl_node, type_node)
+			: NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(decl_node, type_node);
+		if (!canonical_global.empty()) {
+			op.global_name = static_cast<StringHandle>(canonical_global);
+		} else if (decl_node.has_mangled_name()) {
 			op.global_name = decl_node.mangled_name_handle();
 		} else {
 			op.global_name = gNamespaceRegistry.buildQualifiedIdentifier(

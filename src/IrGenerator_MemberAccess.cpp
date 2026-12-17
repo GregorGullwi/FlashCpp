@@ -1458,10 +1458,16 @@ bool AstToIr::validateAndSetupIdentifierMemberAccess(
 						StringTable::getOrInternStringHandle(object_name));
 					if (static_member && owner_struct && is_struct_type(static_member->type_index.category())) {
 						// Found: set up for member access on a struct-typed static member.
-						// Use the qualified global name so codegen can resolve it.
-						StringBuilder qname_builder;
-						StringHandle qualified_name = StringTable::getOrInternStringHandle(
-							qname_builder.append(owner_struct->getName()).append("::"sv).append(object_name).commit());
+						// Use the canonical global name when publishable so codegen can resolve it.
+						const NameMangling::MangledName canonical_name =
+							NameMangling::tryGenerateCanonicalDataMemberSymbolName(*owner_struct, *static_member);
+						StringHandle qualified_name;
+						if (!canonical_name.empty()) {
+							qualified_name = static_cast<StringHandle>(canonical_name);
+						} else {
+							StringBuilder qname_builder;
+							qualified_name = StringTable::getOrInternStringHandle(qname_builder.append(owner_struct->getName()).append("::"sv).append(object_name).commit());
+						}
 						FLASH_LOG(Codegen, Debug, "Resolved unqualified static member '", object_name,
 							"' to global '", StringTable::getStringView(qualified_name), "'");
 						base_object = qualified_name;
@@ -2099,13 +2105,20 @@ ExprResult AstToIr::generateMemberAccessIr(const MemberAccessNode& memberAccessN
 		}
 
 		// This is a static member! Access it via GlobalLoad instead of MemberLoad
-		// Static members are accessed using qualified names (OwnerClassName::memberName)
-		// Use the owner_struct name, not the current struct, to get the correct qualified name
-		StringBuilder qualified_name_sb;
-		qualified_name_sb.append(StringTable::getStringView(owner_struct->getName()));
-		qualified_name_sb.append("::"sv);
-		qualified_name_sb.append(member_name);
-		std::string_view qualified_name = qualified_name_sb.commit();
+		// Static members use the canonical owner and declaration identity when it
+		// is publishable; legacy spellings remain only for compatibility shapes.
+		const NameMangling::MangledName canonical_static_name =
+			NameMangling::tryGenerateCanonicalDataMemberSymbolName(*owner_struct, *static_member);
+		std::string_view qualified_name;
+		if (!canonical_static_name.empty()) {
+			qualified_name = canonical_static_name.view();
+		} else {
+			StringBuilder qualified_name_sb;
+			qualified_name_sb.append(StringTable::getStringView(owner_struct->getName()));
+			qualified_name_sb.append("::"sv);
+			qualified_name_sb.append(member_name);
+			qualified_name = qualified_name_sb.commit();
+		}
 
 		FLASH_LOG(Codegen, Debug, "Static member access: ", member_name, " in struct ", struct_name_handle, " owned by ", owner_struct->getName(), " -> qualified_name: ", qualified_name);
 

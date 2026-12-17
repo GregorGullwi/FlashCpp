@@ -134,6 +134,15 @@ public:
 		return findPrimary(owner, name, DeclarationKind::Variable, 0u);
 	}
 
+	std::optional<OwnerId> primaryVariableTemplateOwner(TemplateDeclId id) const {
+		if (!id) return std::nullopt;
+		const auto found = keys_by_id_.find(id.value);
+		if (found == keys_by_id_.end() || found->second.kind != DeclarationKind::Variable) {
+			return std::nullopt;
+		}
+		return OwnerId{found->second.owner_value};
+	}
+
 	// signature_index discriminates free function-template overloads under the
 	// same OwnerId + name. Callers assign indices by structural signature shape.
 	TemplateDeclId publishPrimaryFunctionTemplate(

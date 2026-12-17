@@ -6287,6 +6287,85 @@ std::optional<ASTNode> Parser::try_instantiate_variable_template(
 		return existing_instantiation;
 	}
 
+	auto importVariableDeclaredType = [&](const ASTNode& type_node, bool is_constexpr_decl) -> TypeId {
+		if (!type_node.is<TypeSpecifierNode>()) {
+			return {};
+		}
+		CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
+		CanonicalTypeTransaction transaction(canonical_types);
+		TypeSpecifierNode bound = type_node.as<TypeSpecifierNode>();
+		tryBindPublishedTypeEntity(bound);
+		const CanonicalTypeImport imported = importCanonicalType(canonical_types, bound);
+		if (imported.status != CanonicalTypeImportStatus::Supported || canonical_types.hasDependentTypeComponents(imported.type)) {
+			return {};
+		}
+		TypeId result = imported.type;
+		if (is_constexpr_decl) {
+			result = canonical_types.qualify(result, CVQualifier::Const);
+		}
+		transaction.commit();
+		return result;
+	};
+	TemplateDeclId variable_template_primary{};
+	TypeId variable_template_specialization{};
+	if (var_template.has_template_decl_id()) {
+		variable_template_primary = var_template.template_decl_id();
+		CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
+		const std::optional<OwnerId> primary_owner =
+			requireFrontendContext().templateDecls().primaryVariableTemplateOwner(variable_template_primary);
+		CanonicalTypeTransaction transaction(canonical_types);
+		bool owner_resolved = primary_owner.has_value();
+		TypeId owner_specialization{};
+		if (primary_owner.has_value() && isClassOwnedOwnerId(*primary_owner)) {
+			const TypeInfo* owner_info = tryFindTypeInfoByEntityId(classEntityFromOwnerId(*primary_owner));
+			const std::optional<TypeId> owner_type = owner_info != nullptr
+				? NameMangling::tryImportCanonicalDataOwner(canonical_types, *owner_info)
+				: std::nullopt;
+			if (owner_type.has_value()) {
+				owner_specialization = *owner_type;
+			} else {
+				owner_resolved = false;
+			}
+		} else if (primary_owner.has_value() && isTemplateOwnedOwnerId(*primary_owner)) {
+			const TemplateDeclId owner_primary = templateDeclFromOwnerId(*primary_owner);
+			const std::optional<ASTNode> owner_pattern =
+				requireFrontendContext().templateDecls().primaryClassTemplatePattern(owner_primary);
+			if (owner_pattern.has_value() && owner_pattern->is<TemplateClassDeclarationNode>() && outer_binding != nullptr) {
+				const TemplateParameterNode* params = nullptr;
+				const auto& owner_params = owner_pattern->as<TemplateClassDeclarationNode>().template_parameters();
+				const auto& outer_args = !outer_binding->all_args.empty() ? outer_binding->all_args : outer_binding->param_args;
+				params = owner_params.data();
+				if (outer_args.size() == owner_params.size() && params != nullptr) {
+					std::vector<TemplateTypeArg> owner_arguments(outer_args.begin(), outer_args.end());
+					bindClassTemplateValues(std::span<const TemplateParameterNode>(params, owner_params.size()), owner_arguments);
+					const std::optional<TypeId> owner_type = tryBuildCanonicalClassSpecializationKey(
+						canonical_types, owner_primary, std::span<const TemplateParameterNode>(params, owner_params.size()), owner_arguments, TypeId{});
+					if (owner_type.has_value()) {
+						owner_specialization = *owner_type;
+					} else {
+						owner_resolved = false;
+					}
+				} else {
+					owner_resolved = false;
+				}
+			} else {
+				owner_resolved = false;
+			}
+		}
+		if (owner_resolved) {
+			std::vector<TemplateTypeArg> canonical_args(filled_args.begin(), filled_args.end());
+			if (canonical_args.size() == template_params.size()) {
+				bindClassTemplateValues(std::span<const TemplateParameterNode>(template_params.data(), template_params.size()), canonical_args);
+				const std::optional<TypeId> specialization = tryBuildCanonicalClassSpecializationKey(canonical_types, variable_template_primary,
+					std::span<const TemplateParameterNode>(template_params.data(), template_params.size()), canonical_args, owner_specialization);
+				if (specialization.has_value()) {
+					transaction.commit();
+					variable_template_specialization = *specialization;
+				}
+			}
+		}
+	}
+
 	if (structural_match.has_value() && structural_match->node.is<TemplateVariableDeclarationNode>()) {
 		FLASH_LOG(Templates, Trace, "Found variable template partial specialization via structural match");
 		const TemplateVariableDeclarationNode& spec_template = structural_match->node.as<TemplateVariableDeclarationNode>();
@@ -6341,6 +6420,11 @@ std::optional<ASTNode> Parser::try_instantiate_variable_template(
 
 		auto var_decl_node = emplace_node<VariableDeclarationNode>(decl_node, init_expr, StorageClass::None);
 		var_decl_node.as<VariableDeclarationNode>().set_is_constexpr(true);
+		var_decl_node.as<VariableDeclarationNode>().set_access(spec_var_decl.access());
+		if (variable_template_primary && variable_template_specialization) {
+			const TypeId declared_type = importVariableDeclaredType(spec_type, spec_var_decl.is_constexpr());
+			var_decl_node.as<VariableDeclarationNode>().set_variable_template_identity(variable_template_primary, variable_template_specialization, declared_type);
+		}
 		setOuterTemplateBindingsFromParams(var_decl_node.as<VariableDeclarationNode>(), spec_params, converted_args);
 		gSymbolTable.insertGlobal(persistent_name, var_decl_node);
 		registerAndNormalizeLateMaterializedTopLevelNodeFront(var_decl_node);
@@ -6508,6 +6592,12 @@ std::optional<ASTNode> Parser::try_instantiate_variable_template(
 	// Mark as constexpr to match the template pattern
 	instantiated_var_decl.as<VariableDeclarationNode>().set_is_thread_local(orig_var_decl.is_thread_local());
 	instantiated_var_decl.as<VariableDeclarationNode>().set_is_constexpr(true);
+	instantiated_var_decl.as<VariableDeclarationNode>().set_access(orig_var_decl.access());
+	if (variable_template_primary && variable_template_specialization) {
+		const TypeId declared_type = importVariableDeclaredType(substituted_type, orig_var_decl.is_constexpr());
+		instantiated_var_decl.as<VariableDeclarationNode>().set_variable_template_identity(
+			variable_template_primary, variable_template_specialization, declared_type);
+	}
 	setOuterTemplateBindingsFromParams(instantiated_var_decl.as<VariableDeclarationNode>(), template_params, filled_args);
 
 	// Register the VariableDeclarationNode in symbol table (not just DeclarationNode)

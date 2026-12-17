@@ -1882,12 +1882,18 @@ void AstToIr::endStructDeclarationCodegen(const StructDeclarationNode& node) {
 					qualified_name_sb.append(StringTable::getStringView(type_info->name())).append("::").append(StringTable::getStringView(static_member.getName()));
 					std::string_view qualified_name = qualified_name_sb.commit();
 					StringHandle name_handle = StringTable::getOrInternStringHandle(qualified_name);
+					const NameMangling::MangledName canonical_symbol = NameMangling::tryGenerateCanonicalDataMemberSymbolName(
+						*type_info, static_member, NameMangling::tryGetStaticMemberDeclaredTypeSyntax(static_member));
+					const StringHandle emission_name = canonical_symbol.empty() ? name_handle : static_cast<StringHandle>(canonical_symbol);
+					if (emission_name != name_handle) {
+						global_variable_names_[name_handle] = emission_name;
+					}
 
 					// Skip if already emitted
-					if (emitted_static_members_.count(name_handle) > 0) {
+					if (emitted_static_members_.count(emission_name) > 0) {
 						continue;
 					}
-					emitted_static_members_.insert(name_handle);
+					emitted_static_members_.insert(emission_name);
 
 					GlobalVariableDeclOp op;
 					op.type_index = static_member.type_index;
@@ -1895,7 +1901,7 @@ void AstToIr::endStructDeclarationCodegen(const StructDeclarationNode& node) {
 						? GlobalDataBinding::TranslationUnitLocal
 						: GlobalDataBinding::External;
 					op.size_in_bits = SizeInBits{static_cast<int>(static_member.size * 8)};
-					op.var_name = name_handle;  // Phase 3: Now using StringHandle instead of string_view
+					op.var_name = emission_name;
 
 					// Check if static member has an initializer
 					op.is_initialized = static_member.initializer.has_value();

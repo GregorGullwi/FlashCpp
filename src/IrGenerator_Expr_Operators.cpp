@@ -345,17 +345,15 @@ AstToIr::GlobalStaticBindingInfo AstToIr::resolveGlobalOrStaticBinding(const Ide
 			return info;
 		}
 
-		const auto findStaticMemberInStruct = [&](StringHandle struct_name) -> const StructStaticMember* {
+		const auto findStaticMemberInStruct = [&](StringHandle struct_name) -> std::pair<const StructStaticMember*, const StructTypeInfo*> {
 			if (!struct_name.isValid()) {
-				return nullptr;
+				return {nullptr, nullptr};
 			}
-
 			auto struct_it = getTypesByNameMap().find(struct_name);
 			if (struct_it == getTypesByNameMap().end() || !struct_it->second || !struct_it->second->getStructInfo()) {
-				return nullptr;
+				return {nullptr, nullptr};
 			}
-
-			return struct_it->second->getStructInfo()->findStaticMember(identifier_handle);
+			return struct_it->second->getStructInfo()->findStaticMemberRecursive(identifier_handle);
 		};
 
 		const std::string_view resolved_name = info.store_name.view();
@@ -363,11 +361,13 @@ AstToIr::GlobalStaticBindingInfo AstToIr::resolveGlobalOrStaticBinding(const Ide
 		const StringHandle owner_name = (last_scope_pos == std::string_view::npos)
 											? StringHandle{}
 											: StringTable::getOrInternStringHandle(resolved_name.substr(0, last_scope_pos));
-		const StructStaticMember* static_member = findStaticMemberInStruct(owner_name);
+		auto static_member_match = findStaticMemberInStruct(owner_name);
+		const StructStaticMember* static_member = static_member_match.first;
+		const StructTypeInfo* static_member_owner = static_member_match.second;
 		const bool owner_matches_current_pattern =
 			current_struct_name_.isValid() && current_struct_name_ != owner_name &&
 			matchesPatternQualifiedName(current_struct_name_, owner_name);
-		if (!static_member && owner_matches_current_pattern) {
+		if (owner_matches_current_pattern) {
 #ifndef NDEBUG
 			const TypeInfo* current_struct_type = nullptr;
 			auto current_struct_it = getTypesByNameMap().find(current_struct_name_);
@@ -377,18 +377,28 @@ AstToIr::GlobalStaticBindingInfo AstToIr::resolveGlobalOrStaticBinding(const Ide
 			assert(current_struct_type && hasInstantiationBindings(current_struct_type) &&
 				   "Template-instantiated current struct missing InstantiationContext for static member resolution");
 #endif
-			static_member = findStaticMemberInStruct(current_struct_name_);
+			if (const auto current_match = findStaticMemberInStruct(current_struct_name_); current_match.first != nullptr) {
+				static_member = current_match.first;
+				static_member_owner = current_match.second;
+			}
 		}
 		// When a static member reference was resolved during template parsing against
 		// the pattern struct (e.g., "Outer::Inner::payload"), but we're generating
-		// code for the instantiated struct (e.g., "Outer$hash::Inner"), update the
-		// store_name to use the instantiated qualification.  This ensures the correct
-		// global symbol is referenced at link time.
+		// code for the instantiated struct (e.g., "Outer$hash::Inner"), the canonical
+		// owner supplies the same instantiated identity; retain the old spelling only
+		// as the fallback for unpublishable shapes.
 		if (static_member && owner_matches_current_pattern) {
 			std::string_view member_name_part = resolved_name.substr(last_scope_pos + 2);
 			StringBuilder sb;
 			info.store_name = StringTable::getOrInternStringHandle(
 				sb.append(current_struct_name_).append("::"sv).append(member_name_part).commit());
+		}
+		if (static_member && static_member_owner != nullptr) {
+			const NameMangling::MangledName canonical_static_name =
+				NameMangling::tryGenerateCanonicalDataMemberSymbolName(*static_member_owner, *static_member);
+			if (!canonical_static_name.empty()) {
+				info.store_name = static_cast<StringHandle>(canonical_static_name);
+			}
 		}
 		if (static_member) {
 			info.type_index = nativeTypeIndex(static_member->memberType());

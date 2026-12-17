@@ -70,3 +70,8 @@ jobs:
         env:
           CXX: clang++-18
         run: bash tests/run_itanium_anonymous_member_mangling_test.sh x64/Sharded/FlashCpp
+
+      - name: Itanium data-symbol ABI corpus
+        env:
+          CXX: clang++-18
+        run: bash tests/run_abi_data_symbol_mangling_test.sh x64/Sharded/FlashCpp

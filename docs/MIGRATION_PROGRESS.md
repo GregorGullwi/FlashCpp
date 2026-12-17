@@ -302,6 +302,28 @@ virtual bases when initializing the complete object. Windows C++ cleanup funclet
 preserve the unwinder's nonvolatile registers around destructor calls. COFF
 exception metadata distinguishes named namespace-scope enums.
 
+### Data symbols
+
+COFF and Itanium namespace/global variables, static data members, and variable
+templates encode from published declaration, owner, declared-type, and
+converted-template-argument identity. Namespace and nested namespace chains,
+plain and class-template owners, alias-owned and unmaterialized-owner shapes,
+scalars of multiple native widths, records, pointers, references, arrays,
+function pointers, and member pointers all use the canonical encoders. Variable
+templates publish their primary declaration and canonical specialization,
+including template-type arguments and owner specializations; MSVC data encoding
+uses the storage/access kind, then applies the data-object trailing qualifier
+and pointer/reference/member-pointer and array rules. Unpublishable shapes fail
+closed to the compatibility path.
+
+The COFF corpus pins forward and reversed declaration orders in
+`tests/abi_coff/data_symbols*`; the Itanium corpus
+`tests/run_abi_data_symbol_mangling_test.sh` checks both orders byte-for-byte
+against clang. `tests/test_canonical_data_symbol_identity_ret0.cpp` exercises
+mixed widths, records, aliases, static members, and variable templates at
+runtime across two scopes and verifies writes through alias-owned addresses and
+cross-scope isolation.
+
 ### Itanium template owners and arguments
 
 Member functions, including constructors, destructors and assignments, use

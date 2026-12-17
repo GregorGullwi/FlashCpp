@@ -786,8 +786,41 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 			// For static locals, mangle the name to include the function name
 			// Use StringBuilder to create a persistent string_view
 			// (string_view in GlobalVariableDeclOp would dangle if we used local std::string)
+		StringHandle canonical_var_name;
+		if (is_global && !is_static_local) {
+			if (!decl.has_mangled_name()) {
+				const NameMangling::MangledName variable_template_name =
+					NameMangling::tryGenerateCanonicalVariableTemplateDataSymbolName(node, type_node);
+				if (!variable_template_name.empty()) {
+					canonical_var_name = static_cast<StringHandle>(variable_template_name);
+				} else {
+					const NameMangling::MangledName canonical = NameMangling::tryGenerateCanonicalNamespaceDataSymbolName(decl, type_node);
+					if (!canonical.empty()) {
+						canonical_var_name = static_cast<StringHandle>(canonical);
+					}
+				}
+			} else if (decl.has_qualified_declarator_owner_id()) {
+				const TypeInfo* owner_info = NameMangling::tryFindTypeInfoForDataOwnerId(decl.qualified_declarator_owner_id());
+				const StructTypeInfo* owner_struct = owner_info != nullptr ? owner_info->getStructInfo() : nullptr;
+				const StringHandle member_name = decl.identifier_token().handle();
+				const StructStaticMember* member = owner_struct != nullptr ? owner_struct->findStaticMember(member_name) : nullptr;
+				if (owner_info != nullptr && member != nullptr) {
+					StringBuilder expected_sb;
+					expected_sb.append(StringTable::getStringView(owner_info->name())).append("::"sv).append(StringTable::getStringView(member_name));
+					if (decl.mangled_name() == expected_sb.commit()) {
+						const NameMangling::MangledName canonical = NameMangling::tryGenerateCanonicalDataMemberSymbolName(
+							*owner_info, *member, NameMangling::tryGetStaticMemberDeclaredTypeSyntax(*member));
+						if (!canonical.empty()) {
+							canonical_var_name = static_cast<StringHandle>(canonical);
+						}
+					}
+				}
+			}
+		}
 		StringBuilder sb;
-		if (decl.has_mangled_name()) {
+		if (canonical_var_name.isValid()) {
+			sb.append(StringTable::getStringView(canonical_var_name));
+		} else if (decl.has_mangled_name()) {
 			sb.append(decl.mangled_name());
 		} else if (is_static_local) {
 				// Use the mangled function name (per instantiation) to ensure uniqueness

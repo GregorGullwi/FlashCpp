@@ -672,6 +672,7 @@ ParseResult Parser::parse_member_variable_template(StructDeclarationNode& struct
 	// Set constexpr flag if present
 	var_decl_node.as<VariableDeclarationNode>().set_is_thread_local(is_thread_local);
 	var_decl_node.as<VariableDeclarationNode>().set_is_constexpr(is_constexpr);
+	var_decl_node.as<VariableDeclarationNode>().set_access(access);
 
 	// Create TemplateVariableDeclarationNode
 	auto template_var_node = emplace_node<TemplateVariableDeclarationNode>(
@@ -695,12 +696,13 @@ ParseResult Parser::parse_member_variable_template(StructDeclarationNode& struct
 	// spellings resolve through the owner chain instead of registry
 	// spelling keys, whose bare and enclosing-name keys conflate same-named
 	// members under different owners.
-	(void)tryPublishMemberPrimaryVariableTemplate(
-		struct_node,
-		template_var_node,
-		var_name_token.handle(),
-		active_template_decl_id_,
-		struct_parsing_context_stack_.size() == 1u);
+	if (!is_partial_specialization) {
+		if (const std::optional<TemplateDeclId> template_decl = tryPublishMemberPrimaryVariableTemplate(
+				struct_node, template_var_node, var_name_token.handle(), active_template_decl_id_, struct_parsing_context_stack_.size() == 1u);
+			template_decl.has_value()) {
+			template_var_node.as<TemplateVariableDeclarationNode>().set_template_decl_id(*template_decl);
+		}
+	}
 
 	FLASH_LOG_FORMAT(Parser, Info, "Registered member variable template: {}", StringTable::getStringView(qualified_name));
 
