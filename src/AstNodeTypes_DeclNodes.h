@@ -22,11 +22,12 @@ void journalLegacyAstOwnerRewrite(T& owner);
 namespace FlashCpp {
 struct StructuralClassValue;
 }
-struct StructTypeInfo;
 struct TypeInfo;
 struct TemplateEnvironment;
 void journalLegacyTypeInfoInPlaceMutation(TypeIndex index);
 void journalLegacyTypeInfoInPlaceMutation(const TypeInfo& row);
+struct StructTypeInfo;
+void journalLegacyStructTypeInfoMemberFunctionsMutation(StructTypeInfo& info);
 class TemplateParameterNode;
 class LambdaExpressionNode;
 const StructTypeInfo* tryGetStructTypeInfo(TypeIndex type_index);
@@ -452,6 +453,7 @@ struct StructTypeInfo {
 	// StringHandle overload for addMemberFunction - Phase 7A
 	void addMemberFunction(StringHandle function_name, ASTNode function_decl, AccessSpecifier access = AccessSpecifier::Public,
 						   bool is_virtual = false, bool is_pure_virtual = false, bool is_override = false, bool is_final_func = false) {
+		journalLegacyStructTypeInfoMemberFunctionsMutation(*this);
 		auto& func = member_functions.emplace_back(function_name, function_decl, access, false, false);
 		func.is_virtual = is_virtual;
 		func.is_pure_virtual = is_pure_virtual;
@@ -466,6 +468,7 @@ struct StructTypeInfo {
 		StringBuilder sb;
 		sb.append('~').append(StringTable::getStringView(getName()));
 		StringHandle dtor_name_handle = StringTable::getOrInternStringHandle(sb.commit());
+		journalLegacyStructTypeInfoMemberFunctionsMutation(*this);
 		auto& dtor = member_functions.emplace_back(dtor_name_handle, destructor_decl, access, false, true);
 		dtor.is_virtual = is_virtual;
 		propagateAstProperties(dtor);
@@ -476,6 +479,7 @@ struct StructTypeInfo {
 		StringBuilder sb;
 		sb.append("operator").append(overloadableOperatorToString(operator_kind));
 		StringHandle op_name_handle = StringTable::getOrInternStringHandle(sb.commit());
+		journalLegacyStructTypeInfoMemberFunctionsMutation(*this);
 		auto& func = member_functions.emplace_back(op_name_handle, function_decl, access, false, false, operator_kind);
 		func.is_virtual = is_virtual;
 		func.is_pure_virtual = is_pure_virtual;

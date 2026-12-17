@@ -1135,6 +1135,11 @@ struct LegacyTypeRegistryJournalFrame {
 	std::unordered_map<StringHandle, TypeInfo*, StringHash, StringEqual> names;
 	std::unordered_map<TypeCategory, const TypeInfo*> native_types;
 	std::vector<TypeInfoInPlaceSnapshot> in_place_rewrites;
+	struct StructMemberFunctionsSnapshot {
+		StructTypeInfo* owner = nullptr;
+		std::deque<StructMemberFunction> entries;
+	};
+	std::vector<StructMemberFunctionsSnapshot> struct_member_function_rewrites;
 
 	LegacyTypeRegistryJournalFrame() = default;
 	LegacyTypeRegistryJournalFrame(LegacyTypeRegistryJournalFrame&&) = delete;
@@ -1280,6 +1285,38 @@ void journalLegacyTypeInfoInPlaceMutation(const TypeInfo& row) {
 	journalLegacyTypeInfoInPlaceMutation(index);
 }
 
+void journalLegacyStructTypeInfoMemberFunctionsMutation(StructTypeInfo& info) {
+	if (gLegacyTypeRegistryJournal.empty()) {
+		return;
+	}
+	size_t info_index = gStructTypeInfos.size();
+	for (size_t index = 0; index < gStructTypeInfos.size(); ++index) {
+		if (&gStructTypeInfos[index] == &info) {
+			info_index = index;
+			break;
+		}
+	}
+	if (info_index == gStructTypeInfos.size()) {
+		return;
+	}
+	for (LegacyTypeRegistryJournalFrame& frame : gLegacyTypeRegistryJournal) {
+		if (info_index >= frame.struct_type_info_count) {
+			continue;
+		}
+		bool already_captured = false;
+		for (const LegacyTypeRegistryJournalFrame::StructMemberFunctionsSnapshot& snapshot : frame.struct_member_function_rewrites) {
+			if (snapshot.owner == &info) {
+				already_captured = true;
+				break;
+			}
+		}
+		if (!already_captured) {
+			frame.struct_member_function_rewrites.push_back(
+				LegacyTypeRegistryJournalFrame::StructMemberFunctionsSnapshot{&info, info.member_functions});
+		}
+	}
+}
+
 LegacyTypeRegistryJournalMark beginLegacyTypeRegistryJournal() {
 	gLegacyTypeRegistryJournal.emplace_back();
 	LegacyTypeRegistryJournalFrame& frame = gLegacyTypeRegistryJournal.back();
@@ -1327,6 +1364,24 @@ void rollbackLegacyTypeRegistryJournal(LegacyTypeRegistryJournalMark mark) {
 	for (auto it = frame.in_place_rewrites.rbegin(); it != frame.in_place_rewrites.rend(); ++it) {
 		restoreTypeInfoInPlaceSnapshot(std::move(*it));
 	}
+	for (auto it = frame.struct_member_function_rewrites.rbegin(); it != frame.struct_member_function_rewrites.rend(); ++it) {
+		if (it->owner == nullptr) {
+			continue;
+		}
+		// member_functions is a deque so existing element addresses stay stable;
+		// restore entries in place instead of replacing the deque on rollback.
+		auto& current = it->owner->member_functions;
+		while (current.size() > it->entries.size()) {
+			current.pop_back();
+		}
+		for (size_t index = 0; index < current.size(); ++index) {
+			current[index] = std::move(it->entries[index]);
+		}
+		for (size_t index = current.size(); index < it->entries.size(); ++index) {
+			current.push_back(std::move(it->entries[index]));
+		}
+	}
+	frame.struct_member_function_rewrites.clear();
 	// Cold records created by the discarded rows are unreachable once those
 	// rows are gone, unless an in-place rewrite left a surviving reference into
 	// them. Keep the new range in that case rather than dangling or fabricating
@@ -2651,6 +2706,7 @@ void StructTypeInfo::addConstructor(ASTNode constructor_decl, AccessSpecifier ac
 	if (own_type_index_.has_value()) {
 		declaration.set_owning_type_index(*own_type_index_);
 	}
+	journalLegacyStructTypeInfoMemberFunctionsMutation(*this);
 	auto& ctor = member_functions.emplace_back(getName(), constructor_decl, access, true, false);
 	propagateAstProperties(ctor);
 }

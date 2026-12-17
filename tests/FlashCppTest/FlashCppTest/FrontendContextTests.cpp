@@ -194,6 +194,216 @@ TEST_SUITE("FrontendContext") {
 		CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == 22);
 	}
 
+	TEST_CASE("Failed lazy member template signature queries roll back partial probe state") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"template<class T> struct S { template<class U> int f(U) requires (requires(U u) { u.missing(); }) { return 0; } }; "
+			"void* p = &S<int>::template f<long long>; int main() { return 0; }";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const ASTNode* initializer = nullptr;
+		for (const ASTNode& root : fixture.parser.get_nodes()) {
+			if (!root.is<VariableDeclarationNode>()) {
+				continue;
+			}
+			const auto& declaration = root.as<VariableDeclarationNode>();
+			if (declaration.declaration().identifier_token().value() == "p" && declaration.initializer().has_value()) {
+				initializer = &*declaration.initializer();
+				break;
+			}
+		}
+		REQUIRE(initializer != nullptr);
+		const size_t frontend_diagnostics_before = context.diagnostics().diagnostics().size();
+		const size_t parser_diagnostics_before = fixture.parser.diagnostics().diagnostics().size();
+		const FrontendTelemetrySnapshot before = context.telemetrySnapshot();
+		const size_t slot_mark = fixture.semantic_analysis.expressionSlotJournalMark();
+		const size_t result_count = context.semanticExpressionResults().size();
+		for (int probe = 0; probe < 2; ++probe) {
+			const std::optional<TypeSpecifierNode> address_type = fixture.parser.get_expression_type(*initializer);
+			CHECK_FALSE(address_type.has_value());
+			const FrontendTelemetrySnapshot after = context.telemetrySnapshot();
+			CHECK(after.syntax_objects == before.syntax_objects);
+			CHECK(after.declaration_records == before.declaration_records);
+			CHECK(after.entity_records == before.entity_records);
+			CHECK(after.canonical_type_records == before.canonical_type_records);
+			CHECK(after.dependent_expression_records == before.dependent_expression_records);
+			CHECK(after.template_declaration_records == before.template_declaration_records);
+			CHECK(after.semantic_expression_result_records == before.semantic_expression_result_records);
+			CHECK(context.semanticExpressionResults().size() == result_count);
+			CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == slot_mark);
+			CHECK(context.diagnostics().diagnostics().size() == frontend_diagnostics_before);
+			CHECK(fixture.parser.diagnostics().diagnostics().size() == parser_diagnostics_before);
+		}
+	}
+
+	TEST_CASE("Failed constructor-template probes roll back repeated candidate state") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"struct Box { int value; template<class T> Box(T*, typename T::type) : value(1) {} };";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const TypeInfo* type_info = findTypeByName(StringTable::getOrInternStringHandle("Box"));
+		REQUIRE(type_info != nullptr);
+		const StructTypeInfo* struct_info = type_info->getStructInfo();
+		REQUIRE(struct_info != nullptr);
+		TypeSpecifierNode int_type(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+		TypeSpecifierNode pointer_type = int_type;
+		pointer_type.add_pointer_level(CVQualifier::None);
+		TypeSpecifierNode argument_types[2] = {pointer_type, int_type};
+		const size_t frontend_diagnostics_before = context.diagnostics().diagnostics().size();
+		const size_t parser_diagnostics_before = fixture.parser.diagnostics().diagnostics().size();
+		const FrontendTelemetrySnapshot before = context.telemetrySnapshot();
+		const size_t slot_mark = fixture.semantic_analysis.expressionSlotJournalMark();
+		for (int probe = 0; probe < 3; ++probe) {
+			bool ambiguous = true;
+			const ConstructorDeclarationNode* result = fixture.parser.materializeMatchingConstructorTemplate(
+				struct_info->name, *struct_info, std::span<const TypeSpecifierNode>(argument_types, 2), nullptr, ambiguous);
+			CHECK(result == nullptr);
+			CHECK_FALSE(ambiguous);
+			const FrontendTelemetrySnapshot after = context.telemetrySnapshot();
+			CHECK(after.syntax_objects == before.syntax_objects);
+			CHECK(after.declaration_records == before.declaration_records);
+			CHECK(after.entity_records == before.entity_records);
+			CHECK(after.canonical_type_records == before.canonical_type_records);
+			CHECK(after.dependent_expression_records == before.dependent_expression_records);
+			CHECK(after.template_declaration_records == before.template_declaration_records);
+			CHECK(context.semanticExpressionResults().size() == before.semantic_expression_result_records);
+			CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == slot_mark);
+			CHECK(context.diagnostics().diagnostics().size() == frontend_diagnostics_before);
+			CHECK(fixture.parser.diagnostics().diagnostics().size() == parser_diagnostics_before);
+		}
+	}
+
+	TEST_CASE("Successful constructor-template probes commit provisionally and reuse specializations") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"struct Box { int value; template<class T> Box(T v) : value(42) {} };";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const TypeInfo* type_info = findTypeByName(StringTable::getOrInternStringHandle("Box"));
+		REQUIRE(type_info != nullptr);
+		const StructTypeInfo* struct_info = type_info->getStructInfo();
+		REQUIRE(struct_info != nullptr);
+		const size_t initial_member_count = struct_info->member_functions.size();
+		TypeSpecifierNode int_type(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+		const size_t frontend_diagnostics_before = context.diagnostics().diagnostics().size();
+		const size_t parser_diagnostics_before = fixture.parser.diagnostics().diagnostics().size();
+		const FrontendTelemetrySnapshot before = context.telemetrySnapshot();
+		FrontendTelemetrySnapshot after_first;
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			bool ambiguous = false;
+			const ConstructorDeclarationNode* materialized = fixture.parser.materializeMatchingConstructorTemplate(
+				struct_info->name, *struct_info, std::span<const TypeSpecifierNode>(&int_type, 1), nullptr, ambiguous);
+			REQUIRE(materialized != nullptr);
+			CHECK_FALSE(ambiguous);
+			CHECK(materialized->is_materialized());
+			after_first = context.telemetrySnapshot();
+			CHECK(after_first.syntax_objects > before.syntax_objects);
+			CHECK(after_first.declaration_records >= before.declaration_records);
+			const ConstructorDeclarationNode* reused = fixture.parser.materializeMatchingConstructorTemplate(
+				struct_info->name, *struct_info, std::span<const TypeSpecifierNode>(&int_type, 1), nullptr, ambiguous);
+			CHECK(reused == materialized);
+			const FrontendTelemetrySnapshot after_second = context.telemetrySnapshot();
+			CHECK(after_second.syntax_objects == after_first.syntax_objects);
+			CHECK(after_second.declaration_records == after_first.declaration_records);
+			CHECK(after_second.canonical_type_records == after_first.canonical_type_records);
+		});
+		const FrontendTelemetrySnapshot after_rollback = context.telemetrySnapshot();
+		CHECK(after_rollback.syntax_objects == before.syntax_objects);
+		CHECK(after_rollback.declaration_records == before.declaration_records);
+		CHECK(after_rollback.entity_records == before.entity_records);
+		CHECK(after_rollback.canonical_type_records == before.canonical_type_records);
+		CHECK(struct_info->member_functions.size() == initial_member_count);
+		CHECK(context.diagnostics().diagnostics().size() == frontend_diagnostics_before);
+		CHECK(fixture.parser.diagnostics().diagnostics().size() == parser_diagnostics_before);
+	}
+
+	TEST_CASE("Repeated member-template overload shape probes do not accumulate state") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"struct S { template<class T> int f(T v) { return 1; } template<class T> int f(T* p) { return 2; } };";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		TypeSpecifierNode pointer_type(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+		pointer_type.add_pointer_level(CVQualifier::None);
+		const size_t frontend_diagnostics_before = context.diagnostics().diagnostics().size();
+		const size_t parser_diagnostics_before = fixture.parser.diagnostics().diagnostics().size();
+		const std::optional<ASTNode> first = template_engine.tryInstantiateMemberFunctionTemplate(
+			"S", "f", std::span<const TypeSpecifierNode>(&pointer_type, 1));
+		REQUIRE(first.has_value());
+		const FrontendTelemetrySnapshot after_first = context.telemetrySnapshot();
+		const size_t slot_mark = fixture.semantic_analysis.expressionSlotJournalMark();
+		const size_t results_after_first = context.semanticExpressionResults().size();
+		for (int probe = 0; probe < 2; ++probe) {
+			const std::optional<ASTNode> repeated = template_engine.tryInstantiateMemberFunctionTemplate(
+				"S", "f", std::span<const TypeSpecifierNode>(&pointer_type, 1));
+			CHECK(repeated.has_value());
+			const FrontendTelemetrySnapshot after_repeat = context.telemetrySnapshot();
+			CHECK(after_repeat.syntax_objects == after_first.syntax_objects);
+			CHECK(after_repeat.declaration_records == after_first.declaration_records);
+			CHECK(after_repeat.entity_records == after_first.entity_records);
+			CHECK(after_repeat.canonical_type_records == after_first.canonical_type_records);
+			CHECK(after_repeat.dependent_expression_records == after_first.dependent_expression_records);
+			CHECK(after_repeat.template_declaration_records == after_first.template_declaration_records);
+			CHECK(context.semanticExpressionResults().size() == results_after_first);
+			CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == slot_mark);
+			CHECK(context.diagnostics().diagnostics().size() == frontend_diagnostics_before);
+			CHECK(fixture.parser.diagnostics().diagnostics().size() == parser_diagnostics_before);
+		}
+	}
+
 	TEST_CASE("Constexpr evaluation handles a manually built 64-level binary expression") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();

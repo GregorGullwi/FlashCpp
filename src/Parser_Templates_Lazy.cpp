@@ -656,6 +656,7 @@ std::optional<ASTNode> Parser::instantiateLazyMemberFunction(
 							member_func.function_decl) != lazy_info.registry_key) {
 						continue;
 					}
+					journalLegacyStructTypeInfoMemberFunctionsMutation(*struct_info);
 					member_func.function_decl = new_ctor_node;
 					replaced_lazy_stub = true;
 					break;
@@ -1263,6 +1264,7 @@ std::optional<ASTNode> Parser::instantiateLazyMemberFunction(
 						lazy_info.identity.instantiated_owner_name,
 						member_func.function_decl) == lazy_info.registry_key) {
 					// Replace with the instantiated function
+					journalLegacyStructTypeInfoMemberFunctionsMutation(*struct_info);
 					member_func.function_decl = new_func_node;
 					FLASH_LOG(Templates, Trace, "Updated StructTypeInfo with instantiated function body");
 					break;

@@ -1235,101 +1235,124 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 	};
 
 	if (viable.size() > 1) {
-		TemplateAstNodeVector shape_overloads;
-		TemplateVector<size_t, 4> shape_candidate_indices;
-		shape_overloads.reserve(viable.size());
-		shape_candidate_indices.reserve(viable.size());
-		for (size_t i = 0; i < viable.size(); ++i) {
-			const CandidateResult& candidate = viable[i];
-			StringHandle shape_key_qualified_name = candidate.lookup_name;
-			if (template_candidates.size() > 1) {
-				StringBuilder discriminated_sb;
-				discriminated_sb.append(candidate.lookup_name.view())
-					.append("$ol")
-					.append(static_cast<uint64_t>(candidate.overload_index));
-				shape_key_qualified_name = StringTable::getOrInternStringHandle(discriminated_sb);
-			}
-			auto shape_key = FlashCpp::makeInstantiationKey(shape_key_qualified_name, candidate.template_args);
-			if (auto existing_inst = gTemplateRegistry.getInstantiation(shape_key);
-				existing_inst.has_value() && existing_inst->is<FunctionDeclarationNode>()) {
-				concretize_shape_params(
-					existing_inst->as<FunctionDeclarationNode>(),
-					*candidate.template_node,
-					candidate.lookup_name,
-					candidate.template_args);
-				shape_overloads.push_back(*existing_inst);
-				shape_candidate_indices.push_back(i);
-				continue;
-			}
-			auto shape_node = instantiate_member_function_template_core(
-				StringTable::getStringView(
-					getMemberTemplateOwnerName(
+		auto select_shape_overload = [&]() -> bool {
+			TemplateAstNodeVector shape_overloads;
+			TemplateVector<size_t, 4> shape_candidate_indices;
+			shape_overloads.reserve(viable.size());
+			shape_candidate_indices.reserve(viable.size());
+			for (size_t i = 0; i < viable.size(); ++i) {
+				const CandidateResult& candidate = viable[i];
+				StringHandle shape_key_qualified_name = candidate.lookup_name;
+				if (template_candidates.size() > 1) {
+					StringBuilder discriminated_sb;
+					discriminated_sb.append(candidate.lookup_name.view())
+						.append("$ol")
+						.append(static_cast<uint64_t>(candidate.overload_index));
+					shape_key_qualified_name = StringTable::getOrInternStringHandle(discriminated_sb);
+				}
+				auto shape_key = FlashCpp::makeInstantiationKey(shape_key_qualified_name, candidate.template_args);
+				if (auto existing_inst = gTemplateRegistry.getInstantiation(shape_key);
+					existing_inst.has_value() && existing_inst->is<FunctionDeclarationNode>()) {
+					concretize_shape_params(
+						existing_inst->as<FunctionDeclarationNode>(),
+						*candidate.template_node,
 						candidate.lookup_name,
-						candidate.template_node)),
-				member_name,
-				candidate.lookup_name,
-				shape_key_qualified_name,
-				*candidate.template_node,
-				candidate.template_args,
-				shape_key,
-				arg_types,
-				false);
-			if (shape_node.has_value() && shape_node->is<FunctionDeclarationNode>()) {
-				concretize_shape_params(
-					shape_node->as<FunctionDeclarationNode>(),
-					*candidate.template_node,
+						candidate.template_args);
+					shape_overloads.push_back(*existing_inst);
+					shape_candidate_indices.push_back(i);
+					continue;
+				}
+				auto shape_node = instantiate_member_function_template_core(
+					StringTable::getStringView(
+						getMemberTemplateOwnerName(
+							candidate.lookup_name,
+							candidate.template_node)),
+					member_name,
 					candidate.lookup_name,
-					candidate.template_args);
-				shape_overloads.push_back(*shape_node);
-				shape_candidate_indices.push_back(i);
+					shape_key_qualified_name,
+					*candidate.template_node,
+					candidate.template_args,
+					shape_key,
+					arg_types,
+					false);
+				if (shape_node.has_value() && shape_node->is<FunctionDeclarationNode>()) {
+					concretize_shape_params(
+						shape_node->as<FunctionDeclarationNode>(),
+						*candidate.template_node,
+						candidate.lookup_name,
+						candidate.template_args);
+					shape_overloads.push_back(*shape_node);
+					shape_candidate_indices.push_back(i);
+				}
 			}
-		}
-		if (shape_overloads.size() > 1) {
-			auto resolution = resolve_overload_with_argument_nodes(
-				shape_overloads,
-				arg_types,
-				std::span<const ASTNode>{});
-			if (resolution.has_match &&
-				!resolution.is_ambiguous &&
-				resolution.selected_overload != nullptr) {
-				for (size_t i = 0; i < shape_overloads.size(); ++i) {
-					if (resolution.selected_overload != &shape_overloads[i]) {
-						continue;
-					}
-					const size_t selected_idx = shape_candidate_indices[i];
-					bool prefer_selected = true;
-					for (size_t j = 0; j < shape_overloads.size(); ++j) {
-						if (shape_candidate_indices[j] != best_idx) {
+			if (shape_overloads.size() > 1) {
+				auto resolution = resolve_overload_with_argument_nodes(
+					shape_overloads,
+					arg_types,
+					std::span<const ASTNode>{});
+				if (resolution.has_match &&
+					!resolution.is_ambiguous &&
+					resolution.selected_overload != nullptr) {
+					for (size_t i = 0; i < shape_overloads.size(); ++i) {
+						if (resolution.selected_overload != &shape_overloads[i]) {
 							continue;
 						}
-						const ArgumentConversionInfoVector selected_infos = buildShapeConversionInfos(shape_overloads[i]);
-						const ArgumentConversionInfoVector best_infos = buildShapeConversionInfos(shape_overloads[j]);
-						const ConversionInfoComparison comparison = compareConversionInfoLists(arg_types, selected_infos, best_infos);
-						const bool conversion_tie = !comparison.lhs_is_better && !comparison.lhs_is_worse;
-						prefer_selected = (comparison.lhs_is_better && !comparison.lhs_is_worse) || (conversion_tie && viable[selected_idx].specificity >= best_specificity);
+						const size_t selected_idx = shape_candidate_indices[i];
+						bool prefer_selected = true;
+						for (size_t j = 0; j < shape_overloads.size(); ++j) {
+							if (shape_candidate_indices[j] != best_idx) {
+								continue;
+							}
+							const ArgumentConversionInfoVector selected_infos = buildShapeConversionInfos(shape_overloads[i]);
+							const ArgumentConversionInfoVector best_infos = buildShapeConversionInfos(shape_overloads[j]);
+							const ConversionInfoComparison comparison = compareConversionInfoLists(arg_types, selected_infos, best_infos);
+							const bool conversion_tie = !comparison.lhs_is_better && !comparison.lhs_is_worse;
+							prefer_selected =
+								(comparison.lhs_is_better && !comparison.lhs_is_worse) ||
+								(conversion_tie && viable[selected_idx].specificity >= best_specificity);
+							break;
+						}
+						if (prefer_selected) {
+							best_idx = selected_idx;
+						}
 						break;
 					}
-					if (prefer_selected) {
-						best_idx = selected_idx;
+				} else if (resolution.is_ambiguous) {
+					bool constrained_ambiguous = false;
+					const std::optional<size_t> ranked = rankConstrainedTie(constrained_ambiguous);
+					if (constrained_ambiguous) {
+						if (is_ambiguous != nullptr) {
+							*is_ambiguous = true;
+						}
+						return false;
 					}
-					break;
-				}
-			} else if (resolution.is_ambiguous) {
-				bool constrained_ambiguous = false;
-				const std::optional<size_t> ranked = rankConstrainedTie(constrained_ambiguous);
-				if (constrained_ambiguous) {
-					if (is_ambiguous != nullptr) {
-						*is_ambiguous = true;
+					if (ranked.has_value()) {
+						best_idx = *ranked;
 					}
-					return std::nullopt;
 				}
-				if (ranked.has_value()) {
-					best_idx = *ranked;
-				}
+			}
+			return true;
+		};
+		FrontendContext* context = frontendContext();
+		if (context == nullptr) {
+			if (!select_shape_overload()) {
+				return std::nullopt;
+			}
+		} else {
+			// Shape-only candidates exist only to rank the viable overloads.
+			// Their instantiated parameter shells must not survive selection as
+			// roots, declarations, or type state after the probe commits.
+			ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+			FrontendScratchTransaction transaction = context->beginScratchTransaction();
+			ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+			const bool keep_selection = select_shape_overload();
+			checkpoint_suppression.suppress();
+			transaction.rollback();
+			if (!keep_selection) {
+				return std::nullopt;
 			}
 		}
 	}
-
 	const CandidateResult& best = viable[best_idx];
 	const StringHandle best_owner_name =
 		getMemberTemplateOwnerName(best.lookup_name, best.template_node);
@@ -1669,12 +1692,14 @@ const ConstructorDeclarationNode* Parser::materializeMatchingConstructorTemplate
 		return nullptr;
 	};
 
+	bool attached_existing_ctor = false;
 	auto attachInstantiatedCtor = [&](const ConstructorDeclarationNode& source_ctor, ASTNode instantiated_node) -> const ConstructorDeclarationNode* {
 		if (!instantiated_node.is<ConstructorDeclarationNode>()) {
 			return nullptr;
 		}
 		auto& instantiated_ctor = instantiated_node.as<ConstructorDeclarationNode>();
 		if (const ConstructorDeclarationNode* existing_ctor = findExistingMaterializedCtor(instantiated_ctor.mangled_name())) {
+			attached_existing_ctor = true;
 			return existing_ctor;
 		}
 
@@ -1721,7 +1746,7 @@ const ConstructorDeclarationNode* Parser::materializeMatchingConstructorTemplate
 		return &instantiated_ctor;
 	};
 
-	auto materialize_template_ctor_candidates =
+	auto select_template_ctor_source =
 		[&](const ConstructorDeclarationNode* preferred_template_ctor)
 			-> const ConstructorDeclarationNode* {
 		TemplateAstNodeVector instantiated_matches;
@@ -1742,111 +1767,125 @@ const ConstructorDeclarationNode* Parser::materializeMatchingConstructorTemplate
 			}
 		}
 
-			auto try_materialize_candidate =
-			[&](const ConstructorDeclarationNode& template_ctor) {
-			auto instantiated = try_instantiate_constructor_template(
-				instantiated_struct_name,
-				template_ctor,
-				arg_types,
-				false);
+		auto try_materialize_candidate = [&](const ConstructorDeclarationNode& template_ctor) {
+			auto instantiated = try_instantiate_constructor_template(instantiated_struct_name, template_ctor, arg_types, false);
 			if (!instantiated.has_value() || !instantiated->is<ConstructorDeclarationNode>()) {
 				return;
 			}
-			const ConstructorDeclarationNode& concrete_ctor_ref =
-				instantiated->as<ConstructorDeclarationNode>();
+			const ConstructorDeclarationNode& concrete_ctor_ref = instantiated->as<ConstructorDeclarationNode>();
 			// Only publish specializations that actually match the call. Failed
 			// probes must not enter the overload set (they would poison arity
 			// fallback and displace later, better specializations).
-			const bool matches = matchesConstructorArgumentTypes(concrete_ctor_ref, arg_types);
-			if (!matches) {
+			if (!matchesConstructorArgumentTypes(concrete_ctor_ref, arg_types)) {
 				return;
 			}
 			instantiated_matches.push_back(*instantiated);
-			concrete_matches.push_back(
-				&instantiated_matches.back().as<ConstructorDeclarationNode>());
+			concrete_matches.push_back(&instantiated_matches.back().as<ConstructorDeclarationNode>());
 			source_template_matches.push_back(&template_ctor);
 		};
 
 		if (preferred_template_ctor != nullptr) {
 			try_materialize_candidate(*preferred_template_ctor);
 		}
-
 		for (const ConstructorDeclarationNode* ctor_decl : template_ctor_candidates) {
 			if (preferred_template_ctor != nullptr && ctor_decl == preferred_template_ctor) {
 				continue;
 			}
-
 			try_materialize_candidate(*ctor_decl);
 		}
-
 		if (concrete_matches.empty()) {
 			return nullptr;
 		}
 		if (concrete_matches.size() == 1) {
-			auto materialized = try_instantiate_constructor_template(
-				instantiated_struct_name,
-				*source_template_matches.front(),
-				arg_types,
-				true);
-			return materialized.has_value()
-				? attachInstantiatedCtor(*source_template_matches.front(), *materialized)
-				: nullptr;
+			return source_template_matches.front();
 		}
 		bool concrete_ctor_is_ambiguous = false;
 		const ConstructorDeclarationNode* best_match = selectBestConstructorCandidate(
-			std::span<const ConstructorDeclarationNode* const>(
-				concrete_matches.data(), concrete_matches.size()),
-			arg_types,
-			std::span<const ConstructorDeclarationNode* const>(
-				source_template_matches.data(), source_template_matches.size()),
-			compare_source_patterns,
-			concrete_ctor_is_ambiguous);
+			std::span<const ConstructorDeclarationNode* const>(concrete_matches.data(), concrete_matches.size()), arg_types,
+			std::span<const ConstructorDeclarationNode* const>(source_template_matches.data(), source_template_matches.size()),
+			compare_source_patterns, concrete_ctor_is_ambiguous);
 		if (concrete_ctor_is_ambiguous) {
 			is_ambiguous = true;
 			return nullptr;
 		}
 		for (size_t match_index = 0; match_index < concrete_matches.size(); ++match_index) {
 			if (concrete_matches[match_index] == best_match) {
-				auto materialized = try_instantiate_constructor_template(
-					instantiated_struct_name,
-					*source_template_matches[match_index],
-					arg_types,
-					true);
-				return materialized.has_value()
-					? attachInstantiatedCtor(*source_template_matches[match_index], *materialized)
-					: nullptr;
+				return source_template_matches[match_index];
 			}
 		}
 		throw InternalError("Selected constructor template specialization is not a materialization candidate");
 	};
 
-	if (preferred_ctor != nullptr) {
-		if (!preferred_ctor->has_template_parameters()) {
-			// A previously materialized non-template specialization must still
-			// convert from the current arguments. Otherwise a stale specialization
-			// (e.g. Inner(T*,U) kept with dependent T*) can suppress probing the
-			// correct constructor template overload.
-			if (matchesConstructorArgumentTypes(*preferred_ctor, arg_types)) {
-				if (const ConstructorDeclarationNode* source_template =
-						preferred_ctor->template_specialization_source()) {
-					return materialize_template_ctor_candidates(source_template);
-				}
-				return preferred_ctor;
-			}
-			preferred_ctor = nullptr;
-		} else if (const ConstructorDeclarationNode* concrete_ctor =
-				materialize_template_ctor_candidates(preferred_ctor);
-			concrete_ctor != nullptr) {
-			return concrete_ctor;
-		} else {
-			// Instantiation failed or the instantiated ctor doesn't match call arguments.
-			// Return nullptr so callers fall back to arity-based resolution instead of
-			// forwarding an uninstantiated template constructor.
+	auto probe_template_ctor_source =
+		[&](const ConstructorDeclarationNode* preferred_template_ctor) -> const ConstructorDeclarationNode* {
+		FrontendContext* context = frontendContext();
+		if (context == nullptr) {
+			return select_template_ctor_source(preferred_template_ctor);
+		}
+		// Candidate signatures are probes: their instantiated shape nodes are
+		// only needed while choosing the winning source pattern. Roll them back
+		// before materializing the selected specialization so failed and losing
+		// probes leave no candidate-local AST, declaration, or type state.
+		ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+		FrontendScratchTransaction transaction = context->beginScratchTransaction();
+		ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+		const ConstructorDeclarationNode* selected_source = select_template_ctor_source(preferred_template_ctor);
+		checkpoint_suppression.suppress();
+		transaction.rollback();
+		return selected_source;
+	};
+
+	auto materialize_selected_source =
+		[&](const ConstructorDeclarationNode* selected_source) -> const ConstructorDeclarationNode* {
+		if (selected_source == nullptr) {
 			return nullptr;
 		}
-	}
+		auto materialize_body = [&]() -> const ConstructorDeclarationNode* {
+			auto materialized = try_instantiate_constructor_template(instantiated_struct_name, *selected_source, arg_types, true);
+			if (!materialized.has_value()) {
+				return nullptr;
+			}
+			attached_existing_ctor = false;
+			return attachInstantiatedCtor(*selected_source, *materialized);
+		};
+		FrontendContext* context = frontendContext();
+		if (context == nullptr) {
+			return materialize_body();
+		}
+		ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+		FrontendScratchTransaction transaction = context->beginScratchTransaction();
+		ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+		const ConstructorDeclarationNode* result = materialize_body();
+		if (result != nullptr && !attached_existing_ctor) {
+			checkpoint_suppression.suppress();
+			transaction.commit();
+		}
+		return result;
+	};
 
-	return materialize_template_ctor_candidates(nullptr);
+	if (preferred_ctor != nullptr && !preferred_ctor->has_template_parameters()) {
+		// A previously materialized non-template specialization must still
+		// convert from the current arguments. Otherwise a stale specialization
+		// (e.g. Inner(T*,U) kept with dependent T*) can suppress probing the
+		// correct constructor template overload.
+		if (!matchesConstructorArgumentTypes(*preferred_ctor, arg_types)) {
+			preferred_ctor = nullptr;
+		} else if (const ConstructorDeclarationNode* source_template = preferred_ctor->template_specialization_source()) {
+			return materialize_selected_source(probe_template_ctor_source(source_template));
+		} else {
+			return preferred_ctor;
+		}
+	}
+	const ConstructorDeclarationNode* preferred_template_ctor =
+		preferred_ctor != nullptr ? preferred_ctor : nullptr;
+	const ConstructorDeclarationNode* selected_source = probe_template_ctor_source(preferred_template_ctor);
+	if (selected_source == nullptr) {
+		// Instantiation failed or the chosen template ctor doesn't match call arguments.
+		// Return nullptr so callers fall back to arity-based resolution instead of
+		// forwarding an uninstantiated template constructor.
+		return nullptr;
+	}
+	return materialize_selected_source(selected_source);
 }
 
 // Instantiate member function template with explicit template arguments

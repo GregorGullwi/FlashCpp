@@ -77,6 +77,12 @@ bool memberTypeIsDependent(
 }
 }
 
+static TypeSpecifierNode buildMemberFunctionAddressType(const FunctionDeclarationNode& function) {
+	return function.is_static()
+		? FlashCpp::ParserFunctionTypeHelpers::buildFunctionPointerTypeFromFunctionDeclaration(function)
+		: FlashCpp::ParserFunctionTypeHelpers::buildMemberFunctionPointerTypeFromFunctionDeclaration(function);
+}
+
 bool Parser::currentImplicitObjectTypeIsDependent() const {
 	if (member_function_context_stack_.empty() ||
 		!member_function_context_stack_.back().has_implicit_this) {
@@ -3452,6 +3458,69 @@ ReferenceQualifier Parser::expressionValueCategoryQualifier(const ASTNode& expr)
 // Helper to extract type from an expression for overload resolution
 std::optional<TypeSpecifierNode> newExpressionResultType(const NewExpressionNode& new_expr);
 
+std::optional<TypeSpecifierNode> Parser::probeExplicitMemberTemplateAddressType(
+	std::string_view struct_name, std::string_view member_name, std::span<const TemplateTypeArg> template_args) {
+	auto probe = [&]() -> std::optional<TypeSpecifierNode> {
+		const std::optional<ASTNode> instantiated_function =
+			try_instantiate_member_function_template_explicit_candidate(
+				struct_name, member_name, template_args, FunctionTemplateInstantiation::SignatureOnly, nullptr, std::nullopt);
+		const FunctionDeclarationNode* function = get_function_decl_node(instantiated_function);
+		if (function == nullptr) {
+			return std::nullopt;
+		}
+		return buildMemberFunctionAddressType(*function);
+	};
+	FrontendContext* context = frontendContext();
+	if (context == nullptr) {
+		return probe();
+	}
+	// A signature-only member-template probe commits its required type state on
+	// success and rolls back partial candidate state when decomposition fails.
+	ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+	FrontendScratchTransaction transaction = context->beginScratchTransaction();
+	ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+	std::optional<TypeSpecifierNode> address_type = probe();
+	checkpoint_suppression.suppress();
+	if (address_type.has_value()) {
+		transaction.commit();
+	} else {
+		transaction.rollback();
+	}
+	return address_type;
+}
+
+TypeSpecifierNode Parser::probeLazyMemberFunctionAddressType(
+	const FunctionDeclarationNode& resolved_function, const LazyMemberFunctionInfo& lazy_info) {
+	bool probe_succeeded = false;
+	auto probe = [&]() -> TypeSpecifierNode {
+		const FunctionDeclarationNode* target = &resolved_function;
+		const std::optional<ASTNode> instantiated_function = instantiateLazyMemberFunction(lazy_info, false);
+		if (const FunctionDeclarationNode* instantiated_decl = get_function_decl_node(instantiated_function);
+			instantiated_decl != nullptr) {
+			target = instantiated_decl;
+			probe_succeeded = true;
+		}
+		return buildMemberFunctionAddressType(*target);
+	};
+	FrontendContext* context = frontendContext();
+	if (context == nullptr) {
+		return probe();
+	}
+	// Successful lazy-member signature probes publish their required type state;
+	// failed probes roll back partial state before returning the fallback type.
+	ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+	FrontendScratchTransaction transaction = context->beginScratchTransaction();
+	ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+	TypeSpecifierNode address_type = probe();
+	checkpoint_suppression.suppress();
+	if (probe_succeeded) {
+		transaction.commit();
+	} else {
+		transaction.rollback();
+	}
+	return address_type;
+}
+
 std::optional<TypeSpecifierNode> Parser::get_expression_type(const ASTNode& expr_node) {
 #if WITH_PARSER_RUNTIME_STATS
 	FLASHCPP_PARSER_RUNTIME_PHASE(ExpressionTypeResolution);
@@ -4016,21 +4085,8 @@ std::optional<TypeSpecifierNode> Parser::get_expression_type(const ASTNode& expr
 									if (!explicit_template_args.has_value()) {
 										return std::nullopt;
 									}
-									const std::optional<ASTNode> instantiated_function =
-										try_instantiate_member_function_template_explicit_candidate(struct_name,
-											qualified_identifier->name(), *explicit_template_args, FunctionTemplateInstantiation::SignatureOnly, nullptr, std::nullopt);
-									const FunctionDeclarationNode* function =
-										get_function_decl_node(instantiated_function);
-									if (function == nullptr) {
-										return std::nullopt;
-									}
-									return function->is_static()
-										? FlashCpp::ParserFunctionTypeHelpers::
-											  buildFunctionPointerTypeFromFunctionDeclaration(
-												  *function)
-										: FlashCpp::ParserFunctionTypeHelpers::
-											  buildMemberFunctionPointerTypeFromFunctionDeclaration(
-												  *function);
+									return probeExplicitMemberTemplateAddressType(
+										struct_name, qualified_identifier->name(), *explicit_template_args);
 								}
 								StringHandle member_name_handle =
 									StringTable::getOrInternStringHandle(
@@ -4070,23 +4126,11 @@ std::optional<TypeSpecifierNode> Parser::get_expression_type(const ASTNode& expr
 													LazyMemberInstantiationRegistry::getInstance()
 													.getLazyMemberInfo(member_key);
 											lazy_info.has_value()) {
-												const std::optional<ASTNode> instantiated_function =
-													instantiateLazyMemberFunction(*lazy_info, false);
-												if (const FunctionDeclarationNode* instantiated_decl =
-													get_function_decl_node(instantiated_function);
-												instantiated_decl != nullptr) {
-													resolved_function = instantiated_decl;
-												}
+												return probeLazyMemberFunctionAddressType(*resolved_function, *lazy_info);
 											}
 										}
 									}
-									return resolved_function->is_static()
-										? FlashCpp::ParserFunctionTypeHelpers::
-											  buildFunctionPointerTypeFromFunctionDeclaration(
-												  *resolved_function)
-										: FlashCpp::ParserFunctionTypeHelpers::
-											  buildMemberFunctionPointerTypeFromFunctionDeclaration(
-												  *resolved_function);
+									return buildMemberFunctionAddressType(*resolved_function);
 								}
 								// Non-static data member: &C::m has type “pointer to
 								// member of B of type T”, where B is the declaring

@@ -4445,6 +4445,10 @@ public:	// Public methods for template instantiation
 	// Helper to extract type from an expression for overload resolution.
 	// Public so codegen/constexpr consumers can reuse the parser's type deduction.
 	std::optional<TypeSpecifierNode> get_expression_type(const ASTNode& expr_node);
+	std::optional<TypeSpecifierNode> probeExplicitMemberTemplateAddressType(
+		std::string_view struct_name, std::string_view member_name, std::span<const TemplateTypeArg> template_args);
+	TypeSpecifierNode probeLazyMemberFunctionAddressType(
+		const FunctionDeclarationNode& resolved_function, const LazyMemberFunctionInfo& lazy_info);
 	void annotateConcreteBinaryOperatorOverload(BinaryOperatorNode& binary_operator_node);
 
 	// Returns the current parser-level instantiation context chain (null when not inside any instantiation).

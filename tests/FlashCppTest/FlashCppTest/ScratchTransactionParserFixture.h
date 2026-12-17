@@ -22,6 +22,16 @@ public:
 		parser.tryStampTypeOnlyClassTemplateSpecialization(syntax, primary, args, {});
 	}
 
+	template <typename Function>
+	void inRolledBackScratchTransaction(FrontendContext& context, Function&& function) {
+		Parser::ScopedParserCheckpointDeferral checkpoint_deferral(parser);
+		FrontendScratchTransaction transaction = context.beginScratchTransaction();
+		Parser::ScopedParserCheckpointSuppression checkpoint_suppression(parser);
+		function();
+		checkpoint_suppression.suppress();
+		transaction.rollback();
+	}
+
 	size_t memberContextDepthForTest() const {
 		return parser.member_function_context_stack_.size();
 	}

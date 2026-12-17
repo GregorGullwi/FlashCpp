@@ -45,11 +45,13 @@ expression variant address to a result ID and stores no semantic state. The
 result arena is the sole authority for expression type, category, cast,
 addressability, and published facts. The arena and its slot journal are enlisted
 in `FrontendScratchTransaction`, with count-based rollback for records, handle
-rewrites, in-place slot refreshes, and binary-operation facts. Speculative
+rewrites, in-place slot refreshes, binary-operation facts, and in-place
+`StructTypeInfo::member_functions` attachment snapshots. Speculative
 constant-expression probes issued by template substitution, the pending-root
-normalization they trigger, and the explicit drains in function-call substitution
-are now enlisted in that transaction; the remaining speculative normalization
-paths are tracked in
+normalization they trigger, constructor-template candidate probes,
+member-template shape-selection probes, failed lazy member signature probes, and
+the explicit drains in function-call substitution are now enlisted in that
+transaction; the remaining speculative normalization paths are tracked in
 [known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
 Throw operands publish their canonical type before lowering.
 
@@ -726,12 +728,15 @@ These seed adjacent slices; the authoritative inventory is
   function/linkage and calling-convention state, AST owner rewrites, and whole
   declaration snapshots. Scope creation, cursor movement, and `ScopeRecord`
   publication roll back together after symbol-map undo; nested commits stay
-  provisional until the outer transaction commits. The `decltype` default-argument
+  provisional until the outer transaction commits. In-place
+  `StructTypeInfo::member_functions` attachments are snapshot-journaled so
+  rollback restores surviving element addresses. The `decltype` default-argument
   reparse and template-substitution speculative constant-expression probes,
-  including the pending-root normalization those probes trigger, and explicit
-  drains in function-call substitution are integrated with frontend scratch
-  transactions; other speculative paths remain. The namespace and type-registry
-  journals remain
+  including the pending-root normalization those probes trigger,
+  constructor-template candidate and member-template shape probes, failed lazy
+  member signature probes, and explicit drains in function-call substitution are
+  integrated with frontend scratch transactions; other speculative paths remain.
+  The namespace and type-registry journals remain
   process-global: overlapping frontend transactions from different contexts are
   rejected, but ordinary writes from another context are not isolated. See
   [known issues](KNOWN_ISSUES.md).

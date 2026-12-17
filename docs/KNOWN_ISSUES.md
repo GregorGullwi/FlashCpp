@@ -1174,9 +1174,8 @@ an outer rollback still restores them. Explicit pending-root drains reached thro
 the drain, with the same context-less fallback as the constexpr probe helper.
 
 Remaining speculative paths outside `FrontendScratchTransaction` need explicit retirement:
-canonical-shape probes using `CanonicalTypeTransaction`, lazy member and constructor-template
-materialization probes, substitution/partial-specialization and overload-resolution/SFINAE probes outside
-the constexpr path, and EH/throw-catch paths. The semantic expression result arena in `FrontendContext`
+canonical-shape probes using `CanonicalTypeTransaction`, substitution/partial-specialization and
+overload-resolution/SFINAE probes outside the constexpr path, and EH/throw-catch paths. The semantic expression result arena in `FrontendContext`
 is journaled in `FrontendScratchTransaction`: records are truncated to the mark on rollback, and the
 journaled syntax-handle bridge and slot projections are restored before `ExprId` values are reused;
 binary-operation facts use the same count-based mark. When a handle rewrite retires an existing record,
