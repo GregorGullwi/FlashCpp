@@ -298,6 +298,70 @@ or instantiation when the owner is a template-template parameter, using a
 debugger or a temporary bounded worklist guard. The loop cause is not yet known;
 do not raise the CI timeout to accommodate it.
 
+## Template-template variable-template initializer can become zero after another variable template
+
+A multi-parameter template-template variable template whose initializer combines
+the template-template parameter with another template parameter, such as
+`sizeof(TT<U>)`, can be emitted with a zero initializer after another variable
+template has been instantiated. The minimized repro is:
+
+```cpp
+namespace ns {
+template <class T> struct Wrap { T value; };
+template <template <class> class TT> constexpr long long holder = sizeof(TT<long long>) + 1;
+template <template <class> class TT, class U> constexpr long long binder = sizeof(TT<U>) + 2;
+const long long *a() { return &holder<Wrap>; }
+const long long *b() { return &binder<Wrap, long long>; }
+}
+int main() { return 0; }
+```
+
+`binder<Wrap, long long>` has a zero `.rodata` initializer instead of 10, while
+`holder<Wrap>` still initializes to 9. Making `binder` reference only the
+template-template parameter (`sizeof(TT<long long>) + sizeof(U) + 2`) or
+instantiating `binder` without the preceding `holder` instantiation produces the
+expected value. The same zero-initializer behavior reproduces on the
+pre-existing 52b956b1 binary with the holder-then-binder fixture; it is
+pre-existing and unrelated to canonical data-symbol mangling. No regression is
+added because the initializer bug is unfixed.
+
+Next investigation: inspect variable-template instantiation argument substitution
+and constant evaluation for `sizeof(TT<U>)` after earlier variable-template
+instantiations, checking whether the template-template parameter binding or the
+second parameter's TypeIndex is lost or stale when both appear in one dependent
+type-id.
+
+## Member class template argument triggers a parser fatal error
+
+Using a member class template of a plain class as a template-template argument
+currently aborts with `Fatal error: Unregistered dependent placeholder type
+reached template argument classification` instead of parsing or failing closed.
+The minimized repro is:
+
+```cpp
+namespace ns {
+struct Owner {
+	template<class T> struct Inner { T value; };
+};
+template <template <class> class TT> long long holder = 1;
+long long *address() { return &holder<Owner::Inner>; }
+}
+int main() { return 0; }
+```
+
+The fatal error occurs with both the default Itanium and `--fmangling=msvc`
+settings. Clang accepts the repro and emits the canonical template-template
+argument (`_ZN2ns6holderINS_5Owner5InnerEEE` on Itanium and
+`??$holder@UInner@Owner@ns@@@ns@@3_JA` on COFF). This is pre-existing and
+unrelated to canonical variable-template data-symbol encoding; no test is added
+because the current compiler exits fatally.
+
+Next investigation: trace where `Owner::Inner` becomes an unregistered dependent
+placeholder during explicit template-argument parsing, resolve the qualified
+member template through its published owner and declaration identity before
+classifying the argument, and replace the fatal fallback with a fail-closed
+diagnostic for genuinely unresolved member templates.
+
 ## Partial-specialization constraint atoms must be proven before selection
 
 An unknown atomic result is not proof of satisfaction, so a
