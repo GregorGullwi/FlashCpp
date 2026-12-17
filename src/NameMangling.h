@@ -298,6 +298,27 @@ inline bool isSimplePublishedName(std::string_view name) {
 	return !name.empty() && name.find('$') == std::string_view::npos && name.find("::") == std::string_view::npos;
 }
 
+inline bool isAbiIdentifierComponent(std::string_view name) {
+	if (name.empty()) {
+		return false;
+	}
+	const auto is_alpha = [](unsigned char c) {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+	};
+	const auto is_alnum = [&](unsigned char c) {
+		return is_alpha(c) || (c >= '0' && c <= '9');
+	};
+	if (!is_alpha(static_cast<unsigned char>(name.front()))) {
+		return false;
+	}
+	for (const unsigned char c : name.substr(1)) {
+		if (!is_alnum(c)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 // A template name component uses the source primary spelling.
 inline std::string_view tryGetPublishedSimpleTemplatePrimaryName(CanonicalTypeTable& table, TypeId specialization) {
 	const TypeInfo* const type_info = tryFindPublishedClassTypeInfoForCanonicalOwner(table, specialization);
@@ -2652,7 +2673,7 @@ inline std::optional<CanonicalTemplateTemplateArgumentName> tryGetPublishedTempl
 		return std::nullopt;
 	}
 	const std::string_view template_name = tryGetClassTemplateDeclarationName(primary);
-	if (template_name.empty() || !isSimplePublishedName(template_name)) {
+	if (!isAbiIdentifierComponent(template_name)) {
 		return std::nullopt;
 	}
 	CanonicalTemplateTemplateArgumentName result;
@@ -2663,7 +2684,7 @@ inline std::optional<CanonicalTemplateTemplateArgumentName> tryGetPublishedTempl
 			return std::nullopt;
 		}
 		for (const std::string_view component : buildNamespacePathFromHandle(ns)) {
-			if (!isSimplePublishedName(component)) {
+			if (!isAbiIdentifierComponent(component)) {
 				return std::nullopt;
 			}
 			result.components.push_back(component);
@@ -2672,33 +2693,63 @@ inline std::optional<CanonicalTemplateTemplateArgumentName> tryGetPublishedTempl
 		return result;
 	}
 	if (isClassOwnedOwnerId(*owner)) {
-		const TypeInfo* owner_info = tryFindTypeInfoByEntityId(classEntityFromOwnerId(*owner));
-		if (owner_info == nullptr || owner_info->isTemplateInstantiation() || owner_info->isDependentPlaceholder()) {
+		const EntityId entity = classEntityFromOwnerId(*owner);
+		const DeclarationBuilder& declaration_builder = requireFrontendContext().declarationBuilder();
+		if (!entity || entity.value > declaration_builder.entityCount()) {
 			return std::nullopt;
 		}
-		if (hasAnonymousNamespaceComponent(owner_info->namespaceHandle()) || hasAnonymousNamespaceComponent(owner_info->sourceNamespace())) {
+		const TypeInfo* owner_info = tryFindTypeInfoByEntityId(entity);
+		if (owner_info == nullptr || owner_info->isTemplateInstantiation() || owner_info->isDependentPlaceholder() ||
+			owner_info->is_incomplete_instantiation_) {
 			return std::nullopt;
 		}
-		const std::string_view owner_name = getItaniumQualifiedTypeInfoName(*owner_info);
-		if (owner_name.empty()) {
+		const StructTypeInfo* owner_struct = owner_info->getStructInfo();
+		if (owner_struct == nullptr || !owner_struct->layout_is_complete || owner_struct->declaration_node == nullptr ||
+			!owner_struct->declaration_node->has_entity_id() || owner_struct->declaration_node->entity_id() != entity) {
 			return std::nullopt;
 		}
-		size_t start = 0;
+		const NamespaceHandle declared_namespace = owner_info->namespaceHandle().isValid()
+			? owner_info->namespaceHandle() : owner_info->sourceNamespace();
+		if (!declared_namespace.isValid() || hasAnonymousNamespaceComponent(declared_namespace) ||
+			(owner_info->namespaceHandle().isValid() && hasAnonymousNamespaceComponent(owner_info->namespaceHandle())) ||
+			(owner_info->sourceNamespace().isValid() && hasAnonymousNamespaceComponent(owner_info->sourceNamespace()))) {
+			return std::nullopt;
+		}
+		std::vector<std::string_view> class_components;
+		EntityId current = entity;
 		while (true) {
-			const size_t separator = owner_name.find("::", start);
-			const size_t end = separator == std::string_view::npos ? owner_name.size() : separator;
-			const std::string_view component = owner_name.substr(start, end - start);
-			if (!isSimplePublishedName(component)) {
+			if (!current || current.value > declaration_builder.entityCount()) {
 				return std::nullopt;
 			}
-			result.components.push_back(component);
-			if (separator == std::string_view::npos) {
-				break;
+			const EntityRecord& record = declaration_builder.entity(current);
+			if (record.kind != static_cast<uint8_t>(DeclKind::Class)) {
+				return std::nullopt;
 			}
-			start = separator + 2;
+			const std::string_view component = StringTable::getStringView(record.name);
+			if (!isAbiIdentifierComponent(component)) {
+				return std::nullopt;
+			}
+			class_components.push_back(component);
+			if (isClassOwnedOwnerId(record.owner_id)) {
+				current = classEntityFromOwnerId(record.owner_id);
+				continue;
+			}
+			const NamespaceHandle record_namespace = namespaceHandleFromOwnerId(record.owner_id);
+			if (!record_namespace.isValid() || record_namespace != declared_namespace || hasAnonymousNamespaceComponent(record_namespace)) {
+				return std::nullopt;
+			}
+			for (const std::string_view namespace_component : buildNamespacePathFromHandle(record_namespace)) {
+				if (!isAbiIdentifierComponent(namespace_component)) {
+					return std::nullopt;
+				}
+				result.components.push_back(namespace_component);
+			}
+			for (auto it = class_components.rbegin(); it != class_components.rend(); ++it) {
+				result.components.push_back(*it);
+			}
+			result.components.push_back(template_name);
+			return result;
 		}
-		result.components.push_back(template_name);
-		return result;
 	}
 	return std::nullopt;
 }
@@ -4997,7 +5048,10 @@ enum class MsvcAdjustingThunkKind : uint8_t { NamedMember, Assignment, DeletingD
 
 // A symbol owns two independent, ten-slot back-reference tables. A callable's
 // parameters share the enclosing symbol's table, including those in its return type.
+struct MsvcDataSymbolTestAccess;
+
 class MsvcManglingCtx {
+	friend struct MsvcDataSymbolTestAccess;
 public:
 	MsvcManglingCtx(StringBuilder& output, CanonicalTypeTable& table, bool use_canonical_signature)
 		: output_(output), table_(table), use_canonical_signature_(use_canonical_signature) {}
@@ -5198,6 +5252,13 @@ public:
 	// list of template_arguments_owner.
 	bool tryAppendDataSymbol(std::string_view primary_name, TypeId template_arguments_owner, TypeId owner_type, NamespaceHandle owner_namespace,
 		MsvcDataSymbolKind storage_kind, TypeId data_type) {
+		return tryAppendDataSymbolImpl(primary_name, template_arguments_owner, owner_type, owner_namespace, storage_kind, data_type, []() {});
+	}
+
+private:
+	template <typename AfterTemplateScopePush>
+	bool tryAppendDataSymbolImpl(std::string_view primary_name, TypeId template_arguments_owner, TypeId owner_type, NamespaceHandle owner_namespace,
+		MsvcDataSymbolKind storage_kind, TypeId data_type, AfterTemplateScopePush&& after_template_scope_push) {
 		if (primary_name.empty() || !data_type) {
 			return false;
 		}
@@ -5216,7 +5277,7 @@ public:
 		}
 		try {
 			if (template_arguments_owner) {
-				if (!tryAppendDataTemplateId(primary_name, template_arguments_owner)) {
+				if (!tryAppendDataTemplateId(primary_name, template_arguments_owner, after_template_scope_push)) {
 					return false;
 				}
 			} else {
@@ -5246,7 +5307,6 @@ public:
 		}
 	}
 
-private:
 	bool canEncodeTemplateTemplateArgument(TypeId argument) {
 		return table_.templateArgumentKind(argument) == CanonicalTemplateArgKind::Template &&
 			tryGetPublishedTemplateTemplateArgumentName(table_.templateArgumentTemplate(argument)).has_value();
@@ -5295,10 +5355,12 @@ private:
 		return true;
 	}
 
-	bool tryAppendDataTemplateId(std::string_view primary_name, TypeId arguments_owner) {
+	template <typename AfterTemplateScopePush>
+	bool tryAppendDataTemplateId(std::string_view primary_name, TypeId arguments_owner, AfterTemplateScopePush&& after_template_scope_push) {
 		output_ += "??$";
 		template_scopes_.emplace_back();
 		appendName(primary_name);
+		after_template_scope_push();
 		std::vector<Work> pending;
 		if (const TypeId args = table_.templateSpecializationArguments(arguments_owner)) {
 			pending.push_back({args, Action::TemplateArguments, MsvcTypeUse::TemplateArgument});

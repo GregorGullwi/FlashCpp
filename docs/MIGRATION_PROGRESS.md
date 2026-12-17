@@ -319,7 +319,9 @@ Variable templates publish their primary declaration and canonical
 specialization, including template-type arguments, template-template arguments
 resolved to a published class-template primary under its declared namespace or
 plain class owner (template-owned primaries stay fail closed), and owner
-specializations; MSVC data encoding uses the
+specializations; the plain-class-owner encoder branch is covered at the
+resolver/encoder level only because the parser currently aborts on that source
+shape, see [known issues](KNOWN_ISSUES.md#member-class-template-argument-triggers-a-parser-fatal-error). MSVC data encoding uses the
 storage/access kind, then applies the data-object trailing qualifier and
 pointer/reference/member-pointer and array rules with qualification carried on
 canonical array elements. Both encoders consume canonical template-template

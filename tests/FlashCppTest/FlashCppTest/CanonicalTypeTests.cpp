@@ -268,7 +268,7 @@ TEST_CASE("Materialized member type stamping rolls back an unused enclosing owne
 	second.is_value = true;
 	TemplateArgInfoVector arguments{first, second};
 	created.info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName("PublicationInner", NamespaceRegistry::GLOBAL_NAMESPACE),
-		arguments);
+		arguments, inner);
 	TypeSpecifierNode syntax(TypeCategory::Struct, TypeQualifier::None, 0, Token{}, CVQualifier::None);
 	const size_t before = table.size();
 	for (size_t attempt = 0; attempt < 3; ++attempt) {
@@ -279,7 +279,7 @@ TEST_CASE("Materialized member type stamping rolls back an unused enclosing owne
 	arguments[1].is_value = false;
 	arguments[1].type_index = nativeTypeIndex(TypeCategory::Double);
 	created.info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName("PublicationInner", NamespaceRegistry::GLOBAL_NAMESPACE),
-		arguments);
+		arguments, inner);
 	REQUIRE(tryStampMaterializedClassTemplateType(syntax, created.info, false));
 	CHECK(syntax.has_specialization_owner());
 	const TypeId expected_owner = table.templateSpecialization(outer, std::span<const TypeId>{});
@@ -302,7 +302,7 @@ TEST_CASE("Canonical owner probing ends before required materialization effects"
 	TypeInfo::TemplateArgInfo concrete_argument;
 	concrete_argument.type_index = nativeTypeIndex(TypeCategory::Char);
 	created.info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName("RequiredPublicationPrimary", NamespaceRegistry::GLOBAL_NAMESPACE),
-		TemplateArgInfoVector{concrete_argument});
+		TemplateArgInfoVector{concrete_argument}, TemplateDeclId{});
 	const TypeId owner_argument = table.builtin(CanonicalBuiltinKind::Char);
 	const TypeId owner = table.templateSpecialization(TemplateDeclId{821}, std::span<const TypeId>(&owner_argument, 1));
 	TypeSpecifierNode original(TypeCategory::MemberFunctionPointer, TypeQualifier::None, 0, Token{}, CVQualifier::None);
@@ -3357,7 +3357,7 @@ TEST_CASE("Selected partial nested class import preserves primary specialization
 		TypeInfo::TemplateArgInfoVector arguments;
 		arguments.push_back(argument);
 		created.info.setTemplateInstantiationInfo(
-			QualifiedIdentifier::fromQualifiedName("Outer", NamespaceRegistry::GLOBAL_NAMESPACE), arguments);
+			QualifiedIdentifier::fromQualifiedName("Outer", NamespaceRegistry::GLOBAL_NAMESPACE), arguments, primary);
 		ASTNode pattern_node = ASTNode::emplace_node<StructDeclarationNode>(owner_name, false, false);
 		ASTNode owner_node = ASTNode::emplace_node<StructDeclarationNode>(owner_name, false, false);
 		StructDeclarationNode& owner = owner_node.as<StructDeclarationNode>();
@@ -3664,7 +3664,7 @@ TEST_CASE("Generated-name validation retains declarators on nested template spec
 		argument.ref_qualifier = ref;
 		TypeInfo::TemplateArgInfoVector arguments;
 		arguments.push_back(argument);
-		created.info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName(name, NamespaceRegistry::GLOBAL_NAMESPACE), arguments);
+		created.info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName(name, NamespaceRegistry::GLOBAL_NAMESPACE), arguments, primary);
 		auto node = ASTNode::emplace_node<StructDeclarationNode>(handle, false, false);
 		auto& declaration = node.as<StructDeclarationNode>();
 		declaration.set_canonical_specialization_owner_template_decl_id(primary);
@@ -11538,7 +11538,8 @@ TEST_CASE("Template pack scanner distinguishes current and nested references ite
 	const auto make_instantiation = [&](std::string_view name, std::string_view base_name,
 		TypeInfo::TemplateArgInfoVector arguments) -> TypeInfo& {
 		TypeInfo& info = add_instantiated_type(StringTable::getOrInternStringHandle(name), TypeCategory::UserDefined, 0);
-		info.setTemplateInstantiationInfo(QualifiedIdentifier::fromQualifiedName(base_name, NamespaceRegistry::GLOBAL_NAMESPACE), std::move(arguments));
+		info.setTemplateInstantiationInfo(
+			QualifiedIdentifier::fromQualifiedName(base_name, NamespaceRegistry::GLOBAL_NAMESPACE), std::move(arguments), TemplateDeclId{});
 		return info;
 	};
 	TypeInfo& outer_parameter = add_template_param_type(StringTable::getOrInternStringHandle("Outer"), TypeCategory::UserDefined, 0);
@@ -13866,4 +13867,194 @@ template<class T> struct S<T (*(*)(int))(long)> { static constexpr int value = 3
 	CHECK(environments[0] != environments[1]);
 	CHECK(environments[0] != environments[2]);
 	CHECK(environments[1] != environments[2]);
+}
+
+namespace NameMangling {
+struct MsvcDataSymbolTestAccess {
+	static bool forcePostTemplateScopeFailure(MsvcManglingCtx& context, TypeId template_arguments_owner, TypeId data_type) {
+		return context.tryAppendDataSymbolImpl("holder", template_arguments_owner, TypeId{}, NamespaceRegistry::GLOBAL_NAMESPACE,
+			MsvcDataSymbolKind::Global, data_type, []() { throw InternalError("forced post-template-scope failure"); });
+	}
+
+	static size_t templateScopeCount(const MsvcManglingCtx& context) {
+		return context.template_scopes_.size();
+	}
+};
+}
+
+TEST_CASE("MSVC data symbol cleanup resets template scopes and output builder after post-push failure") {
+	FrontendContext context;
+	CanonicalTypeTable& table = context.canonicalTypes();
+	const TypeId int_type = table.builtin(CanonicalBuiltinKind::Int);
+	const CanonicalTemplateArgument arguments[] = {
+		CanonicalTemplateArgument::makeType(int_type),
+	};
+	const TypeId specialization = table.templateSpecialization(TemplateDeclId{9001}, arguments);
+	StringBuilder builder;
+	{
+		NameMangling::MsvcManglingCtx mangling(builder, table, true);
+		CHECK_FALSE(NameMangling::MsvcDataSymbolTestAccess::forcePostTemplateScopeFailure(mangling, specialization, int_type));
+		CHECK(NameMangling::MsvcDataSymbolTestAccess::templateScopeCount(mangling) == 0);
+		builder.reset();
+		CHECK(mangling.tryAppendDataSymbol("plain", TypeId{}, TypeId{}, NamespaceRegistry::GLOBAL_NAMESPACE,
+			NameMangling::MsvcDataSymbolKind::Global, int_type));
+		CHECK(builder.preview() == "?plain@@3HA");
+		builder.reset();
+	}
+}
+
+TEST_CASE("MSVC variable-template data symbol resets its builder when canonical arguments fail") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear();
+	gConceptRegistry.clear();
+	gSymbolTable.clear();
+	initialize_native_types();
+	FrontendContext context;
+	CompileContext compile_context;
+	compile_context.setInputFile("msvc_variable_template_builder_reset.cpp");
+	Lexer lexer("template<template<class> class TT> long long holder = 1;");
+	SemanticAnalysis sema(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, sema);
+	REQUIRE(!parser.parse().is_error());
+	const StringHandle holder_name = StringTable::getOrInternStringHandle("holder");
+	const std::optional<TemplateDeclId> primary = context.templateDecls().findPrimaryVariableTemplate(
+		ownerIdFromNamespaceHandle(NamespaceRegistry::GLOBAL_NAMESPACE), holder_name);
+	REQUIRE(primary.has_value());
+	CanonicalTypeTable& table = context.canonicalTypes();
+	const TypeId long_long = table.builtin(CanonicalBuiltinKind::LongLong);
+	const CanonicalTemplateArgument invalid_arguments[] = {
+		CanonicalTemplateArgument::makeTemplate(TemplateDeclId{987654}),
+	};
+	const TypeId invalid_specialization = table.templateSpecialization(*primary, invalid_arguments);
+	CHECK(NameMangling::tryGenerateCanonicalMsvcVariableTemplateSymbolName(table, *primary, invalid_specialization,
+		AccessSpecifier::Public, long_long, nullptr).empty());
+	const CanonicalTemplateArgument valid_arguments[] = {
+		CanonicalTemplateArgument::makeType(table.builtin(CanonicalBuiltinKind::Int)),
+	};
+	const TypeId valid_specialization = table.templateSpecialization(*primary, valid_arguments);
+	CHECK_FALSE(NameMangling::tryGenerateCanonicalMsvcVariableTemplateSymbolName(table, *primary, valid_specialization,
+		AccessSpecifier::Public, long_long, nullptr).empty());
+}
+
+TEST_CASE("Template-template argument resolution uses published owner identity and fails closed") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear();
+	gConceptRegistry.clear();
+	gSymbolTable.clear();
+	initialize_native_types();
+	FrontendContext context;
+	CompileContext compile_context;
+	compile_context.setInputFile("template_template_argument_resolution.cpp");
+	Lexer lexer(
+		"namespace ttp_resolver_alpha { template<class T> struct Wrap { T value; }; }\n"
+		"namespace ttp_resolver_beta { template<class T> struct Wrap { T value; }; }\n"
+		"struct TtpResolverOwner { template<class T> struct Inner { T value; }; };\n");
+	SemanticAnalysis sema(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, sema);
+	REQUIRE(!parser.parse().is_error());
+	const StringHandle wrap = StringTable::getOrInternStringHandle("Wrap");
+	const NamespaceHandle alpha_namespace = gNamespaceRegistry.lookupNamespace(NamespaceRegistry::GLOBAL_NAMESPACE,
+		StringTable::getOrInternStringHandle("ttp_resolver_alpha"));
+	const NamespaceHandle beta_namespace = gNamespaceRegistry.lookupNamespace(NamespaceRegistry::GLOBAL_NAMESPACE,
+		StringTable::getOrInternStringHandle("ttp_resolver_beta"));
+	REQUIRE(alpha_namespace.isValid());
+	REQUIRE(beta_namespace.isValid());
+	const std::optional<TemplateDeclId> alpha_primary =
+		context.templateDecls().findPrimaryClassTemplate(ownerIdFromNamespaceHandle(alpha_namespace), wrap);
+	const std::optional<TemplateDeclId> beta_primary =
+		context.templateDecls().findPrimaryClassTemplate(ownerIdFromNamespaceHandle(beta_namespace), wrap);
+	REQUIRE(alpha_primary.has_value());
+	REQUIRE(beta_primary.has_value());
+	CHECK(alpha_primary != beta_primary);
+	CHECK_FALSE(tryResolvePublishedTemplateArgumentDecl(wrap).has_value());
+	CHECK(tryResolvePublishedTemplateArgumentDecl(StringTable::getOrInternStringHandle("ttp_resolver_alpha::Wrap")) == alpha_primary);
+	CHECK(tryResolvePublishedTemplateArgumentDecl(StringTable::getOrInternStringHandle("ttp_resolver_beta::Wrap")) == beta_primary);
+	const TypeInfo* owner_info = findTypeByName(StringTable::getOrInternStringHandle("TtpResolverOwner"));
+	REQUIRE(owner_info != nullptr);
+	const StructTypeInfo* owner_struct = owner_info->getStructInfo();
+	REQUIRE(owner_struct != nullptr);
+	REQUIRE(owner_struct->declaration_node != nullptr);
+	REQUIRE(owner_struct->declaration_node->has_entity_id());
+	const std::optional<TemplateDeclId> inner_primary = context.templateDecls().findPrimaryClassTemplate(
+		ownerIdFromClassEntity(owner_struct->declaration_node->entity_id()),
+		StringTable::getOrInternStringHandle("Inner"));
+	REQUIRE(inner_primary.has_value());
+	CHECK(tryResolvePublishedTemplateArgumentDecl(StringTable::getOrInternStringHandle("TtpResolverOwner::Inner")) == inner_primary);
+}
+
+TEST_CASE("Dependent template-template arguments fail closed before concrete resolution") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear();
+	gConceptRegistry.clear();
+	gSymbolTable.clear();
+	initialize_native_types();
+	FrontendContext context;
+	CompileContext compile_context;
+	compile_context.setInputFile("dependent_template_template_argument.cpp");
+	Lexer lexer("template<class T> struct Wrap { T value; };");
+	SemanticAnalysis sema(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, sema);
+	REQUIRE(!parser.parse().is_error());
+	const StringHandle wrap = StringTable::getOrInternStringHandle("Wrap");
+	const std::optional<TemplateDeclId> primary = context.templateDecls().findPrimaryClassTemplate(
+		ownerIdFromNamespaceHandle(NamespaceRegistry::GLOBAL_NAMESPACE), wrap);
+	REQUIRE(primary.has_value());
+	TemplateTypeArg concrete = TemplateTypeArg::makeTemplate(wrap);
+	CHECK(tryResolveConcreteTemplateTemplateArgument(concrete) == primary);
+	TemplateTypeArg dependent = TemplateTypeArg::makeTemplate(wrap);
+	dependent.is_dependent = true;
+	CHECK_FALSE(tryResolveConcreteTemplateTemplateArgument(dependent).has_value());
+}
+
+TEST_CASE("Plain class-owned template-template argument encodes from published owner identity") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear();
+	gConceptRegistry.clear();
+	gSymbolTable.clear();
+	initialize_native_types();
+	FrontendContext context;
+	CompileContext compile_context;
+	compile_context.setInputFile("plain_class_owned_template_template_encoder.cpp");
+	Lexer lexer(
+		"namespace ttp_encoder_ns {\n"
+		"struct Owner { template<class T> struct Inner { T value; }; };\n"
+		"template<template<class> class TT> long long holder = 1;\n"
+		"}\n");
+	SemanticAnalysis sema(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, sema);
+	REQUIRE(!parser.parse().is_error());
+	const NamespaceHandle encoder_namespace = gNamespaceRegistry.lookupNamespace(NamespaceRegistry::GLOBAL_NAMESPACE,
+		StringTable::getOrInternStringHandle("ttp_encoder_ns"));
+	REQUIRE(encoder_namespace.isValid());
+	const TypeInfo* owner_info = findTypeByName(StringTable::getOrInternStringHandle("ttp_encoder_ns::Owner"));
+	REQUIRE(owner_info != nullptr);
+	const StructTypeInfo* owner_struct = owner_info->getStructInfo();
+	REQUIRE(owner_struct != nullptr);
+	REQUIRE(owner_struct->declaration_node != nullptr);
+	REQUIRE(owner_struct->declaration_node->has_entity_id());
+	const std::optional<TemplateDeclId> inner_primary = context.templateDecls().findPrimaryClassTemplate(
+		ownerIdFromClassEntity(owner_struct->declaration_node->entity_id()),
+		StringTable::getOrInternStringHandle("Inner"));
+	REQUIRE(inner_primary.has_value());
+	const std::optional<NameMangling::CanonicalTemplateTemplateArgumentName> resolved =
+		NameMangling::tryGetPublishedTemplateTemplateArgumentName(*inner_primary);
+	REQUIRE(resolved.has_value());
+	CHECK(resolved->msvc_tag == 'U');
+	REQUIRE(resolved->components.size() == 3);
+	CHECK(resolved->components[0] == "ttp_encoder_ns");
+	CHECK(resolved->components[1] == "Owner");
+	CHECK(resolved->components[2] == "Inner");
+	const std::optional<TemplateDeclId> holder_primary = context.templateDecls().findPrimaryVariableTemplate(
+		ownerIdFromNamespaceHandle(encoder_namespace), StringTable::getOrInternStringHandle("holder"));
+	REQUIRE(holder_primary.has_value());
+	CanonicalTypeTable& table = context.canonicalTypes();
+	const CanonicalTemplateArgument arguments[] = {
+		CanonicalTemplateArgument::makeTemplate(*inner_primary),
+	};
+	const TypeId specialization = table.templateSpecialization(*holder_primary, arguments);
+	CHECK(NameMangling::tryGenerateCanonicalItaniumVariableTemplateSymbolName(table, *holder_primary, specialization).view() ==
+		"_ZN14ttp_encoder_ns6holderINS_5Owner5InnerEEE");
+	CHECK(NameMangling::tryGenerateCanonicalMsvcVariableTemplateSymbolName(table, *holder_primary, specialization,
+		AccessSpecifier::Public, table.builtin(CanonicalBuiltinKind::LongLong), nullptr).view() ==
+		"??$holder@UInner@Owner@ttp_encoder_ns@@@ttp_encoder_ns@@3_JA");
 }

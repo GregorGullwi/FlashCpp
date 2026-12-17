@@ -1613,7 +1613,7 @@ TEST_SUITE("FrontendContext") {
 			argument.is_value = true;
 			argument.value = int64_t{13};
 			args.push_back(argument);
-			survivor.info.setTemplateInstantiationInfo(QualifiedIdentifier{}, std::move(args));
+			survivor.info.setTemplateInstantiationInfo(QualifiedIdentifier{}, std::move(args), TemplateDeclId{});
 			TypeInfo::DependentQualifiedNameRecord record{};
 			survivor.info.setDependentQualifiedName(std::move(record));
 			CHECK(getTypeInfoTemplateArgsCount() == lists_before + 1);
@@ -1673,7 +1673,7 @@ TEST_SUITE("FrontendContext") {
 			argument.is_value = true;
 			argument.value = int64_t{17};
 			args.push_back(argument);
-			transient.info.setTemplateInstantiationInfo(QualifiedIdentifier{}, std::move(args));
+			transient.info.setTemplateInstantiationInfo(QualifiedIdentifier{}, std::move(args), TemplateDeclId{});
 			survivor.info.struct_info_ = transient.info.getStructInfo();
 			survivor.info.template_args_index_ = transient.info.template_args_index_;
 			transaction.rollback();

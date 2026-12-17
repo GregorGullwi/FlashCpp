@@ -292,12 +292,12 @@ def check_template_template_data_canonical(command, nm, tmp):
     return compare(expected, data_symbols, 'template-template variable-template data symbol (COFF canonical)')
 
 
-def check_unsupported_data_builder_fallback(command, nm, tmp):
-    # A floating non-type argument still fails canonical publication and returns
-    # through the compatibility path. It must release every StringBuilder it
-    # created; an uncommitted builder asserts in debug builds and corrupts
-    # allocator state in release builds.
-    fixture = tmp / 'unsupported-data-builder-fallback.cpp'
+def check_floating_nttp_data_fallback(command, nm, tmp):
+    # A floating non-type variable-template argument still fails canonical
+    # value/publication conversion before the MSVC data builder runs. This only
+    # checks the compatibility fallback symbol; post-template-scope builder
+    # cleanup is covered by the native MsvcManglingCtx unit test.
+    fixture = tmp / 'floating-nttp-data-fallback.cpp'
     fixture.write_text(
         'namespace ns {\n'
         'template <double D> long long holder = 1;\n'
@@ -306,7 +306,7 @@ def check_unsupported_data_builder_fallback(command, nm, tmp):
         'int main() { return *ns::address() == 1 ? 0 : 1; }\n',
         encoding='ascii',
     )
-    obj = tmp / 'unsupported-data-builder-fallback.obj'
+    obj = tmp / 'floating-nttp-data-fallback.obj'
     result = subprocess.run([*command, '-std=c++20', '-c', fixture, '-o', obj], capture_output=True, text=True)
     if result.returncode:
         print(result.stdout + result.stderr)
@@ -318,7 +318,7 @@ def check_unsupported_data_builder_fallback(command, nm, tmp):
         if len(parts) == 3 and parts[1] in {'B', 'D', 'R'}:
             data_symbols.append(parts[2])
     if len(data_symbols) != 1 or not re.fullmatch(r'holder\$[0-9a-f]+', data_symbols[0]):
-        print(f'unsupported data fallback changed: {data_symbols}')
+        print(f'floating NTTP data fallback changed: {data_symbols}')
         return False
     return True
 
@@ -394,7 +394,7 @@ def main():
         passed &= check_nested_constructor_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_partial_specialization_nested_destructor_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_template_template_data_canonical([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
-        passed &= check_unsupported_data_builder_fallback([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
+        passed &= check_floating_nttp_data_fallback([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
     return 0 if passed else 1
 
 

@@ -352,9 +352,12 @@ int main() { return 0; }
 The fatal error occurs with both the default Itanium and `--fmangling=msvc`
 settings. Clang accepts the repro and emits the canonical template-template
 argument (`_ZN2ns6holderINS_5Owner5InnerEEE` on Itanium and
-`??$holder@UInner@Owner@ns@@@ns@@3_JA` on COFF). This is pre-existing and
-unrelated to canonical variable-template data-symbol encoding; no test is added
-because the current compiler exits fatally.
+`??$holder@UInner@Owner@ns@@@ns@@3_JA` on COFF). This parser abort also blocks the plain-class-owner
+template-template encoder branch from being reached from source; the native
+resolver/encoder tests cover that branch's published-owner lookup and naming
+logic only. This is pre-existing and unrelated to canonical variable-template
+data-symbol encoding; no source test is added because the current compiler
+exits fatally.
 
 Next investigation: trace where `Owner::Inner` becomes an unregistered dependent
 placeholder during explicit template-argument parsing, resolve the qualified
@@ -1573,7 +1576,10 @@ Gate 1 remains open on these active gaps:
   Template-template arguments resolve to a published class-template primary
   under their declared namespace or plain class owner, so same-named templates
   in different scopes, same-named global versus namespace templates, and
-  reversed declaration/use orders encode distinctly. Shapes that still keep
+  reversed declaration/use orders encode distinctly. The plain-class-owner
+  branch has native resolver/encoder coverage only; source member class
+  template arguments still hit the parser fatal error below, so reachable
+  support is namespace/global primaries. Shapes that still keep
   compatibility spellings or `$hash` recovery are non-type arguments whose
   canonical value is floating, structural, or lacks an encodable address;
   alias, template-owned (member of a class template, whose concrete outer

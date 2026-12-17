@@ -404,12 +404,63 @@ inline void normalizeClassIntegralArguments(std::span<TemplateTypeArg> arguments
 	}
 }
 
-// Resolve a template-template argument to its published declaration. The name
-// only finds the declaration; identity comes from the published TemplateDeclId
-// under its declared namespace owner, never from the spelling or a type slot.
-// A bare name is a global-namespace primary; a namespace-qualified name is
-// resolved component by component so same-named primaries in other namespaces
-// cannot depend on registry insertion order.
+// Verify that a published class-template primary is anchored to a matching
+// primary pattern node. The table entry supplies identity; the anchored node
+// must agree on its TemplateDeclId before any consumer treats it as usable.
+inline std::optional<TemplateDeclId> verifyPublishedPrimaryClassTemplateDecl(TemplateDeclId published) {
+	if (!published) {
+		return std::nullopt;
+	}
+	const TemplateDeclTable& declarations = requireFrontendContext().templateDecls();
+	if (!declarations.primaryClassTemplateOwner(published).has_value()) {
+		return std::nullopt;
+	}
+	const std::optional<ASTNode> pattern = declarations.primaryClassTemplatePattern(published);
+	if (!pattern.has_value() || !pattern->is<TemplateClassDeclarationNode>()) {
+		return std::nullopt;
+	}
+	const TemplateClassDeclarationNode& declaration = pattern->as<TemplateClassDeclarationNode>();
+	if (!declaration.has_template_decl_id() || declaration.template_decl_id() != published) {
+		return std::nullopt;
+	}
+	return published;
+}
+
+// Derive a class-owned owner from a published StructDeclarationNode entity.
+// The TypeInfo row is only a lookup-key bridge to the declaration; identity is
+// the EntityId on the declaration, validated against the declaration builder.
+inline std::optional<OwnerId> tryGetPublishedClassOwnerIdForTemplateArgument(const TypeInfo& owner_type_info) {
+	if (!owner_type_info.isStruct() || owner_type_info.isTemplateInstantiation() || owner_type_info.isDependentPlaceholder() ||
+		owner_type_info.is_incomplete_instantiation_) {
+		return std::nullopt;
+	}
+	const StructTypeInfo* owner_struct = owner_type_info.getStructInfo();
+	if (owner_struct == nullptr || owner_struct->declaration_node == nullptr) {
+		return std::nullopt;
+	}
+	const StructDeclarationNode& declaration = *owner_struct->declaration_node;
+	if (!declaration.has_entity_id()) {
+		return std::nullopt;
+	}
+	const EntityId entity = declaration.entity_id();
+	const DeclarationBuilder& declarations = requireFrontendContext().declarationBuilder();
+	if (!entity || entity.value > declarations.entityCount()) {
+		return std::nullopt;
+	}
+	const EntityRecord& record = declarations.entity(entity);
+	if (record.kind != static_cast<uint8_t>(DeclKind::Class)) {
+		return std::nullopt;
+	}
+	return ownerIdFromClassEntity(entity);
+}
+
+// Resolve a template-template argument to its published declaration. A bare
+// name is a global-namespace primary; a namespace-qualified name is resolved
+// component by component so same-named primaries in other namespaces cannot
+// depend on registry insertion order. A member template of a plain class
+// resolves through that class's declared EntityId/OwnerId and the published
+// table entry; all other shapes fail closed. Spelling never chooses among
+// candidate declarations.
 inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(StringHandle name) {
 	if (!name.isValid()) {
 		return std::nullopt;
@@ -424,8 +475,7 @@ inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(Str
 		const size_t separator = qualified.find("::", start);
 		const size_t end = separator == std::string_view::npos ? qualified.size() : separator;
 		if (end == start) {
-			components.clear();
-			break;
+			return std::nullopt;
 		}
 		components.push_back(qualified.substr(start, end - start));
 		if (separator == std::string_view::npos) {
@@ -433,42 +483,54 @@ inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(Str
 		}
 		start = separator + 2;
 	}
-	if (!components.empty()) {
-		NamespaceHandle ns = NamespaceRegistry::GLOBAL_NAMESPACE;
-		bool namespace_resolved = true;
-		for (size_t index = 0; index + 1 < components.size(); ++index) {
-			ns = gNamespaceRegistry.lookupNamespace(ns, StringTable::getOrInternStringHandle(components[index]));
-			if (!ns.isValid()) {
-				namespace_resolved = false;
-				break;
-			}
-		}
-		if (namespace_resolved) {
-			const StringHandle simple_name = StringTable::getOrInternStringHandle(components.back());
-			const std::optional<TemplateDeclId> published =
-				requireFrontendContext().templateDecls().findPrimaryClassTemplate(ownerIdFromNamespaceHandle(ns), simple_name);
-			if (published.has_value()) {
-				const std::optional<ASTNode> pattern = requireFrontendContext().templateDecls().primaryClassTemplatePattern(*published);
-				if (pattern.has_value() && pattern->is<TemplateClassDeclarationNode>() &&
-					pattern->as<TemplateClassDeclarationNode>().has_template_decl_id() &&
-					pattern->as<TemplateClassDeclarationNode>().template_decl_id() == *published) {
-					return published;
-				}
-			}
-		}
-	}
-	// Class-owned member templates use an enclosing class component in the
-	// qualified spelling. The registered key only locates the candidate; the
-	// result is still the declaration's published TemplateDeclId.
-	const std::optional<ASTNode> pattern = gTemplateRegistry.lookupTemplate(name);
-	if (!pattern.has_value() || !pattern->is<TemplateClassDeclarationNode>()) {
+	if (components.empty()) {
 		return std::nullopt;
 	}
-	const TemplateClassDeclarationNode& declaration = pattern->as<TemplateClassDeclarationNode>();
-	if (!declaration.has_template_decl_id()) {
+	NamespaceHandle ns = NamespaceRegistry::GLOBAL_NAMESPACE;
+	bool namespace_resolved = true;
+	for (size_t index = 0; index + 1 < components.size(); ++index) {
+		ns = gNamespaceRegistry.lookupNamespace(ns, StringTable::getOrInternStringHandle(components[index]));
+		if (!ns.isValid()) {
+			namespace_resolved = false;
+			break;
+		}
+	}
+	if (namespace_resolved) {
+		const StringHandle simple_name = StringTable::getOrInternStringHandle(components.back());
+		const std::optional<TemplateDeclId> published =
+			requireFrontendContext().templateDecls().findPrimaryClassTemplate(ownerIdFromNamespaceHandle(ns), simple_name);
+		return published.has_value() ? verifyPublishedPrimaryClassTemplateDecl(*published) : std::nullopt;
+	}
+	if (components.size() < 2) {
 		return std::nullopt;
 	}
-	return declaration.template_decl_id();
+	const size_t separator = qualified.rfind("::");
+	if (separator == std::string_view::npos || separator + 2 >= qualified.size()) {
+		return std::nullopt;
+	}
+	const std::string_view owner_chain = qualified.substr(0, separator);
+	const TypeInfo* owner_type_info = findTypeByName(StringTable::getOrInternStringHandle(owner_chain));
+	if (owner_type_info == nullptr) {
+		return std::nullopt;
+	}
+	const std::optional<OwnerId> owner = tryGetPublishedClassOwnerIdForTemplateArgument(*owner_type_info);
+	if (!owner.has_value()) {
+		return std::nullopt;
+	}
+	const StringHandle member_name = StringTable::getOrInternStringHandle(components.back());
+	const std::optional<TemplateDeclId> published = requireFrontendContext().templateDecls().findPrimaryClassTemplate(*owner, member_name);
+	return published.has_value() ? verifyPublishedPrimaryClassTemplateDecl(*published) : std::nullopt;
+}
+
+// Fail-closed concrete template-template argument resolution shared by class
+// specialization keys and class-template argument stamping. Dependent
+// template-template parameters must not fall through to concrete lookup even
+// when their spelling happens to match a published template name.
+inline std::optional<TemplateDeclId> tryResolveConcreteTemplateTemplateArgument(const TemplateTypeArg& argument) {
+	if (!argument.is_template_template_arg || argument.is_dependent) {
+		return std::nullopt;
+	}
+	return tryResolvePublishedTemplateArgumentDecl(argument.template_name_handle);
 }
 
 // One canonical identity for a class-template specialization, built from
@@ -510,10 +572,7 @@ inline std::optional<TypeId> tryBuildCanonicalClassSpecializationKey(CanonicalTy
 			continue;
 		}
 		if (argument.is_template_template_arg) {
-			if (argument.is_dependent) {
-				return std::nullopt;
-			}
-			const std::optional<TemplateDeclId> template_decl = tryResolvePublishedTemplateArgumentDecl(argument.template_name_handle);
+			const std::optional<TemplateDeclId> template_decl = tryResolveConcreteTemplateTemplateArgument(argument);
 			if (!template_decl.has_value()) {
 				return std::nullopt;
 			}

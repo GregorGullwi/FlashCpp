@@ -213,6 +213,30 @@ def check_guards():
     body = shared[start:shared.index("\n}", start)]
     if "tryImportClassScalarValue" not in body or re.search(r"\bvalueIdentity\s*\(|\bmakeInstantiationKey\s*\(", body):
         raise RuntimeError("canonical specialization key bypasses converted class arguments")
+    shared_clean = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/ParserTemplateClassShared.h"))
+    resolver_start = shared_clean.index("inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(")
+    resolver_body = shared_clean[resolver_start:shared_clean.index("\n}", resolver_start)]
+    if "gTemplateRegistry" in resolver_body or "lookupTemplate(" in resolver_body:
+        raise RuntimeError("template-template argument resolution must not use spelling-keyed registry lookup")
+    for required in ("findPrimaryClassTemplate(", "verifyPublishedPrimaryClassTemplateDecl(", "tryGetPublishedClassOwnerIdForTemplateArgument("):
+        if required not in resolver_body:
+            raise RuntimeError("template-template argument resolution lost published owner resolution: " + required)
+    if "return published.has_value() ? verifyPublishedPrimaryClassTemplateDecl(*published) : std::nullopt;" not in resolver_body:
+        raise RuntimeError("template-template argument resolution must verify the anchored published pattern")
+    specifiers_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_TypeSpecifiers.cpp"))
+    collect_body = function_body(specifiers_source, "std::optional<ClassTemplateArgSpecs> collectClassTemplateArgSpecs(")
+    collect_normalized = re.sub(r"\s+", " ", collect_body)
+    ordered_tokens = (
+        "if (collected_dependent_template_arg) { continue; }",
+        "if (arg.is_dependent) { return std::nullopt; }",
+        "tryResolveConcreteTemplateTemplateArgument(arg)",
+    )
+    last_index = -1
+    for token in ordered_tokens:
+        token_index = collect_normalized.find(token)
+        if token_index < 0 or token_index <= last_index:
+            raise RuntimeError("class-template stamping must fail closed on unmatched dependent template-template arguments: " + token)
+        last_index = token_index
     instantiation = read_text(ROOT / "src/Parser_Templates_Inst_ClassTemplate.cpp")
     start = instantiation.index("const std::optional<TypeId> specialization_key = tryBuildCanonicalClassSpecializationKey(")
     body = instantiation[start:instantiation.index("canonical_transaction.commit();", start)]
