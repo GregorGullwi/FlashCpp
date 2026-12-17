@@ -820,6 +820,11 @@ private:
 	// the record's result identity is genuinely replaced.
 	void setSlot(const ASTNode& node, const SemanticSlot& slot);
 	void setSlotBySyntaxHandle(const void* handle, const SemanticSlot& slot);
+	// Snapshot one pinned result record as a Kind::Record journal entry before
+	// an in-place semantic refresh while a publication transaction is open, so
+	// ordinary parsing does not grow the journal. Returns null for a missing or
+	// stale ExprId so every caller fails closed without writing through it.
+	SemanticExprInfo* beginExpressionRecordMutation(ExprId id);
 
 	// Implicit conversions enter through canonical identities; source declaration lookup retains a compatibility bridge.
 	bool tryAnnotateConversionByTypeId(const ASTNode& expr_node, CanonicalTypeId target_type_id, CanonicalTypeId expr_type_id);

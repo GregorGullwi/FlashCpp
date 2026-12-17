@@ -816,6 +816,165 @@ TEST_SUITE("FrontendContext") {
 		CHECK(!sema.getSlotBySyntaxHandle(fresh_handle).has_value());
 	}
 
+	TEST_CASE("Frontend scratch rollback restores in-place expression record refreshes") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		SemanticAnalysis& sema = fixture.semantic_analysis;
+		auto& results = context.semanticExpressionResults();
+
+		const CanonicalTypeId committed_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None));
+		const CanonicalTypeId long_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::LongLong, TypeQualifier::None, 64, Token{}, CVQualifier::None));
+		const CanonicalTypeId short_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::Short, TypeQualifier::None, 16, Token{}, CVQualifier::None));
+		const CanonicalTypeId double_type = fixture.internTypeForTest(TypeSpecifierNode(
+			TypeCategory::Double, TypeQualifier::None, 64, Token{}, CVQualifier::None));
+		const auto make_type = [](TypeCategory category, uint32_t bits) {
+			return TypeSpecifierNode(category, TypeQualifier::None, bits, Token{}, CVQualifier::None);
+		};
+
+		const Token plus_token(Token::Type::Operator, std::string_view("+"), 1, 1, 0);
+		const ASTNode expression = ASTNode::emplace_node<ExpressionNode>(BinaryOperatorNode(plus_token,
+			ASTNode::emplace_node<ExpressionNode>(NumericLiteralNode(Token{}, uint64_t{1}, TypeCategory::Int, TypeQualifier::None, 32)),
+			ASTNode::emplace_node<ExpressionNode>(NumericLiteralNode(Token{}, uint64_t{2}, TypeCategory::Int, TypeQualifier::None, 32))));
+		const ExpressionNode& expression_node = expression.as<ExpressionNode>();
+		const auto* binary = std::get_if<BinaryOperatorNode>(&expression_node);
+		REQUIRE(binary != nullptr);
+
+		SemanticExprInfo original;
+		original.type_id = committed_type;
+		original.value_category = ValueCategory::LValue;
+		original.source_value_category = ValueCategory::XValue;
+		original.flags = SemanticExprFlags::IsResultPublished | SemanticExprFlags::IsOperatorResultPublished |
+			SemanticExprFlags::IsInitializerConstructorPublished;
+		original.cast_info_index = CastInfoIndex{7};
+		original.initializer_constructor_cast_info_index = CastInfoIndex{9};
+		original.addressability.kind = SemanticAddressability::Kind::StaticDataMember;
+		original.addressability.storage_name = StringTable::getOrInternStringHandle("journal_refresh_original");
+		original.throw_operand_type_id = TypeId{5};
+
+		const ExprId committed_id = results.publish(original);
+		SemanticSlot committed_slot;
+		committed_slot.type_id = original.type_id;
+		committed_slot.cast_info_index = original.cast_info_index;
+		committed_slot.value_category = original.value_category;
+		committed_slot.expression_result_id = committed_id;
+		fixture.setExpressionSlotForTest(expression, committed_slot);
+		const size_t results_before = results.size();
+		const size_t journal_before = sema.expressionSlotJournalMark();
+
+		const auto check_exact = [](const SemanticExprInfo& actual, const SemanticExprInfo& expected) {
+			CHECK(actual.type_id == expected.type_id);
+			CHECK(actual.value_category == expected.value_category);
+			CHECK(actual.source_value_category == expected.source_value_category);
+			CHECK(static_cast<int>(actual.flags) == static_cast<int>(expected.flags));
+			CHECK(actual.cast_info_index.value == expected.cast_info_index.value);
+			CHECK(actual.initializer_constructor_cast_info_index.value == expected.initializer_constructor_cast_info_index.value);
+			CHECK(actual.addressability.kind == expected.addressability.kind);
+			CHECK(actual.addressability.storage_name.handle == expected.addressability.storage_name.handle);
+			CHECK(actual.throw_operand_type_id == expected.throw_operand_type_id);
+		};
+		check_exact(results.get(committed_id), original);
+
+		{
+			auto outer = context.beginScratchTransaction();
+			REQUIRE(sema.publishKnownExpressionType(expression, make_type(TypeCategory::LongLong, 64), ValueCategory::PRValue).has_value());
+			CHECK(results.get(committed_id).type_id == long_type);
+			CHECK(results.get(committed_id).value_category == ValueCategory::PRValue);
+			CHECK(results.get(committed_id).source_value_category == ValueCategory::PRValue);
+
+			SemanticAddressability outer_addressability;
+			outer_addressability.kind = SemanticAddressability::Kind::FunctionLocalStatic;
+			outer_addressability.storage_name = StringTable::getOrInternStringHandle("journal_refresh_outer");
+			fixture.publishExpressionAddressabilityForTest(expression, outer_addressability);
+			fixture.publishResolvedBinaryOperatorResultForTest(expression_node, *binary);
+			CHECK(!hasFlag(results.get(committed_id).flags, SemanticExprFlags::IsOperatorResultPublished));
+
+			// Repeated refresh of the same record in one transaction still restores once.
+			REQUIRE(sema.publishKnownExpressionType(expression, make_type(TypeCategory::Double, 64), ValueCategory::XValue).has_value());
+			const SemanticExprInfo outer_state = results.get(committed_id);
+			CHECK(outer_state.type_id == double_type);
+			CHECK(outer_state.value_category == ValueCategory::XValue);
+			CHECK(outer_state.addressability.kind == outer_addressability.kind);
+			CHECK(hasFlag(outer_state.flags, SemanticExprFlags::IsAddressabilityPublished));
+
+			{
+				auto inner = context.beginScratchTransaction();
+				REQUIRE(sema.publishKnownExpressionType(expression, make_type(TypeCategory::Short, 16), ValueCategory::PRValue).has_value());
+				SemanticAddressability inner_addressability;
+				inner_addressability.kind = SemanticAddressability::Kind::NamespaceGlobal;
+				inner_addressability.storage_name = StringTable::getOrInternStringHandle("journal_refresh_inner_rollback");
+				fixture.publishExpressionAddressabilityForTest(expression, inner_addressability);
+				CHECK(results.get(committed_id).type_id == short_type);
+				CHECK(results.get(committed_id).addressability.kind == inner_addressability.kind);
+				inner.rollback();
+			}
+			check_exact(results.get(committed_id), outer_state);
+
+			{
+				auto inner = context.beginScratchTransaction();
+				SemanticSlot refreshed_slot;
+				refreshed_slot.type_id = long_type;
+				refreshed_slot.cast_info_index = CastInfoIndex{11};
+				refreshed_slot.value_category = ValueCategory::LValue;
+				refreshed_slot.expression_result_id = committed_id;
+				fixture.setExpressionSlotForTest(expression, refreshed_slot);
+				fixture.publishThrowOperandTypeForTest(expression);
+				CHECK(results.get(committed_id).cast_info_index.value == 11);
+				CHECK(results.get(committed_id).throw_operand_type_id.value != 0);
+				// A nested commit stays provisional until the outer transaction commits.
+				inner.commit();
+			}
+			const SemanticExprInfo provisional_state = results.get(committed_id);
+			CHECK(provisional_state.type_id == long_type);
+			CHECK(provisional_state.value_category == ValueCategory::LValue);
+			CHECK(provisional_state.cast_info_index.value == 11);
+			CHECK(results.size() == results_before);
+			outer.rollback();
+		}
+		check_exact(results.get(committed_id), original);
+		const auto restored_slot = sema.getSlot(expression);
+		REQUIRE(restored_slot.has_value());
+		CHECK(restored_slot->expression_result_id == committed_id);
+		CHECK(restored_slot->type_id == original.type_id);
+		CHECK(restored_slot->cast_info_index.value == original.cast_info_index.value);
+		CHECK(restored_slot->value_category == original.value_category);
+		CHECK(results.size() == results_before);
+		CHECK(sema.expressionSlotJournalMark() == journal_before);
+
+		// Replacing a live handle retires and journals the old record; rollback
+		// restores it while arena truncation discards the newly published record.
+		ExprId replacement_id;
+		{
+			auto probe = context.beginScratchTransaction();
+			SemanticExprInfo replacement = original;
+			replacement.type_id = short_type;
+			replacement_id = results.publish(replacement);
+			fixture.setExpressionResultIdForTest(static_cast<const void*>(&expression.as<ExpressionNode>()), replacement_id);
+			REQUIRE(sema.getSlot(expression).has_value());
+			CHECK(sema.getSlot(expression)->expression_result_id == replacement_id);
+			probe.rollback();
+		}
+		CHECK(results.find(replacement_id) == nullptr);
+		check_exact(results.get(committed_id), original);
+		const auto retired_restored_slot = sema.getSlot(expression);
+		REQUIRE(retired_restored_slot.has_value());
+		CHECK(retired_restored_slot->expression_result_id == committed_id);
+		CHECK(sema.expressionSlotJournalMark() == journal_before);
+	}
+
 	TEST_CASE("Failed speculative slot publication leaves no syntax handle") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();

@@ -49,6 +49,18 @@ public:
 		semantic_analysis.setSlotBySyntaxHandle(handle, slot);
 	}
 
+	void publishExpressionAddressabilityForTest(const ASTNode& node, SemanticAddressability addressability) {
+		semantic_analysis.publishExpressionAddressability(node, addressability);
+	}
+
+	void publishThrowOperandTypeForTest(const ASTNode& operand) {
+		semantic_analysis.publishThrowOperandType(operand);
+	}
+
+	void publishResolvedBinaryOperatorResultForTest(const ExpressionNode& node, const BinaryOperatorNode& binary) {
+		semantic_analysis.publishResolvedBinaryOperatorResult(node, binary);
+	}
+
 	size_t structContextDepthForTest() const {
 		return parser.struct_parsing_context_stack_.size();
 	}
