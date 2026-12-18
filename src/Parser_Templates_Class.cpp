@@ -6056,6 +6056,20 @@ std::optional<ASTNode> Parser::findAliasTemplateByIdentityChain(
 
 std::optional<ASTNode> Parser::findClassTemplatePatternBySpelling(
 	std::string_view template_name) {
+	if (published_template_lookup_override_.has_value() && published_template_lookup_override_->name == StringTable::getOrInternStringHandle(template_name)) {
+		FrontendContext& front_end = requireFrontendContext();
+		const TemplateDeclId primary = published_template_lookup_override_->primary;
+		if (front_end.templateDecls().primaryClassTemplateOwner(primary).has_value()) {
+			const std::optional<ASTNode> pattern = front_end.templateDecls().primaryClassTemplatePattern(primary);
+			if (pattern.has_value() && pattern->is<TemplateClassDeclarationNode>()) {
+				const TemplateClassDeclarationNode& declaration = pattern->as<TemplateClassDeclarationNode>();
+				if (declaration.has_template_decl_id() && declaration.template_decl_id() == primary) {
+					return pattern;
+				}
+			}
+		}
+		return std::nullopt;
+	}
 	if (template_name.find("::"sv) != std::string_view::npos) {
 		if (auto identity_pattern =
 				findClassTemplatePatternByIdentityChain(template_name);
@@ -6100,6 +6114,21 @@ std::optional<ASTNode> lookupExactClassSpecializationForReader(Parser& parser, s
 
 std::optional<ASTNode> Parser::findAliasTemplateBySpelling(
 	std::string_view alias_template_name) {
+	if (published_template_lookup_override_.has_value() &&
+		published_template_lookup_override_->name == StringTable::getOrInternStringHandle(alias_template_name)) {
+		FrontendContext& front_end = requireFrontendContext();
+		const TemplateDeclId primary = published_template_lookup_override_->primary;
+		if (front_end.templateDecls().primaryAliasTemplateOwner(primary).has_value()) {
+			const std::optional<ASTNode> alias_pattern = front_end.templateDecls().primaryAliasPattern(primary);
+			if (alias_pattern.has_value() && alias_pattern->is<TemplateAliasNode>()) {
+				const TemplateAliasNode& declaration = alias_pattern->as<TemplateAliasNode>();
+				if (declaration.has_template_decl_id() && declaration.template_decl_id() == primary) {
+					return alias_pattern;
+				}
+			}
+		}
+		return std::nullopt;
+	}
 	if (alias_template_name.find("::"sv) != std::string_view::npos) {
 		if (auto identity_alias =
 				findAliasTemplateByIdentityChain(alias_template_name);

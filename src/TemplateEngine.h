@@ -59,6 +59,10 @@ public:
 	Parser::AliasTemplateMaterializationResult materializeTemplateInstantiationForLookup(
 		std::string_view template_name,
 		std::span<const TemplateTypeArg> template_args);
+	Parser::AliasTemplateMaterializationResult materializePublishedTemplateInstantiationForLookup(
+		std::string_view template_name,
+		TemplateDeclId published_primary,
+		std::span<const TemplateTypeArg> template_args);
 
 	Parser::AliasTemplateMaterializationResult materializeAliasTemplateInstantiation(
 		std::string_view alias_template_name,
@@ -257,6 +261,14 @@ inline Parser::AliasTemplateMaterializationResult TemplateEngine::materializeTem
 	std::span<const TemplateTypeArg> template_args) {
 	recordTemplateEngineOldEngineRoute();
 	return parser().materializeTemplateInstantiationForLookup(template_name, template_args);
+}
+
+inline Parser::AliasTemplateMaterializationResult TemplateEngine::materializePublishedTemplateInstantiationForLookup(
+	std::string_view template_name,
+	TemplateDeclId published_primary,
+	std::span<const TemplateTypeArg> template_args) {
+	recordTemplateEngineOldEngineRoute();
+	return parser().materializePublishedTemplateInstantiationForLookup(template_name, published_primary, template_args);
 }
 
 inline Parser::AliasTemplateMaterializationResult TemplateEngine::materializeAliasTemplateInstantiation(

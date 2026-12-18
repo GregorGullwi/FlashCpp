@@ -1890,10 +1890,9 @@ void AstToIr::endStructDeclarationCodegen(const StructDeclarationNode& node) {
 					}
 
 					// Skip if already emitted
-					if (emitted_static_members_.count(emission_name) > 0) {
+					if (!claimGlobalStorageEmission(emission_name)) {
 						continue;
 					}
-					emitted_static_members_.insert(emission_name);
 
 					GlobalVariableDeclOp op;
 					op.type_index = static_member.type_index;

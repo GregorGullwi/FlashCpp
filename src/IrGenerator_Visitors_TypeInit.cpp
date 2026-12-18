@@ -1361,10 +1361,9 @@ void AstToIr::generateStaticMemberDeclarations() {
 				}
 
 				// Skip if already emitted
-				if (emitted_static_members_.count(emission_name) > 0) {
+				if (!claimGlobalStorageEmission(emission_name)) {
 					continue;
 				}
-				emitted_static_members_.insert(emission_name);
 
 				GlobalVariableDeclOp op;
 				CanonicalArrayExtents storage;
@@ -2315,10 +2314,9 @@ void AstToIr::generateStaticMemberDeclarations() {
 						StringHandle derived_name_handle = StringTable::getOrInternStringHandle(derived_qualified_name);
 
 						// Skip if already emitted
-						if (emitted_static_members_.count(derived_name_handle) > 0) {
+						if (!claimGlobalStorageEmission(derived_name_handle)) {
 							continue;
 						}
-						emitted_static_members_.insert(derived_name_handle);
 
 						// Use the original base class name from the BaseClassSpecifier, not the resolved type
 						std::string_view base_name_str = base.name;
