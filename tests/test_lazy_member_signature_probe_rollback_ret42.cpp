@@ -1,7 +1,10 @@
-// Repeated specifier queries over lazy class-template members probe the
-// materialized signature without committing it. Mixed integer widths and
-// alternate declaration orders keep the later committed member bodies usable
-// after the rolled-back probes.
+// Behavioral guard for repeated specifier queries over lazy class-template
+// members: the first successful signature probe commits its required type state
+// and later queries reuse that committed signature rather than allocating new
+// shells. Mixed integer widths and alternate declaration orders keep the later
+// committed member bodies usable. This test runs on the base compiler too; the
+// count/state assertions that distinguish probe journaling live in
+// FrontendContextTests doctests.
 
 template <class T>
 struct NarrowStore {

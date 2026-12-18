@@ -249,6 +249,77 @@ TEST_SUITE("FrontendContext") {
 		}
 	}
 
+	TEST_CASE("Repeated successful lazy member signature probes reuse the committed signature") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"template<class T> struct S { int f(T v) { return sizeof(v); } }; "
+			"void* p = &S<int>::f; int main() { return 0; }";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const ASTNode* initializer = nullptr;
+		for (const ASTNode& root : fixture.parser.get_nodes()) {
+			if (!root.is<VariableDeclarationNode>()) {
+				continue;
+			}
+			const auto& declaration = root.as<VariableDeclarationNode>();
+			if (declaration.declaration().identifier_token().value() == "p" && declaration.initializer().has_value()) {
+				initializer = &*declaration.initializer();
+				break;
+			}
+		}
+		REQUIRE(initializer != nullptr);
+		const size_t frontend_diagnostics_before = context.diagnostics().diagnostics().size();
+		const size_t parser_diagnostics_before = fixture.parser.diagnostics().diagnostics().size();
+		const FrontendTelemetrySnapshot before = context.telemetrySnapshot();
+		const std::optional<TypeSpecifierNode> first_type = fixture.parser.get_expression_type(*initializer);
+		REQUIRE(first_type.has_value());
+		const FrontendTelemetrySnapshot after_first = context.telemetrySnapshot();
+		CHECK(after_first.syntax_objects > before.syntax_objects);
+		CHECK(after_first.declaration_records >= before.declaration_records);
+		const size_t slot_mark = fixture.semantic_analysis.expressionSlotJournalMark();
+		const size_t result_count = context.semanticExpressionResults().size();
+		FrontendTelemetrySnapshot previous = after_first;
+		for (int probe = 0; probe < 2; ++probe) {
+			const std::optional<TypeSpecifierNode> repeated_type = fixture.parser.get_expression_type(*initializer);
+			CHECK(repeated_type.has_value());
+			const FrontendTelemetrySnapshot after_repeat = context.telemetrySnapshot();
+			// The cached signature prevents another declaration/shell probe. Each
+			// fresh result TypeSpecifierNode still records its two immutable
+			// FunctionCallableTypes tuples for the returned callable signature.
+			CHECK(after_repeat.syntax_objects == previous.syntax_objects + 2);
+			CHECK(after_repeat.declaration_records == after_first.declaration_records);
+			CHECK(after_repeat.entity_records == after_first.entity_records);
+			CHECK(after_repeat.canonical_type_records == after_first.canonical_type_records);
+			CHECK(after_repeat.dependent_expression_records == after_first.dependent_expression_records);
+			CHECK(after_repeat.template_declaration_records == after_first.template_declaration_records);
+			CHECK(after_repeat.semantic_expression_result_records == after_first.semantic_expression_result_records);
+			CHECK(after_repeat.syntax_family_counts[static_cast<size_t>(SyntaxAstFamily::Declaration)] ==
+				previous.syntax_family_counts[static_cast<size_t>(SyntaxAstFamily::Declaration)]);
+			CHECK(after_repeat.syntax_family_counts[static_cast<size_t>(SyntaxAstFamily::TypeSpecifier)] ==
+				previous.syntax_family_counts[static_cast<size_t>(SyntaxAstFamily::TypeSpecifier)]);
+			CHECK(after_repeat.syntax_family_counts[static_cast<size_t>(SyntaxAstFamily::Other)] ==
+				previous.syntax_family_counts[static_cast<size_t>(SyntaxAstFamily::Other)] + 2);
+			CHECK(context.semanticExpressionResults().size() == result_count);
+			CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == slot_mark);
+			CHECK(context.diagnostics().diagnostics().size() == frontend_diagnostics_before);
+			CHECK(fixture.parser.diagnostics().diagnostics().size() == parser_diagnostics_before);
+			previous = after_repeat;
+		}
+	}
+
 	TEST_CASE("Failed constructor-template probes roll back repeated candidate state") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();
@@ -323,7 +394,10 @@ TEST_SUITE("FrontendContext") {
 		REQUIRE(type_info != nullptr);
 		const StructTypeInfo* struct_info = type_info->getStructInfo();
 		REQUIRE(struct_info != nullptr);
+		REQUIRE(!struct_info->member_functions.empty());
 		const size_t initial_member_count = struct_info->member_functions.size();
+		const StructMemberFunction* surviving_member = &struct_info->member_functions.front();
+		const void* surviving_declaration = surviving_member->function_decl.raw_pointer();
 		TypeSpecifierNode int_type(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
 		const size_t frontend_diagnostics_before = context.diagnostics().diagnostics().size();
 		const size_t parser_diagnostics_before = fixture.parser.diagnostics().diagnostics().size();
@@ -353,6 +427,8 @@ TEST_SUITE("FrontendContext") {
 		CHECK(after_rollback.entity_records == before.entity_records);
 		CHECK(after_rollback.canonical_type_records == before.canonical_type_records);
 		CHECK(struct_info->member_functions.size() == initial_member_count);
+		CHECK(&struct_info->member_functions.front() == surviving_member);
+		CHECK(surviving_member->function_decl.raw_pointer() == surviving_declaration);
 		CHECK(context.diagnostics().diagnostics().size() == frontend_diagnostics_before);
 		CHECK(fixture.parser.diagnostics().diagnostics().size() == parser_diagnostics_before);
 	}
@@ -402,6 +478,65 @@ TEST_SUITE("FrontendContext") {
 			CHECK(context.diagnostics().diagnostics().size() == frontend_diagnostics_before);
 			CHECK(fixture.parser.diagnostics().diagnostics().size() == parser_diagnostics_before);
 		}
+	}
+
+	TEST_CASE("Scratch rollback restores virtual member vtable pointers and member addresses") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source = "struct VirtualBase { virtual int f() { return 1; } };";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const TypeInfo* type_info = findTypeByName(StringTable::getOrInternStringHandle("VirtualBase"));
+		REQUIRE(type_info != nullptr);
+		StructTypeInfo* struct_info = const_cast<StructTypeInfo*>(type_info->getStructInfo());
+		REQUIRE(struct_info != nullptr);
+		REQUIRE(!struct_info->member_functions.empty());
+		CHECK(struct_info->rebuildVTable());
+		REQUIRE(struct_info->has_vtable);
+		const size_t initial_member_count = struct_info->member_functions.size();
+		const StructMemberFunction* surviving_member = &struct_info->member_functions.front();
+		const void* surviving_declaration = surviving_member->function_decl.raw_pointer();
+		const std::vector<const StructMemberFunction*> initial_vtable = struct_info->vtable;
+		const bool initial_is_abstract = struct_info->is_abstract;
+		const std::string_view initial_vtable_symbol = struct_info->vtable_symbol;
+		const StructMemberFunction* appended_member = nullptr;
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			Token member_token(Token::Type::Identifier, std::string_view("g"), 1, 1, 0);
+			ASTNode return_type = ASTNode::emplace_node<TypeSpecifierNode>(
+				TypeCategory::Int, TypeQualifier::None, 32, member_token, CVQualifier::None);
+			ASTNode member_decl = ASTNode::emplace_node<DeclarationNode>(return_type, member_token);
+			ASTNode member_function = ASTNode::emplace_node<FunctionDeclarationNode>(member_decl.as<DeclarationNode>(), "VirtualBase");
+			struct_info->addMemberFunction(member_token.handle(), member_function, AccessSpecifier::Public, true, false, false, false);
+			REQUIRE(struct_info->member_functions.size() == initial_member_count + 1);
+			appended_member = &struct_info->member_functions.back();
+			REQUIRE(struct_info->rebuildVTable());
+			CHECK(struct_info->vtable.size() == initial_vtable.size() + 1);
+			CHECK(std::find(struct_info->vtable.begin(), struct_info->vtable.end(), appended_member) != struct_info->vtable.end());
+		});
+		REQUIRE(appended_member != nullptr);
+		CHECK(struct_info->member_functions.size() == initial_member_count);
+		CHECK(&struct_info->member_functions.front() == surviving_member);
+		CHECK(surviving_member->function_decl.raw_pointer() == surviving_declaration);
+		CHECK(struct_info->vtable.size() == initial_vtable.size());
+		for (size_t index = 0; index < initial_vtable.size(); ++index) {
+			CHECK(struct_info->vtable[index] == initial_vtable[index]);
+		}
+		CHECK(std::find(struct_info->vtable.begin(), struct_info->vtable.end(), appended_member) == struct_info->vtable.end());
+		CHECK(struct_info->has_vtable);
+		CHECK(struct_info->is_abstract == initial_is_abstract);
+		CHECK(struct_info->vtable_symbol == initial_vtable_symbol);
 	}
 
 	TEST_CASE("Constexpr evaluation handles a manually built 64-level binary expression") {

@@ -3489,9 +3489,16 @@ std::optional<TypeSpecifierNode> Parser::probeExplicitMemberTemplateAddressType(
 	return address_type;
 }
 
-TypeSpecifierNode Parser::probeLazyMemberFunctionAddressType(
-	const FunctionDeclarationNode& resolved_function, const LazyMemberFunctionInfo& lazy_info) {
+TypeSpecifierNode Parser::probeLazyMemberFunctionAddressType(const FunctionDeclarationNode& resolved_function, const LazyMemberFunctionInfo& lazy_info) {
+	auto& lazy_registry = LazyMemberInstantiationRegistry::getInstance();
+	if (const std::optional<ASTNode> cached_signature = lazy_registry.getCachedMaterializedSignature(lazy_info.registry_key);
+		cached_signature.has_value()) {
+		if (const FunctionDeclarationNode* cached_decl = get_function_decl_node(*cached_signature); cached_decl != nullptr) {
+			return buildMemberFunctionAddressType(*cached_decl);
+		}
+	}
 	bool probe_succeeded = false;
+	ASTNode materialized_signature;
 	auto probe = [&]() -> TypeSpecifierNode {
 		const FunctionDeclarationNode* target = &resolved_function;
 		const std::optional<ASTNode> instantiated_function = instantiateLazyMemberFunction(lazy_info, false);
@@ -3499,15 +3506,21 @@ TypeSpecifierNode Parser::probeLazyMemberFunctionAddressType(
 			instantiated_decl != nullptr) {
 			target = instantiated_decl;
 			probe_succeeded = true;
+			materialized_signature = instantiated_function.value();
 		}
 		return buildMemberFunctionAddressType(*target);
 	};
 	FrontendContext* context = frontendContext();
 	if (context == nullptr) {
-		return probe();
+		TypeSpecifierNode address_type = probe();
+		if (probe_succeeded) {
+			lazy_registry.cacheMaterializedSignature(lazy_info.registry_key, materialized_signature);
+		}
+		return address_type;
 	}
 	// Successful lazy-member signature probes publish their required type state;
 	// failed probes roll back partial state before returning the fallback type.
+	const bool inside_outer_transaction = context->hasOpenPublicationTransaction();
 	ScopedParserCheckpointDeferral checkpoint_deferral(*this);
 	FrontendScratchTransaction transaction = context->beginScratchTransaction();
 	ScopedParserCheckpointSuppression checkpoint_suppression(*this);
@@ -3515,6 +3528,9 @@ TypeSpecifierNode Parser::probeLazyMemberFunctionAddressType(
 	checkpoint_suppression.suppress();
 	if (probe_succeeded) {
 		transaction.commit();
+		if (!inside_outer_transaction) {
+			lazy_registry.cacheMaterializedSignature(lazy_info.registry_key, materialized_signature);
+		}
 	} else {
 		transaction.rollback();
 	}
@@ -4085,8 +4101,7 @@ std::optional<TypeSpecifierNode> Parser::get_expression_type(const ASTNode& expr
 									if (!explicit_template_args.has_value()) {
 										return std::nullopt;
 									}
-									return probeExplicitMemberTemplateAddressType(
-										struct_name, qualified_identifier->name(), *explicit_template_args);
+									return probeExplicitMemberTemplateAddressType(struct_name, qualified_identifier->name(), *explicit_template_args);
 								}
 								StringHandle member_name_handle =
 									StringTable::getOrInternStringHandle(

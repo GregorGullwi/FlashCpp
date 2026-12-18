@@ -738,6 +738,7 @@ void AstToIr::generateLambdaFunctions(LambdaInfo& lambda_info) {
 			member_func.is_final = false;
 			member_func.vtable_index = 0;
 
+			journalLegacyStructTypeInfoMemberFunctionsMutation(*struct_info);
 			struct_info->member_functions.push_back(std::move(member_func));
 		}
 	}

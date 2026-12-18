@@ -1,7 +1,9 @@
-// Constructor-template overload resolution probes every candidate signature.
-// A candidate whose dependent parameter substitution fails must not displace
-// the matching candidate or poison later construction, in either declaration
-// order and with mixed integer widths.
+// Behavioral guard for constructor-template overload resolution probing every
+// candidate signature: a candidate whose dependent parameter substitution fails
+// must not displace the matching candidate or poison later construction, in
+// either declaration order and with mixed integer widths. This test also runs
+// on the base compiler; probe rollback/state-count evidence is pinned by the
+// FrontendContextTests doctests.
 
 struct NarrowBox {
 	short value;

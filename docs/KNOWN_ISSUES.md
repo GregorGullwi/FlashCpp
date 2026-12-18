@@ -1175,7 +1175,12 @@ the drain, with the same context-less fallback as the constexpr probe helper.
 
 Remaining speculative paths outside `FrontendScratchTransaction` need explicit retirement:
 canonical-shape probes using `CanonicalTypeTransaction`, substitution/partial-specialization and
-overload-resolution/SFINAE probes outside the constexpr path, and EH/throw-catch paths. The semantic expression result arena in `FrontendContext`
+overload-resolution/SFINAE probes outside the constexpr path, including member-template candidate
+deduction and default-template-argument phases and conversion-function signature probes, committed
+`SemanticAnalysis::tryMaterializeLazyCallTarget` and `tryMaterializeLazyReceiverMemberTarget`
+materialization, and EH/throw-catch paths. The process-global `gLazyMemberResolver` cache and
+`gTemplateRegistry`/`LazyMemberInstantiationRegistry` writes during instantiation are not journaled by
+frontend scratch transactions. The semantic expression result arena in `FrontendContext`
 is journaled in `FrontendScratchTransaction`: records are truncated to the mark on rollback, and the
 journaled syntax-handle bridge and slot projections are restored before `ExprId` values are reused;
 binary-operation facts use the same count-based mark. When a handle rewrite retires an existing record,

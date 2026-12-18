@@ -1526,6 +1526,7 @@ ParseResult Parser::parse_lambda_expression() {
 	);
 	operator_call_member.cv_qualifier = is_mutable ? CVQualifier::None : CVQualifier::Const;
 
+	journalLegacyStructTypeInfoMemberFunctionsMutation(*closure_struct_info);
 	closure_struct_info->member_functions.push_back(operator_call_member);
 
 	// C++20 [expr.prim.lambda.closure]/8: a captureless lambda has an implicit
@@ -1559,6 +1560,7 @@ ParseResult Parser::parse_lambda_expression() {
 				StructMemberFunction conversion_member(conversion_token.handle(), conversion_func_node, AccessSpecifier::Public);
 				conversion_member.cv_qualifier = is_mutable ? CVQualifier::None : CVQualifier::Const;
 				conversion_member.conversion_target_type = getCanonicalConversionTargetType(*function_pointer_type);
+				journalLegacyStructTypeInfoMemberFunctionsMutation(*closure_struct_info);
 				closure_struct_info->member_functions.push_back(std::move(conversion_member));
 			}
 		}

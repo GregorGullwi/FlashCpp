@@ -393,6 +393,21 @@ public:
 				member_function_name));
 	}
 
+	std::optional<ASTNode> getCachedMaterializedSignature(StringHandle exact_registry_key) const {
+		if (!exact_registry_key.isValid()) {
+			return std::nullopt;
+		}
+		auto it = cached_materialized_signatures_.find(exact_registry_key);
+		return it == cached_materialized_signatures_.end() ? std::nullopt : std::optional<ASTNode>(it->second);
+	}
+
+	void cacheMaterializedSignature(StringHandle exact_registry_key, ASTNode signature) {
+		if (!exact_registry_key.isValid() || lazy_members_.find(exact_registry_key) == lazy_members_.end()) {
+			return;
+		}
+		cached_materialized_signatures_[exact_registry_key] = signature;
+	}
+
 	// Mark a member function as instantiated (remove from lazy registry)
 	void markInstantiated(const LazyMemberKey& key) {
 		if (!key.hasExactRegistryKey()) {
@@ -527,6 +542,7 @@ public:
 	void clear() {
 		lazy_members_.clear();
 		lazy_member_lookup_.clear();
+		cached_materialized_signatures_.clear();
 		odr_used_.clear();
 	}
 
@@ -689,10 +705,15 @@ private:
 		}
 
 		lazy_members_.erase(it);
+		cached_materialized_signatures_.erase(exact_key);
 	}
 
 	// Map from exact lazy-member registry key to lazy instantiation info.
 	std::unordered_map<StringHandle, LazyMemberFunctionInfo, TransparentStringHash, std::equal_to<>> lazy_members_;
+
+	// Signature-only probe results committed outside a publication transaction;
+	// repeated address-type queries reuse them instead of allocating another shell.
+	std::unordered_map<StringHandle, ASTNode, TransparentStringHash, std::equal_to<>> cached_materialized_signatures_;
 
 	// Secondary index from owner/name/const bucket to exact lazy-member keys.
 	std::unordered_map<StringHandle, TemplateVector<StringHandle, 2>, TransparentStringHash, std::equal_to<>> lazy_member_lookup_;

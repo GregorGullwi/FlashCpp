@@ -4947,6 +4947,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 
 				StructMemberFunction& member_function =
 					struct_info->member_functions[deferred_signature.target_index];
+				journalLegacyStructTypeInfoMemberFunctionsMutation(*struct_info);
 				const void* previous_target = member_function.function_decl.raw_pointer();
 				member_function.function_decl = shell.function_node;
 				member_function.name = shell.effective_name;

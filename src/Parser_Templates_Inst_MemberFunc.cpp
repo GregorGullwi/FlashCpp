@@ -1746,9 +1746,7 @@ const ConstructorDeclarationNode* Parser::materializeMatchingConstructorTemplate
 		return &instantiated_ctor;
 	};
 
-	auto select_template_ctor_source =
-		[&](const ConstructorDeclarationNode* preferred_template_ctor)
-			-> const ConstructorDeclarationNode* {
+	auto select_template_ctor_source = [&](const ConstructorDeclarationNode* preferred_template_ctor) -> const ConstructorDeclarationNode* {
 		TemplateAstNodeVector instantiated_matches;
 		instantiated_matches.reserve(struct_info.member_functions.size());
 		OverloadVector<const ConstructorDeclarationNode*, 4> concrete_matches;
@@ -1816,8 +1814,7 @@ const ConstructorDeclarationNode* Parser::materializeMatchingConstructorTemplate
 		throw InternalError("Selected constructor template specialization is not a materialization candidate");
 	};
 
-	auto probe_template_ctor_source =
-		[&](const ConstructorDeclarationNode* preferred_template_ctor) -> const ConstructorDeclarationNode* {
+	auto probe_template_ctor_source = [&](const ConstructorDeclarationNode* preferred_template_ctor) -> const ConstructorDeclarationNode* {
 		FrontendContext* context = frontendContext();
 		if (context == nullptr) {
 			return select_template_ctor_source(preferred_template_ctor);
@@ -1835,8 +1832,7 @@ const ConstructorDeclarationNode* Parser::materializeMatchingConstructorTemplate
 		return selected_source;
 	};
 
-	auto materialize_selected_source =
-		[&](const ConstructorDeclarationNode* selected_source) -> const ConstructorDeclarationNode* {
+	auto materialize_selected_source = [&](const ConstructorDeclarationNode* selected_source) -> const ConstructorDeclarationNode* {
 		if (selected_source == nullptr) {
 			return nullptr;
 		}
@@ -1876,8 +1872,7 @@ const ConstructorDeclarationNode* Parser::materializeMatchingConstructorTemplate
 			return preferred_ctor;
 		}
 	}
-	const ConstructorDeclarationNode* preferred_template_ctor =
-		preferred_ctor != nullptr ? preferred_ctor : nullptr;
+	const ConstructorDeclarationNode* preferred_template_ctor = preferred_ctor != nullptr ? preferred_ctor : nullptr;
 	const ConstructorDeclarationNode* selected_source = probe_template_ctor_source(preferred_template_ctor);
 	if (selected_source == nullptr) {
 		// Instantiation failed or the chosen template ctor doesn't match call arguments.

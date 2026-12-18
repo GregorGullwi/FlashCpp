@@ -17794,6 +17794,7 @@ static const StructMemberFunction* registerInstantiatedOperatorTemplateOverload(
 		if (member.operator_kind == op_kind && get_function_decl_node(member.function_decl) == function)
 			return &member;
 	}
+	journalLegacyStructTypeInfoMemberFunctionsMutation(*owner_struct);
 	StructMemberFunction& member = owner_struct->member_functions.emplace_back(
 		function->decl_node().identifier_token().handle(), instantiated, access, false, false, op_kind);
 	member.cv_qualifier = static_cast<CVQualifier>(static_cast<uint8_t>(function->is_const_member_function() ? CVQualifier::Const : CVQualifier::None) |

@@ -2235,6 +2235,7 @@ bool Parser::parse_static_member_function(
 
 	// Also register in StructTypeInfo (unless deferred to the struct finalization loop)
 	if (add_to_struct_info) {
+		journalLegacyStructTypeInfoMemberFunctionsMutation(*struct_info);
 		auto& registered = struct_info->member_functions.emplace_back(
 			decl_node.identifier_token().handle(),
 			member_func_node,

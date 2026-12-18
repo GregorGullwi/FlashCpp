@@ -1138,6 +1138,30 @@ struct LegacyTypeRegistryJournalFrame {
 	struct StructMemberFunctionsSnapshot {
 		StructTypeInfo* owner = nullptr;
 		std::deque<StructMemberFunction> entries;
+		std::vector<const StructMemberFunction*> entry_addresses;
+		std::vector<const StructMemberFunction*> vtable;
+		bool has_vtable = false;
+		bool is_abstract = false;
+		std::string_view vtable_symbol;
+		std::string finalization_error;
+		StructFinalizationErrorKind finalization_error_kind = StructFinalizationErrorKind::None;
+		SourceLocation finalization_error_location;
+
+		StructMemberFunctionsSnapshot(StructTypeInfo* owner_info, const StructTypeInfo& info)
+			: owner(owner_info)
+			, entries(info.member_functions)
+			, vtable(info.vtable)
+			, has_vtable(info.has_vtable)
+			, is_abstract(info.is_abstract)
+			, vtable_symbol(info.vtable_symbol)
+			, finalization_error(info.finalization_error_)
+			, finalization_error_kind(info.finalization_error_kind_)
+			, finalization_error_location(info.finalization_error_location_) {
+			entry_addresses.reserve(info.member_functions.size());
+			for (const StructMemberFunction& entry : info.member_functions) {
+				entry_addresses.push_back(&entry);
+			}
+		}
 	};
 	std::vector<StructMemberFunctionsSnapshot> struct_member_function_rewrites;
 
@@ -1311,8 +1335,7 @@ void journalLegacyStructTypeInfoMemberFunctionsMutation(StructTypeInfo& info) {
 			}
 		}
 		if (!already_captured) {
-			frame.struct_member_function_rewrites.push_back(
-				LegacyTypeRegistryJournalFrame::StructMemberFunctionsSnapshot{&info, info.member_functions});
+			frame.struct_member_function_rewrites.emplace_back(&info, info);
 		}
 	}
 }
@@ -1380,6 +1403,21 @@ void rollbackLegacyTypeRegistryJournal(LegacyTypeRegistryJournalMark mark) {
 		for (size_t index = current.size(); index < it->entries.size(); ++index) {
 			current.push_back(std::move(it->entries[index]));
 		}
+		if (current.size() != it->entry_addresses.size()) {
+			throw InternalError("legacy type registry journal: member function address snapshot size diverged");
+		}
+		for (size_t index = 0; index < current.size(); ++index) {
+			if (&current[index] != it->entry_addresses[index]) {
+				throw InternalError("legacy type registry journal: member function addresses changed before rollback");
+			}
+		}
+		it->owner->vtable = std::move(it->vtable);
+		it->owner->has_vtable = it->has_vtable;
+		it->owner->is_abstract = it->is_abstract;
+		it->owner->vtable_symbol = it->vtable_symbol;
+		it->owner->finalization_error_ = std::move(it->finalization_error);
+		it->owner->finalization_error_kind_ = it->finalization_error_kind;
+		it->owner->finalization_error_location_ = it->finalization_error_location;
 	}
 	frame.struct_member_function_rewrites.clear();
 	// Cold records created by the discarded rows are unreachable once those
@@ -3966,6 +4004,7 @@ bool StructTypeInfo::hasCommonLeadingEmptyTypeAtOffset(const StructTypeInfo& can
 // Build vtable for virtual functions
 // Returns false if semantic errors were detected
 bool StructTypeInfo::buildVTable() {
+	journalLegacyStructTypeInfoMemberFunctionsMutation(*this);
 	bool success = true;
 
 	// Step 1: Copy base class vtable entries (if any)
@@ -4214,6 +4253,7 @@ bool StructTypeInfo::buildVTable() {
 }
 
 bool StructTypeInfo::rebuildVTable() {
+	journalLegacyStructTypeInfoMemberFunctionsMutation(*this);
 	vtable.clear();
 	has_vtable = false;
 	is_abstract = false;
