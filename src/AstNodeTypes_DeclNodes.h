@@ -1268,6 +1268,9 @@ struct TypeInfo {
 		StringHandle dependent_name;	 // Name of the dependent template parameter (for inner deduction)
 		bool is_template_template_arg;  // true if this is a template template argument
 		StringHandle template_name;  // Name of the template for template-template arguments
+		// Published primary identity for template-template arguments; spelling
+		// remains a lookup key only.
+		TemplateDeclId template_decl_id{};
 		MemberPointerKind member_pointer_kind;  // Distinguish member function vs data pointers
 		StringHandle member_class_name;  // Declaring class for pointer-to-member types
 		const StructDeclarationNode* injected_class_declaration = nullptr;
@@ -2863,6 +2866,11 @@ public:
 		type_index_ = type_index_.withCategory(cat);
 	}
 	const Token& token() const { return token_; }
+	bool is_global_qualified() const { return global_qualified_; }
+	void set_global_qualified(bool value) {
+		journalTypeSpecifierRewrite(*this);
+		global_qualified_ = value;
+	}
 	void copy_indirection_from(const TypeSpecifierNode& other) {
 		journalTypeSpecifierRewrite(*this);
 		pointer_levels_ = other.pointer_levels_;
@@ -3008,6 +3016,7 @@ private:
 	bool declarator_has_legacy_projection_ = true;
 	std::optional<FunctionSignature> function_signature_;  // For function pointers
 	bool is_pack_expansion_ = false;	 // True if this type is followed by ... (pack expansion)
+	bool global_qualified_ = false;		 // Source spelling began with a leading `::`
 	StringHandle template_parameter_name_; // Scoped type-template parameter binding
 	TemplateDeclId template_decl_id_; // Published template owner; never StringHandle identity
 	uint32_t template_parameter_index_ = 0; // Index within that template's parameter list

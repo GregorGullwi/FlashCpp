@@ -448,9 +448,32 @@ inline std::optional<TemplateDeclId> verifyPublishedPrimaryAliasTemplateDecl(Tem
 	return published;
 }
 
-// Derive a class-owned owner from a published StructDeclarationNode entity.
-// The TypeInfo row is only a lookup-key bridge to the declaration; identity is
-// the EntityId on the declaration, validated against the declaration builder.
+// Derive a published OwnerId from a StructDeclarationNode identity. Class
+// entities and class-template primary patterns use distinct tagged owners.
+inline std::optional<OwnerId> tryGetPublishedOwnerIdFromClassDeclaration(const StructDeclarationNode& declaration) {
+	if (declaration.has_entity_id()) {
+		const EntityId entity = declaration.entity_id();
+		const DeclarationBuilder& declarations = requireFrontendContext().declarationBuilder();
+		if (!entity || entity.value > declarations.entityCount()) {
+			return std::nullopt;
+		}
+		const EntityRecord& record = declarations.entity(entity);
+		if (record.kind != static_cast<uint8_t>(DeclKind::Class)) {
+			return std::nullopt;
+		}
+		return ownerIdFromClassEntity(entity);
+	}
+	if (declaration.has_template_decl_id()) {
+		const TemplateDeclId template_id = declaration.template_decl_id();
+		if (!requireFrontendContext().templateDecls().primaryClassTemplateOwner(template_id).has_value()) {
+			return std::nullopt;
+		}
+		return ownerIdFromTemplateDecl(template_id);
+	}
+	return std::nullopt;
+}
+
+// Derive a class-owned owner from a published TypeInfo struct record.
 inline std::optional<OwnerId> tryGetPublishedClassOwnerIdForTemplateArgument(const TypeInfo& owner_type_info) {
 	if (!owner_type_info.isStruct() || owner_type_info.isTemplateInstantiation() || owner_type_info.isDependentPlaceholder() ||
 		owner_type_info.is_incomplete_instantiation_) {
@@ -460,34 +483,258 @@ inline std::optional<OwnerId> tryGetPublishedClassOwnerIdForTemplateArgument(con
 	if (owner_struct == nullptr || owner_struct->declaration_node == nullptr) {
 		return std::nullopt;
 	}
-	const StructDeclarationNode& declaration = *owner_struct->declaration_node;
-	if (!declaration.has_entity_id()) {
+	return tryGetPublishedOwnerIdFromClassDeclaration(*owner_struct->declaration_node);
+}
+
+// Resolve an owner path from the global namespace. Namespace components must
+// be exact namespace identities; class components must match a registered
+// fully-qualified TypeInfo spelling and declared context. No simple-name alias
+// after `::` can satisfy this walk.
+struct PublishedOwnerPathResolution {
+	NamespaceHandle namespace_handle{};
+	const StructDeclarationNode* class_declaration = nullptr;
+};
+
+inline bool publishedNamespaceVisibleFrom(NamespaceHandle visible_namespace, NamespaceHandle declared_namespace) {
+	for (NamespaceHandle current = declared_namespace; current.isValid(); current = gNamespaceRegistry.getParent(current)) {
+		if (current == visible_namespace) {
+			return true;
+		}
+		if (!gNamespaceRegistry.isInline(current)) {
+			return false;
+		}
+	}
+	return false;
+}
+
+inline std::optional<PublishedOwnerPathResolution> tryResolvePublishedOwnerPathFromGlobal(
+	std::span<const std::string_view> owner_components) {
+	NamespaceHandle current_namespace = NamespaceRegistry::GLOBAL_NAMESPACE;
+	const StructDeclarationNode* current_class_declaration = nullptr;
+	const StructTypeInfo* current_class_info = nullptr;
+	for (size_t component_index = 0; component_index < owner_components.size(); ++component_index) {
+		const std::string_view component = owner_components[component_index];
+		if (component.empty()) {
+			return std::nullopt;
+		}
+		StringBuilder qualified_builder;
+		for (size_t prefix_index = 0; prefix_index <= component_index; ++prefix_index) {
+			if (prefix_index > 0) {
+				qualified_builder.append("::");
+			}
+			qualified_builder.append(owner_components[prefix_index]);
+		}
+		const StringHandle expected_name = StringTable::getOrInternStringHandle(qualified_builder.commit());
+		const TypeInfo* type_info = findTypeByName(expected_name);
+		const StructTypeInfo* struct_info = nullptr;
+		if (type_info != nullptr && type_info->name() == expected_name && !type_info->isTemplateInstantiation() &&
+			!type_info->isDependentPlaceholder() && !type_info->is_incomplete_instantiation_ &&
+			publishedNamespaceVisibleFrom(current_namespace, type_info->namespaceHandle())) {
+			struct_info = type_info->getStructInfo();
+			if (struct_info != nullptr &&
+				((current_class_info == nullptr && struct_info->getEnclosingClass() == nullptr) ||
+				(current_class_info != nullptr && struct_info->getEnclosingClass() == current_class_info))) {
+				current_class_declaration = struct_info->declaration_node;
+				current_class_info = struct_info;
+				continue;
+			}
+			struct_info = nullptr;
+		}
+		if (current_class_declaration != nullptr) {
+			return std::nullopt;
+		}
+		// Phantom namespace entries can be created for class spellings by legacy
+		// lookup helpers. Prefer the published class identity above and treat a
+		// component as a namespace only when no class identity matched.
+		const StringHandle component_handle = StringTable::getOrInternStringHandle(component);
+		const NamespaceHandle next_namespace = gNamespaceRegistry.lookupNamespace(current_namespace, component_handle);
+		if (!next_namespace.isValid() || !gNamespaceRegistry.isDeclared(next_namespace)) {
+			return std::nullopt;
+		}
+		current_namespace = next_namespace;
+	}
+	if (current_class_declaration != nullptr) {
+		return PublishedOwnerPathResolution{current_namespace, current_class_declaration};
+	}
+	if (!current_namespace.isValid()) {
 		return std::nullopt;
 	}
-	const EntityId entity = declaration.entity_id();
-	const DeclarationBuilder& declarations = requireFrontendContext().declarationBuilder();
-	if (!entity || entity.value > declarations.entityCount()) {
+	return PublishedOwnerPathResolution{current_namespace, nullptr};
+}
+
+// Resolve a base-class declaration through its recorded TypeIndex only. A
+// dependent or unpublished base has no concrete StructTypeInfo and fails
+// closed instead of falling through to an unrelated same-spelled class.
+inline const StructDeclarationNode* tryResolvePublishedBaseDeclaration(const BaseClassSpecifier& base) {
+	if (!base.type_index.is_valid()) {
+		return nullptr;
+	}
+	const TypeInfo* base_type_info = tryGetTypeInfo(base.type_index);
+	if (base_type_info == nullptr || base_type_info->isDependentPlaceholder() || base_type_info->is_incomplete_instantiation_) {
+		return nullptr;
+	}
+	const StructTypeInfo* base_struct_info = base_type_info->getStructInfo();
+	if (base_struct_info == nullptr && base_type_info->isTypeAlias()) {
+		const ResolvedAliasTypeInfo resolved_alias = resolveAliasTypeInfo(
+			base.type_index.withCategory(base_type_info->typeEnum()));
+		if (resolved_alias.type_index.is_valid() && resolved_alias.type_index.index() != base.type_index.index()) {
+			if (const TypeInfo* resolved_type_info = tryGetTypeInfo(resolved_alias.type_index.withCategory(resolved_alias.typeEnum()));
+				resolved_type_info != nullptr && !resolved_type_info->isDependentPlaceholder() &&
+				!resolved_type_info->is_incomplete_instantiation_) {
+				base_struct_info = resolved_type_info->getStructInfo();
+			}
+		}
+	}
+	if (base_struct_info == nullptr || base_struct_info->declaration_node == nullptr) {
+		return nullptr;
+	}
+	return base_struct_info->declaration_node;
+}
+
+struct PublishedMemberTemplateMatch {
+	TemplateDeclId primary{};
+	const StructDeclarationNode* declaring_class = nullptr;
+};
+// Resolve an alias target template-id head that names one of the alias's
+// template-template parameters. The bound argument supplies the concrete
+// template spelling and published declaration hint; a still-dependent binding
+// has no published id and keeps its parameter spelling.
+struct AliasTargetTemplateHeadBinding {
+	StringHandle spelling{};
+	TemplateDeclId published_primary{};
+	bool is_dependent = false;
+};
+
+inline std::optional<AliasTargetTemplateHeadBinding> tryResolveAliasTargetTemplateHeadBinding(
+	StringHandle target_template_name,
+	std::span<const TemplateParameterNode> template_params,
+	std::span<const TemplateTypeArg> template_args) {
+	if (!target_template_name.isValid()) {
 		return std::nullopt;
 	}
-	const EntityRecord& record = declarations.entity(entity);
-	if (record.kind != static_cast<uint8_t>(DeclKind::Class)) {
+	const size_t count = std::min(template_params.size(), template_args.size());
+	for (size_t index = 0; index < count; ++index) {
+		const TemplateParameterNode& parameter = template_params[index];
+		if (parameter.kind() != TemplateParameterKind::Template || parameter.nameHandle() != target_template_name) {
+			continue;
+		}
+		const TemplateTypeArg& argument = template_args[index];
+		if (!argument.is_template_template_arg) {
+			return std::nullopt;
+		}
+		const StringHandle spelling = argument.template_name_handle.isValid()
+			? argument.template_name_handle
+			: argument.dependent_name;
+		if (!spelling.isValid()) {
+			return std::nullopt;
+		}
+		return AliasTargetTemplateHeadBinding{spelling, argument.template_decl_id, argument.is_dependent};
+	}
+	return std::nullopt;
+}
+
+
+// Search one class and its base hierarchy through published owner identities.
+// The root override carries the active class-template primary while its own
+// body is being parsed.
+inline std::optional<PublishedMemberTemplateMatch> tryFindPublishedMemberTemplateInClassHierarchy(
+	const StructDeclarationNode& root,
+	StringHandle member_name,
+	std::optional<OwnerId> root_owner_override) {
+	const TemplateDeclTable& declarations = requireFrontendContext().templateDecls();
+	std::vector<const StructDeclarationNode*> pending;
+	std::vector<const StructDeclarationNode*> visited;
+	pending.push_back(&root);
+	while (!pending.empty()) {
+		const StructDeclarationNode* current = pending.back();
+		pending.pop_back();
+		if (current == nullptr || std::ranges::find(visited, current) != visited.end()) {
+			continue;
+		}
+		visited.push_back(current);
+		const auto try_owner = [&](OwnerId owner) -> std::optional<PublishedMemberTemplateMatch> {
+			if (!owner) {
+				return std::nullopt;
+			}
+			if (const std::optional<TemplateDeclId> published = declarations.findPrimaryClassTemplate(owner, member_name);
+				published.has_value()) {
+				if (const std::optional<TemplateDeclId> verified = verifyPublishedPrimaryClassTemplateDecl(*published);
+					verified.has_value()) {
+					return PublishedMemberTemplateMatch{*verified, current};
+				}
+			}
+			if (const std::optional<TemplateDeclId> published = declarations.findPrimaryAliasTemplate(owner, member_name);
+				published.has_value()) {
+				if (const std::optional<TemplateDeclId> verified = verifyPublishedPrimaryAliasTemplateDecl(*published);
+					verified.has_value()) {
+					return PublishedMemberTemplateMatch{*verified, current};
+				}
+			}
+			return std::nullopt;
+		};
+		if (current->has_entity_id()) {
+			if (const auto found = try_owner(ownerIdFromClassEntity(current->entity_id())); found.has_value()) {
+				return found;
+			}
+		}
+		if (current->has_template_decl_id()) {
+			if (const auto found = try_owner(ownerIdFromTemplateDecl(current->template_decl_id())); found.has_value()) {
+				return found;
+			}
+		}
+		if (current == &root && root_owner_override.has_value()) {
+			if (const auto found = try_owner(*root_owner_override); found.has_value()) {
+				return found;
+			}
+		}
+		const std::span<const BaseClassSpecifier> bases = current->base_classes();
+		for (auto it = bases.rbegin(); it != bases.rend(); ++it) {
+			if (const StructDeclarationNode* base_declaration = tryResolvePublishedBaseDeclaration(*it);
+				base_declaration != nullptr) {
+				pending.push_back(base_declaration);
+			}
+		}
+	}
+	return std::nullopt;
+}
+
+inline std::optional<TemplateDeclId> tryFindPublishedMemberTemplate(
+	OwnerId owner,
+	StringHandle member_name,
+	const StructDeclarationNode* class_root) {
+	const TemplateDeclTable& declarations = requireFrontendContext().templateDecls();
+	if (class_root != nullptr) {
+		if (const std::optional<PublishedMemberTemplateMatch> match =
+				tryFindPublishedMemberTemplateInClassHierarchy(*class_root, member_name, std::nullopt);
+			match.has_value()) {
+			return match->primary;
+		}
 		return std::nullopt;
 	}
-	return ownerIdFromClassEntity(entity);
+	if (const std::optional<TemplateDeclId> published = declarations.findPrimaryClassTemplate(owner, member_name);
+		published.has_value()) {
+		return verifyPublishedPrimaryClassTemplateDecl(*published);
+	}
+	if (const std::optional<TemplateDeclId> published = declarations.findPrimaryAliasTemplate(owner, member_name);
+		published.has_value()) {
+		return verifyPublishedPrimaryAliasTemplateDecl(*published);
+	}
+	return std::nullopt;
 }
 
 // Resolve a template-template argument to its published class-template or
-// alias-template declaration. A bare name is a global-namespace primary; a
-// namespace-qualified name is resolved component by component so same-named
-// primaries in other namespaces cannot depend on registry insertion order. A
-// member template of a plain class resolves through that class's declared
-// EntityId/OwnerId and the published table entry; all other shapes fail closed.
-// Spelling never chooses among candidate declarations.
+// alias-template declaration. The path is anchored at the global namespace;
+// leading `::` is accepted and stripped. Namespace and class/owner components
+// are resolved strictly from global identities, and qualified class members
+// search the class base hierarchy. All unresolved shapes fail closed.
 inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(StringHandle name) {
 	if (!name.isValid()) {
 		return std::nullopt;
 	}
-	const std::string_view qualified = StringTable::getStringView(name);
+	std::string_view qualified = StringTable::getStringView(name);
+	while (qualified.starts_with("::")) {
+		qualified.remove_prefix(2);
+	}
 	if (qualified.empty()) {
 		return std::nullopt;
 	}
@@ -508,56 +755,17 @@ inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(Str
 	if (components.empty()) {
 		return std::nullopt;
 	}
-	NamespaceHandle ns = NamespaceRegistry::GLOBAL_NAMESPACE;
-	bool namespace_resolved = true;
-	for (size_t index = 0; index + 1 < components.size(); ++index) {
-		ns = gNamespaceRegistry.lookupNamespace(ns, StringTable::getOrInternStringHandle(components[index]));
-		if (!ns.isValid()) {
-			namespace_resolved = false;
-			break;
-		}
-	}
-	if (namespace_resolved) {
-		const StringHandle simple_name = StringTable::getOrInternStringHandle(components.back());
-		const OwnerId owner = ownerIdFromNamespaceHandle(ns);
-		const TemplateDeclTable& declarations = requireFrontendContext().templateDecls();
-		if (const std::optional<TemplateDeclId> published = declarations.findPrimaryClassTemplate(owner, simple_name);
-			published.has_value()) {
-			return verifyPublishedPrimaryClassTemplateDecl(*published);
-		}
-		if (const std::optional<TemplateDeclId> published = declarations.findPrimaryAliasTemplate(owner, simple_name);
-			published.has_value()) {
-			return verifyPublishedPrimaryAliasTemplateDecl(*published);
-		}
-		return std::nullopt;
-	}
-	if (components.size() < 2) {
-		return std::nullopt;
-	}
-	const size_t separator = qualified.rfind("::");
-	if (separator == std::string_view::npos || separator + 2 >= qualified.size()) {
-		return std::nullopt;
-	}
-	const std::string_view owner_chain = qualified.substr(0, separator);
-	const TypeInfo* owner_type_info = findTypeByName(StringTable::getOrInternStringHandle(owner_chain));
-	if (owner_type_info == nullptr) {
-		return std::nullopt;
-	}
-	const std::optional<OwnerId> owner = tryGetPublishedClassOwnerIdForTemplateArgument(*owner_type_info);
-	if (!owner.has_value()) {
+	const std::span<const std::string_view> owner_components(components.data(), components.size() - 1);
+	const std::optional<PublishedOwnerPathResolution> owner_path =
+		tryResolvePublishedOwnerPathFromGlobal(owner_components);
+	if (!owner_path.has_value()) {
 		return std::nullopt;
 	}
 	const StringHandle member_name = StringTable::getOrInternStringHandle(components.back());
-	const TemplateDeclTable& declarations = requireFrontendContext().templateDecls();
-	if (const std::optional<TemplateDeclId> published = declarations.findPrimaryClassTemplate(*owner, member_name);
-		published.has_value()) {
-		return verifyPublishedPrimaryClassTemplateDecl(*published);
-	}
-	if (const std::optional<TemplateDeclId> published = declarations.findPrimaryAliasTemplate(*owner, member_name);
-		published.has_value()) {
-		return verifyPublishedPrimaryAliasTemplateDecl(*published);
-	}
-	return std::nullopt;
+	const OwnerId owner = owner_path->class_declaration != nullptr
+		? tryGetPublishedOwnerIdFromClassDeclaration(*owner_path->class_declaration).value_or(OwnerId{})
+		: ownerIdFromNamespaceHandle(owner_path->namespace_handle);
+	return tryFindPublishedMemberTemplate(owner, member_name, owner_path->class_declaration);
 }
 
 // Fail-closed concrete template-template argument resolution shared by class
@@ -567,6 +775,13 @@ inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(Str
 inline std::optional<TemplateDeclId> tryResolveConcreteTemplateTemplateArgument(const TemplateTypeArg& argument) {
 	if (!argument.is_template_template_arg || argument.is_dependent) {
 		return std::nullopt;
+	}
+	if (argument.template_decl_id) {
+		if (const std::optional<TemplateDeclId> verified = verifyPublishedPrimaryClassTemplateDecl(argument.template_decl_id);
+			verified.has_value()) {
+			return verified;
+		}
+		return verifyPublishedPrimaryAliasTemplateDecl(argument.template_decl_id);
 	}
 	return tryResolvePublishedTemplateArgumentDecl(argument.template_name_handle);
 }

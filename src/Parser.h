@@ -1381,6 +1381,8 @@ private:
 		// For template template parameters - maps param name to concrete template name
 		bool is_template_template_param = false;
 		StringHandle concrete_template_name;	 // e.g. "MyVec" when Container=MyVec
+		// Published primary identity for the bound template-template argument.
+		TemplateDeclId concrete_template_decl_id{};
 		// For pointer/reference NTTPs - full identity carrying entity_name (nullopt for plain integrals)
 		std::optional<FlashCpp::NonTypeValueIdentity> typed_value_identity;
 		// Keep pack elements out of the inline substitution record: recursive

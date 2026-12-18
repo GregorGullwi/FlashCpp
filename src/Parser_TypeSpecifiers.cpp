@@ -970,6 +970,7 @@ ParseResult Parser::parse_type_specifier() {
 		size_t& depth;
 		~DepthGuard() { --depth; }
 	} depth_guard{parsing_depth_};
+	FlashCpp::ScopedStateCopy published_template_lookup_guard(published_template_lookup_override_);
 
 	FLASH_LOG(Parser, Debug, "parse_type_specifier: Starting, current token: ", std::string(peek_info().value()));
 
@@ -1555,6 +1556,12 @@ ParseResult Parser::parse_type_specifier() {
 		va_list_type.add_pointer_level();
 		return ParseResult::success(emplace_node<TypeSpecifierNode>(va_list_type));
 	} else if (peek() == "::"_tok) {
+		auto withGlobalQualification = [](ParseResult result) -> ParseResult {
+			if (std::optional<ASTNode> node = result.node(); node.has_value() && node->is<TypeSpecifierNode>()) {
+				node->as<TypeSpecifierNode>().set_global_qualified(true);
+			}
+			return result;
+		};
 		// Handle global-scope-qualified types like ::__gnu_debug::_Safe_iterator
 		// The '::' prefix denotes a type from the global namespace
 		advance(); // consume '::'
@@ -1676,7 +1683,7 @@ ParseResult Parser::parse_type_specifier() {
 								makeTypeSpecifierFromTemplateTypeArg(candidate_arg, type_name_token);
 							if (const int resolved_size_bits = getTypeSpecSizeBits(resolved_type); resolved_size_bits > 0) {
 								resolved_type.set_size_in_bits(resolved_size_bits);
-								return ParseResult::success(emplace_node<TypeSpecifierNode>(resolved_type));
+								return withGlobalQualification(ParseResult::success(emplace_node<TypeSpecifierNode>(resolved_type)));
 							}
 						}
 					}
@@ -1710,8 +1717,8 @@ ParseResult Parser::parse_type_specifier() {
 								resolved_size_bits > 0) {
 								resolved_alias_type.set_size_in_bits(resolved_size_bits);
 							}
-							return ParseResult::success(
-								emplace_node<TypeSpecifierNode>(resolved_alias_type));
+							return withGlobalQualification(ParseResult::success(
+								emplace_node<TypeSpecifierNode>(resolved_alias_type)));
 						}
 					}
 					if (resolved_type_info != nullptr) {
@@ -1725,16 +1732,16 @@ ParseResult Parser::parse_type_specifier() {
 						if (const int resolved_size_bits = getTypeSpecSizeBits(resolved_type); resolved_size_bits > 0) {
 							resolved_type.set_size_in_bits(resolved_size_bits);
 						}
-						return ParseResult::success(emplace_node<TypeSpecifierNode>(resolved_type));
+						return withGlobalQualification(ParseResult::success(emplace_node<TypeSpecifierNode>(resolved_type)));
 					}
 					if (!materialized_alias.instantiated_name.empty()) {
 						if (auto builtin_type = get_builtin_type_info(materialized_alias.instantiated_name)) {
-							return ParseResult::success(emplace_node<TypeSpecifierNode>(
+							return withGlobalQualification(ParseResult::success(emplace_node<TypeSpecifierNode>(
 								builtin_type->first,
 								TypeQualifier::None,
 								builtin_type->second,
 								type_name_token,
-								cv_qualifier));
+								cv_qualifier)));
 						}
 					}
 				}
@@ -1776,7 +1783,7 @@ ParseResult Parser::parse_type_specifier() {
 					}
 					TypeSpecifierNode alias_spec = makeTypeSpecifierFromResolvedAlias(resolved_alias, alias_fallback, alias_size_bits, type_name_token);
 					alias_spec.addCvToDenotedType(cv_qualifier);
-					return ParseResult::success(emplace_node<TypeSpecifierNode>(alias_spec));
+					return withGlobalQualification(ParseResult::success(emplace_node<TypeSpecifierNode>(alias_spec)));
 				}
 			}
 
@@ -1786,12 +1793,12 @@ ParseResult Parser::parse_type_specifier() {
 				if (struct_info) {
 					type_size_bits = static_cast<int>(struct_info->sizeInBits().value);
 				}
-				return ParseResult::success(emplace_node<TypeSpecifierNode>(
-					user_type_index.withCategory(TypeCategory::Struct), type_size_bits, type_name_token, cv_qualifier, ReferenceQualifier::None));
+				return withGlobalQualification(ParseResult::success(emplace_node<TypeSpecifierNode>(
+					user_type_index.withCategory(TypeCategory::Struct), type_size_bits, type_name_token, cv_qualifier, ReferenceQualifier::None)));
 			} else {
 				// Use the type's own Type value (Enum, UserDefined, etc.)
-				return ParseResult::success(emplace_node<TypeSpecifierNode>(
-					user_type_index.withCategory(type_info->typeEnum()), type_size_bits, type_name_token, cv_qualifier, ReferenceQualifier::None));
+				return withGlobalQualification(ParseResult::success(emplace_node<TypeSpecifierNode>(
+					user_type_index.withCategory(type_info->typeEnum()), type_size_bits, type_name_token, cv_qualifier, ReferenceQualifier::None)));
 			}
 		}
 
@@ -1799,10 +1806,17 @@ ParseResult Parser::parse_type_specifier() {
 			return ParseResult::error("Qualified name denotes a non-type", type_name_token);
 		}
 
-		// Not found - create a placeholder type (forward declaration)
-		TypeInfo& forward_decl_type = add_struct_type(type_name_handle, gSymbolTable.get_current_namespace_handle());
-		return ParseResult::success(emplace_node<TypeSpecifierNode>(
-			forward_decl_type.type_index_.withCategory(TypeCategory::Struct), 0, type_name_token, cv_qualifier, ReferenceQualifier::None));
+		// Not found - create a placeholder type (forward declaration). Retain the
+		// leading `::` on the unresolved identity so later scope lookups cannot
+		// resolve a same-spelled type from another namespace through legacy keys.
+		const StringHandle global_placeholder_handle = StringTable::getOrInternStringHandle(
+			StringBuilder().append("::").append(type_name).commit());
+		const Token global_placeholder_token(
+			Token::Type::Identifier, StringTable::getStringView(global_placeholder_handle),
+			type_name_token.line(), type_name_token.column(), type_name_token.file_index());
+		TypeInfo& forward_decl_type = add_struct_type(global_placeholder_handle, gSymbolTable.get_current_namespace_handle());
+		return withGlobalQualification(ParseResult::success(emplace_node<TypeSpecifierNode>(
+			forward_decl_type.type_index_.withCategory(TypeCategory::Struct), 0, global_placeholder_token, cv_qualifier, ReferenceQualifier::None)));
 	} else if (peek().is_identifier()) {
 		// Handle user-defined type (struct, class, or other user-defined types)
 		// Build qualified name using StringBuilder for efficiency
@@ -1842,6 +1856,7 @@ ParseResult Parser::parse_type_specifier() {
 
 		// Commit the StringBuilder to get a persistent string_view
 		std::string_view type_name = type_name_builder.commit();
+		std::string_view dependent_owner_name = type_name;
 
 		// `typename T::template Member<U>::type` is consumed as a qualified
 		// spelling before the ordinary active-template-parameter path below can
@@ -2494,7 +2509,26 @@ ParseResult Parser::parse_type_specifier() {
 				if (alias_opt.has_value()) {
 					FLASH_LOG_FORMAT(Parser, Debug, "Found alias template for '{}', is_deferred={}", type_name, alias_opt->as<TemplateAliasNode>().is_deferred());
 					const TemplateAliasNode& alias_node = alias_opt->as<TemplateAliasNode>();
-					const AliasTemplateArity arity = aliasTemplateArity(alias_node.template_parameters());
+					const TemplateParameterVector& alias_template_parameters = alias_node.template_parameters();
+					bool needs_template_template_classification = false;
+					for (size_t arg_index = 0;
+						arg_index < alias_template_parameters.size() && arg_index < template_args->size();
+						++arg_index) {
+						if (alias_template_parameters[arg_index].kind() == TemplateParameterKind::Template &&
+							!(*template_args)[arg_index].is_template_template_arg) {
+							needs_template_template_classification = true;
+							break;
+						}
+					}
+					if (needs_template_template_classification) {
+						classifyExplicitTemplateArgumentsAgainstParameters(
+							alias_template_parameters,
+							*template_args,
+							std::span<const ASTNode>(
+								template_arg_syntax_nodes.data(),
+								template_arg_syntax_nodes.size()));
+					}
+					const AliasTemplateArity arity = aliasTemplateArity(alias_template_parameters);
 					// A registry spelling can also name a class template in the current scope.
 					// Only diagnose arity when this use resolves to the alias.
 					if (!arity.accepts(template_args->size()) &&
@@ -3114,17 +3148,25 @@ ParseResult Parser::parse_type_specifier() {
 									   tryGetTypeInfo(instantiated_type.type_index());
 								   alias_target_info != nullptr &&
 								   alias_target_info->isTemplateInstantiation()) {
-							StringHandle qualified_target_template_name =
+							const std::optional<AliasTargetTemplateHeadBinding> target_head_binding =
+								tryResolveAliasTargetTemplateHeadBinding(
+									alias_target_info->baseTemplateName(),
+									alias_node.template_parameters(),
+									*template_args);
+							const StringHandle qualified_target_template_name =
 								gNamespaceRegistry.buildQualifiedIdentifier(
 									alias_target_info->sourceNamespace(),
 									alias_target_info->baseTemplateName());
-							auto alias_target_entry =
-								gTemplateRegistry.lookup_alias_template(qualified_target_template_name);
-							if (!alias_target_entry.has_value()) {
-								alias_target_entry = gTemplateRegistry.lookup_alias_template(
-									alias_target_info->baseTemplateName());
+							bool target_available =
+								target_head_binding.has_value() &&
+								target_head_binding->published_primary;
+							if (!target_head_binding.has_value()) {
+								target_available =
+									gTemplateRegistry.lookup_alias_template(qualified_target_template_name).has_value() ||
+									gTemplateRegistry.lookup_alias_template(
+										alias_target_info->baseTemplateName()).has_value();
 							}
-							if (alias_target_entry.has_value()) {
+							if (target_available) {
 								std::vector<TemplateTypeArg> concrete_target_args =
 									materializeTemplateArgs(
 										*alias_target_info,
@@ -3136,11 +3178,23 @@ ParseResult Parser::parse_type_specifier() {
 											std::span<const TemplateTypeArg> args) -> std::optional<TemplateTypeArg> {
 											return this->evaluateDependentNTTPExpression(expr, params, args);
 										});
+								const StringHandle target_template_handle =
+									target_head_binding.has_value()
+										? target_head_binding->spelling
+										: qualified_target_template_name;
+								const std::string_view target_template_name =
+									StringTable::getStringView(target_template_handle);
 								AliasTemplateMaterializationResult materialized_target =
-									materializeTemplateInstantiationForLookup(
-										StringTable::getStringView(qualified_target_template_name),
-										concrete_target_args);
-								if (!materialized_target.resolved_type_info &&
+									target_head_binding.has_value() && target_head_binding->published_primary
+										? materializePublishedTemplateInstantiationForLookup(
+											target_template_name,
+											target_head_binding->published_primary,
+											concrete_target_args)
+										: materializeTemplateInstantiationForLookup(
+											target_template_name,
+											concrete_target_args);
+								if (!target_head_binding.has_value() &&
+									!materialized_target.resolved_type_info &&
 									qualified_target_template_name != alias_target_info->baseTemplateName()) {
 									materialized_target = materializeTemplateInstantiationForLookup(
 										StringTable::getStringView(alias_target_info->baseTemplateName()),
@@ -3214,9 +3268,19 @@ ParseResult Parser::parse_type_specifier() {
 								inPartialPatternAliasScope() &&
 								(alias_target.has_dependent_name_type() || alias_target.category() == TypeCategory::Invalid);
 							const bool variadic_pattern_alias = inPartialPatternAliasScope() && has_variadic_alias_parameters;
+							bool has_template_template_target_head = false;
+							if (const TypeInfo* alias_target_info = tryGetTypeInfo(alias_target.type_index());
+								alias_target_info != nullptr && alias_target_info->isTemplateInstantiation()) {
+								has_template_template_target_head =
+									tryResolveAliasTargetTemplateHeadBinding(
+										alias_target_info->baseTemplateName(),
+										alias_node.template_parameters(),
+										*template_args).has_value();
+							}
 							if (has_dependent_nttp || has_deferred_decltype_target || has_dependent_callable_target ||
 								alias_target.is_alias_template_specialization() || has_nested_alias_template_id ||
-								variadic_pattern_alias || alias_target_unmaterializable) {
+								variadic_pattern_alias || alias_target_unmaterializable ||
+								has_template_template_target_head) {
 								return ParseResult::success(emplace_node<TypeSpecifierNode>(
 									buildDependentAliasTemplateTypeSpecifier(
 										type_name,
@@ -3340,6 +3404,11 @@ ParseResult Parser::parse_type_specifier() {
 							type_name = StringTable::getStringView(subst.concrete_template_name);
 							type_name_token = Token(Token::Type::Identifier, type_name,
 													type_name_token.line(), type_name_token.column(), type_name_token.file_index());
+							if (subst.concrete_template_decl_id) {
+								published_template_lookup_override_ = PublishedTemplateLookupOverride{
+									StringTable::getOrInternStringHandle(type_name), subst.concrete_template_decl_id};
+							}
+							dependent_owner_name = StringTable::getStringView(subst.param_name);
 							FLASH_LOG(Templates, Trace, "Resolved template template param alias -> '", type_name, "'");
 							break;
 						}
@@ -3553,6 +3622,11 @@ ParseResult Parser::parse_type_specifier() {
 							type_name = StringTable::getStringView(subst.concrete_template_name);
 							type_name_token = Token(Token::Type::Identifier, type_name,
 													type_name_token.line(), type_name_token.column(), type_name_token.file_index());
+							if (subst.concrete_template_decl_id) {
+								published_template_lookup_override_ = PublishedTemplateLookupOverride{
+									StringTable::getOrInternStringHandle(type_name), subst.concrete_template_decl_id};
+							}
+							dependent_owner_name = StringTable::getStringView(subst.param_name);
 							FLASH_LOG(Templates, Trace, "Resolved template template param alias -> '", type_name, "'");
 							break;
 						}
@@ -4086,7 +4160,7 @@ ParseResult Parser::parse_type_specifier() {
 							all_segment_infos.push_back(seg);
 						TypeInfo::DependentQualifiedNameRecord dependent_record =
 							makeDependentQualifiedNameRecord(
-								StringTable::getOrInternStringHandle(type_name),
+								StringTable::getOrInternStringHandle(dependent_owner_name),
 								owner_type_index,
 								owner_kind,
 								convertToTemplateArgInfo(*template_args),
@@ -4642,7 +4716,9 @@ ParseResult Parser::parse_type_specifier() {
 							const TemplateAliasNode& alias_node = member_alias_opt->as<TemplateAliasNode>();
 
 							// Parse template arguments for the member alias
-							auto member_template_args = parse_explicit_template_arguments();
+							std::vector<ASTNode> member_template_arg_nodes;
+							auto member_template_args = parse_explicit_template_arguments(
+								alias_node.template_parameters(), &member_template_arg_nodes);
 							if (!member_template_args.has_value()) {
 								return ParseResult::error(
 									std::string(

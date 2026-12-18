@@ -277,6 +277,7 @@ TypeInfo::TemplateArgInfo toTemplateArgInfo(const TemplateTypeArg& arg) {
 	info.dependent_expr() = arg.dependent_expr;
 	info.is_template_template_arg = arg.is_template_template_arg;
 	info.template_name = arg.template_name_handle;
+	info.template_decl_id = arg.template_decl_id;
 	info.member_pointer_kind = arg.member_pointer_kind;
 	info.member_class_name = arg.member_class_name;
 	info.injected_class_declaration = arg.injected_class_declaration;
@@ -331,6 +332,7 @@ TemplateTypeArg toTemplateTypeArg(const TypeInfo::TemplateArgInfo& arg) {
 	ta.is_dependent = arg.dependent_name.isValid() || arg.dependent_expr().has_value();
 	ta.is_template_template_arg = arg.is_template_template_arg;
 	ta.template_name_handle = arg.template_name;
+	ta.template_decl_id = arg.template_decl_id;
 	ta.member_pointer_kind = arg.member_pointer_kind;
 	ta.member_class_name = arg.member_class_name;
 	ta.injected_class_declaration = arg.injected_class_declaration;
