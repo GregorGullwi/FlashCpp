@@ -3034,11 +3034,9 @@ bool Parser::try_apply_deduction_guides(TypeSpecifierNode& type_specifier, const
 		ScopedParserCheckpointDeferral checkpoint_deferral(*this);
 		FrontendScratchTransaction transaction = context->beginScratchTransaction();
 		ScopedParserCheckpointSuppression checkpoint_suppression(*this);
-		const uint64_t required_before = required_default_arg_publication_count_;
 		const bool success = attempt();
-		const bool required_effects = required_default_arg_publication_count_ != required_before;
 		checkpoint_suppression.suppress();
-		if (success || required_effects) {
+		if (success) {
 			transaction.commit();
 		} else {
 			transaction.rollback();

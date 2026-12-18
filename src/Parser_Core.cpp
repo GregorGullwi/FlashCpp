@@ -828,6 +828,80 @@ std::size_t Parser::saveParserCursor() {
 	return handle;
 }
 
+size_t Parser::requiredDefaultArgReplayMark() const {
+	return pending_required_default_arg_replays_.size();
+}
+
+void Parser::recordRequiredDefaultArgPublication(const TemplateParameterNode& param, std::span<const TemplateParameterNode> template_params,
+	std::span<const TemplateTypeArg> template_args, NamespaceHandle source_namespace) {
+	size_t param_index = template_params.size();
+	for (size_t index = 0; index < template_params.size(); ++index) {
+		if (&template_params[index] == &param) {
+			param_index = index;
+			break;
+		}
+	}
+	if (param_index == template_params.size()) {
+		throw InternalError("Parser: required default argument parameter is outside its template parameter list");
+	}
+	RequiredDefaultArgReplay replay;
+	replay.param_index = param_index;
+	replay.template_params.assign(template_params.begin(), template_params.end());
+	replay.template_args.assign(template_args.begin(), template_args.end());
+	replay.source_namespace = source_namespace;
+	replay.candidate_owner = active_required_default_candidate_;
+	pending_required_default_arg_replays_.push_back(std::move(replay));
+}
+
+void Parser::discardRequiredDefaultArgReplaysForOwner(const void* owner) {
+	if (owner == nullptr) {
+		return;
+	}
+	auto& replays = pending_required_default_arg_replays_;
+	const size_t write_index = static_cast<size_t>(std::remove_if(replays.begin(), replays.end(), [owner](const RequiredDefaultArgReplay& replay) {
+		return replay.candidate_owner == owner;
+	}) - replays.begin());
+	replays.resize(write_index);
+}
+
+void Parser::completeRequiredDefaultArgTransaction(size_t mark, bool committed) {
+	FrontendContext* context = frontendContext();
+	if (mark >= pending_required_default_arg_replays_.size()) {
+		return;
+	}
+	if (!committed) {
+		for (size_t index = mark; index < pending_required_default_arg_replays_.size(); ++index) {
+			pending_required_default_arg_replays_[index].needs_replay = true;
+		}
+	}
+	if (context != nullptr && context->hasOpenPublicationTransaction()) {
+		return;
+	}
+	std::vector<RequiredDefaultArgReplay> replays;
+	for (size_t index = mark; index < pending_required_default_arg_replays_.size(); ++index) {
+		RequiredDefaultArgReplay& replay = pending_required_default_arg_replays_[index];
+		if (replay.needs_replay) {
+			replays.push_back(std::move(replay));
+		}
+	}
+	pending_required_default_arg_replays_.resize(mark);
+	for (RequiredDefaultArgReplay& replay : replays) {
+		if (replay.param_index >= replay.template_params.size()) {
+			throw InternalError("Parser: required default argument replay index is out of range");
+		}
+		TemplateParameterVector params(std::span<const TemplateParameterNode>(replay.template_params.data(), replay.template_params.size()));
+		TemplateArgumentVector args;
+		args.reserve(replay.template_args.size());
+		for (const TemplateTypeArg& arg : replay.template_args) {
+			args.push_back(arg);
+		}
+		FlashCpp::ScopedState guard_force_reparse(force_reparse_required_default_arg_);
+		force_reparse_required_default_arg_ = true;
+		(void)tryAppendDefaultTemplateArg(params[replay.param_index], std::span<const TemplateParameterNode>(params.data(), params.size()), args,
+			replay.source_namespace);
+	}
+}
+
 void Parser::validateParserPublicationCheckpoint(std::size_t handle) const {
 	if (handle >= saved_tokens_.size() || !saved_tokens_[handle].has_value() || frontend_publication_checkpoints_.empty() ||
 		frontend_publication_checkpoints_.back().token_handle != handle) {
@@ -972,15 +1046,27 @@ void Parser::rollbackParserPublication(std::size_t handle) {
 	validateParserPublicationRollback(handle);
 	FrontendPublicationCheckpoint& checkpoint = frontend_publication_checkpoints_.back();
 	const SavedToken& saved = *saved_tokens_[handle];
+	std::vector<const void*> discarded_deferred_keys;
+	discarded_deferred_keys.reserve(checkpoint.deferred_front_roots.size());
 	for (const ASTNode& deferred_root : checkpoint.deferred_front_roots) {
 		if (const void* key = deferred_root.raw_pointer()) {
 			if (instantiated_node_keys_.erase(key) != 1) {
 				throw InternalError("Parser: deferred front root publication key disappeared before rollback");
 			}
+			discarded_deferred_keys.push_back(key);
 		}
 	}
 	checkpoint.deferred_front_roots.clear();
-	pending_semantic_roots_.insert(pending_semantic_roots_.begin(), checkpoint.drained_pending_roots.begin(), checkpoint.drained_pending_roots.end());
+	std::vector<ASTNode> restored_drained_roots;
+	restored_drained_roots.reserve(checkpoint.drained_pending_roots.size());
+	for (const ASTNode& drained_root : checkpoint.drained_pending_roots) {
+		const void* key = drained_root.raw_pointer();
+		if (key != nullptr && std::find(discarded_deferred_keys.begin(), discarded_deferred_keys.end(), key) != discarded_deferred_keys.end()) {
+			continue;
+		}
+		restored_drained_roots.push_back(drained_root);
+	}
+	pending_semantic_roots_.insert(pending_semantic_roots_.begin(), restored_drained_roots.begin(), restored_drained_roots.end());
 	while (pending_semantic_roots_.size() > saved.pending_semantic_roots_size_) {
 		pending_semantic_roots_.pop_back();
 	}
@@ -1462,8 +1548,11 @@ Parser::SaveHandle Parser::save_token_position() {
 	if (saved_tokens_.size() <= handle) {
 		saved_tokens_.resize(handle + 1);
 	}
+	const size_t deferred_front_root_count = frontend_publication_checkpoints_.empty()
+		? SIZE_MAX
+		: frontend_publication_checkpoints_.back().deferred_front_roots.size();
 	saved_tokens_[handle] = SavedToken{current_token_, injected_token_, ast_nodes_.size(), pending_semantic_roots_.size(),
-		ast_discarded_nodes_.size(), lexer_pos};
+		ast_discarded_nodes_.size(), deferred_front_root_count, lexer_pos};
 	++active_parser_local_checkpoint_count_;
 #if WITH_PARSER_RUNTIME_STATS
 	if (runtime_stats_enabled_) {
@@ -1577,6 +1666,25 @@ void Parser::restore_token_position(SaveHandle handle, [[maybe_unused]] const st
 
 	[[maybe_unused]]size_t scanned_nodes = ast_nodes_.size() - new_size;
 	cleanupAstNodesAfterRestore();
+	if (saved_token.deferred_front_root_count != SIZE_MAX && !frontend_publication_checkpoints_.empty()) {
+		std::vector<ASTNode>& deferred = frontend_publication_checkpoints_.back().deferred_front_roots;
+		while (deferred.size() > saved_token.deferred_front_root_count) {
+			const ASTNode discarded_root = deferred.back();
+			deferred.pop_back();
+			if (const void* key = discarded_root.raw_pointer()) {
+				if (instantiated_node_keys_.erase(key) != 1) {
+					throw InternalError("Parser: deferred front root publication key disappeared before token restore");
+				}
+				for (size_t index = pending_semantic_roots_.size(); index > 0; --index) {
+					if (pending_semantic_roots_[index - 1].raw_pointer() == key) {
+						pending_semantic_roots_.erase(pending_semantic_roots_.begin() + static_cast<std::ptrdiff_t>(index - 1));
+						pending_semantic_root_keys_.erase(key);
+						break;
+					}
+				}
+			}
+		}
+	}
 #if WITH_PARSER_RUNTIME_STATS
 	if (runtime_stats_enabled_) {
 		++runtime_stats_.restore_count;

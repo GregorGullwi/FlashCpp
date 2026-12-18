@@ -616,6 +616,13 @@ public:
 	// parse-context stacks.
 	std::size_t saveParserCursor();
 	void commitParserPublicationDeferredFrontRoots(std::size_t handle, bool outermost);
+	// Required hard-use default-argument publications escape enclosing
+	// speculative probe rollback by replaying outside the aborted transaction.
+	size_t requiredDefaultArgReplayMark() const;
+	void recordRequiredDefaultArgPublication(const TemplateParameterNode& param, std::span<const TemplateParameterNode> template_params,
+		std::span<const TemplateTypeArg> template_args, NamespaceHandle source_namespace);
+	void completeRequiredDefaultArgTransaction(size_t mark, bool committed);
+	void discardRequiredDefaultArgReplaysForOwner(const void* owner);
 	void validateParserPublicationCheckpoint(std::size_t handle) const;
 	void validateParserPublicationContexts(std::size_t handle, bool rollback) const;
 	void restoreParserCursor(std::size_t handle);
@@ -826,10 +833,17 @@ private:
 	TemplateEngine* templateEngine_ = nullptr;
 	std::vector<ASTNode> ast_discarded_nodes_;  // Keep discarded nodes alive to prevent memory corruption
 	std::string last_error_;
-	// Monotonic count of committed hard-use default-template-argument reparses.
-	// Enclosing speculative candidate probes keep these required effects instead of
-	// rolling them back with candidate-local state.
-	uint64_t required_default_arg_publication_count_ = 0;
+	struct RequiredDefaultArgReplay {
+		size_t param_index = 0;
+		std::vector<TemplateParameterNode> template_params;
+		std::vector<TemplateTypeArg> template_args;
+		NamespaceHandle source_namespace{};
+		const void* candidate_owner = nullptr;
+		bool needs_replay = false;
+	};
+	std::vector<RequiredDefaultArgReplay> pending_required_default_arg_replays_;
+	const void* active_required_default_candidate_ = nullptr;
+	bool force_reparse_required_default_arg_ = false;
 
 	// Track current function for __FUNCTION__, __func__, __PRETTY_FUNCTION__
 	// Store pointer to the FunctionDeclarationNode which contains all the info we need
@@ -1956,6 +1970,8 @@ private:
 		size_t ast_nodes_size_ = 0;
 		size_t pending_semantic_roots_size_ = 0;
 		size_t ast_discarded_nodes_size_ = 0;
+		// SIZE_MAX means no publication transaction was open at save time.
+		size_t deferred_front_root_count = SIZE_MAX;
 		TokenPosition lexer_position_;  // Store the lexer position with each save
 #if WITH_PARSER_RUNTIME_STATS
 		size_t tokens_advanced_at_save_ = 0;  // Snapshot of tokens_advanced for delta tracking
@@ -3937,10 +3953,15 @@ public:
 				}
 				inserted_key = true;
 			}
+			FrontendPublicationCheckpoint& checkpoint = frontend_publication_checkpoints_.back();
+			const size_t deferred_count_before = checkpoint.deferred_front_roots.size();
 			try {
-				frontend_publication_checkpoints_.back().deferred_front_roots.push_back(node);
+				checkpoint.deferred_front_roots.push_back(node);
 				enqueuePendingSemanticRoot(node);
 			} catch (...) {
+				if (checkpoint.deferred_front_roots.size() > deferred_count_before) {
+					checkpoint.deferred_front_roots.pop_back();
+				}
 				if (inserted_key) {
 					instantiated_node_keys_.erase(key);
 				}

@@ -644,6 +644,643 @@ TEST_SUITE("FrontendContext") {
 		}
 	}
 
+	TEST_CASE("Required hard-use default probes preserve only required publications") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"struct HardUseProbeHelper { using type = int; }; "
+			"struct HardUseRejectedOwner { "
+			"template<class T, class U = typename HardUseProbeHelper::type> requires (sizeof(T) == 0) "
+			"int pick(T value) { return 1; } }; "
+			"struct HardUseSelectedOwner { "
+			"template<class T, class U = typename HardUseProbeHelper::type> "
+			"int pick(T value) { return static_cast<int>(sizeof(T)); } }; "
+			"struct DecltypeSelectedOwner { "
+			"template<class T, class U = decltype(sizeof(T))> "
+			"int pick(T value) { return static_cast<int>(sizeof(T)); } }; "
+			"struct HardUseAmbiguousOwner { "
+			"template<class T, class U = typename HardUseProbeHelper::type> requires (sizeof(T) == 2) "
+			"int pick(T value) { return 1; } "
+			"template<class T, class U = typename HardUseProbeHelper::type> requires (sizeof(T) != 4) "
+			"int pick(T value) { return 2; } }; "
+			"template<int N> struct RequiredHardUseRecord { using type = int; }; "
+			"struct RequiredHardUseRejectedOwner { "
+			"template<class T, class U = typename RequiredHardUseRecord<sizeof(T)>::type> requires (sizeof(T) == 0) "
+			"int pick(T value) { return 1; } };";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const TypeSpecifierNode short_type(TypeCategory::Short, TypeQualifier::None, 16, Token{}, CVQualifier::None);
+		TemplateArgumentVector explicit_args;
+		explicit_args.push_back(TemplateTypeArg(short_type));
+		const auto call_explicit = [&](std::string_view owner) {
+			return template_engine.tryInstantiateMemberFunctionTemplateExplicit(owner, "pick", explicit_args);
+		};
+		const size_t frontend_diagnostics_before = context.diagnostics().diagnostics().size();
+		const size_t parser_diagnostics_before = fixture.parser.diagnostics().diagnostics().size();
+		const size_t slot_mark = fixture.semantic_analysis.expressionSlotJournalMark();
+		const size_t root_count_before = fixture.parser.get_nodes().size();
+		const FrontendTelemetrySnapshot before_rejected = context.telemetrySnapshot();
+		for (int probe = 0; probe < 2; ++probe) {
+			CHECK_FALSE(call_explicit("HardUseRejectedOwner").has_value());
+			const FrontendTelemetrySnapshot after = context.telemetrySnapshot();
+			CHECK(after.syntax_objects == before_rejected.syntax_objects);
+			CHECK(after.declaration_records == before_rejected.declaration_records);
+			CHECK(after.entity_records == before_rejected.entity_records);
+			CHECK(after.canonical_type_records == before_rejected.canonical_type_records);
+			CHECK(after.dependent_expression_records == before_rejected.dependent_expression_records);
+			CHECK(after.template_declaration_records == before_rejected.template_declaration_records);
+			CHECK(after.semantic_expression_result_records == before_rejected.semantic_expression_result_records);
+			CHECK(fixture.parser.get_nodes().size() == root_count_before);
+			CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == slot_mark);
+			CHECK(context.diagnostics().diagnostics().size() == frontend_diagnostics_before);
+			CHECK(fixture.parser.diagnostics().diagnostics().size() == parser_diagnostics_before);
+		}
+
+		const FrontendTelemetrySnapshot before_ambiguous = context.telemetrySnapshot();
+		const size_t ambiguous_roots_before = fixture.parser.get_nodes().size();
+		try {
+			const std::optional<ASTNode> ambiguous = call_explicit("HardUseAmbiguousOwner");
+			CHECK_FALSE(ambiguous.has_value());
+		} catch (const CompileError&) {
+		}
+		const FrontendTelemetrySnapshot after_ambiguous = context.telemetrySnapshot();
+		CHECK(after_ambiguous.syntax_objects == before_ambiguous.syntax_objects);
+		CHECK(after_ambiguous.declaration_records == before_ambiguous.declaration_records);
+		CHECK(after_ambiguous.entity_records == before_ambiguous.entity_records);
+		CHECK(after_ambiguous.canonical_type_records == before_ambiguous.canonical_type_records);
+		CHECK(after_ambiguous.dependent_expression_records == before_ambiguous.dependent_expression_records);
+		CHECK(after_ambiguous.template_declaration_records == before_ambiguous.template_declaration_records);
+		CHECK(after_ambiguous.semantic_expression_result_records == before_ambiguous.semantic_expression_result_records);
+		CHECK(fixture.parser.get_nodes().size() == ambiguous_roots_before);
+		CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == slot_mark);
+
+		const FrontendTelemetrySnapshot before_decltype_selected = context.telemetrySnapshot();
+		const size_t decltype_roots_before = fixture.parser.get_nodes().size();
+		const std::optional<ASTNode> decltype_selected = call_explicit("DecltypeSelectedOwner");
+		REQUIRE(decltype_selected.has_value());
+		const FrontendTelemetrySnapshot after_decltype_selected = context.telemetrySnapshot();
+		const size_t decltype_roots_after = fixture.parser.get_nodes().size();
+		REQUIRE(decltype_roots_after == decltype_roots_before + 1);
+
+		const FrontendTelemetrySnapshot before_hard_use_selected = context.telemetrySnapshot();
+		const size_t hard_use_roots_before = fixture.parser.get_nodes().size();
+		const std::optional<ASTNode> hard_use_selected = call_explicit("HardUseSelectedOwner");
+		REQUIRE(hard_use_selected.has_value());
+		const FrontendTelemetrySnapshot after_hard_use_selected = context.telemetrySnapshot();
+		const size_t hard_use_roots_after = fixture.parser.get_nodes().size();
+		CHECK(hard_use_roots_after == hard_use_roots_before + 1);
+		const uint64_t hard_use_syntax_delta = after_hard_use_selected.syntax_objects - before_hard_use_selected.syntax_objects;
+		const uint64_t decltype_syntax_delta = after_decltype_selected.syntax_objects - before_decltype_selected.syntax_objects;
+		CHECK(hard_use_syntax_delta == 22);
+		CHECK(decltype_syntax_delta == 24);
+		CHECK(after_hard_use_selected.declaration_records - before_hard_use_selected.declaration_records ==
+			after_decltype_selected.declaration_records - before_decltype_selected.declaration_records);
+		CHECK(after_hard_use_selected.canonical_type_records - before_hard_use_selected.canonical_type_records ==
+			after_decltype_selected.canonical_type_records - before_decltype_selected.canonical_type_records);
+		const std::optional<ASTNode> hard_use_repeat = call_explicit("HardUseSelectedOwner");
+		REQUIRE(hard_use_repeat.has_value());
+		CHECK(hard_use_repeat->raw_pointer() == hard_use_selected->raw_pointer());
+		const FrontendTelemetrySnapshot after_hard_use_repeat = context.telemetrySnapshot();
+		CHECK(after_hard_use_repeat.syntax_objects == after_hard_use_selected.syntax_objects);
+		CHECK(after_hard_use_repeat.declaration_records == after_hard_use_selected.declaration_records);
+		CHECK(after_hard_use_repeat.canonical_type_records == after_hard_use_selected.canonical_type_records);
+		CHECK(fixture.parser.get_nodes().size() == hard_use_roots_after);
+
+		std::vector<const void*> roots_before_required_rejected;
+		for (const ASTNode& root : fixture.parser.get_nodes()) {
+			roots_before_required_rejected.push_back(root.raw_pointer());
+		}
+		const size_t required_rejected_roots_before = fixture.parser.get_nodes().size();
+		const FrontendTelemetrySnapshot before_required_rejected = context.telemetrySnapshot();
+		CHECK_FALSE(call_explicit("RequiredHardUseRejectedOwner").has_value());
+		const FrontendTelemetrySnapshot after_required_rejected = context.telemetrySnapshot();
+		const size_t required_rejected_roots_after = fixture.parser.get_nodes().size();
+		REQUIRE(required_rejected_roots_after == required_rejected_roots_before + 1);
+		const auto required_root_it = std::find_if(fixture.parser.get_nodes().begin(), fixture.parser.get_nodes().end(),
+			[&](const ASTNode& root) {
+				return std::find(roots_before_required_rejected.begin(), roots_before_required_rejected.end(), root.raw_pointer()) ==
+					roots_before_required_rejected.end();
+			});
+		REQUIRE(required_root_it != fixture.parser.get_nodes().end());
+		CHECK(required_root_it->is<StructDeclarationNode>());
+		CHECK_FALSE(required_root_it->is<FunctionDeclarationNode>());
+		CHECK(after_required_rejected.syntax_objects > before_required_rejected.syntax_objects);
+		CHECK(after_required_rejected.canonical_type_records > before_required_rejected.canonical_type_records);
+		CHECK_FALSE(call_explicit("RequiredHardUseRejectedOwner").has_value());
+		const FrontendTelemetrySnapshot after_required_rejected_repeat = context.telemetrySnapshot();
+		CHECK(after_required_rejected_repeat.syntax_objects == after_required_rejected.syntax_objects);
+		CHECK(after_required_rejected_repeat.canonical_type_records == after_required_rejected.canonical_type_records);
+		CHECK(fixture.parser.get_nodes().size() == required_rejected_roots_after);
+	}
+
+	TEST_CASE("Rolled-back probes clear pointer-keyed sema query caches for reused AST addresses") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		const auto make_literal = [](uint64_t value) {
+			return ASTNode::emplace_node<ExpressionNode>(
+				NumericLiteralNode(Token{}, value, TypeCategory::Int, TypeQualifier::None, 32));
+		};
+		const TypeSpecifierNode int_type(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+		const ASTNode surviving_expression = make_literal(9);
+		const void* stale_expression_key = nullptr;
+		const void* stale_subscript_key = nullptr;
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			const ASTNode expression = make_literal(5);
+			stale_expression_key = static_cast<const void*>(&expression.as<ExpressionNode>());
+			CHECK(fixture.semantic_analysis.analyzeExpressionTypeQuery(expression).hasValue());
+			CHECK(fixture.semantic_analysis.getOverloadResolutionArgTypeQuery(expression).state !=
+				TypeSpecifierQueryResult::State::NotYetAnalyzed);
+			const ASTNode left = make_literal(1);
+			const ASTNode right = make_literal(2);
+			const ASTNode subscript_node = ASTNode::emplace_node<ExpressionNode>(
+				ArraySubscriptNode(left, right, Token(Token::Type::Operator, std::string_view("["), 1, 1, 0)));
+			const ArraySubscriptNode& subscript = std::get<ArraySubscriptNode>(subscript_node.as<ExpressionNode>());
+			stale_subscript_key = static_cast<const void*>(&subscript);
+			fixture.semantic_analysis.markCodegenSynthesizedSubscript(subscript, int_type);
+			CHECK(fixture.semantic_analysis.getResolvedOpSubscriptQuery(&subscript).state ==
+				ResolvedFunctionQueryResult::State::AnalyzedAbsent);
+		});
+		const ASTNode reused_expression = make_literal(6);
+		CHECK(static_cast<const void*>(&reused_expression.as<ExpressionNode>()) == stale_expression_key);
+		CHECK(fixture.semantic_analysis.getOverloadResolutionArgTypeQuery(reused_expression).state ==
+			TypeSpecifierQueryResult::State::NotYetAnalyzed);
+		const ASTNode reused_left = make_literal(3);
+		const ASTNode reused_right = make_literal(4);
+		const ASTNode reused_subscript_node = ASTNode::emplace_node<ExpressionNode>(
+			ArraySubscriptNode(reused_left, reused_right, Token(Token::Type::Operator, std::string_view("["), 1, 1, 0)));
+		const ArraySubscriptNode& reused_subscript = std::get<ArraySubscriptNode>(reused_subscript_node.as<ExpressionNode>());
+		CHECK(static_cast<const void*>(&reused_subscript) == stale_subscript_key);
+		CHECK(fixture.semantic_analysis.getResolvedOpSubscriptQuery(&reused_subscript).state ==
+			ResolvedFunctionQueryResult::State::NotYetAnalyzed);
+	}
+
+	TEST_CASE("Nested rollback retains surviving normalization markers until the outer rollback") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		const auto make_literal = [](uint64_t value) {
+			return ASTNode::emplace_node<ExpressionNode>(
+				NumericLiteralNode(Token{}, value, TypeCategory::Int, TypeQualifier::None, 32));
+		};
+		const size_t baseline_ast_nodes = gChunkedAnyStorage.size();
+		const void* outer_key = nullptr;
+		const void* inner_key = nullptr;
+		{
+			auto outer = context.beginScratchTransaction();
+			ASTNode outer_node = make_literal(1);
+			outer_key = outer_node.raw_pointer();
+			fixture.normalizeExpressionForTest(outer_node);
+			CHECK(fixture.isAstNodeNormalizedForTest(outer_node));
+			{
+				auto inner = context.beginScratchTransaction();
+				ASTNode inner_node = make_literal(2);
+				inner_key = inner_node.raw_pointer();
+				fixture.normalizeExpressionForTest(inner_node);
+				CHECK(fixture.isAstNodeNormalizedForTest(inner_node));
+				inner.rollback();
+			}
+			CHECK(gChunkedAnyStorage.containsAddress(outer_key));
+			CHECK(fixture.isNormalizedAstKeyForTest(outer_key));
+			CHECK_FALSE(fixture.isNormalizedAstKeyForTest(inner_key));
+			ASTNode reused_inner_node = make_literal(3);
+			CHECK(reused_inner_node.raw_pointer() == inner_key);
+			CHECK_FALSE(fixture.isAstNodeNormalizedForTest(reused_inner_node));
+			outer.rollback();
+		}
+		CHECK(gChunkedAnyStorage.size() == baseline_ast_nodes);
+		CHECK_FALSE(gChunkedAnyStorage.containsAddress(outer_key));
+		CHECK_FALSE(fixture.isNormalizedAstKeyForTest(outer_key));
+		CHECK_FALSE(fixture.isNormalizedAstKeyForTest(inner_key));
+	}
+
+	TEST_CASE("Deferred front roots preserve order and roll back through publication and token checkpoints") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		const auto make_late_variable = [](std::string_view name) {
+			const Token name_token(Token::Type::Identifier, name, 1, 1, 0);
+			const ASTNode type_node = ASTNode::emplace_node<TypeSpecifierNode>(
+				TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+			const ASTNode declaration = ASTNode::emplace_node<DeclarationNode>(type_node, name_token);
+			return ASTNode::emplace_node<VariableDeclarationNode>(
+				declaration, std::nullopt, StorageClass::None);
+		};
+		const size_t root_count_before = fixture.parser.get_nodes().size();
+		const size_t pending_count_before = fixture.pendingSemanticRootCountForTest();
+		const ASTNode first = make_late_variable("deferred_front_first");
+		const ASTNode second = make_late_variable("deferred_front_second");
+		fixture.runScratchTransaction(context, false, [&] {
+			fixture.parser.registerLateMaterializedTopLevelNodeFront(first);
+			CHECK(fixture.deferredFrontRootCountForTest() == 1);
+			CHECK(fixture.hasInstantiatedNodeKeyForTest(first));
+			CHECK(fixture.hasPendingSemanticRootKeyForTest(first));
+			CHECK(fixture.pendingSemanticRootCountForTest() == pending_count_before + 1);
+			fixture.parser.registerLateMaterializedTopLevelNodeFront(second);
+			CHECK(fixture.deferredFrontRootCountForTest() == 2);
+			CHECK(fixture.hasInstantiatedNodeKeyForTest(second));
+			CHECK(fixture.hasPendingSemanticRootKeyForTest(second));
+			CHECK(fixture.pendingSemanticRootCountForTest() == pending_count_before + 2);
+		});
+		CHECK(fixture.parser.get_nodes().size() == root_count_before);
+		CHECK(fixture.deferredFrontRootCountForTest() == 0);
+		CHECK_FALSE(fixture.hasInstantiatedNodeKeyForTest(first));
+		CHECK_FALSE(fixture.hasInstantiatedNodeKeyForTest(second));
+		CHECK_FALSE(fixture.hasPendingSemanticRootKeyForTest(first));
+		CHECK_FALSE(fixture.hasPendingSemanticRootKeyForTest(second));
+		CHECK(fixture.pendingSemanticRootCountForTest() == pending_count_before);
+
+		fixture.runScratchTransaction(context, true, [&] {
+			const size_t token_checkpoint = fixture.saveTokenForTest();
+			fixture.parser.registerLateMaterializedTopLevelNodeFront(first);
+			CHECK(fixture.deferredFrontRootCountForTest() == 1);
+			CHECK(fixture.hasInstantiatedNodeKeyForTest(first));
+			CHECK(fixture.hasPendingSemanticRootKeyForTest(first));
+			fixture.restoreTokenForTest(token_checkpoint);
+			fixture.discardTokenForTest(token_checkpoint);
+			CHECK(fixture.deferredFrontRootCountForTest() == 0);
+			CHECK_FALSE(fixture.hasInstantiatedNodeKeyForTest(first));
+			CHECK_FALSE(fixture.hasPendingSemanticRootKeyForTest(first));
+			CHECK(fixture.pendingSemanticRootCountForTest() == pending_count_before);
+		});
+		CHECK(fixture.parser.get_nodes().size() == root_count_before);
+		CHECK(fixture.deferredFrontRootCountForTest() == 0);
+
+		fixture.runScratchTransaction(context, true, [&] {
+			fixture.parser.registerLateMaterializedTopLevelNodeFront(first);
+			fixture.parser.registerLateMaterializedTopLevelNodeFront(second);
+			CHECK(fixture.deferredFrontRootCountForTest() == 2);
+		});
+		REQUIRE(fixture.parser.get_nodes().size() == root_count_before + 2);
+		CHECK(fixture.parser.get_nodes()[0].raw_pointer() == second.raw_pointer());
+		CHECK(fixture.parser.get_nodes()[1].raw_pointer() == first.raw_pointer());
+	}
+
+	TEST_CASE("Rollback restores struct participation, readiness, and codegen readiness") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source = "struct ReadinessProbe { int value; };";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const TypeInfo* type_info = findTypeByName(StringTable::getOrInternStringHandle("ReadinessProbe"));
+		REQUIRE(type_info != nullptr);
+		StructTypeInfo* struct_info = const_cast<StructTypeInfo*>(type_info->getStructInfo());
+		REQUIRE(struct_info != nullptr);
+		const size_t codegen_before = fixture.codegenReadyTypeCountForTest();
+		fixture.runScratchTransaction(context, false, [&] {
+			REQUIRE(!fixture.parser.get_nodes().empty());
+			fixture.normalizeTopLevelNodeForTest(fixture.parser.get_nodes().front());
+			CHECK(struct_info->entity_participation == StructEntityParticipation::ProgramEntity);
+			CHECK(struct_info->semantic_readiness == StructSemanticReadiness::SemaReady);
+			CHECK(fixture.isCodegenReadyTypeForTest(*struct_info));
+			CHECK(fixture.codegenReadyTypeCountForTest() == codegen_before + 1);
+		});
+		CHECK(struct_info->entity_participation == StructEntityParticipation::Unclassified);
+		CHECK(struct_info->semantic_readiness == StructSemanticReadiness::AwaitingSema);
+		CHECK_FALSE(fixture.isCodegenReadyTypeForTest(*struct_info));
+		CHECK(fixture.codegenReadyTypeCountForTest() == codegen_before);
+	}
+
+	TEST_CASE("Pending receiver-call annotations restore drained entries on rollback") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		fixture.clearPendingReceiverCallAnnotationsForTest();
+		const Token callee_token(Token::Type::Identifier, std::string_view("pending_receiver_probe"), 1, 1, 0);
+		const TypeSpecifierNode callee_type(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+		const DeclarationNode callee_declaration(callee_type, callee_token);
+		ASTNode call_node = ASTNode::emplace_node<CallExprNode>(
+			CalleeDescriptor::freeFunction(callee_declaration), ChunkedVector<ASTNode>{}, callee_token);
+		fixture.queuePendingReceiverCallAnnotationForTest(call_node.as<CallExprNode>());
+		CHECK(fixture.pendingReceiverCallAnnotationCountForTest() == 1);
+		fixture.runScratchTransaction(context, false, [&] {
+			fixture.queuePendingReceiverCallAnnotationForTest(call_node.as<CallExprNode>());
+			CHECK(fixture.pendingReceiverCallAnnotationCountForTest() == 1);
+			ASTNode inner_call_node = ASTNode::emplace_node<CallExprNode>(
+				CalleeDescriptor::freeFunction(callee_declaration), ChunkedVector<ASTNode>{}, callee_token);
+			fixture.queuePendingReceiverCallAnnotationForTest(inner_call_node.as<CallExprNode>());
+			CHECK(fixture.pendingReceiverCallAnnotationCountForTest() == 2);
+			fixture.resolvePendingReceiverCallAnnotationsForTest();
+			CHECK(fixture.pendingReceiverCallAnnotationCountForTest() == 0);
+		});
+		CHECK(fixture.pendingReceiverCallAnnotationCountForTest() == 1);
+		fixture.clearPendingReceiverCallAnnotationsForTest();
+	}
+
+	TEST_CASE("Pending copy-init annotations restore drained entries on rollback") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		fixture.clearPendingCopyInitAnnotationsForTest();
+		const auto make_literal = [](uint64_t value) {
+			return ASTNode::emplace_node<ExpressionNode>(
+				NumericLiteralNode(Token{}, value, TypeCategory::Int, TypeQualifier::None, 32));
+		};
+		const ASTNode outer_init = make_literal(21);
+		fixture.queuePendingCopyInitAnnotationForTest(outer_init);
+		CHECK(fixture.pendingCopyInitAnnotationCountForTest() == 1);
+		fixture.runScratchTransaction(context, false, [&] {
+			const ASTNode inner_init = make_literal(22);
+			fixture.queuePendingCopyInitAnnotationForTest(inner_init);
+			CHECK(fixture.pendingCopyInitAnnotationCountForTest() == 2);
+			fixture.resolvePendingCopyInitAnnotationsForTest();
+			CHECK(fixture.pendingCopyInitAnnotationCountForTest() == 0);
+		});
+		CHECK(fixture.pendingCopyInitAnnotationCountForTest() == 1);
+		fixture.clearPendingCopyInitAnnotationsForTest();
+	}
+
+	TEST_CASE("Semantic member-template operator probes keep only selected const and non-const materialization") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"struct PlusConstProbe { template<class V> int operator+(V rhs) const { return 1; } }; "
+			"struct PlusMutableProbe { template<class V> int operator+(V rhs) { return 2; } }; "
+			"struct PlusAmbiguousLeft { template<class V> int operator+(V rhs) const { return 3; } }; "
+			"struct PlusAmbiguousRight { template<class V> int operator+(V rhs) const { return 4; } }; "
+			"struct PlusAmbiguousProbe : PlusAmbiguousLeft, PlusAmbiguousRight {}; "
+			"struct PlusUnavailableProbe { template<class V> requires (sizeof(V) == 0) int operator+(V rhs) const { return 5; } }; "
+			"struct SubscriptConstProbe { template<class V> int operator[](V index) const { return 6; } }; "
+			"struct SubscriptMutableProbe { template<class V> int operator[](V index) { return 7; } }; "
+			"struct SubscriptAmbiguousLeft { template<class V> int operator[](V index) const { return 8; } }; "
+			"struct SubscriptAmbiguousRight { template<class V> int operator[](V index) const { return 9; } }; "
+			"struct SubscriptAmbiguousProbe : SubscriptAmbiguousLeft, SubscriptAmbiguousRight {}; "
+			"struct SubscriptUnavailableProbe { template<class V> requires (sizeof(V) == 0) int operator[](V index) const { return 10; } };";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const TypeSpecifierNode int_type(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+		const auto make_owner_type = [&](std::string_view name, bool is_const) {
+			const TypeInfo* info = findTypeByName(StringTable::getOrInternStringHandle(name));
+			REQUIRE(info != nullptr);
+			TypeSpecifierNode type(TypeCategory::Struct, TypeQualifier::None, 64, Token{}, is_const ? CVQualifier::Const : CVQualifier::None);
+			type.set_type_index(info->registeredTypeIndex());
+			tryBindPublishedTypeEntity(type);
+			REQUIRE(type.has_type_entity());
+			return type;
+		};
+		const auto make_receiver = [&](std::string_view name, const TypeSpecifierNode& type) {
+			fixture.addSemaLocalTypeForTest(StringTable::getOrInternStringHandle(name), type);
+			const Token token(Token::Type::Identifier, name, 1, 1, 0);
+			return ASTNode::emplace_node<ExpressionNode>(IdentifierNode(token));
+		};
+		const auto make_int = [&](uint64_t value) {
+			return ASTNode::emplace_node<ExpressionNode>(
+				NumericLiteralNode(Token{}, value, TypeCategory::Int, TypeQualifier::None, 32));
+		};
+		const Token plus_token(Token::Type::Operator, std::string_view("+"), 1, 1, 0);
+		const Token bracket_token(Token::Type::Operator, std::string_view("["), 1, 1, 0);
+		fixture.pushSemaScopeForTest();
+		auto scope_guard = ScopeGuard([&]() {
+			fixture.popSemaScopeForTest();
+		});
+		const TypeSpecifierNode plus_const_type = make_owner_type("PlusConstProbe", true);
+		const TypeSpecifierNode plus_mutable_type = make_owner_type("PlusMutableProbe", false);
+		const TypeSpecifierNode plus_ambiguous_type = make_owner_type("PlusAmbiguousProbe", false);
+		const TypeSpecifierNode plus_unavailable_type = make_owner_type("PlusUnavailableProbe", false);
+		const TypeSpecifierNode plus_const_receiver_type = make_owner_type("PlusMutableProbe", true);
+		const ASTNode plus_const_lhs = make_receiver("plus_const_receiver", plus_const_type);
+		const ASTNode plus_mutable_lhs = make_receiver("plus_mutable_receiver", plus_mutable_type);
+		const ASTNode plus_ambiguous_lhs = make_receiver("plus_ambiguous_receiver", plus_ambiguous_type);
+		const ASTNode plus_unavailable_lhs = make_receiver("plus_unavailable_receiver", plus_unavailable_type);
+		const ASTNode plus_const_mutable_lhs = make_receiver("plus_const_mutable_receiver", plus_const_receiver_type);
+		const ASTNode plus_rhs = make_int(4);
+		BinaryOperatorNode plus_const_bin(plus_token, plus_const_lhs, plus_rhs);
+		BinaryOperatorNode plus_mutable_bin(plus_token, plus_mutable_lhs, plus_rhs);
+		BinaryOperatorNode plus_ambiguous_bin(plus_token, plus_ambiguous_lhs, plus_rhs);
+		BinaryOperatorNode plus_unavailable_bin(plus_token, plus_unavailable_lhs, plus_rhs);
+		BinaryOperatorNode plus_const_mutable_bin(plus_token, plus_const_mutable_lhs, plus_rhs);
+
+		const FrontendTelemetrySnapshot before_plus_const = context.telemetrySnapshot();
+		const OperatorOverloadResult plus_const_result = fixture.resolveBinaryOperatorTemplateForTest(
+			plus_const_bin, OverloadableOperator::Plus, plus_const_type, int_type);
+		REQUIRE(plus_const_result.has_match);
+		CHECK_FALSE(plus_const_result.is_ambiguous);
+		REQUIRE(plus_const_result.member_overload != nullptr);
+		const StructMemberFunction* plus_const_member = plus_const_result.member_overload;
+		const FrontendTelemetrySnapshot after_plus_const = context.telemetrySnapshot();
+		CHECK(after_plus_const.syntax_objects > before_plus_const.syntax_objects);
+		const OperatorOverloadResult plus_const_repeat = fixture.resolveBinaryOperatorTemplateForTest(
+			plus_const_bin, OverloadableOperator::Plus, plus_const_type, int_type);
+		REQUIRE(plus_const_repeat.has_match);
+		CHECK(plus_const_repeat.member_overload == plus_const_member);
+		const FrontendTelemetrySnapshot after_plus_const_repeat = context.telemetrySnapshot();
+		CHECK(after_plus_const_repeat.syntax_objects == after_plus_const.syntax_objects);
+		CHECK(after_plus_const_repeat.declaration_records == after_plus_const.declaration_records);
+		CHECK(after_plus_const_repeat.canonical_type_records == after_plus_const.canonical_type_records);
+
+		const FrontendTelemetrySnapshot before_plus_mutable = context.telemetrySnapshot();
+		const OperatorOverloadResult plus_mutable_result = fixture.resolveBinaryOperatorTemplateForTest(
+			plus_mutable_bin, OverloadableOperator::Plus, plus_mutable_type, int_type);
+		REQUIRE(plus_mutable_result.has_match);
+		CHECK_FALSE(plus_mutable_result.is_ambiguous);
+		REQUIRE(plus_mutable_result.member_overload != nullptr);
+		const FrontendTelemetrySnapshot after_plus_mutable = context.telemetrySnapshot();
+		CHECK(after_plus_mutable.syntax_objects > before_plus_mutable.syntax_objects);
+
+		const FrontendTelemetrySnapshot before_plus_ambiguous = context.telemetrySnapshot();
+		const size_t plus_ambiguous_roots = fixture.parser.get_nodes().size();
+		const OperatorOverloadResult plus_ambiguous_result = fixture.resolveBinaryOperatorTemplateForTest(
+			plus_ambiguous_bin, OverloadableOperator::Plus, plus_ambiguous_type, int_type);
+		CHECK(plus_ambiguous_result.is_ambiguous);
+		CHECK_FALSE(plus_ambiguous_result.has_match);
+		const FrontendTelemetrySnapshot after_plus_ambiguous = context.telemetrySnapshot();
+		CHECK(after_plus_ambiguous.syntax_objects == before_plus_ambiguous.syntax_objects);
+		CHECK(after_plus_ambiguous.declaration_records == before_plus_ambiguous.declaration_records);
+		CHECK(after_plus_ambiguous.entity_records == before_plus_ambiguous.entity_records);
+		CHECK(after_plus_ambiguous.canonical_type_records == before_plus_ambiguous.canonical_type_records);
+		CHECK(after_plus_ambiguous.template_declaration_records == before_plus_ambiguous.template_declaration_records);
+		CHECK(after_plus_ambiguous.semantic_expression_result_records == before_plus_ambiguous.semantic_expression_result_records);
+		CHECK(fixture.parser.get_nodes().size() == plus_ambiguous_roots);
+
+		const FrontendTelemetrySnapshot before_plus_unavailable = context.telemetrySnapshot();
+		const OperatorOverloadResult plus_unavailable_result = fixture.resolveBinaryOperatorTemplateForTest(
+			plus_unavailable_bin, OverloadableOperator::Plus, plus_unavailable_type, int_type);
+		CHECK_FALSE(plus_unavailable_result.has_match);
+		CHECK_FALSE(plus_unavailable_result.is_ambiguous);
+		const FrontendTelemetrySnapshot after_plus_unavailable = context.telemetrySnapshot();
+		CHECK(after_plus_unavailable.syntax_objects == before_plus_unavailable.syntax_objects);
+		CHECK(after_plus_unavailable.declaration_records == before_plus_unavailable.declaration_records);
+		CHECK(after_plus_unavailable.canonical_type_records == before_plus_unavailable.canonical_type_records);
+
+		const FrontendTelemetrySnapshot before_plus_const_mismatch = context.telemetrySnapshot();
+		const size_t plus_const_mismatch_roots = fixture.parser.get_nodes().size();
+		CHECK_THROWS_AS(
+			(void)fixture.resolveBinaryOperatorTemplateForTest(
+				plus_const_mutable_bin, OverloadableOperator::Plus, plus_const_receiver_type, int_type),
+			CompileError);
+		const FrontendTelemetrySnapshot after_plus_const_mismatch = context.telemetrySnapshot();
+		CHECK(after_plus_const_mismatch.syntax_objects == before_plus_const_mismatch.syntax_objects);
+		CHECK(after_plus_const_mismatch.declaration_records == before_plus_const_mismatch.declaration_records);
+		CHECK(after_plus_const_mismatch.canonical_type_records == before_plus_const_mismatch.canonical_type_records);
+		CHECK(fixture.parser.get_nodes().size() == plus_const_mismatch_roots);
+
+		const TypeSpecifierNode subscript_const_type = make_owner_type("SubscriptConstProbe", true);
+		const TypeSpecifierNode subscript_mutable_type = make_owner_type("SubscriptMutableProbe", false);
+		const TypeSpecifierNode subscript_ambiguous_type = make_owner_type("SubscriptAmbiguousProbe", true);
+		const TypeSpecifierNode subscript_unavailable_type = make_owner_type("SubscriptUnavailableProbe", true);
+		const TypeSpecifierNode subscript_const_mutable_type = make_owner_type("SubscriptMutableProbe", true);
+		const ASTNode subscript_const_lhs = make_receiver("subscript_const_receiver", subscript_const_type);
+		const ASTNode subscript_mutable_lhs = make_receiver("subscript_mutable_receiver", subscript_mutable_type);
+		const ASTNode subscript_ambiguous_lhs = make_receiver("subscript_ambiguous_receiver", subscript_ambiguous_type);
+		const ASTNode subscript_unavailable_lhs = make_receiver("subscript_unavailable_receiver", subscript_unavailable_type);
+		const ASTNode subscript_const_mutable_lhs = make_receiver("subscript_const_mutable_receiver", subscript_const_mutable_type);
+		const ASTNode subscript_index = make_int(2);
+		const ASTNode subscript_const_node = ASTNode::emplace_node<ExpressionNode>(
+			ArraySubscriptNode(subscript_const_lhs, subscript_index, bracket_token));
+		const ASTNode subscript_mutable_node = ASTNode::emplace_node<ExpressionNode>(
+			ArraySubscriptNode(subscript_mutable_lhs, subscript_index, bracket_token));
+		const ASTNode subscript_ambiguous_node = ASTNode::emplace_node<ExpressionNode>(
+			ArraySubscriptNode(subscript_ambiguous_lhs, subscript_index, bracket_token));
+		const ASTNode subscript_unavailable_node = ASTNode::emplace_node<ExpressionNode>(
+			ArraySubscriptNode(subscript_unavailable_lhs, subscript_index, bracket_token));
+		const ASTNode subscript_const_mutable_node = ASTNode::emplace_node<ExpressionNode>(
+			ArraySubscriptNode(subscript_const_mutable_lhs, subscript_index, bracket_token));
+		const auto& subscript_const = std::get<ArraySubscriptNode>(subscript_const_node.as<ExpressionNode>());
+		const auto& subscript_mutable = std::get<ArraySubscriptNode>(subscript_mutable_node.as<ExpressionNode>());
+		const auto& subscript_ambiguous = std::get<ArraySubscriptNode>(subscript_ambiguous_node.as<ExpressionNode>());
+		const auto& subscript_unavailable = std::get<ArraySubscriptNode>(subscript_unavailable_node.as<ExpressionNode>());
+		const auto& subscript_const_mutable = std::get<ArraySubscriptNode>(subscript_const_mutable_node.as<ExpressionNode>());
+
+		const FrontendTelemetrySnapshot before_subscript_const = context.telemetrySnapshot();
+		fixture.resolveSubscriptOperatorForTest(subscript_const);
+		const ResolvedFunctionQueryResult subscript_const_result = fixture.resolvedSubscriptQueryForTest(&subscript_const);
+		REQUIRE(subscript_const_result.hasValue());
+		REQUIRE(subscript_const_result.function != nullptr);
+		CHECK(subscript_const_result.function->is_const_member_function());
+		const FunctionDeclarationNode* subscript_const_function = subscript_const_result.function;
+		const FrontendTelemetrySnapshot after_subscript_const = context.telemetrySnapshot();
+		CHECK(after_subscript_const.syntax_objects > before_subscript_const.syntax_objects);
+		fixture.resolveSubscriptOperatorForTest(subscript_const);
+		const ResolvedFunctionQueryResult subscript_const_repeat = fixture.resolvedSubscriptQueryForTest(&subscript_const);
+		REQUIRE(subscript_const_repeat.hasValue());
+		CHECK(subscript_const_repeat.function == subscript_const_function);
+		const FrontendTelemetrySnapshot after_subscript_const_repeat = context.telemetrySnapshot();
+		CHECK(after_subscript_const_repeat.syntax_objects == after_subscript_const.syntax_objects);
+		CHECK(after_subscript_const_repeat.declaration_records == after_subscript_const.declaration_records);
+
+		const FrontendTelemetrySnapshot before_subscript_mutable = context.telemetrySnapshot();
+		fixture.resolveSubscriptOperatorForTest(subscript_mutable);
+		const ResolvedFunctionQueryResult subscript_mutable_result = fixture.resolvedSubscriptQueryForTest(&subscript_mutable);
+		REQUIRE(subscript_mutable_result.hasValue());
+		REQUIRE(subscript_mutable_result.function != nullptr);
+		CHECK_FALSE(subscript_mutable_result.function->is_const_member_function());
+		const FrontendTelemetrySnapshot after_subscript_mutable = context.telemetrySnapshot();
+		CHECK(after_subscript_mutable.syntax_objects > before_subscript_mutable.syntax_objects);
+
+		const FrontendTelemetrySnapshot before_subscript_ambiguous = context.telemetrySnapshot();
+		const size_t subscript_ambiguous_roots = fixture.parser.get_nodes().size();
+		CHECK_THROWS_AS(fixture.resolveSubscriptOperatorForTest(subscript_ambiguous), CompileError);
+		const FrontendTelemetrySnapshot after_subscript_ambiguous = context.telemetrySnapshot();
+		CHECK(after_subscript_ambiguous.syntax_objects == before_subscript_ambiguous.syntax_objects);
+		CHECK(after_subscript_ambiguous.declaration_records == before_subscript_ambiguous.declaration_records);
+		CHECK(after_subscript_ambiguous.canonical_type_records == before_subscript_ambiguous.canonical_type_records);
+		CHECK(fixture.parser.get_nodes().size() == subscript_ambiguous_roots);
+
+		const FrontendTelemetrySnapshot before_subscript_unavailable = context.telemetrySnapshot();
+		fixture.resolveSubscriptOperatorForTest(subscript_unavailable);
+		const ResolvedFunctionQueryResult subscript_unavailable_result = fixture.resolvedSubscriptQueryForTest(&subscript_unavailable);
+		CHECK(subscript_unavailable_result.state == ResolvedFunctionQueryResult::State::AnalyzedAbsent);
+		const FrontendTelemetrySnapshot after_subscript_unavailable = context.telemetrySnapshot();
+		CHECK(after_subscript_unavailable.syntax_objects == before_subscript_unavailable.syntax_objects);
+		CHECK(after_subscript_unavailable.declaration_records == before_subscript_unavailable.declaration_records);
+		CHECK(after_subscript_unavailable.canonical_type_records == before_subscript_unavailable.canonical_type_records);
+
+		const FrontendTelemetrySnapshot before_subscript_mismatch = context.telemetrySnapshot();
+		const size_t subscript_mismatch_roots = fixture.parser.get_nodes().size();
+		CHECK_THROWS_AS(fixture.resolveSubscriptOperatorForTest(subscript_const_mutable), CompileError);
+		const FrontendTelemetrySnapshot after_subscript_mismatch = context.telemetrySnapshot();
+		CHECK(after_subscript_mismatch.syntax_objects == before_subscript_mismatch.syntax_objects);
+		CHECK(after_subscript_mismatch.declaration_records == before_subscript_mismatch.declaration_records);
+		CHECK(after_subscript_mismatch.canonical_type_records == before_subscript_mismatch.canonical_type_records);
+		CHECK(fixture.parser.get_nodes().size() == subscript_mismatch_roots);
+	}
+
 	TEST_CASE("Scratch rollback restores virtual member vtable pointers and member addresses") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();

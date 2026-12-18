@@ -826,6 +826,8 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 	};
 
 	auto tryDeduceCandidate = [&](const TemplateNameLookupCandidate& lookup_candidate) -> std::optional<CandidateResult> {
+		FlashCpp::ScopedState guard_required_candidate(active_required_default_candidate_);
+		active_required_default_candidate_ = lookup_candidate.declaration.raw_pointer();
 		const ASTNode& template_node_cand = lookup_candidate.declaration;
 		if (!template_node_cand.is<TemplateFunctionDeclarationNode>()) {
 			return std::nullopt;
@@ -1278,20 +1280,13 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 						arg_types,
 						false);
 					if (shape_node.has_value() && shape_node->is<FunctionDeclarationNode>()) {
-						concretize_shape_params(
-							shape_node->as<FunctionDeclarationNode>(),
-							*candidate.template_node,
-							candidate.lookup_name,
-							candidate.template_args);
+						concretize_shape_params(shape_node->as<FunctionDeclarationNode>(), *candidate.template_node, candidate.lookup_name, candidate.template_args);
 						shape_overloads.push_back(*shape_node);
 						shape_candidate_indices.push_back(i);
 					}
 				}
 				if (shape_overloads.size() > 1) {
-					auto resolution = resolve_overload_with_argument_nodes(
-						shape_overloads,
-						arg_types,
-						std::span<const ASTNode>{});
+					auto resolution = resolve_overload_with_argument_nodes(shape_overloads, arg_types, std::span<const ASTNode>{});
 					if (resolution.has_match &&
 						!resolution.is_ambiguous &&
 						resolution.selected_overload != nullptr) {
@@ -1309,9 +1304,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 								const ArgumentConversionInfoVector best_infos = buildShapeConversionInfos(shape_overloads[j]);
 								const ConversionInfoComparison comparison = compareConversionInfoLists(arg_types, selected_infos, best_infos);
 								const bool conversion_tie = !comparison.lhs_is_better && !comparison.lhs_is_worse;
-								prefer_selected =
-									(comparison.lhs_is_better && !comparison.lhs_is_worse) ||
-									(conversion_tie && viable[selected_idx].specificity >= best_specificity);
+								prefer_selected = (comparison.lhs_is_better && !comparison.lhs_is_worse) || (conversion_tie && viable[selected_idx].specificity >= best_specificity);
 								break;
 							}
 							if (prefer_selected) {
@@ -1355,6 +1348,10 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 		}
 		return std::move(viable[best_idx]);
 	};
+	auto getCachedInstantiation = [](const FlashCpp::TemplateInstantiationKey& key) {
+		auto existing_inst = gTemplateRegistry.getInstantiation(key);
+		return existing_inst;
+	};
 	FrontendContext* context = frontendContext();
 	std::optional<CandidateResult> selected_candidate;
 	if (context == nullptr) {
@@ -1365,24 +1362,40 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 		// in a rolled-back scratch transaction (nested commits stay provisional),
 		// then re-deduce only the winner outside the probe so its default-argument
 		// and constraint state commit with its materialization. Required hard-use
-		// default-argument instantiations keep their committed effects.
+		// default-argument publications are replayed outside the rolled-back probe
+		// while all candidate-local signature, type, and registry state is discarded.
+		const void* selected_owner = nullptr;
+		std::optional<ASTNode> selected_existing_instantiation;
 		ScopedParserCheckpointDeferral checkpoint_deferral(*this);
 		FrontendScratchTransaction transaction = context->beginScratchTransaction();
 		ScopedParserCheckpointSuppression checkpoint_suppression(*this);
-		const uint64_t required_before = required_default_arg_publication_count_;
 		std::optional<CandidateResult> probe = select_best_candidate();
-		const bool required_effects = required_default_arg_publication_count_ != required_before;
+		if (probe.has_value()) {
+			selected_owner = template_candidates[probe->overload_index].declaration.raw_pointer();
+			StringHandle probe_key_qualified_name = probe->lookup_name;
+			if (template_candidates.size() > 1) {
+				StringBuilder discriminated_sb;
+				discriminated_sb.append(probe->lookup_name.view())
+					.append("$ol")
+					.append(static_cast<uint64_t>(probe->overload_index));
+				probe_key_qualified_name = StringTable::getOrInternStringHandle(discriminated_sb);
+			}
+			auto probe_key = FlashCpp::makeInstantiationKey(probe_key_qualified_name, probe->template_args);
+			auto existing_inst = getCachedInstantiation(probe_key);
+			if (existing_inst.has_value() && existing_inst->is<FunctionDeclarationNode>() && existing_inst->as<FunctionDeclarationNode>().is_materialized()) {
+				selected_existing_instantiation = *existing_inst;
+			}
+		}
+		discardRequiredDefaultArgReplaysForOwner(selected_owner);
 		checkpoint_suppression.suppress();
-		if (required_effects) {
-			transaction.commit();
-			selected_candidate = std::move(probe);
-		} else {
-			transaction.rollback();
-			if (probe.has_value()) {
-				selected_candidate = tryDeduceCandidate(template_candidates[probe->overload_index]);
-				if (selected_candidate.has_value()) {
-					selected_candidate->overload_index = probe->overload_index;
-				}
+		transaction.rollback();
+		if (selected_existing_instantiation.has_value()) {
+			return *selected_existing_instantiation;
+		}
+		if (probe.has_value()) {
+			selected_candidate = tryDeduceCandidate(template_candidates[probe->overload_index]);
+			if (selected_candidate.has_value()) {
+				selected_candidate->overload_index = probe->overload_index;
 			}
 		}
 	}
@@ -1412,7 +1425,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 	}
 	auto key = FlashCpp::makeInstantiationKey(key_qualified_name, best.template_args);
 
-	auto existing_inst = gTemplateRegistry.getInstantiation(key);
+	auto existing_inst = getCachedInstantiation(key);
 	if (existing_inst.has_value()) {
 		return *existing_inst;  // Return existing instantiation
 	}
@@ -2157,6 +2170,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		const TemplateFunctionDeclarationNode* declaration = nullptr;
 		ASTNode instantiation;
 		ConstraintSatisfaction constraint_state = ConstraintSatisfaction::Satisfied;
+		bool materialized_before_probe = false;
 	};
 	std::vector<ExplicitCandidateResult> explicit_candidates;
 	const TemplateFunctionDeclarationNode* replay_only_template = nullptr;
@@ -2177,6 +2191,8 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		if (replay_only_template != nullptr && &template_func != replay_only_template) {
 			continue;
 		}
+		FlashCpp::ScopedState guard_required_candidate(active_required_default_candidate_);
+		active_required_default_candidate_ = static_cast<const void*>(&template_func);
 		const auto& template_params = template_func.template_parameters();
 		const FunctionDeclarationNode& func_decl = template_func.function_decl_node();
 		if (receiver_value_category.has_value() &&
@@ -2334,7 +2350,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		if (existing_inst.has_value()) {
 			const bool existing_materialized = existing_inst->is<FunctionDeclarationNode>() && existing_inst->as<FunctionDeclarationNode>().is_materialized();
 			if (!pass_materialize_body || existing_materialized) {
-				explicit_candidates.push_back({&template_func, *existing_inst, constraint_state});
+				explicit_candidates.push_back({&template_func, *existing_inst, constraint_state, existing_materialized});
 				continue;
 			}
 		}
@@ -2409,7 +2425,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 				Debug,
 				"Explicit member template instantiation succeeded for '{}'",
 				candidate_qualified_name.view());
-			explicit_candidates.push_back({&template_func, *result, constraint_state});
+			explicit_candidates.push_back({&template_func, *result, constraint_state, false});
 		}
 	}
 
@@ -2497,26 +2513,31 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 	// rolled-back probe, then replay the selected candidate with the requested
 	// materialization outside the probe; nested commits stay provisional until
 	// the enclosing publication boundary commits. Required hard-use default
-	// template argument instantiations keep their committed effects.
+	// template argument publications are replayed outside the probe while all
+	// candidate signature, type, and registry state is discarded.
 	const TemplateFunctionDeclarationNode* selected_declaration = nullptr;
+	std::optional<ASTNode> selected_existing_instantiation;
 	{
+		const void* selected_owner = nullptr;
 		ScopedParserCheckpointDeferral checkpoint_deferral(*this);
 		FrontendScratchTransaction transaction = context->beginScratchTransaction();
 		ScopedParserCheckpointSuppression checkpoint_suppression(*this);
-		const uint64_t required_before = required_default_arg_publication_count_;
 		pass_materialize_body = false;
 		populate_explicit_candidates();
 		std::optional<size_t> winner = select_explicit_winner();
-		const bool required_effects = required_default_arg_publication_count_ != required_before;
 		if (winner.has_value()) {
 			selected_declaration = explicit_candidates[*winner].declaration;
+			selected_owner = static_cast<const void*>(selected_declaration);
+			if (explicit_candidates[*winner].materialized_before_probe) {
+				selected_existing_instantiation = explicit_candidates[*winner].instantiation;
+			}
 		}
+		discardRequiredDefaultArgReplaysForOwner(selected_owner);
 		checkpoint_suppression.suppress();
-		if (required_effects) {
-			transaction.commit();
-		} else {
-			transaction.rollback();
-		}
+		transaction.rollback();
+	}
+	if (selected_existing_instantiation.has_value()) {
+		return *selected_existing_instantiation;
 	}
 	if (selected_declaration == nullptr) {
 		report_explicit_ambiguity();
