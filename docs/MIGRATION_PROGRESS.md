@@ -72,10 +72,13 @@ ambiguous and rejected hard-use defaults, failed non-type/`typename`
 default-argument reparses, selected signature reuse, `Definition` body
 materialization, non-template preference and no-template paths, lazy-member
 signature-cache/registry rollback, deferred front root publication and token
-restoration, pointer-keyed query-cache address reuse, nested normalization-marker
-rollback, struct participation/readiness/codegen-ready rollback, pending
-receiver-call and copy-init annotation restoration, and transaction-safe registry
-clearing.
+restoration (including nested checkpoint token saves), pointer-keyed query-cache
+address reuse and surviving-key invalidation, ODR-use and cast-info rollback,
+nested normalization-marker rollback, struct participation/readiness/codegen-ready
+rollback, pending receiver-call/copy-init annotation restoration including
+discarded owning-function validity, required hard-use replay across outer
+rollback, cached repeats, nested commits and multiple defaults, and
+transaction-safe registry clearing.
 Throw operands publish their canonical type before lowering.
 
 IR lowering no longer resolves name-based global lvalue metadata for reference
@@ -766,7 +769,11 @@ These seed adjacent slices; the authoritative inventory is
   the selected signature or body; member-template and CTAD candidate probes replay
   only the selected candidate's materialization, while hard-use `typename` and
   non-type defaults whose reparse materialized a root are replayed outside the
-  rolled-back probe at the outermost transaction boundary.
+  rolled-back probe at the outermost transaction boundary. Replay requests are
+  scoped to the recording transaction segment, sanitize their saved parameter and
+  argument AST references, refresh later defaults in the chain from replayed
+  prefix arguments, fail closed with `InternalError`, and defer replay out of
+  destructor rollback until a controlled drain.
   Committed
   `tryMaterializeLazyCallTarget`/`tryMaterializeLazyReceiverMemberTarget`
   materialization is covered when reached under an enclosing scratch transaction:
@@ -775,9 +782,14 @@ These seed adjacent slices; the authoritative inventory is
   pending roots, member attachments, vtable state, semantic results, and
   diagnostics. Deferred front root insertions and token-save removal, semantic
   codegen-ready class entities, `StructTypeInfo` participation/readiness
-  snapshots, pointer-keyed query caches and normalization markers for discarded
-  AST nodes, and pending receiver-call/copy-init annotations are journaled or
-  swept with the transaction. Canonical-shape probes,
+  snapshots, ODR-use special-member records and keys, cast-info entries,
+  pointer-keyed query caches written by the transaction (including keys whose AST
+  node survives, so stale entries are invalidated), and pending
+  receiver-call/copy-init annotations are journaled or swept with the
+  transaction; validity sweeps for pending receiver calls check both the call and
+  its owning function. Token saves store the open checkpoint's identity so
+  nested checkpoint restores do not pop parent deferred roots.
+  Canonical-shape probes,
   substitution/partial-specialization and
   overload-resolution/SFINAE probes outside the constexpr path, and EH/throw-catch
   paths remain outside. The

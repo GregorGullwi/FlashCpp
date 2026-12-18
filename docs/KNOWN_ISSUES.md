@@ -1186,8 +1186,16 @@ records, semantic results, or diagnostics. Default-template-argument reparses op
 roll back candidate-local state. Hard-use `typename` and non-type defaults whose reparse materializes a
 new publication root record a Parser-owned replay request instead of committing the enclosing probe;
 the probe transaction still rolls back, and the standard-required class-instantiation publication is
-replayed once after the outermost transaction closes. Reparses that only resolve existing declarations
-or create no new root leave no replay request behind. Conversion-function
+replayed once after the outermost transaction closes. Replay requests belong to the transaction segment
+that recorded them, so discarding a selected member-template owner only removes probe-local entries and
+never erases an enclosing call's pending publication. Saved parameter and argument copies sanitize
+dependent AST pointers, injected-class declarations and typed identities, and later defaults in the same
+owner chain refresh their prefix arguments from already replayed earlier defaults before reparsing.
+Reparses that only resolve existing declarations or create no new root leave no replay request behind.
+A failed replay throws `InternalError` instead of being ignored; a destructor-driven rollback defers
+replay until the next transaction or parser drain boundary so replay cannot throw out of the `noexcept`
+destructor.
+Conversion-function
 signature probes instantiate every candidate in a rolled-back scratch transaction and commit only the
 selected signature or definition. Lazy-member materialization reached inside an enclosing scratch
 transaction now rolls back its lazy-member registry entries, ODR-use marks and cached signatures,
@@ -1217,12 +1225,16 @@ transaction are journaled on the open checkpoint and spliced into the top-level 
 outermost transaction commits, transferring to the parent checkpoint on a provisional nested commit;
 pre-checkpoint root erasure still fails closed, and pending-root drains journal the consumed roots on
 the open checkpoint instead of failing. Token saves record the open checkpoint's deferred-front-root
-count, so restoring a token position removes deferred roots, instantiation keys, and pending-root entries
-introduced after the save. Semantic-analysis codegen-ready class entities, `StructTypeInfo`
-participation/readiness snapshots, and pointer-keyed normalization/query caches for AST nodes discarded
-by rollback are rolled back or swept after arena truncation; pending receiver-call and copy-init
-annotation lists restore their pre-transaction snapshots and drop entries whose AST nodes were
-truncated. Markers for AST nodes that survive rollback stay in place. The checkpoint restores the
+count and checkpoint identity, so restoring a token position removes deferred roots, instantiation keys,
+and pending-root entries only when that same publication checkpoint is still open; restoring a token
+saved inside a committed nested checkpoint does not pop roots transferred to its parent. Semantic-analysis
+codegen-ready class entities, `StructTypeInfo` participation/readiness snapshots, ODR-use special-member
+records/keys, cast-info table entries, and pointer-keyed query caches written during a transaction are
+journaled and rolled back; transaction-written query keys are invalidated even when the AST node survives
+rollback, so stale values are recomputed. Normalization markers for discarded AST nodes are swept after
+arena truncation, while markers for surviving nodes stay in place. Pending receiver-call and copy-init
+annotation lists restore their pre-transaction snapshots and drop entries whose call or `owning_function`
+AST nodes were truncated. The checkpoint restores the
 member-function and struct parse-context stack tails, the
 class-template pack and lambda-capture stack tails, pending explicit template arguments, the current
 function/linkage and the last calling convention; commit requires them to return to the checkpoint, and

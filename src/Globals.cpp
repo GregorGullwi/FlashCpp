@@ -313,6 +313,7 @@ FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& 
 		throw InternalError("FrontendContext: overlapping publication transactions require the same context");
 	}
 	Parser& parser_journal = context.requireParserPublicationJournal();
+	parser_journal.drainRequiredDefaultArgReplays();
 	size_t parser_publication_handle = SIZE_MAX;
 	const size_t context_depth = context.publication_transaction_depth_ + 1U;
 	size_t namespace_depth = 0;
@@ -414,6 +415,14 @@ FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& 
 		previous_expression_slot_journal_segment_start = sema->beginExpressionSlotJournalSegment();
 	}
 	const size_t required_default_arg_replay_mark = parser_journal.requiredDefaultArgReplayMark();
+	size_t odr_used_special_member_count = 0;
+	size_t cast_info_count = 0;
+	size_t pointer_cache_write_journal_count = 0;
+	if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
+		odr_used_special_member_count = sema->odrUsedSpecialMemberCount();
+		cast_info_count = sema->castInfoTableCount();
+		pointer_cache_write_journal_count = sema->pointerCacheJournalMark();
+	}
 	return FrontendPublicationJournalMark{context_depth, namespace_depth, legacy_type_registry_depth, template_registry_depth,
 		lazy_member_registry_depth, context.scope_records_.size(),
 		context.semanticExpressionResults().mark(),
@@ -440,11 +449,12 @@ FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& 
 		context.legacy_friend_declaration_rewrites_.size(), previous_friend_declaration_rewrite_start,
 		context.legacy_variable_declaration_rewrites_.size(), previous_variable_declaration_rewrite_start,
 		context.legacy_type_specifier_rewrites_.size(), previous_type_specifier_rewrite_start, parser_journal,
-		parser_publication_handle, context.current_scope_id_, required_default_arg_replay_mark};
+		parser_publication_handle, context.current_scope_id_, required_default_arg_replay_mark,
+		odr_used_special_member_count, cast_info_count, pointer_cache_write_journal_count};
 }
 
-void completeFrontendScratchTransaction(const FrontendPublicationJournalMark& mark, bool committed) {
-	mark.parser_publication_journal.completeRequiredDefaultArgTransaction(mark.required_default_arg_replay_mark, committed);
+void completeFrontendScratchTransaction(const FrontendPublicationJournalMark& mark, bool committed, bool allow_replay) {
+	mark.parser_publication_journal.completeRequiredDefaultArgTransaction(mark.required_default_arg_replay_mark, committed, allow_replay);
 }
 
 Parser& validateFrontendPublicationJournal(const FrontendContext& context, const FrontendPublicationJournalMark& mark, bool rollback) {
@@ -490,6 +500,7 @@ void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicat
 	if (context.publication_transaction_depth_ == 0) {
 		if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
 			sema->clearExpressionSlotJournal();
+			sema->clearPointerCacheJournal();
 		}
 		context.legacy_qualified_identifier_rewrites_.clear();
 		context.legacy_qualified_identifier_rewrite_segment_start_ = 0;
@@ -575,6 +586,9 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 	if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
 		sema->invalidatePublishedResultsAfter(semantic_mark);
 		sema->rollbackCodegenReadyTypesTo(mark.codegen_ready_type_count);
+		sema->rollbackOdrUsedSpecialMembersTo(mark.odr_used_special_member_count);
+		sema->rollbackCastInfoTableTo(mark.cast_info_count);
+		sema->rollbackPointerCacheJournal(mark.pointer_cache_write_journal_count);
 		sema->rollbackPendingReceiverCallAnnotationsTo(mark.pending_receiver_call_annotation_snapshot_depth);
 		sema->rollbackPendingCopyInitAnnotationsTo(mark.pending_copy_init_annotation_snapshot_depth);
 		// Restore each syntax handle to the ExprId it held before this journal

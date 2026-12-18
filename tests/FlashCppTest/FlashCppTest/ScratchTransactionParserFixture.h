@@ -50,6 +50,17 @@ public:
 		}
 	}
 
+	template <typename Function>
+	void runDestructorRollbackScratchTransaction(FrontendContext& context, Function&& function) {
+		Parser::ScopedParserCheckpointDeferral checkpoint_deferral(parser);
+		Parser::ScopedParserCheckpointSuppression checkpoint_suppression(parser);
+		{
+			FrontendScratchTransaction transaction = context.beginScratchTransaction();
+			function();
+			checkpoint_suppression.suppress();
+		}
+	}
+
 	size_t saveTokenForTest() {
 		return parser.save_token_position();
 	}
@@ -60,6 +71,12 @@ public:
 
 	void discardTokenForTest(size_t handle) {
 		parser.discard_saved_token(handle);
+	}
+
+	void forgetSavedTokenForTest(size_t handle) {
+		if (handle < parser.saved_tokens_.size()) {
+			parser.saved_tokens_[handle].reset();
+		}
 	}
 
 	size_t deferredFrontRootCountForTest() const {
@@ -117,6 +134,41 @@ public:
 		semantic_analysis.addLocalType(name, semantic_analysis.canonicalizeType(type));
 	}
 
+	void cacheOverloadResolutionArgTypeForTest(const ASTNode& arg, const TypeSpecifierNode& type) {
+		semantic_analysis.cacheOverloadResolutionArgType(arg, type);
+	}
+
+	void allocateCastInfoForTest() {
+		ImplicitCastInfo info{};
+		(void)semantic_analysis.allocateCastInfo(info);
+	}
+
+	size_t castInfoTableCountForTest() const {
+		return semantic_analysis.castInfoTableCount();
+	}
+
+	size_t odrUsedSpecialMemberCountForTest() const {
+		return semantic_analysis.odrUsedSpecialMemberCount();
+	}
+
+	void recordOdrUsedSpecialMemberForTest(TypeId owner, const StructTypeInfo& info, SpecialMemberKind kind, ASTNode declaration) {
+		semantic_analysis.recordOdrUsedSpecialMember(owner, info, kind, std::move(declaration));
+	}
+
+	void recordRequiredDefaultArgPublicationForTest(const TemplateParameterNode& param, std::span<const TemplateParameterNode> template_params,
+		std::span<const TemplateTypeArg> template_args) {
+		parser.recordRequiredDefaultArgPublication(param, template_params, template_args, NamespaceHandle{});
+	}
+
+	size_t pendingRequiredDefaultArgReplayCountForTest() const {
+		return parser.pending_required_default_arg_replays_.size();
+	}
+
+	void setResolvedSubscriptCacheForTest(const ArraySubscriptNode& node, const FunctionDeclarationNode* function) {
+		semantic_analysis.op_subscript_table_[&node] = function;
+		semantic_analysis.journalPointerCacheWrite(&node);
+	}
+
 	OperatorOverloadResult resolveBinaryOperatorTemplateForTest(
 		BinaryOperatorNode& bin_op, OverloadableOperator op_kind, const TypeSpecifierNode& lhs_type, const TypeSpecifierNode& rhs_type) {
 		const CanonicalTypeId lhs_id = semantic_analysis.canonicalizeType(lhs_type);
@@ -137,6 +189,14 @@ public:
 
 	void queuePendingReceiverCallAnnotationForTest(const CallExprNode& call) {
 		semantic_analysis.queuePendingReceiverCallAnnotation(call);
+	}
+
+	void appendPendingReceiverCallAnnotationForTest(const CallExprNode& call, const FunctionDeclarationNode* owning_function) {
+		semantic_analysis.pending_receiver_call_annotations_.push_back({&call, owning_function});
+	}
+
+	void rollbackDiscardedAstStateForTest() {
+		semantic_analysis.rollbackDiscardedAstState();
 	}
 
 	size_t resolvePendingReceiverCallAnnotationsForTest() {

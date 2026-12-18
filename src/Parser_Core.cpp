@@ -819,6 +819,7 @@ std::size_t Parser::saveParserCursor() {
 		if (!lambda_capture_stack_.empty()) {
 			checkpoint.lambda_capture_stack_top = lambda_capture_stack_.back();
 		}
+		checkpoint.required_default_replay_segment = next_required_default_arg_replay_segment_++;
 		frontend_publication_checkpoints_.push_back(std::move(checkpoint));
 	} catch (...) {
 		discard_saved_token(handle);
@@ -828,8 +829,89 @@ std::size_t Parser::saveParserCursor() {
 	return handle;
 }
 
+namespace {
+// Replay requests outlive the transaction whose AST and type rows rollback
+// truncates, so saved copies must not retain pointers into that discarded state.
+void sanitizeTypeSpecifierForRequiredDefaultReplay(TypeSpecifierNode& type_spec) {
+	type_spec.clear_injected_class_declaration();
+	type_spec.clear_member_object_pointee();
+	for (size_t index = 0; index < type_spec.specialization_arg_count(); ++index) {
+		if (type_spec.specialization_arg_is_type(index)) {
+			sanitizeTypeSpecifierForRequiredDefaultReplay(type_spec.specialization_arg_type(index));
+		}
+	}
+}
+
+TemplateParameterNode cloneTemplateParameterForRequiredDefaultReplay(const TemplateParameterNode& param) {
+	TemplateParameterNode clone = [&]() {
+		switch (param.kind()) {
+			case TemplateParameterKind::Type:
+				return TemplateParameterNode(param.nameHandle(), param.token());
+			case TemplateParameterKind::NonType: {
+				TypeSpecifierNode type_spec = param.type_specifier_node();
+				sanitizeTypeSpecifierForRequiredDefaultReplay(type_spec);
+				return TemplateParameterNode(param.nameHandle(), type_spec, param.token());
+			}
+			case TemplateParameterKind::Template: {
+				std::vector<TemplateParameterNode> nested;
+				nested.reserve(param.nested_parameters().size());
+				for (const TemplateParameterNode& nested_param : param.nested_parameters()) {
+					nested.push_back(cloneTemplateParameterForRequiredDefaultReplay(nested_param));
+				}
+				return TemplateParameterNode(param.nameHandle(), std::move(nested), param.token());
+			}
+		}
+		return TemplateParameterNode(param.nameHandle(), param.token());
+	}();
+	if (param.has_concept_constraint()) {
+		clone.set_concept_constraint(param.concept_constraint());
+	}
+	if (param.has_concept_args()) {
+		const std::span<const ASTNode> concept_args = param.concept_args();
+		clone.set_concept_args(std::vector<ASTNode>(concept_args.begin(), concept_args.end()));
+	}
+	if (param.has_default()) {
+		clone.set_default_value(ASTNode{});
+	}
+	if (param.has_default_value_position()) {
+		clone.set_default_value_position(param.default_value_position());
+	}
+	if (param.is_variadic()) {
+		clone.set_variadic(true);
+	}
+	clone.set_registered_type_index(param.registered_type_index());
+	return clone;
+}
+
+TemplateTypeArg cloneTemplateTypeArgForRequiredDefaultReplay(const TemplateTypeArg& arg) {
+	TemplateTypeArg copy = arg;
+	copy.dependent_expr.reset();
+	copy.injected_class_declaration = nullptr;
+	copy.class_value_binding = {};
+	if (copy.has_typed_value_identity) {
+		const FlashCpp::NonTypeValueIdentity* identity = copy.typedValueIdentity();
+		if (identity == nullptr) {
+			copy.has_typed_value_identity = false;
+			copy.typed_value_identity_handle.reset();
+		} else {
+			FlashCpp::NonTypeValueIdentity clean = *identity;
+			clean.dependent_expression.reset();
+			copy.setTypedValueIdentity(clean);
+		}
+	}
+	return copy;
+}
+} // namespace
+
 size_t Parser::requiredDefaultArgReplayMark() const {
 	return pending_required_default_arg_replays_.size();
+}
+
+uint64_t Parser::currentRequiredDefaultArgReplaySegment() const {
+	if (frontend_publication_checkpoints_.empty()) {
+		return 0;
+	}
+	return frontend_publication_checkpoints_.back().required_default_replay_segment;
 }
 
 void Parser::recordRequiredDefaultArgPublication(const TemplateParameterNode& param, std::span<const TemplateParameterNode> template_params,
@@ -846,8 +928,15 @@ void Parser::recordRequiredDefaultArgPublication(const TemplateParameterNode& pa
 	}
 	RequiredDefaultArgReplay replay;
 	replay.param_index = param_index;
-	replay.template_params.assign(template_params.begin(), template_params.end());
-	replay.template_args.assign(template_args.begin(), template_args.end());
+	replay.replay_segment = currentRequiredDefaultArgReplaySegment();
+	replay.template_params.reserve(template_params.size());
+	for (const TemplateParameterNode& template_param : template_params) {
+		replay.template_params.push_back(cloneTemplateParameterForRequiredDefaultReplay(template_param));
+	}
+	replay.template_args.reserve(template_args.size());
+	for (const TemplateTypeArg& template_arg : template_args) {
+		replay.template_args.push_back(cloneTemplateTypeArgForRequiredDefaultReplay(template_arg));
+	}
 	replay.source_namespace = source_namespace;
 	replay.candidate_owner = active_required_default_candidate_;
 	pending_required_default_arg_replays_.push_back(std::move(replay));
@@ -857,14 +946,19 @@ void Parser::discardRequiredDefaultArgReplaysForOwner(const void* owner) {
 	if (owner == nullptr) {
 		return;
 	}
+	const uint64_t replay_segment = currentRequiredDefaultArgReplaySegment();
+	if (replay_segment == 0) {
+		return;
+	}
 	auto& replays = pending_required_default_arg_replays_;
-	const size_t write_index = static_cast<size_t>(std::remove_if(replays.begin(), replays.end(), [owner](const RequiredDefaultArgReplay& replay) {
-		return replay.candidate_owner == owner;
-	}) - replays.begin());
+	const size_t write_index = static_cast<size_t>(std::remove_if(replays.begin(), replays.end(),
+		[owner, replay_segment](const RequiredDefaultArgReplay& replay) {
+			return replay.candidate_owner == owner && replay.replay_segment == replay_segment;
+		}) - replays.begin());
 	replays.resize(write_index);
 }
 
-void Parser::completeRequiredDefaultArgTransaction(size_t mark, bool committed) {
+void Parser::completeRequiredDefaultArgTransaction(size_t mark, bool committed, bool allow_replay) {
 	FrontendContext* context = frontendContext();
 	if (mark >= pending_required_default_arg_replays_.size()) {
 		return;
@@ -877,6 +971,9 @@ void Parser::completeRequiredDefaultArgTransaction(size_t mark, bool committed) 
 	if (context != nullptr && context->hasOpenPublicationTransaction()) {
 		return;
 	}
+	if (!allow_replay) {
+		return;
+	}
 	std::vector<RequiredDefaultArgReplay> replays;
 	for (size_t index = mark; index < pending_required_default_arg_replays_.size(); ++index) {
 		RequiredDefaultArgReplay& replay = pending_required_default_arg_replays_[index];
@@ -885,8 +982,9 @@ void Parser::completeRequiredDefaultArgTransaction(size_t mark, bool committed) 
 		}
 	}
 	pending_required_default_arg_replays_.resize(mark);
-	for (RequiredDefaultArgReplay& replay : replays) {
-		if (replay.param_index >= replay.template_params.size()) {
+	for (size_t replay_index = 0; replay_index < replays.size(); ++replay_index) {
+		RequiredDefaultArgReplay& replay = replays[replay_index];
+		if (replay.param_index >= replay.template_params.size() || replay.template_args.size() < replay.param_index) {
 			throw InternalError("Parser: required default argument replay index is out of range");
 		}
 		TemplateParameterVector params(std::span<const TemplateParameterNode>(replay.template_params.data(), replay.template_params.size()));
@@ -897,9 +995,51 @@ void Parser::completeRequiredDefaultArgTransaction(size_t mark, bool committed) 
 		}
 		FlashCpp::ScopedState guard_force_reparse(force_reparse_required_default_arg_);
 		force_reparse_required_default_arg_ = true;
-		(void)tryAppendDefaultTemplateArg(params[replay.param_index], std::span<const TemplateParameterNode>(params.data(), params.size()), args,
-			replay.source_namespace);
+		if (!tryAppendDefaultTemplateArg(params[replay.param_index], std::span<const TemplateParameterNode>(params.data(), params.size()), args,
+			replay.source_namespace)) {
+			throw InternalError("Parser: required default argument publication replay failed");
+		}
+		// Later defaults recorded their prefix arguments while earlier defaults
+		// pointed at now-rolled-back types. Refresh that prefix from the replayed
+		// arguments before reparsing the next default in the same owner chain.
+		for (size_t other_index = replay_index + 1; other_index < replays.size(); ++other_index) {
+			RequiredDefaultArgReplay& other = replays[other_index];
+			if (other.candidate_owner != replay.candidate_owner || other.source_namespace != replay.source_namespace ||
+				other.param_index <= replay.param_index || other.template_args.size() < replay.param_index) {
+				continue;
+			}
+			bool prefix_matches = true;
+			for (size_t prefix_index = 0; prefix_index < replay.param_index; ++prefix_index) {
+				if (!(other.template_args[prefix_index] == replay.template_args[prefix_index])) {
+					prefix_matches = false;
+					break;
+				}
+			}
+			if (!prefix_matches) {
+				continue;
+			}
+			const size_t update_end = std::min(args.size(), other.template_args.size());
+			for (size_t update_index = replay.param_index; update_index < update_end; ++update_index) {
+				other.template_args[update_index] = args[update_index];
+			}
+		}
 	}
+}
+
+void Parser::drainRequiredDefaultArgReplays() {
+	if (draining_required_default_arg_replays_ || frontendPublicationTransactionOpen()) {
+		return;
+	}
+	FrontendContext* context = frontendContext();
+	if (context != nullptr && context->hasOpenPublicationTransaction()) {
+		return;
+	}
+	if (pending_required_default_arg_replays_.empty()) {
+		return;
+	}
+	FlashCpp::ScopedState guard_draining(draining_required_default_arg_replays_);
+	draining_required_default_arg_replays_ = true;
+	completeRequiredDefaultArgTransaction(0, false, true);
 }
 
 void Parser::validateParserPublicationCheckpoint(std::size_t handle) const {
@@ -1551,8 +1691,11 @@ Parser::SaveHandle Parser::save_token_position() {
 	const size_t deferred_front_root_count = frontend_publication_checkpoints_.empty()
 		? SIZE_MAX
 		: frontend_publication_checkpoints_.back().deferred_front_roots.size();
+	const size_t deferred_front_root_checkpoint_handle = frontend_publication_checkpoints_.empty()
+		? SIZE_MAX
+		: frontend_publication_checkpoints_.back().token_handle;
 	saved_tokens_[handle] = SavedToken{current_token_, injected_token_, ast_nodes_.size(), pending_semantic_roots_.size(),
-		ast_discarded_nodes_.size(), deferred_front_root_count, lexer_pos};
+		ast_discarded_nodes_.size(), deferred_front_root_count, deferred_front_root_checkpoint_handle, lexer_pos};
 	++active_parser_local_checkpoint_count_;
 #if WITH_PARSER_RUNTIME_STATS
 	if (runtime_stats_enabled_) {
@@ -1666,7 +1809,8 @@ void Parser::restore_token_position(SaveHandle handle, [[maybe_unused]] const st
 
 	[[maybe_unused]]size_t scanned_nodes = ast_nodes_.size() - new_size;
 	cleanupAstNodesAfterRestore();
-	if (saved_token.deferred_front_root_count != SIZE_MAX && !frontend_publication_checkpoints_.empty()) {
+	if (saved_token.deferred_front_root_count != SIZE_MAX && !frontend_publication_checkpoints_.empty() &&
+		frontend_publication_checkpoints_.back().token_handle == saved_token.deferred_front_root_checkpoint_handle) {
 		std::vector<ASTNode>& deferred = frontend_publication_checkpoints_.back().deferred_front_roots;
 		while (deferred.size() > saved_token.deferred_front_root_count) {
 			const ASTNode discarded_root = deferred.back();

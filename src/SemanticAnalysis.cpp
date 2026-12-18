@@ -3980,6 +3980,7 @@ size_t SemanticAnalysis::resolvePendingReceiverCallAnnotations() {
 		}
 		resolved_direct_call_table_.erase(call);
 		analyzed_direct_call_queries_.erase(call);
+		journalPointerCacheWrite(call);
 		tryAnnotateCallArgConversions(*call);
 		if (const ResolvedFunctionQueryResult resolved =
 				getResolvedDirectCallQuery(call);
@@ -4136,7 +4137,9 @@ std::optional<TypeSpecifierNode> SemanticAnalysis::resolveCallableReturnType(con
 	if (!resolving_auto_return_functions_.insert(&callable).second) {
 		return std::nullopt;
 	}
+	journalPointerCacheWrite(&callable);
 	auto guard = ScopeGuard([this, &callable]() {
+		journalPointerCacheWrite(&callable);
 		resolving_auto_return_functions_.erase(&callable);
 	});
 
@@ -6412,6 +6415,7 @@ void SemanticAnalysis::normalizeStatement(const ASTNode& node, const SemanticCon
 void SemanticAnalysis::normalizeStructuredBinding(const StructuredBindingNode& binding, const SemanticContext& ctx) {
 	normalizeExpression(binding.initializer(), ctx);
 	structured_binding_plans_.erase(&binding);
+	journalPointerCacheWrite(&binding);
 
 	auto initializer_type_opt = getExpressionType(binding.initializer());
 	if (!initializer_type_opt.has_value()) {
@@ -6972,6 +6976,7 @@ void SemanticAnalysis::normalizeStructuredBinding(const StructuredBindingNode& b
 	}
 
 	structured_binding_plans_[&binding] = std::move(plan);
+	journalPointerCacheWrite(&binding);
 }
 
 void SemanticAnalysis::normalizeBlock(const BlockNode& block, const SemanticContext& ctx) {
@@ -7186,6 +7191,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				tryAnnotateTernaryBranchConversions(e);
 				if (const CanonicalTypeId result_type_id = inferExpressionType(node)) {
 					ternary_result_types_[&e] = result_type_id;
+					journalPointerCacheWrite(&e);
 					annotateExpressionTypeSlot(node, result_type_id, inferExpressionValueCategory(node));
 				}
 			} else if constexpr (std::is_same_v<T, ConstructorCallNode>) {
@@ -7466,6 +7472,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 			} else if constexpr (std::is_same_v<T, IdentifierNode>) {
 				if (auto member_result = tryResolveIdentifierMember(e); member_result.has_value()) {
 					resolved_identifier_member_table_[&e] = *member_result;
+					journalPointerCacheWrite(&e);
 					if (member_result->owner_struct == nullptr ||
 						!getCurrentAccessingTypeIndex().is_valid()) {
 						throw InternalError(
@@ -7479,6 +7486,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 						TypeIndex{});
 				} else {
 					resolved_identifier_member_table_.erase(&e);
+					journalPointerCacheWrite(&e);
 				}
 				if (e.binding() == IdentifierBinding::StaticMember) {
 					const StructTypeInfo* accessing_struct =
@@ -7501,6 +7509,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 			} else if constexpr (std::is_same_v<T, QualifiedIdentifierNode>) {
 				if (auto resolved = tryResolveQualifiedIdentifier(e, QualifiedDataMemberPolicy::Reject); resolved.has_value()) {
 					resolved_qualified_identifier_table_[&e] = *resolved;
+					journalPointerCacheWrite(&e);
 					publishQualifiedIdentifierAddressability(node, inferExpressionAddressability(node));
 					if (resolved->kind == ResolvedQualifiedIdentifierInfo::Kind::StaticMember) {
 						const StructTypeInfo* owner_struct =
@@ -7526,6 +7535,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 					}
 				} else {
 					resolved_qualified_identifier_table_.erase(&e);
+					journalPointerCacheWrite(&e);
 				}
 			} else if constexpr (std::is_same_v<T, NoexceptExprNode>) {
 				normalizeUnevaluatedOperand(e.expr(), ctx);
@@ -8146,6 +8156,11 @@ void SemanticAnalysis::rollbackCodegenReadyTypesTo(size_t count) {
 }
 
 namespace {
+uint64_t odrUsedSpecialMemberKey(TypeId owner_type_id, SpecialMemberKind kind) {
+	constexpr uint32_t kSpecialMemberKindKeyShift = 4;
+	return (static_cast<uint64_t>(owner_type_id.value) << kSpecialMemberKindKeyShift) | static_cast<uint64_t>(kind);
+}
+
 template <typename Table>
 void eraseDiscardedPointerKeys(Table& table) {
 	for (auto it = table.begin(); it != table.end();) {
@@ -8163,6 +8178,61 @@ void eraseDiscardedPointerKeys(Table& table) {
 	}
 }
 } // namespace
+
+size_t SemanticAnalysis::pointerCacheJournalMark() const {
+	return pointer_cache_write_journal_.size();
+}
+
+void SemanticAnalysis::clearPointerCacheJournal() {
+	pointer_cache_write_journal_.clear();
+}
+
+// Query caches are keyed by AST addresses that rollback may truncate or reuse.
+// Journal every transaction-time write so rollback invalidates the key across
+// all pointer-keyed query maps and sets, including keys whose AST node survives
+// the transaction. Normalization markers remain owned by the discarded-key sweep.
+void SemanticAnalysis::journalPointerCacheWrite(const void* key) {
+	if (key == nullptr) {
+		return;
+	}
+	FrontendContext* context = FrontendContext::active();
+	if (context == nullptr || !context->hasOpenPublicationTransaction()) {
+		return;
+	}
+	pointer_cache_write_journal_.push_back(key);
+}
+
+void SemanticAnalysis::rollbackPointerCacheJournal(size_t mark) {
+	while (pointer_cache_write_journal_.size() > mark) {
+		const void* key = pointer_cache_write_journal_.back();
+		pointer_cache_write_journal_.pop_back();
+		if (key == nullptr) {
+			continue;
+		}
+		op_call_table_.erase(key);
+		analyzed_op_call_queries_.erase(key);
+		resolved_direct_call_table_.erase(key);
+		analyzed_direct_call_queries_.erase(key);
+		resolved_member_access_table_.erase(key);
+		analyzed_member_access_queries_.erase(key);
+		overload_resolution_arg_types_.erase(key);
+		analyzed_overload_resolution_arg_queries_.erase(key);
+		call_ref_bindings_.erase(key);
+		op_unary_deref_table_.erase(static_cast<const UnaryOperatorNode*>(key));
+		op_unary_address_table_.erase(static_cast<const UnaryOperatorNode*>(key));
+		analyzed_op_unary_address_queries_.erase(static_cast<const UnaryOperatorNode*>(key));
+		pending_member_function_addresses_.erase(static_cast<const UnaryOperatorNode*>(key));
+		member_function_pointer_address_plans_.erase(static_cast<const UnaryOperatorNode*>(key));
+		data_member_pointer_access_plans_.erase(static_cast<const PointerToMemberAccessNode*>(key));
+		resolved_identifier_member_table_.erase(static_cast<const IdentifierNode*>(key));
+		resolved_qualified_identifier_table_.erase(static_cast<const QualifiedIdentifierNode*>(key));
+		ternary_result_types_.erase(static_cast<const TernaryOperatorNode*>(key));
+		structured_binding_plans_.erase(static_cast<const StructuredBindingNode*>(key));
+		op_subscript_table_.erase(static_cast<const ArraySubscriptNode*>(key));
+		analyzed_op_subscript_queries_.erase(static_cast<const ArraySubscriptNode*>(key));
+		resolving_auto_return_functions_.erase(static_cast<const FunctionDeclarationNode*>(key));
+	}
+}
 
 void SemanticAnalysis::rollbackDiscardedAstState() {
 	eraseDiscardedPointerKeys(normalized_bodies_);
@@ -8200,7 +8270,9 @@ void SemanticAnalysis::rollbackDiscardedAstState() {
 	auto& receiver_entries = pending_receiver_call_annotations_;
 	const size_t receiver_write_index = static_cast<size_t>(
 		std::remove_if(receiver_entries.begin(), receiver_entries.end(), [](const PendingReceiverCallAnnotation& annotation) {
-			return annotation.call == nullptr || !gChunkedAnyStorage.containsAddress(annotation.call);
+			const bool call_discarded = annotation.call == nullptr || !gChunkedAnyStorage.containsAddress(annotation.call);
+			const bool owner_discarded = annotation.owning_function != nullptr && !gChunkedAnyStorage.containsAddress(annotation.owning_function);
+			return call_discarded || owner_discarded;
 		}) - receiver_entries.begin());
 	receiver_entries.resize(receiver_write_index);
 }
@@ -8241,6 +8313,29 @@ void SemanticAnalysis::rollbackPendingCopyInitAnnotationsTo(size_t mark) {
 		pending_copy_init_annotations_ = std::move(pending_copy_init_annotation_snapshots_[mark]);
 		pending_copy_init_annotation_snapshots_.resize(mark);
 	}
+}
+
+size_t SemanticAnalysis::odrUsedSpecialMemberCount() const {
+	return odr_used_special_members_.size();
+}
+
+void SemanticAnalysis::rollbackOdrUsedSpecialMembersTo(size_t count) {
+	while (odr_used_special_members_.size() > count) {
+		const OdrUsedSpecialMember& entry = odr_used_special_members_.back();
+		odr_used_special_member_keys_.erase(odrUsedSpecialMemberKey(entry.owner_type_id, entry.kind));
+		odr_used_special_members_.pop_back();
+	}
+}
+
+size_t SemanticAnalysis::castInfoTableCount() const {
+	return cast_info_table_.size();
+}
+
+void SemanticAnalysis::rollbackCastInfoTableTo(size_t count) {
+	if (cast_info_table_.size() > count) {
+		cast_info_table_.resize(count);
+	}
+	stats_.cast_infos_allocated = cast_info_table_.size();
 }
 
 size_t SemanticAnalysis::expressionSlotJournalMark() const {
@@ -8428,6 +8523,7 @@ std::optional<VirtualDataMemberPath> findVirtualDataMemberPath(const CanonicalTy
 
 void SemanticAnalysis::annotateDataMemberPointerAccess(const PointerToMemberAccessNode& access) {
 	data_member_pointer_access_plans_.erase(&access);
+	journalPointerCacheWrite(&access);
 	auto report = [this, &access](DiagnosticId id, std::string_view message) {
 		throw makeStructuredCompileError(context_.diagnostics(), id, DiagnosticSeverity::Error, SourceLocation::fromToken(access.operator_token()), message, {});
 	};
@@ -8609,6 +8705,7 @@ void SemanticAnalysis::annotateDataMemberPointerAccess(const PointerToMemberAcce
 		}
 	}
 	data_member_pointer_access_plans_.insert_or_assign(&access, plan);
+	journalPointerCacheWrite(&access);
 }
 
 const DataMemberPointerAccessPlan* SemanticAnalysis::getDataMemberPointerAccessPlan(const PointerToMemberAccessNode& access) const {
@@ -8976,12 +9073,14 @@ const void* SemanticAnalysis::getOverloadResolutionArgQueryKey(const ASTNode& ar
 void SemanticAnalysis::markOverloadResolutionArgQueryAnalyzed(const ASTNode& arg) {
 	if (const void* key = getOverloadResolutionArgQueryKey(arg); key != nullptr) {
 		analyzed_overload_resolution_arg_queries_.insert(key);
+		journalPointerCacheWrite(key);
 	}
 }
 
 void SemanticAnalysis::cacheOverloadResolutionArgType(const ASTNode& arg, const TypeSpecifierNode& type) {
 	if (const void* key = getOverloadResolutionArgQueryKey(arg); key != nullptr) {
 		overload_resolution_arg_types_[key] = type;
+		journalPointerCacheWrite(key);
 	}
 }
 
@@ -8992,12 +9091,14 @@ void SemanticAnalysis::registerCodegenSynthesizedOverloadArgType(const ASTNode& 
 	if (const void* key = getOverloadResolutionArgQueryKey(arg); key != nullptr) {
 		overload_resolution_arg_types_[key] = type;
 		analyzed_overload_resolution_arg_queries_.insert(key);
+		journalPointerCacheWrite(key);
 	}
 }
 
 void SemanticAnalysis::markCodegenSynthesizedSubscript(const ArraySubscriptNode& subscript_node, const TypeSpecifierNode& element_type) {
 	analyzed_op_subscript_queries_.insert(&subscript_node);
 	op_subscript_table_.erase(&subscript_node);
+	journalPointerCacheWrite(&subscript_node);
 	const CanonicalTypeId element_type_id = canonicalizeType(element_type);
 	if (!element_type_id) {
 		return;
@@ -9577,12 +9678,15 @@ bool SemanticAnalysis::resolveOrGetMemberAccess(const MemberAccessNode& key,
 
 	const void* cache_key = static_cast<const void*>(&key);
 	analyzed_member_access_queries_.insert(cache_key);
+	journalPointerCacheWrite(cache_key);
 	ResolvedMemberAccessInfo member_info;
 	if (!tryResolveMemberAccessInfo(key, member_info)) {
 		resolved_member_access_table_.erase(cache_key);
+		journalPointerCacheWrite(cache_key);
 		return false;
 	}
 	resolved_member_access_table_[cache_key] = member_info;
+	journalPointerCacheWrite(cache_key);
 
 	query = getResolvedMemberAccessQuery(&key);
 	if (!query.hasValue()) {
@@ -11131,6 +11235,7 @@ void SemanticAnalysis::checkMemberFunctionAddressAccessForTarget(
 		}
 	}
 	member_function_pointer_address_plans_.insert_or_assign(address_operator, plan);
+	journalPointerCacheWrite(address_operator);
 
 	// Record a pending lowering for the selected specialization. Sema already
 	// picks the overload here, but IR generation cannot repeat that resolution,
@@ -11168,6 +11273,7 @@ void SemanticAnalysis::checkMemberFunctionAddressAccessForTarget(
 	}
 	pending_member_function_addresses_.insert_or_assign(
 		address_operator, std::move(request));
+	journalPointerCacheWrite(address_operator);
 }
 
 void SemanticAnalysis::ensureMemberFunctionAddressMaterialized(
@@ -11180,6 +11286,7 @@ void SemanticAnalysis::ensureMemberFunctionAddressMaterialized(
 		return;
 	}
 	const PendingMemberFunctionAddress request = pending->second;
+	journalPointerCacheWrite(pending->first);
 	pending_member_function_addresses_.erase(pending);
 
 	const FunctionDeclarationNode* address_function = nullptr;
@@ -15993,9 +16100,8 @@ void SemanticAnalysis::recordOdrUsedSpecialMember(TypeId owner_type_id, const St
 	}
 	// Reserve enough low bits for every special-member kind so extending the
 	// enumeration cannot silently alias another kind's key.
-	constexpr uint32_t kSpecialMemberKindKeyShift = 4;
-	static_assert(static_cast<uint8_t>(SpecialMemberKind::MoveAssignment) < (1u << kSpecialMemberKindKeyShift));
-	const uint64_t key = (static_cast<uint64_t>(owner_type_id.value) << kSpecialMemberKindKeyShift) | static_cast<uint64_t>(kind);
+	static_assert(static_cast<uint8_t>(SpecialMemberKind::MoveAssignment) < (1u << 4));
+	const uint64_t key = odrUsedSpecialMemberKey(owner_type_id, kind);
 	if (!odr_used_special_member_keys_.insert(key).second) {
 		return;
 	}
@@ -16692,6 +16798,7 @@ bool SemanticAnalysis::tryAnnotateCopyInitConvertingConstructor(const ASTNode& e
 	diagnoseScopedEnumConversion(expr_node, param_type_id, context_description, expr_type_id);
 	const TypeSpecifierNode& selected_param_type = selected_param_type_node.as<TypeSpecifierNode>();
 	auto& constructor_ref_bindings = call_ref_bindings_[&expr_node.as<ExpressionNode>()];
+	journalPointerCacheWrite(&expr_node.as<ExpressionNode>());
 	constructor_ref_bindings.clear();
 	constructor_ref_bindings.resize(1);
 	if (selected_param_type.is_reference() || selected_param_type.is_rvalue_reference()) {
@@ -18116,6 +18223,7 @@ OperatorOverloadResult SemanticAnalysis::tryResolveBinaryOperatorTemplateOverloa
 
 void SemanticAnalysis::tryResolveCallableOperatorImpl(const CallInfo& call_info, const void* call_key) {
 	analyzed_op_call_queries_.insert(call_key);
+	journalPointerCacheWrite(call_key);
 	const bool normalized_call =
 		call_key != nullptr &&
 		normalized_ast_nodes_.count(call_key) > 0;
@@ -18217,6 +18325,7 @@ void SemanticAnalysis::tryResolveCallableOperatorImpl(const CallInfo& call_info,
 		return;
 
 	op_call_table_[call_key] = best_match;
+	journalPointerCacheWrite(call_key);
 	stats_.op_calls_resolved++;
 
 	FLASH_LOG_FORMAT(General, Debug,
@@ -18238,6 +18347,7 @@ void SemanticAnalysis::tryResolveUnaryDereferenceOperator(const UnaryOperatorNod
 	const CanonicalTypeId object_type_id = inferExpressionType(unary_node.get_operand());
 	if (!object_type_id) {
 		op_unary_deref_table_.erase(&unary_node);
+		journalPointerCacheWrite(&unary_node);
 		return;
 	}
 
@@ -18246,6 +18356,7 @@ void SemanticAnalysis::tryResolveUnaryDereferenceOperator(const UnaryOperatorNod
 		!object_desc.pointer_levels.empty() ||
 		!object_desc.array_dimensions.empty()) {
 		op_unary_deref_table_.erase(&unary_node);
+		journalPointerCacheWrite(&unary_node);
 		return;
 	}
 
@@ -18258,6 +18369,7 @@ void SemanticAnalysis::tryResolveUnaryDereferenceOperator(const UnaryOperatorNod
 		}
 		ResolvedUnaryOperatorCall resolved{range_iterator_deref, true};
 		op_unary_deref_table_[&unary_node] = resolved;
+		journalPointerCacheWrite(&unary_node);
 		stats_.op_calls_resolved++;
 		return;
 	}
@@ -18265,6 +18377,7 @@ void SemanticAnalysis::tryResolveUnaryDereferenceOperator(const UnaryOperatorNod
 	const std::optional<TypeSpecifierNode> operand_type = getOverloadResolutionArgType(unary_node.get_operand());
 	if (!operand_type.has_value()) {
 		op_unary_deref_table_.erase(&unary_node);
+		journalPointerCacheWrite(&unary_node);
 		return;
 	}
 	const OperatorOverloadResult resolution =
@@ -18275,6 +18388,7 @@ void SemanticAnalysis::tryResolveUnaryDereferenceOperator(const UnaryOperatorNod
 	}
 	if (!resolution.has_match) {
 		op_unary_deref_table_.erase(&unary_node);
+		journalPointerCacheWrite(&unary_node);
 		return;
 	}
 
@@ -18291,15 +18405,18 @@ void SemanticAnalysis::tryResolveUnaryDereferenceOperator(const UnaryOperatorNod
 	}
 	if (resolved.function == nullptr) {
 		op_unary_deref_table_.erase(&unary_node);
+		journalPointerCacheWrite(&unary_node);
 		return;
 	}
 	op_unary_deref_table_[&unary_node] = resolved;
+	journalPointerCacheWrite(&unary_node);
 	stats_.op_calls_resolved++;
 }
 
 void SemanticAnalysis::tryResolveUnaryAddressOfOperator(const UnaryOperatorNode& unary_node) {
 	analyzed_op_unary_address_queries_.insert(&unary_node);
 	op_unary_address_table_.erase(&unary_node);
+	journalPointerCacheWrite(&unary_node);
 	if (unary_node.op() != "&" || unary_node.is_builtin_addressof()) {
 		return;
 	}
@@ -18364,12 +18481,14 @@ void SemanticAnalysis::tryResolveUnaryAddressOfOperator(const UnaryOperatorNode&
 			" in unary operator&");
 	}
 	op_unary_address_table_[&unary_node] = resolved_call;
+	journalPointerCacheWrite(&unary_node);
 	stats_.op_calls_resolved++;
 }
 
 void SemanticAnalysis::tryResolveSubscriptOperator(const ArraySubscriptNode& subscript_node) {
 	analyzed_op_subscript_queries_.insert(&subscript_node);
 	op_subscript_table_.erase(&subscript_node);
+	journalPointerCacheWrite(&subscript_node);
 
 	// Determine whether the array expression has struct type (no pointer, no array dims).
 	const CanonicalTypeId object_type_id = inferExpressionType(subscript_node.left_expr());
@@ -18416,6 +18535,7 @@ void SemanticAnalysis::tryResolveSubscriptOperator(const ArraySubscriptNode& sub
 	const std::optional<TypeSpecifierNode> index_arg_type =
 		getOverloadResolutionArgType(subscript_node.right_expr());
 	const FunctionDeclarationNode* best_match = nullptr;
+	bool best_match_materialized = false;
 	bool explicitly_ambiguous = false;
 
 	if (index_arg_type.has_value()) {
@@ -18498,6 +18618,7 @@ void SemanticAnalysis::tryResolveSubscriptOperator(const ArraySubscriptNode& sub
 			if (materialized != nullptr) {
 				transaction.commit();
 				best_match = materialized;
+				best_match_materialized = true;
 			} else {
 				transaction.rollback();
 			}
@@ -18557,7 +18678,14 @@ void SemanticAnalysis::tryResolveSubscriptOperator(const ArraySubscriptNode& sub
 		return;
 	}
 
+	if (!best_match_materialized) {
+		if (const FunctionDeclarationNode* materialized = tryMaterializeLazyReceiverMemberTarget(best_match, subscript_node.left_expr()); materialized != nullptr) {
+			best_match = materialized;
+		}
+	}
+
 	op_subscript_table_[&subscript_node] = best_match;
+	journalPointerCacheWrite(&subscript_node);
 
 	FLASH_LOG_FORMAT(General, Debug,
 					 "SemanticAnalysis: resolved operator[] on struct '{}' -> {} params",
@@ -18894,6 +19022,7 @@ void SemanticAnalysis::annotateResolvedCallArgConversions(const void* call_key,
 	const size_t annotate_arg_count = std::min(arguments.size(), param_nodes.size());
 
 	auto& ref_bindings = call_ref_bindings_[call_key];
+	journalPointerCacheWrite(call_key);
 	ref_bindings.clear();
 	ref_bindings.resize(annotate_arg_count);
 
@@ -18934,6 +19063,7 @@ void SemanticAnalysis::ensureResolvedCallArgConversionsComplete(
 
 	const size_t annotate_arg_count = std::min(arguments.size(), param_nodes.size());
 	auto& ref_bindings = call_ref_bindings_[call_key];
+	journalPointerCacheWrite(call_key);
 	if (ref_bindings.size() < annotate_arg_count) {
 		ref_bindings.resize(annotate_arg_count);
 	}
@@ -20052,6 +20182,7 @@ void SemanticAnalysis::tryAnnotateCallArgConversionsImpl(const ASTNode& call_exp
 														 const void* call_key,
 														 const char* context_description) {
 	analyzed_direct_call_queries_.insert(call_key);
+	journalPointerCacheWrite(call_key);
 	const DeclarationNode& callee_decl = requireCallDeclaration(call_info, "tryAnnotateCallArgConversionsImpl");
 	const bool is_callable_operator =
 		callee_decl.identifier_token().value() == "operator()"sv;
@@ -20232,6 +20363,7 @@ void SemanticAnalysis::tryAnnotateCallArgConversionsImpl(const ASTNode& call_exp
 			buildOverloadResolutionArgType(arg, nullptr);
 		}
 		resolved_direct_call_table_.erase(call_key);
+		journalPointerCacheWrite(call_key);
 		return;
 	}
 	if (call_info.has_receiver &&
@@ -20265,6 +20397,7 @@ void SemanticAnalysis::tryAnnotateCallArgConversionsImpl(const ASTNode& call_exp
 				static_cast<const CallExprNode*>(call_key);
 			queuePendingReceiverCallAnnotation(*pending_call);
 			resolved_direct_call_table_.erase(call_key);
+			journalPointerCacheWrite(call_key);
 			return;
 		}
 	}
@@ -20401,6 +20534,7 @@ void SemanticAnalysis::tryAnnotateCallArgConversionsImpl(const ASTNode& call_exp
 	} else {
 		resolved_direct_call_table_.erase(call_key);
 	}
+	journalPointerCacheWrite(call_key);
 
 	annotateResolvedCallResultType(call_expr_node, *func_decl);
 	annotateResolvedCallArgConversions(call_key, *call_info.arguments, *func_decl, context_description);
@@ -20621,6 +20755,7 @@ void SemanticAnalysis::tryAnnotateConstructorCallArgConversions(const Constructo
 
 	const auto& ctor_params = resolution.selected_overload->parameter_nodes();
 	auto& ref_bindings = call_ref_bindings_[&call_node];
+	journalPointerCacheWrite(&call_node);
 	ref_bindings.clear();
 	ref_bindings.resize(std::min(num_args, ctor_params.size()));
 
@@ -20807,6 +20942,7 @@ const ConstructorDeclarationNode* SemanticAnalysis::tryAnnotateConstructorArgRef
 			SourceLocation::fromToken(FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(arguments.front()).value_or(Token{})));
 	}
 	auto& ref_bindings = call_ref_bindings_[binding_key];
+	journalPointerCacheWrite(binding_key);
 	ref_bindings.clear();
 	ref_bindings.resize(std::min(arguments.size(), parameters.size()));
 	for (size_t i = 0; i < ref_bindings.size(); ++i) {
@@ -21255,6 +21391,7 @@ void SemanticAnalysis::tryAnnotateInitListConstructorArgs(
 
 	const auto& ctor_params = resolution.selected_overload->parameter_nodes();
 	auto& ref_bindings = call_ref_bindings_[&init_list];
+	journalPointerCacheWrite(&init_list);
 	ref_bindings.clear();
 	ref_bindings.resize(initializers.size());
 
