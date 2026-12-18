@@ -343,13 +343,17 @@ same substitution candidates as a template-id prefix, and MSVC writes the
 template name with the declaration tag (`$$Y` for alias templates).
 Unpublishable shapes fail closed to the compatibility path; both the MSVC and
 Itanium data entry points convert encoder `InternalError` failures into an
-empty compatibility result.
+empty compatibility result. IR lowering claims the canonical emission name
+across template static members, inherited static definitions, and global
+variable-template definitions, so repeated materializations emit one storage
+definition instead of duplicate global symbols.
 
 The COFF corpus pins forward and dependency-preserving reversed declaration
 groups in `tests/abi_coff/data_symbols*`, including namespace/global/member
 variable templates whose template-template arguments select same-named class
 and alias templates from different scopes, alias-to-specialization arguments,
-plain-class member class-template and member alias arguments, and mixed native
+plain-class member class-template and member alias arguments, global-qualified
+single-name alias selection over a same-named namespace alias, and mixed native
 widths and records; the reversed fixture declares the alias templates before
 the variable-template declarations it reverses. The Itanium corpus
 `tests/run_abi_data_symbol_mangling_test.sh` checks the same two orders
@@ -374,10 +378,12 @@ record-typed variable-template addresses are checked without reading values
 same-arity owner-order regressions pin direct C/asm symbols and reversed
 specialization materialization. `tests/test_canonical_member_template_argument_shadowing_ret0.cpp`
 covers same-named outer namespace versus enclosing class member templates and
-aliases, including class-template members that stay fail closed for canonical
-publication, and `tests/test_canonical_deep_template_template_argument_ret0.cpp`
-exercises a sixteen-level nested template-template argument list under the
-normal process stack.
+aliases, global-qualified `::` lookup bypassing namespace/class shadowing,
+inherited base-class alias and class templates shadowing namespace templates,
+and class-template members that stay fail closed for canonical publication, and
+`tests/test_canonical_deep_template_template_argument_ret0.cpp` exercises a
+sixteen-level nested template-template argument list under the normal process
+stack.
 
 ### Itanium template owners and arguments
 

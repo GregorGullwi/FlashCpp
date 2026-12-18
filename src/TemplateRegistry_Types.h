@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AstNodeTypes.h"
+#include "FrontendIds.h"
 #include "ChunkedString.h"
 #include "TemplateInlineVectorAliases.h"
 #include "Lexer.h"  // For TokenPosition
@@ -199,6 +200,9 @@ struct TemplateTypeArg {
 	// For template template parameters (e.g., template<typename...> class Op)
 	bool is_template_template_arg;  // true if this is a template template argument
 	StringHandle template_name_handle;  // name of the template (e.g., "HasType")
+	// Published declaration hint for resolving a template-template argument
+	// without falling back to an ambiguous unqualified registry key.
+	TemplateDeclId template_decl_id{};
 
 	// For function pointer types: stores the full function signature
 	FlashCpp::TemplateFunctionSignatureHandle function_signature_handle;

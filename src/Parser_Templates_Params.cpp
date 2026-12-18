@@ -16,6 +16,15 @@ bool isBoolResultOperator(std::string_view op) {
 		   op == "&&" || op == "||";
 }
 
+TypeCategory canonicalAliasTargetCategoryOf(const TemplateAliasNode& alias_node) {
+	const ResolvedAliasTypeInfo resolved_target_type = resolveAliasTypeInfo(alias_node.target_type_node().type_index());
+	TypeCategory target_type = resolved_target_type.typeEnum();
+	if (target_type == TypeCategory::Invalid) {
+		target_type = alias_node.target_type_node().type();
+	}
+	return target_type;
+}
+
 std::optional<std::span<const TemplateParameterNode>> templateParametersForCandidate(
 	const TemplateNameLookupCandidate& candidate) {
 	const ASTNode& declaration = candidate.declaration;
@@ -1023,8 +1032,7 @@ std::optional<TemplateArgumentVector> Parser::parse_explicit_template_arguments(
 	return parse_explicit_template_arguments(out_type_nodes);
 }
 
-std::optional<StringHandle> Parser::tryResolvePublishedTemplateTemplateArgumentInScope(
-	std::span<const StringHandle> components, bool global_qualified) {
+std::optional<StringHandle> Parser::tryResolvePublishedTemplateTemplateArgumentInScope(std::span<const StringHandle> components, bool global_qualified) {
 	if (components.empty()) {
 		return std::nullopt;
 	}
@@ -1053,8 +1061,7 @@ std::optional<StringHandle> Parser::tryResolvePublishedTemplateTemplateArgumentI
 		}
 		return std::nullopt;
 	};
-	const auto resolveContextDeclaration = [&](const StructDeclarationNode* node, std::string_view context_name,
-											   TypeIndex type_index) -> const StructDeclarationNode* {
+	const auto resolveContextDeclaration = [&](const StructDeclarationNode* node, TypeIndex type_index) -> const StructDeclarationNode* {
 		if (node != nullptr) {
 			return node;
 		}
@@ -1065,12 +1072,10 @@ std::optional<StringHandle> Parser::tryResolvePublishedTemplateTemplateArgumentI
 				}
 			}
 		}
-		(void)context_name;
 		return nullptr;
 	};
-	const auto qualifiedPrefixFor = [&](const StructDeclarationNode* node, std::string_view context_name,
-										TypeIndex type_index) -> StringHandle {
-		const StructDeclarationNode* declaration = resolveContextDeclaration(node, context_name, type_index);
+	const auto qualifiedPrefixFor = [&](const StructDeclarationNode* node, std::string_view context_name, TypeIndex type_index) -> StringHandle {
+		const StructDeclarationNode* declaration = resolveContextDeclaration(node, type_index);
 		StringHandle qualified{};
 		if (declaration != nullptr) {
 			qualified = getStructQualifiedNameForRegistration(*declaration);
@@ -1094,41 +1099,34 @@ std::optional<StringHandle> Parser::tryResolvePublishedTemplateTemplateArgumentI
 		}
 		return StringHandle{};
 	};
-	const auto tryClassScope = [&](const StructDeclarationNode* node, std::string_view context_name,
-								   TypeIndex type_index) -> std::optional<StringHandle> {
-		const StructDeclarationNode* declaration = resolveContextDeclaration(node, context_name, type_index);
-		if (declaration == nullptr || components.size() != 1) {
-			return std::nullopt;
-		}
-		const StringHandle prefix = qualifiedPrefixFor(node, context_name, type_index);
+	const auto fallbackName = [&](StringHandle prefix) -> StringHandle {
 		if (!prefix.isValid()) {
-			return std::nullopt;
+			return StringHandle{};
 		}
+		return StringTable::getOrInternStringHandle(
+			StringBuilder().append(StringTable::getStringView(prefix)).append("::")
+				.append(StringTable::getStringView(member_name)).commit());
+	};
+	const auto tryOwnerOfDeclaration = [&](const StructDeclarationNode& declaration, StringHandle prefix,
+										   bool include_active_template) -> std::optional<StringHandle> {
 		const auto tryOwner = [&](OwnerId owner) -> std::optional<StringHandle> {
 			const std::optional<TemplateDeclId> published = findPublished(owner);
 			if (!published.has_value()) {
 				return std::nullopt;
 			}
-			const StringHandle fallback = StringTable::getOrInternStringHandle(
-				StringBuilder().append(StringTable::getStringView(prefix)).append("::")
-					.append(StringTable::getStringView(member_name)).commit());
-			return handleFor(*published, fallback);
+			return handleFor(*published, fallbackName(prefix));
 		};
-		if (declaration->has_entity_id()) {
-			if (const std::optional<StringHandle> found =
-					tryOwner(ownerIdFromClassEntity(declaration->entity_id()));
-				found.has_value()) {
+		if (declaration.has_entity_id()) {
+			if (const std::optional<StringHandle> found = tryOwner(ownerIdFromClassEntity(declaration.entity_id())); found.has_value()) {
 				return found;
 			}
 		}
-		if (declaration->has_template_decl_id()) {
-			if (const std::optional<StringHandle> found =
-					tryOwner(ownerIdFromTemplateDecl(declaration->template_decl_id()));
-				found.has_value()) {
+		if (declaration.has_template_decl_id()) {
+			if (const std::optional<StringHandle> found = tryOwner(ownerIdFromTemplateDecl(declaration.template_decl_id())); found.has_value()) {
 				return found;
 			}
 		}
-		if (active_template_decl_id_) {
+		if (include_active_template && active_template_decl_id_) {
 			if (const std::optional<StringHandle> found = tryOwner(ownerIdFromTemplateDecl(active_template_decl_id_));
 				found.has_value()) {
 				return found;
@@ -1136,9 +1134,57 @@ std::optional<StringHandle> Parser::tryResolvePublishedTemplateTemplateArgumentI
 		}
 		return std::nullopt;
 	};
+	const auto findInClassHierarchy = [&](const StructDeclarationNode& root, StringHandle root_prefix) -> std::optional<StringHandle> {
+		std::vector<const StructDeclarationNode*> pending;
+		std::vector<const StructDeclarationNode*> visited;
+		pending.push_back(&root);
+		while (!pending.empty()) {
+			const StructDeclarationNode* current = pending.back();
+			pending.pop_back();
+			if (current == nullptr || std::ranges::find(visited, current) != visited.end()) {
+				continue;
+			}
+			visited.push_back(current);
+			const StringHandle prefix = current == &root ? root_prefix : getStructQualifiedNameForRegistration(*current);
+			if (const std::optional<StringHandle> found = tryOwnerOfDeclaration(*current, prefix, current == &root); found.has_value()) {
+				return found;
+			}
+			const std::span<const BaseClassSpecifier> bases = current->base_classes();
+			for (auto it = bases.rbegin(); it != bases.rend(); ++it) {
+				const BaseClassSpecifier& base = *it;
+				const StructDeclarationNode* base_declaration = nullptr;
+				if (base.type_index.is_valid()) {
+					if (const StructTypeInfo* base_info = tryGetStructTypeInfo(base.type_index); base_info != nullptr && base_info->declaration_node != nullptr) {
+						base_declaration = base_info->declaration_node;
+					}
+				}
+				if (base_declaration == nullptr && !base.name.empty()) {
+					if (const TypeInfo* base_type = findTypeByName(StringTable::getOrInternStringHandle(base.name));
+						base_type != nullptr && base_type->getStructInfo() != nullptr) {
+						base_declaration = base_type->getStructInfo()->declaration_node;
+					}
+				}
+				if (base_declaration != nullptr) {
+					pending.push_back(base_declaration);
+				}
+			}
+		}
+		return std::nullopt;
+	};
+	const auto tryClassScope = [&](const StructDeclarationNode* node, std::string_view context_name, TypeIndex type_index) -> std::optional<StringHandle> {
+		const StructDeclarationNode* declaration = resolveContextDeclaration(node, type_index);
+		if (declaration == nullptr || components.size() != 1) {
+			return std::nullopt;
+		}
+		const StringHandle prefix = qualifiedPrefixFor(node, context_name, type_index);
+		if (!prefix.isValid()) {
+			return std::nullopt;
+		}
+		return findInClassHierarchy(*declaration, prefix);
+	};
 	const auto tryQualifiedClassScope = [&](const StructDeclarationNode* node, std::string_view context_name,
 											TypeIndex type_index) -> std::optional<StringHandle> {
-		const StructDeclarationNode* declaration = resolveContextDeclaration(node, context_name, type_index);
+		const StructDeclarationNode* declaration = resolveContextDeclaration(node, type_index);
 		if (declaration == nullptr || components.size() <= 1) {
 			return std::nullopt;
 		}
@@ -1156,6 +1202,13 @@ std::optional<StringHandle> Parser::tryResolvePublishedTemplateTemplateArgumentI
 		}
 		return std::nullopt;
 	};
+	const StringHandle relative = gNamespaceRegistry.buildQualifiedIdentifier(components);
+	if (global_qualified) {
+		if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(relative); published.has_value()) {
+			return handleFor(*published, relative);
+		}
+		return std::nullopt;
+	}
 	if (components.size() == 1) {
 		for (auto it = member_function_context_stack_.rbegin(); it != member_function_context_stack_.rend(); ++it) {
 			if (const std::optional<StringHandle> found =
@@ -1182,14 +1235,6 @@ std::optional<StringHandle> Parser::tryResolvePublishedTemplateTemplateArgumentI
 				break;
 			}
 			ns = gNamespaceRegistry.getParent(ns);
-		}
-		return std::nullopt;
-	}
-	const StringHandle relative = gNamespaceRegistry.buildQualifiedIdentifier(components);
-	if (global_qualified) {
-		if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(relative);
-			published.has_value()) {
-			return handleFor(*published, relative);
 		}
 		return std::nullopt;
 	}
@@ -1302,6 +1347,9 @@ Parser::PublishedTemplateTemplateArgumentParseResult Parser::tryParsePublishedTe
 		split_right_shift_token();
 	}
 	TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(*resolved);
+	if (const std::optional<TemplateDeclId> published_primary = tryResolvePublishedTemplateArgumentDecl(*resolved); published_primary.has_value()) {
+		template_arg.template_decl_id = *published_primary;
+	}
 	template_arg.is_pack = is_pack;
 	template_args.push_back(template_arg);
 	if (out_type_nodes) {
@@ -1318,555 +1366,2425 @@ Parser::PublishedTemplateTemplateArgumentParseResult Parser::tryParsePublishedTe
 	return PublishedTemplateTemplateArgumentParseResult::Invalid;
 }
 
-std::optional<TemplateArgumentVector> Parser::parse_explicit_template_arguments(TemplateAstNodeVector* out_type_nodes) {
-	// Recursion depth guard to prevent stack overflow on deeply nested template arguments
-	// Stack size increased to 8MB in FlashCppMSVC.vcxproj to handle deep recursion
-	static int template_arg_recursion_depth = 0;
-	constexpr int MAX_TEMPLATE_ARG_RECURSION_DEPTH = 20;
-
-	struct TemplateArgRecursionGuard {
-		int& depth;
-		TemplateArgRecursionGuard(int& d) : depth(d) { ++depth; }
-		~TemplateArgRecursionGuard() { --depth; }
-	} guard(template_arg_recursion_depth);
-
-	if (template_arg_recursion_depth > MAX_TEMPLATE_ARG_RECURSION_DEPTH) {
-		FLASH_LOG_FORMAT(Templates, Error, "Hit MAX_TEMPLATE_ARG_RECURSION_DEPTH limit ({}) in parse_explicit_template_arguments", MAX_TEMPLATE_ARG_RECURSION_DEPTH);
-		return std::nullopt;
-	}
-
-	FLASH_LOG_FORMAT(
-		Templates,
-		Debug,
-		"parse_explicit_template_arguments called, sfinae_probe={}",
-		template_instantiation_mode_ == TemplateInstantiationMode::SoftProbe);
-
-	// Template arguments are not a C++20 implied-`typename` context.  A
-	// decl-specifier-seq may surround this list (e.g. `Box<T::type> x;`), so
-	// suppress the outer implicit-typename flag while parsing arguments.
-	FlashCpp::ScopedState implicit_typename_guard(parsing_implicit_typename_context_);
-	parsing_implicit_typename_context_ = false;
-
-	// Save position in case this isn't template arguments
-	auto saved_pos = save_token_position();
-
-	// Check for '<'
-	if (peek() != "<"_tok) {
-		return std::nullopt;
-	}
-
-	// Prevent infinite loop: don't retry template argument parsing at the same position
-	if (saved_pos == last_failed_template_arg_parse_handle_) {
-		return std::nullopt;
-	}
-
-	advance(); // consume '<'
-	last_failed_template_arg_parse_handle_ = SIZE_MAX;  // Clear failure marker - we're making progress
-
-	TemplateArgumentVector template_args;
-
-	// Check for empty template argument list (e.g., Container<>)
-	// Also handle >> for nested templates: Container<__void_t<>>
-	if (peek() == ">"_tok) {
-		advance(); // consume '>'
-		// Success - discard saved position
-		discard_saved_token(saved_pos);
-		return template_args;
-	}
-
-	// Handle >> token for empty template arguments in nested context (e.g., __void_t<>>)
-	if (peek() == ">>"_tok) {
-		FLASH_LOG(Parser, Debug, "Empty template argument list with >> token, splitting");
-		split_right_shift_token();
-		// Now peek() returns '>'
-		if (peek() == ">"_tok) {
-			advance(); // consume first '>'
-			discard_saved_token(saved_pos);
-			return template_args;
-		}
-	}
-
-	// Parse template arguments
-	enum class SimpleTemplateArgKind {
-		NotSimple,
-		TypeLike,
-		ValueLike,
-		Unknown,
-	};
-	auto makeConcreteValueArg = [](const TemplateParamSubstitution& subst) {
+std::pair<Parser::ExplicitSimpleTemplateArgKind, std::optional<TemplateTypeArg>> Parser::classifyExplicitSimpleTemplateArgName(StringHandle name_handle) {
+	auto makeConcreteTemplateValueArg = [](const TemplateParamSubstitution& subst) {
 		return subst.typed_value_identity.has_value()
 			? TemplateTypeArg::makeValueIdentity(*subst.typed_value_identity)
 			: TemplateTypeArg::makeValue(subst.value, subst.value_type);
 	};
-
-	// Classifies a simple identifier name and – when it turns out to be ValueLike due to a
-	// concrete substitution – also returns the already-built TemplateTypeArg so the caller
-	// does not need a second loop over template_param_substitutions_.
-	auto classifySimpleTemplateArgName = [&](StringHandle name_handle)
-		-> std::pair<SimpleTemplateArgKind, std::optional<TemplateTypeArg>> {
-		if (auto param_kind = currentTemplateParamKind(name_handle)) {
-			if (*param_kind != TemplateParameterKind::NonType) {
-				return { SimpleTemplateArgKind::TypeLike, std::nullopt };
-			}
-			// NonType param – also scan substitutions so we can return a concrete arg in one pass
-			for (const auto& subst : template_param_substitutions_) {
-				if (subst.param_name == name_handle && subst.is_value_param) {
-					return { SimpleTemplateArgKind::ValueLike, makeConcreteValueArg(subst) };
-				}
-			}
-			return { SimpleTemplateArgKind::ValueLike, std::nullopt };
+	if (auto param_kind = currentTemplateParamKind(name_handle)) {
+		if (*param_kind != TemplateParameterKind::NonType) {
+			return { ExplicitSimpleTemplateArgKind::TypeLike, std::nullopt };
 		}
-
 		for (const auto& subst : template_param_substitutions_) {
-			if (subst.param_name != name_handle) {
-				continue;
-			}
-			if (subst.is_value_param) {
-				return { SimpleTemplateArgKind::ValueLike, makeConcreteValueArg(subst) };
-			}
-			if (subst.is_type_param || subst.is_template_template_param) {
-				return { SimpleTemplateArgKind::TypeLike, std::nullopt };
+			if (subst.param_name == name_handle && subst.is_value_param) {
+				return { ExplicitSimpleTemplateArgKind::ValueLike, makeConcreteTemplateValueArg(subst) };
 			}
 		}
-
-		if (std::optional<ASTNode> symbol_lookup = lookup_symbol_with_template_check(name_handle);
-			symbol_lookup.has_value()) {
-			if (symbol_lookup->is<VariableDeclarationNode>()) {
-				const VariableDeclarationNode& variable_decl = symbol_lookup->as<VariableDeclarationNode>();
-				if (variable_decl.initializer().has_value()) {
-					Token identifier_token(
-						Token::Type::Identifier,
-						StringTable::getStringView(name_handle),
-						0,
-						0,
-						0);
-					ASTNode identifier_expression =
-						ASTNode::emplace_node<ExpressionNode>(
-							IdentifierNode(identifier_token));
-					if (auto const_value = tryEvaluateConstantExpression(identifier_expression, ConstantEvaluationMode::Speculative)) {
-						TemplateTypeArg value_arg =
-							TemplateTypeArg::makeValueIdentity(const_value->identity);
-						return { SimpleTemplateArgKind::ValueLike, value_arg };
-					}
+		return { ExplicitSimpleTemplateArgKind::ValueLike, std::nullopt };
+	}
+	for (const auto& subst : template_param_substitutions_) {
+		if (subst.param_name != name_handle) {
+			continue;
+		}
+		if (subst.is_value_param) {
+			return { ExplicitSimpleTemplateArgKind::ValueLike, makeConcreteTemplateValueArg(subst) };
+		}
+		if (subst.is_type_param || subst.is_template_template_param) {
+			return { ExplicitSimpleTemplateArgKind::TypeLike, std::nullopt };
+		}
+	}
+	if (std::optional<ASTNode> symbol_lookup = lookup_symbol_with_template_check(name_handle); symbol_lookup.has_value()) {
+		if (symbol_lookup->is<VariableDeclarationNode>()) {
+			const VariableDeclarationNode& variable_decl = symbol_lookup->as<VariableDeclarationNode>();
+			if (variable_decl.initializer().has_value()) {
+				Token identifier_token(Token::Type::Identifier, StringTable::getStringView(name_handle), 0, 0, 0);
+				ASTNode identifier_expression = ASTNode::emplace_node<ExpressionNode>(IdentifierNode(identifier_token));
+				if (auto const_value = tryEvaluateConstantExpression(identifier_expression, ConstantEvaluationMode::Speculative)) {
+					TemplateTypeArg value_arg = TemplateTypeArg::makeValueIdentity(const_value->identity);
+					return { ExplicitSimpleTemplateArgKind::ValueLike, value_arg };
 				}
 			}
-			if (symbol_lookup->is<ExpressionNode>()) {
-				const ExpressionNode& lookup_expr = symbol_lookup->as<ExpressionNode>();
-				if (std::holds_alternative<TemplateParameterReferenceNode>(lookup_expr) &&
-					findTypeByName(name_handle) != nullptr) {
-					return { SimpleTemplateArgKind::TypeLike, std::nullopt };
-				}
+		}
+		if (symbol_lookup->is<ExpressionNode>()) {
+			const ExpressionNode& lookup_expr = symbol_lookup->as<ExpressionNode>();
+			if (std::holds_alternative<TemplateParameterReferenceNode>(lookup_expr) && findTypeByName(name_handle) != nullptr) {
+				return { ExplicitSimpleTemplateArgKind::TypeLike, std::nullopt };
 			}
-			return { SimpleTemplateArgKind::ValueLike, std::nullopt };
 		}
-
-		TemplateNameLookupRequest ordinary_template_lookup_request =
-			buildTemplateNameLookupRequest(
-				name_handle,
-				TemplateNameLookupKind::Ordinary,
-				false);
-		TemplateNameLookupResult ordinary_template_lookup =
-			gTemplateRegistry.lookupTemplateName(ordinary_template_lookup_request);
-
-		if (ordinary_template_lookup.hasVariableTemplate()) {
-			return { SimpleTemplateArgKind::ValueLike, std::nullopt };
-		}
-
-		// Static data members of the enclosing class being parsed (e.g. partial
-		// specializations whose member function bodies are parsed eagerly) are
-		// not yet in the symbol table.  Mirror the static-member lookup that
-		// `parse_primary_expression` performs against the struct/member-function
-		// parsing contexts so dependent NTTP arguments like
-		// `is_lock_free<sizeof(_Tp), required_alignment>()` classify as
-		// ValueLike instead of Unknown.
-		auto isStaticDataMemberOfEnclosingClass = [&](StringHandle handle) -> bool {
-			auto checkStruct = [&](const StructTypeInfo* info) -> bool {
-				if (info == nullptr) {
-					return false;
-				}
-				for (const auto& static_member : info->static_members) {
-					if (static_member.getName() == handle) {
-						return true;
-					}
-				}
-				return info->findStaticMemberRecursive(handle).first != nullptr;
-			};
-			auto checkStructNode = [&](const StructDeclarationNode* node) -> bool {
-				if (node == nullptr) {
-					return false;
-				}
-				for (const auto& static_member : node->static_members()) {
-					if (static_member.name == handle) {
-						return true;
-					}
-				}
+		return { ExplicitSimpleTemplateArgKind::ValueLike, std::nullopt };
+	}
+	TemplateNameLookupRequest ordinary_template_lookup_request = buildTemplateNameLookupRequest(name_handle, TemplateNameLookupKind::Ordinary, false);
+	TemplateNameLookupResult ordinary_template_lookup = gTemplateRegistry.lookupTemplateName(ordinary_template_lookup_request);
+	if (ordinary_template_lookup.hasVariableTemplate()) {
+		return { ExplicitSimpleTemplateArgKind::ValueLike, std::nullopt };
+	}
+	auto isStaticDataMemberOfEnclosingClass = [&](StringHandle handle) -> bool {
+		auto checkStruct = [&](const StructTypeInfo* info) -> bool {
+			if (info == nullptr) {
 				return false;
-			};
-			auto checkByTypeIndex = [&](TypeIndex idx) -> bool {
-				if (const TypeInfo* type_info = tryGetTypeInfo(idx)) {
-					return checkStruct(type_info->getStructInfo());
-				}
-				return false;
-			};
-			for (auto it = struct_parsing_context_stack_.rbegin();
-				 it != struct_parsing_context_stack_.rend(); ++it) {
-				if (checkStructNode(it->struct_node) || checkStruct(it->local_struct_info)) {
+			}
+			for (const auto& static_member : info->static_members) {
+				if (static_member.getName() == handle) {
 					return true;
 				}
 			}
-			for (auto it = member_function_context_stack_.rbegin();
-				 it != member_function_context_stack_.rend(); ++it) {
-				if (checkStructNode(it->struct_node) || checkStruct(it->local_struct_info)) {
-					return true;
-				}
-				if (checkByTypeIndex(it->struct_type_index)) {
+			return info->findStaticMemberRecursive(handle).first != nullptr;
+		};
+		auto checkStructNode = [&](const StructDeclarationNode* node) -> bool {
+			if (node == nullptr) {
+				return false;
+			}
+			for (const auto& static_member : node->static_members()) {
+				if (static_member.name == handle) {
 					return true;
 				}
 			}
 			return false;
 		};
-		if (isStaticDataMemberOfEnclosingClass(name_handle)) {
-			return { SimpleTemplateArgKind::ValueLike, std::nullopt };
-		}
-
-		if (ordinary_template_lookup.hasAliasTemplate() ||
-			ordinary_template_lookup.hasClassTemplate() ||
-			findTypeByName(name_handle) != nullptr) {
-			return { SimpleTemplateArgKind::TypeLike, std::nullopt };
-		}
-
-		return { SimpleTemplateArgKind::Unknown, std::nullopt };
-	};
-
-	auto classifySimpleTemplateArg = [&](const ExpressionNode& expr) {
-		if (const auto* tparam_ref = std::get_if<TemplateParameterReferenceNode>(&expr)) {
-			return classifySimpleTemplateArgName(tparam_ref->param_name()).first;
-		}
-		if (const auto* id = std::get_if<IdentifierNode>(&expr)) {
-			return classifySimpleTemplateArgName(StringTable::getOrInternStringHandle(id->name())).first;
-		}
-		return SimpleTemplateArgKind::NotSimple;
-	};
-
-	auto dependentIdentifierValueCategory = [&](StringHandle name_handle) -> std::optional<TypeCategory> {
-		for (const auto& subst : template_param_substitutions_) {
-			if (subst.param_name == name_handle && subst.is_value_param) {
-				return subst.value_type;
+		auto checkByTypeIndex = [&](TypeIndex idx) -> bool {
+			if (const TypeInfo* type_info = tryGetTypeInfo(idx)) {
+				return checkStruct(type_info->getStructInfo());
 			}
-		}
-
-		if (auto current_param_category = currentTemplateParamNonTypeCategory(name_handle);
-			current_param_category.has_value()) {
-			return current_param_category;
-		}
-
-		if (auto symbol_lookup = lookup_symbol_with_template_check(name_handle);
-			symbol_lookup.has_value()) {
-			if (symbol_lookup->is<VariableDeclarationNode>()) {
-				return symbol_lookup->as<VariableDeclarationNode>().declaration().type_specifier_node().type();
-			}
-			if (symbol_lookup->is<ExpressionNode>()) {
-				const ExpressionNode& lookup_expr = symbol_lookup->as<ExpressionNode>();
-				if (const auto* tparam_ref = std::get_if<TemplateParameterReferenceNode>(&lookup_expr)) {
-					return currentTemplateParamNonTypeCategory(tparam_ref->param_name());
-				}
-			}
-		}
-
-		return std::nullopt;
-	};
-
-	auto canonicalAliasTargetCategory = [](const TemplateAliasNode& alias_node) {
-		const ResolvedAliasTypeInfo resolved_target_type =
-			resolveAliasTypeInfo(alias_node.target_type_node().type_index());
-		TypeCategory target_type = resolved_target_type.typeEnum();
-		if (target_type == TypeCategory::Invalid) {
-			target_type = alias_node.target_type_node().type();
-		}
-		return target_type;
-	};
-
-	auto dependentExpressionValueCategory =
-		[&](const ExpressionNode& expr, std::optional<StringHandle> dependent_name = std::nullopt) {
-			if (dependent_name.has_value()) {
-				if (auto category = dependentIdentifierValueCategory(*dependent_name);
-					category.has_value()) {
-					return *category;
-				}
-			}
-
-			if (std::holds_alternative<TemplateParameterReferenceNode>(expr)) {
-				const auto& tparam_ref = std::get<TemplateParameterReferenceNode>(expr);
-				if (auto category = dependentIdentifierValueCategory(tparam_ref.param_name());
-					category.has_value()) {
-					return *category;
-				}
-			}
-
-			if (std::holds_alternative<IdentifierNode>(expr)) {
-				const auto& id = std::get<IdentifierNode>(expr);
-				if (auto category = dependentIdentifierValueCategory(
-						StringTable::getOrInternStringHandle(id.name()));
-					category.has_value()) {
-					return *category;
-				}
-			}
-
-			if (std::holds_alternative<SizeofExprNode>(expr) ||
-				std::holds_alternative<AlignofExprNode>(expr) ||
-				std::holds_alternative<OffsetofExprNode>(expr)) {
-				return (g_target_data_model == TargetDataModel::LLP64)
-					? TypeCategory::UnsignedLongLong
-					: TypeCategory::UnsignedLong;
-			}
-
-			if (std::holds_alternative<NoexceptExprNode>(expr) ||
-				std::holds_alternative<TypeTraitExprNode>(expr)) {
-				return TypeCategory::Bool;
-			}
-
-			if (std::holds_alternative<BinaryOperatorNode>(expr)) {
-				const auto& binary = std::get<BinaryOperatorNode>(expr);
-				if (isBoolResultOperator(binary.op())) {
-					return TypeCategory::Bool;
-				}
-			}
-			if (std::holds_alternative<FoldExpressionNode>(expr)) {
-				const auto& fold = std::get<FoldExpressionNode>(expr);
-				if (isBoolResultOperator(fold.op())) {
-					return TypeCategory::Bool;
-				}
-			}
-
-		return TypeCategory::Int;
-	};
-
-	auto currentTargetTemplateParam = [&]() -> const TemplateParameterNode* {
-		return currentExplicitTemplateArgumentTargetParam(template_args.size());
-	};
-
-	auto currentArgRejectsValueLikeParsing = [&]() {
-		const TemplateParameterNode* target_param = currentTargetTemplateParam();
-		return target_param != nullptr &&
-			   target_param->kind() != TemplateParameterKind::NonType;
-	};
-
-	auto qualifiedIdNamesVariableTemplate = [&](const QualifiedIdentifierNode& qi) {
-		std::string_view qname = buildQualifiedNameFromHandle(qi.namespace_handle(), qi.name());
-		if (gTemplateRegistry.lookupVariableTemplate(qname).has_value() ||
-			gTemplateRegistry.lookupVariableTemplate(qi.nameHandle()).has_value()) {
-			return true;
-		}
-		if (qname.find("::") == std::string_view::npos) {
-			NamespaceHandle current_namespace = gSymbolTable.get_current_namespace_handle();
-			if (!current_namespace.isGlobal()) {
-				StringHandle qualified_handle =
-					gNamespaceRegistry.buildQualifiedIdentifier(current_namespace, qi.nameHandle());
-				if (qualified_handle.isValid() &&
-					gTemplateRegistry.lookupVariableTemplate(qualified_handle).has_value()) {
-					return true;
-				}
-			}
-		}
-		return false;
-	};
-
-	auto hasConcreteSubstitutionForName = [&](StringHandle name) {
-		if (!name.isValid()) {
 			return false;
+		};
+		for (auto it = struct_parsing_context_stack_.rbegin(); it != struct_parsing_context_stack_.rend(); ++it) {
+			if (checkStructNode(it->struct_node) || checkStruct(it->local_struct_info)) {
+				return true;
+			}
 		}
-		for (const auto& subst : template_param_substitutions_) {
-			if (subst.param_name == name) {
+		for (auto it = member_function_context_stack_.rbegin(); it != member_function_context_stack_.rend(); ++it) {
+			if (checkStructNode(it->struct_node) || checkStruct(it->local_struct_info)) {
+				return true;
+			}
+			if (checkByTypeIndex(it->struct_type_index)) {
 				return true;
 			}
 		}
 		return false;
 	};
+	if (isStaticDataMemberOfEnclosingClass(name_handle)) {
+		return { ExplicitSimpleTemplateArgKind::ValueLike, std::nullopt };
+	}
+	if (ordinary_template_lookup.hasAliasTemplate() || ordinary_template_lookup.hasClassTemplate() || findTypeByName(name_handle) != nullptr) {
+		return { ExplicitSimpleTemplateArgKind::TypeLike, std::nullopt };
+	}
+	return { ExplicitSimpleTemplateArgKind::Unknown, std::nullopt };
+}
 
-	auto expressionHasUnsubstitutedDependency =
-		[&](const auto& self, const ASTNode& node) -> bool {
-			if (node.is<TypeSpecifierNode>()) {
-				const TypeSpecifierNode& type_spec = node.as<TypeSpecifierNode>();
-				return typeSpecStillUsesDependentPlaceholder(type_spec);
+Parser::ExplicitSimpleTemplateArgKind Parser::classifyExplicitSimpleTemplateArg(const ExpressionNode& expr) {
+	if (const auto* tparam_ref = std::get_if<TemplateParameterReferenceNode>(&expr)) {
+		return classifyExplicitSimpleTemplateArgName(tparam_ref->param_name()).first;
+	}
+	if (const auto* id = std::get_if<IdentifierNode>(&expr)) {
+		return classifyExplicitSimpleTemplateArgName(StringTable::getOrInternStringHandle(id->name())).first;
+	}
+	return ExplicitSimpleTemplateArgKind::NotSimple;
+}
+
+std::optional<TypeCategory> Parser::dependentIdentifierValueCategory(StringHandle name_handle) {
+	for (const auto& subst : template_param_substitutions_) {
+		if (subst.param_name == name_handle && subst.is_value_param) {
+			return subst.value_type;
+		}
+	}
+	if (auto current_param_category = currentTemplateParamNonTypeCategory(name_handle); current_param_category.has_value()) {
+		return current_param_category;
+	}
+	if (auto symbol_lookup = lookup_symbol_with_template_check(name_handle); symbol_lookup.has_value()) {
+		if (symbol_lookup->is<VariableDeclarationNode>()) {
+			return symbol_lookup->as<VariableDeclarationNode>().declaration().type_specifier_node().type();
+		}
+		if (symbol_lookup->is<ExpressionNode>()) {
+			const ExpressionNode& lookup_expr = symbol_lookup->as<ExpressionNode>();
+			if (const auto* tparam_ref = std::get_if<TemplateParameterReferenceNode>(&lookup_expr)) {
+				return currentTemplateParamNonTypeCategory(tparam_ref->param_name());
 			}
-			if (!node.is<ExpressionNode>()) {
-				return false;
+		}
+	}
+	return std::nullopt;
+}
+
+TypeCategory Parser::dependentExpressionValueCategory(const ExpressionNode& expr, std::optional<StringHandle> dependent_name) {
+	if (dependent_name.has_value()) {
+		if (auto category = dependentIdentifierValueCategory(*dependent_name); category.has_value()) {
+			return *category;
+		}
+	}
+	if (std::holds_alternative<TemplateParameterReferenceNode>(expr)) {
+		const auto& tparam_ref = std::get<TemplateParameterReferenceNode>(expr);
+		if (auto category = dependentIdentifierValueCategory(tparam_ref.param_name()); category.has_value()) {
+			return *category;
+		}
+	}
+	if (std::holds_alternative<IdentifierNode>(expr)) {
+		const auto& id = std::get<IdentifierNode>(expr);
+		if (auto category = dependentIdentifierValueCategory(StringTable::getOrInternStringHandle(id.name())); category.has_value()) {
+			return *category;
+		}
+	}
+	if (std::holds_alternative<SizeofExprNode>(expr) || std::holds_alternative<AlignofExprNode>(expr) || std::holds_alternative<OffsetofExprNode>(expr)) {
+		return (g_target_data_model == TargetDataModel::LLP64) ? TypeCategory::UnsignedLongLong : TypeCategory::UnsignedLong;
+	}
+	if (std::holds_alternative<NoexceptExprNode>(expr) || std::holds_alternative<TypeTraitExprNode>(expr)) {
+		return TypeCategory::Bool;
+	}
+	if (std::holds_alternative<BinaryOperatorNode>(expr)) {
+		const auto& binary = std::get<BinaryOperatorNode>(expr);
+		if (isBoolResultOperator(binary.op())) {
+			return TypeCategory::Bool;
+		}
+	}
+	if (std::holds_alternative<FoldExpressionNode>(expr)) {
+		const auto& fold = std::get<FoldExpressionNode>(expr);
+		if (isBoolResultOperator(fold.op())) {
+			return TypeCategory::Bool;
+		}
+	}
+	return TypeCategory::Int;
+}
+
+bool Parser::qualifiedIdNamesVariableTemplate(const QualifiedIdentifierNode& qi) {
+	std::string_view qname = buildQualifiedNameFromHandle(qi.namespace_handle(), qi.name());
+	if (gTemplateRegistry.lookupVariableTemplate(qname).has_value() || gTemplateRegistry.lookupVariableTemplate(qi.nameHandle()).has_value()) {
+		return true;
+	}
+	if (qname.find("::") == std::string_view::npos) {
+		NamespaceHandle current_namespace = gSymbolTable.get_current_namespace_handle();
+		if (!current_namespace.isGlobal()) {
+			StringHandle qualified_handle = gNamespaceRegistry.buildQualifiedIdentifier(current_namespace, qi.nameHandle());
+			if (qualified_handle.isValid() && gTemplateRegistry.lookupVariableTemplate(qualified_handle).has_value()) {
+				return true;
 			}
-			const ExpressionNode& dep_expr = node.as<ExpressionNode>();
-			if (const auto* tparam_ref =
-					std::get_if<TemplateParameterReferenceNode>(&dep_expr)) {
-				return !hasConcreteSubstitutionForName(tparam_ref->param_name());
-			}
-			if (const auto* id = std::get_if<IdentifierNode>(&dep_expr)) {
-				StringHandle name = StringTable::getOrInternStringHandle(id->name());
-				return currentTemplateParamKind(name).has_value() &&
-					   !hasConcreteSubstitutionForName(name);
-			}
-			if (const auto* qual_id = std::get_if<QualifiedIdentifierNode>(&dep_expr)) {
-				auto storedArgsContainUnsubstitutedDependency =
-					[&](std::span<const TypeInfo::TemplateArgInfo> stored_args) {
-					for (const TypeInfo::TemplateArgInfo& stored_arg : stored_args) {
-						TemplateTypeArg arg = toTemplateTypeArg(stored_arg);
-						if (arg.dependent_name.isValid() &&
-							!hasConcreteSubstitutionForName(arg.dependent_name)) {
-							return true;
-						}
-						if (arg.dependent_expr.has_value() &&
-							self(self, *arg.dependent_expr)) {
-							return true;
-						}
-						if (arg.is_dependent && !arg.dependent_name.isValid()) {
-							return true;
-						}
-					}
-					return false;
-				};
-				if (const TypeInfo::DependentQualifiedNameRecord* record =
-						qual_id->dependentQualifiedName()) {
-					if (record->owner_name.isValid() &&
-						currentTemplateParamKind(record->owner_name).has_value() &&
-						!hasConcreteSubstitutionForName(record->owner_name)) {
-						return true;
-					}
-					if (storedArgsContainUnsubstitutedDependency(
-							record->owner_template_arguments)) {
-						return true;
-					}
-					for (const auto& member : record->member_chain) {
-						if (storedArgsContainUnsubstitutedDependency(
-								member.template_arguments)) {
-							return true;
-						}
-					}
-				}
-				std::string_view owner_name =
-					gNamespaceRegistry.getQualifiedName(qual_id->namespace_handle());
-				if (!owner_name.empty()) {
-					auto owner_it = getTypesByNameMap().find(
-						StringTable::getOrInternStringHandle(owner_name));
-					if (owner_it != getTypesByNameMap().end() &&
-						owner_it->second != nullptr) {
-						const TypeInfo* owner_info = owner_it->second;
-						if (owner_info->isDependentPlaceholder() ||
-							owner_info->is_incomplete_instantiation_ ||
-							owner_info->hasDependentQualifiedName()) {
-							if (storedArgsContainUnsubstitutedDependency(
-									owner_info->templateArgs())) {
-								return true;
-							}
-						}
-					}
-				}
-				return false;
-			}
-			if (std::holds_alternative<BinaryOperatorNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<UnaryOperatorNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<MemberAccessNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<PointerToMemberAccessNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<ArraySubscriptNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<CallExprNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (const auto* ctor_call = std::get_if<ConstructorCallNode>(&dep_expr)) {
-				if (typeSpecStillUsesDependentPlaceholder(ctor_call->type_specifier_node())) {
+		}
+	}
+	return false;
+}
+
+bool Parser::hasConcreteSubstitutionForName(StringHandle name) const {
+	if (!name.isValid()) {
+		return false;
+	}
+	for (const auto& subst : template_param_substitutions_) {
+		if (subst.param_name == name) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool Parser::expressionHasUnsubstitutedDependency(const ASTNode& node) {
+	if (node.is<TypeSpecifierNode>()) {
+		const TypeSpecifierNode& type_spec = node.as<TypeSpecifierNode>();
+		return typeSpecStillUsesDependentPlaceholder(type_spec);
+	}
+	if (!node.is<ExpressionNode>()) {
+		return false;
+	}
+	const ExpressionNode& dep_expr = node.as<ExpressionNode>();
+	if (const auto* tparam_ref = std::get_if<TemplateParameterReferenceNode>(&dep_expr)) {
+		return !hasConcreteSubstitutionForName(tparam_ref->param_name());
+	}
+	if (const auto* id = std::get_if<IdentifierNode>(&dep_expr)) {
+		StringHandle name = StringTable::getOrInternStringHandle(id->name());
+		return currentTemplateParamKind(name).has_value() && !hasConcreteSubstitutionForName(name);
+	}
+	if (const auto* qual_id = std::get_if<QualifiedIdentifierNode>(&dep_expr)) {
+		auto storedArgsContainUnsubstitutedDependency = [&](std::span<const TypeInfo::TemplateArgInfo> stored_args) {
+			for (const TypeInfo::TemplateArgInfo& stored_arg : stored_args) {
+				TemplateTypeArg arg = toTemplateTypeArg(stored_arg);
+				if (arg.dependent_name.isValid() && !hasConcreteSubstitutionForName(arg.dependent_name)) {
 					return true;
 				}
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<InitializerListConstructionNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<NoexceptExprNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<SizeofExprNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<AlignofExprNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (const auto* cast_expr = std::get_if<StaticCastNode>(&dep_expr)) {
-				return self(self, cast_expr->expr()) || typeSpecStillUsesDependentPlaceholder(cast_expr->target_type_node());
-			}
-			if (const auto* cast_expr = std::get_if<DynamicCastNode>(&dep_expr)) {
-				return self(self, cast_expr->expr()) || typeSpecStillUsesDependentPlaceholder(cast_expr->target_type_node());
-			}
-			if (const auto* cast_expr = std::get_if<ConstCastNode>(&dep_expr)) {
-				return self(self, cast_expr->expr()) || typeSpecStillUsesDependentPlaceholder(cast_expr->target_type_node());
-			}
-			if (const auto* cast_expr = std::get_if<ReinterpretCastNode>(&dep_expr)) {
-				return self(self, cast_expr->expr()) || typeSpecStillUsesDependentPlaceholder(cast_expr->target_type_node());
-			}
-			if (std::holds_alternative<TypeTraitExprNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<TernaryOperatorNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (const auto* fold = std::get_if<FoldExpressionNode>(&dep_expr)) {
-				if (fold->has_complex_pack_expr() && fold->pack_expr().has_value() &&
-					self(self, *fold->pack_expr())) {
+				if (arg.dependent_expr.has_value() && expressionHasUnsubstitutedDependency(*arg.dependent_expr)) {
 					return true;
 				}
-				if (fold->init_expr().has_value() && self(self, *fold->init_expr())) {
+				if (arg.is_dependent && !arg.dependent_name.isValid()) {
 					return true;
 				}
-				StringHandle pack_name = fold->pack_name_handle();
-				if (pack_name.isValid()) {
-					return currentTemplateParamKind(pack_name).has_value() &&
-						   !hasConcreteSubstitutionForName(pack_name);
-				}
-				return false;
-			}
-			if (const auto* pack_expansion = std::get_if<PackExpansionExprNode>(&dep_expr)) {
-				return self(self, pack_expansion->pattern());
 			}
 			return false;
 		};
+		if (const TypeInfo::DependentQualifiedNameRecord* record = qual_id->dependentQualifiedName()) {
+			if (record->owner_name.isValid() && currentTemplateParamKind(record->owner_name).has_value() && !hasConcreteSubstitutionForName(record->owner_name)) {
+				return true;
+			}
+			if (storedArgsContainUnsubstitutedDependency(record->owner_template_arguments)) {
+				return true;
+			}
+			for (const auto& member : record->member_chain) {
+				if (storedArgsContainUnsubstitutedDependency(member.template_arguments)) {
+					return true;
+				}
+			}
+		}
+		std::string_view owner_name = gNamespaceRegistry.getQualifiedName(qual_id->namespace_handle());
+		if (!owner_name.empty()) {
+			auto owner_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(owner_name));
+			if (owner_it != getTypesByNameMap().end() && owner_it->second != nullptr) {
+				const TypeInfo* owner_info = owner_it->second;
+				if (owner_info->isDependentPlaceholder() || owner_info->is_incomplete_instantiation_ || owner_info->hasDependentQualifiedName()) {
+					if (storedArgsContainUnsubstitutedDependency(owner_info->templateArgs())) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+	auto hasDependentChild = [&](const ASTNode& child) {
+		return expressionHasUnsubstitutedDependency(child);
+	};
+	if (std::holds_alternative<BinaryOperatorNode>(dep_expr)) {
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (std::holds_alternative<UnaryOperatorNode>(dep_expr)) {
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (std::holds_alternative<MemberAccessNode>(dep_expr)) {
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (std::holds_alternative<PointerToMemberAccessNode>(dep_expr)) {
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (std::holds_alternative<ArraySubscriptNode>(dep_expr)) {
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (std::holds_alternative<CallExprNode>(dep_expr)) {
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (const auto* ctor_call = std::get_if<ConstructorCallNode>(&dep_expr)) {
+		if (typeSpecStillUsesDependentPlaceholder(ctor_call->type_specifier_node())) {
+			return true;
+		}
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (std::holds_alternative<InitializerListConstructionNode>(dep_expr)) {
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (std::holds_alternative<NoexceptExprNode>(dep_expr)) {
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (std::holds_alternative<SizeofExprNode>(dep_expr)) {
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (std::holds_alternative<AlignofExprNode>(dep_expr)) {
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (const auto* cast_expr = std::get_if<StaticCastNode>(&dep_expr)) {
+		return expressionHasUnsubstitutedDependency(cast_expr->expr()) || typeSpecStillUsesDependentPlaceholder(cast_expr->target_type_node());
+	}
+	if (const auto* cast_expr = std::get_if<DynamicCastNode>(&dep_expr)) {
+		return expressionHasUnsubstitutedDependency(cast_expr->expr()) || typeSpecStillUsesDependentPlaceholder(cast_expr->target_type_node());
+	}
+	if (const auto* cast_expr = std::get_if<ConstCastNode>(&dep_expr)) {
+		return expressionHasUnsubstitutedDependency(cast_expr->expr()) || typeSpecStillUsesDependentPlaceholder(cast_expr->target_type_node());
+	}
+	if (const auto* cast_expr = std::get_if<ReinterpretCastNode>(&dep_expr)) {
+		return expressionHasUnsubstitutedDependency(cast_expr->expr()) || typeSpecStillUsesDependentPlaceholder(cast_expr->target_type_node());
+	}
+	if (std::holds_alternative<TypeTraitExprNode>(dep_expr)) {
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (std::holds_alternative<TernaryOperatorNode>(dep_expr)) {
+		return hasDependentStructuralExpressionChild(dep_expr, hasDependentChild);
+	}
+	if (const auto* fold = std::get_if<FoldExpressionNode>(&dep_expr)) {
+		if (fold->has_complex_pack_expr() && fold->pack_expr().has_value() && expressionHasUnsubstitutedDependency(*fold->pack_expr())) {
+			return true;
+		}
+		if (fold->init_expr().has_value() && expressionHasUnsubstitutedDependency(*fold->init_expr())) {
+			return true;
+		}
+		StringHandle pack_name = fold->pack_name_handle();
+		if (pack_name.isValid()) {
+			return currentTemplateParamKind(pack_name).has_value() && !hasConcreteSubstitutionForName(pack_name);
+		}
+		return false;
+	}
+	if (const auto* pack_expansion = std::get_if<PackExpansionExprNode>(&dep_expr)) {
+		return expressionHasUnsubstitutedDependency(pack_expansion->pattern());
+	}
+	return false;
+}
 
+bool Parser::explicitTemplateArgumentSourceSpellsTemplateId() {
+	SaveHandle lookahead_pos = save_token_position();
+	ScopeGuard lookahead_guard([&]() { discard_saved_token(lookahead_pos); });
+	if (peek() == "::"_tok) {
+		advance();
+	}
+	if (!peek().is_identifier()) {
+		restore_token_position(lookahead_pos);
+		return false;
+	}
+	advance();
+	while (peek() == "::"_tok) {
+		advance();
+		if (peek() == "template"_tok) {
+			advance();
+		}
+		if (!peek().is_identifier()) {
+			restore_token_position(lookahead_pos);
+			return false;
+		}
+		advance();
+	}
+	const bool has_template_arguments = peek() == "<"_tok;
+	restore_token_position(lookahead_pos);
+	return has_template_arguments;
+}
+
+bool Parser::explicitTemplateArgumentSourceNamesVariableTemplate() {
+	SaveHandle lookahead_pos = save_token_position();
+	ScopeGuard lookahead_guard([&]() { discard_saved_token(lookahead_pos); });
+	if (peek() == "::"_tok) {
+		advance();
+	}
+	if (!peek().is_identifier()) {
+		restore_token_position(lookahead_pos);
+		return false;
+	}
+	StringHandle first_name = peek_info().handle();
+	StringHandle candidate_name = first_name;
+	advance();
+	StringBuilder qualified_name_builder;
+	qualified_name_builder.append(StringTable::getStringView(first_name));
+	while (peek() == "::"_tok) {
+		advance();
+		if (peek() == "template"_tok) {
+			advance();
+		}
+		if (!peek().is_identifier()) {
+			restore_token_position(lookahead_pos);
+			return false;
+		}
+		candidate_name = peek_info().handle();
+		qualified_name_builder.append("::").append(peek_info().value());
+		advance();
+	}
+	const bool has_template_arguments = peek() == "<"_tok;
+	std::string_view qualified_name = qualified_name_builder.commit();
+	bool names_variable_template =
+		gTemplateRegistry.lookupVariableTemplate(qualified_name).has_value() ||
+		gTemplateRegistry.lookupVariableTemplate(candidate_name).has_value();
+	if (!names_variable_template && qualified_name.find("::") == std::string_view::npos) {
+		NamespaceHandle current_namespace = gSymbolTable.get_current_namespace_handle();
+		if (!current_namespace.isGlobal()) {
+			StringHandle qualified_handle = gNamespaceRegistry.buildQualifiedIdentifier(current_namespace, candidate_name);
+			names_variable_template = qualified_handle.isValid() && gTemplateRegistry.lookupVariableTemplate(qualified_handle).has_value();
+		}
+	}
+	restore_token_position(lookahead_pos);
+	return has_template_arguments && names_variable_template;
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentIdentifier(
+	TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes, SaveHandle saved_pos,
+	SaveHandle arg_saved_pos, StringHandle dependent_member_probe) {
+	if (peek().is_identifier()) {
+		const Token identifier_token = current_token_;
+		const StringHandle identifier_handle = identifier_token.handle();
+		SaveHandle identifier_saved_pos = save_token_position();
+		advance();
+
+		if (peek() == "..."_tok) {
+			const auto pack_substitution_it = std::ranges::find_if(template_param_substitutions_, [identifier_handle](const TemplateParamSubstitution& substitution) {
+					return substitution.is_pack &&
+						   substitution.param_name == identifier_handle &&
+						   std::ranges::none_of(
+							   substitution.pack_args,
+							   [](const TemplateTypeArg& arg) {
+								   return arg.is_value;
+							   });
+				});
+			if (pack_substitution_it != template_param_substitutions_.end()) {
+				advance();
+				FLASH_LOG_FORMAT(
+					Templates,
+					Debug,
+					"Expanding template type parameter pack '{}' into {} template argument(s)",
+					identifier_token.value(),
+					pack_substitution_it->pack_args.size());
+				for (const TemplateTypeArg& pack_arg : pack_substitution_it->pack_args) {
+					TemplateTypeArg expanded_arg = pack_arg;
+					expanded_arg.is_pack = false;
+					template_args.push_back(expanded_arg);
+					if (out_type_nodes) {
+						out_type_nodes->push_back(emplace_node<TypeSpecifierNode>(makeTypeSpecifierFromTemplateTypeArg(expanded_arg, identifier_token)));
+					}
+				}
+				discard_saved_token(identifier_saved_pos);
+				discard_saved_token(arg_saved_pos);
+				if (peek() == ">>"_tok) {
+					split_right_shift_token();
+				}
+				if (peek() == ">"_tok) {
+					advance();
+					return ExplicitTemplateArgParseStep::Done;
+				}
+				if (peek() == ","_tok) {
+					advance();
+					return ExplicitTemplateArgParseStep::Continue;
+				}
+				restore_token_position(saved_pos);
+				last_failed_template_arg_parse_handle_ = saved_pos;
+				return ExplicitTemplateArgParseStep::Failed;
+			}
+		}
+
+		if (const ExplicitTemplateArgParseStep alias_step = tryParseExplicitTemplateArgumentAliasTemplate(
+				template_args, saved_pos, arg_saved_pos, identifier_saved_pos, identifier_handle,
+				dependent_member_probe);
+			alias_step != ExplicitTemplateArgParseStep::NotMatched) {
+			return alias_step;
+		}
+
+		const ExplicitTemplateArgParseStep simple_step = parseExplicitTemplateArgumentSimpleIdentifier(
+			identifier_token, identifier_handle, identifier_saved_pos, template_args, out_type_nodes, arg_saved_pos);
+		if (simple_step != ExplicitTemplateArgParseStep::NotMatched) {
+			return simple_step;
+		}
+		restore_token_position(identifier_saved_pos);
+	}
+
+	return ExplicitTemplateArgParseStep::NotMatched;
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::tryParseExplicitTemplateArgumentAliasTemplate(
+	TemplateArgumentVector& template_args, SaveHandle saved_pos, SaveHandle arg_saved_pos,
+	SaveHandle identifier_saved_pos, StringHandle identifier_handle, StringHandle dependent_member_probe) {
+	if (peek() == "<"_tok) {
+		TemplateNameLookupRequest alias_lookup_request = buildTemplateNameLookupRequest(identifier_handle, TemplateNameLookupKind::Ordinary, false);
+		TemplateNameLookupResult alias_lookup = gTemplateRegistry.lookupTemplateName(alias_lookup_request);
+		auto alias_opt = alias_lookup.firstDeclarationOfKind(TemplateDeclarationKind::AliasTemplate);
+		if (alias_opt.has_value()) {
+			const TemplateAliasNode& alias_node = alias_opt->as<TemplateAliasNode>();
+			TypeCategory target_type = canonicalAliasTargetCategoryOf(alias_node);
+			if (target_type == TypeCategory::Void) {
+				auto alias_args_opt = parse_explicit_template_arguments(alias_node.template_parameters(), static_cast<std::vector<ASTNode>*>(nullptr));
+				if (alias_args_opt.has_value()) {
+					TemplateTypeArg alias_arg;
+					alias_arg.setType(target_type);
+					alias_arg.is_dependent = false;
+					for (const TemplateTypeArg& alias_inner_arg : *alias_args_opt) {
+						if (alias_inner_arg.dependent_name.isValid() && StringTable::getStringView(alias_inner_arg.dependent_name).find("::") != std::string_view::npos) {
+							alias_arg.dependent_name = alias_inner_arg.dependent_name;
+							break;
+						}
+						if (const TypeInfo* alias_inner_type = tryGetTypeInfo(alias_inner_arg.type_index)) {
+							std::string_view alias_inner_name = StringTable::getStringView(alias_inner_type->name());
+							if (alias_inner_name.find("::") != std::string_view::npos) {
+								alias_arg.dependent_name = StringTable::getOrInternStringHandle(alias_inner_name);
+								break;
+							}
+						}
+					}
+					if (!alias_arg.dependent_name.isValid()) {
+						alias_arg.dependent_name = dependent_member_probe;
+					}
+
+					if (peek() == "..."_tok) {
+						advance();
+						alias_arg.is_pack = true;
+						FLASH_LOG(Templates, Trace, "Marked alias template argument as pack expansion");
+					}
+
+					template_args.push_back(alias_arg);
+					discard_saved_token(identifier_saved_pos);
+					discard_saved_token(arg_saved_pos);
+
+					if (peek() == ">>"_tok) {
+						split_right_shift_token();
+					}
+					if (peek() == ">"_tok) {
+						advance();
+						return ExplicitTemplateArgParseStep::Done;
+					}
+					if (peek() == ","_tok) {
+						advance();
+						return ExplicitTemplateArgParseStep::Continue;
+					}
+
+					FLASH_LOG(Parser, Debug, "parse_explicit_template_arguments unexpected token after alias template argument");
+					restore_token_position(saved_pos);
+					last_failed_template_arg_parse_handle_ = saved_pos;
+					return ExplicitTemplateArgParseStep::Failed;
+				}
+			}
+		}
+
+		restore_token_position(identifier_saved_pos);
+	}
+	return ExplicitTemplateArgParseStep::NotMatched;
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentSimpleIdentifier(
+	const Token& identifier_token, StringHandle identifier_handle, SaveHandle identifier_saved_pos,
+	TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes, SaveHandle arg_saved_pos) {
+	if (peek() == ">>"_tok) {
+		split_right_shift_token();
+	}
+
+	bool is_pack_expansion = false;
+	if (peek() == "..."_tok) {
+		advance();
+		is_pack_expansion = true;
+		if (peek() == ">>"_tok) {
+			split_right_shift_token();
+		}
+	}
+
+	if (peek() == ">"_tok || peek() == ","_tok) {
+		if (parsing_alias_type_id_ &&
+			(gTemplateRegistry.lookup_alias_template(identifier_handle).has_value() ||
+			 gTemplateRegistry.lookupTemplate(identifier_handle).has_value() ||
+			 gTemplateRegistry.isClassTemplate(identifier_handle) ||
+			 (currentTemplateParamKind(identifier_handle).has_value() &&
+			  *currentTemplateParamKind(identifier_handle) == TemplateParameterKind::Template))) {
+			TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(identifier_handle);
+			template_arg.is_pack = is_pack_expansion;
+			template_args.push_back(template_arg);
+			if (out_type_nodes) {
+				out_type_nodes->push_back(ASTNode::emplace_node<ExpressionNode>(IdentifierNode(identifier_token)));
+			}
+			discard_saved_token(identifier_saved_pos);
+			discard_saved_token(arg_saved_pos);
+
+			if (peek() == ">"_tok) {
+				advance();
+				return ExplicitTemplateArgParseStep::Done;
+			}
+
+			advance();
+			return ExplicitTemplateArgParseStep::Continue;
+		}
+
+		auto [simple_identifier_kind, prebuilt_arg] = classifyExplicitSimpleTemplateArgName(identifier_handle);
+		if (simple_identifier_kind == ExplicitSimpleTemplateArgKind::ValueLike && !currentExplicitTemplateArgumentRejectsValueLike(template_args.size())) {
+			// Use the concrete arg returned by the classify call (avoids a second loop over
+			// template_param_substitutions_). Fall back to a dependent-value placeholder when
+			// no concrete substitution was found yet (deferred template-body parse context).
+			TemplateTypeArg simple_arg = prebuilt_arg.value_or(
+				TemplateTypeArg::makeDependentValue(
+					identifier_handle,
+					dependentExpressionValueCategory(
+						ExpressionNode(IdentifierNode(identifier_token)),
+						identifier_handle),
+					0,
+					ASTNode::emplace_node<ExpressionNode>(IdentifierNode(identifier_token))));
+
+			simple_arg.is_pack = is_pack_expansion;
+			template_args.push_back(simple_arg);
+			if (out_type_nodes) {
+				out_type_nodes->push_back(ASTNode::emplace_node<ExpressionNode>(IdentifierNode(identifier_token)));
+			}
+			discard_saved_token(identifier_saved_pos);
+			discard_saved_token(arg_saved_pos);
+
+			if (peek() == ">"_tok) {
+				advance();
+				return ExplicitTemplateArgParseStep::Done;
+			}
+
+			advance();
+			return ExplicitTemplateArgParseStep::Continue;
+		}
+	}
+
+	return ExplicitTemplateArgParseStep::NotMatched;
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentExpression(
+	TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes, SaveHandle saved_pos,
+	SaveHandle arg_saved_pos) {
+	if (currentExplicitTemplateArgumentRejectsValueLike(template_args.size())) {
+		return ExplicitTemplateArgParseStep::ParseAsType;
+	}
+	auto expr_result = parse_expression(2, ExpressionContext::TemplateTypeArg);
+	return finishExplicitTemplateArgumentExpression(expr_result, template_args, out_type_nodes, saved_pos, arg_saved_pos);
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::finishExplicitTemplateArgumentExpression(
+	const ParseResult& expr_result, TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes,
+	SaveHandle saved_pos, SaveHandle arg_saved_pos) {
+	if (!expr_result.is_error() && expr_result.node().has_value()) {
+		ExplicitTemplateArgParseStep literal_step = tryParseExplicitTemplateArgumentBoolLiteral(expr_result, template_args, out_type_nodes, saved_pos, arg_saved_pos);
+		if (literal_step != ExplicitTemplateArgParseStep::NotMatched) {
+			return literal_step;
+		}
+		literal_step = tryParseExplicitTemplateArgumentNumericLiteral(expr_result, template_args, out_type_nodes, saved_pos, arg_saved_pos);
+		if (literal_step != ExplicitTemplateArgParseStep::NotMatched) {
+			return literal_step;
+		}
+		const bool should_try_constant_eval = !expressionHasUnsubstitutedDependency(*expr_result.node());
+		if (should_try_constant_eval) {
+			return parseExplicitTemplateArgumentConstantExpression(expr_result, template_args, out_type_nodes, saved_pos, arg_saved_pos);
+		}
+		return parseExplicitTemplateArgumentDependentExpression(expr_result, template_args, out_type_nodes, arg_saved_pos);
+	}
+	return ExplicitTemplateArgParseStep::ParseAsType;
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::tryParseExplicitTemplateArgumentBoolLiteral(
+	const ParseResult& expr_result, TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes,
+	SaveHandle saved_pos, SaveHandle arg_saved_pos) {
+	const ExpressionNode& expr = expr_result.node()->as<ExpressionNode>();
+	if (!std::holds_alternative<BoolLiteralNode>(expr)) {
+		return ExplicitTemplateArgParseStep::NotMatched;
+	}
+	const BoolLiteralNode& lit = std::get<BoolLiteralNode>(expr);
+	TemplateTypeArg bool_arg(lit.value() ? 1 : 0, TypeCategory::Bool);
+
+	// Check for pack expansion (...)
+	if (peek() == "..."_tok) {
+		advance(); // consume '...'
+		bool_arg.is_pack = true;
+		FLASH_LOG(Templates, Trace, "Marked boolean literal as pack expansion");
+	}
+
+	template_args.push_back(bool_arg);
+	if (out_type_nodes && expr_result.node().has_value()) {
+		out_type_nodes->push_back(*expr_result.node());
+	}
+	discard_saved_token(arg_saved_pos);
+
+	// Check for ',' or '>' after the boolean literal (or after pack expansion)
+	if (peek().is_eof()) {
+		restore_token_position(saved_pos);
+		last_failed_template_arg_parse_handle_ = saved_pos;
+		return ExplicitTemplateArgParseStep::Failed;
+	}
+
+	// Phase 5: Handle >> token splitting for nested templates
+	if (peek() == ">>"_tok) {
+		split_right_shift_token();
+	}
+
+	if (peek() == ">"_tok) {
+		advance(); // consume '>'
+		return ExplicitTemplateArgParseStep::Done;
+	}
+
+	if (peek() == ","_tok) {
+		advance(); // consume ','
+		return ExplicitTemplateArgParseStep::Continue;
+	}
+
+	// Unexpected token after boolean literal
+	FLASH_LOG(Parser, Debug, "parse_explicit_template_arguments unexpected token after boolean literal");
+	restore_token_position(saved_pos);
+	last_failed_template_arg_parse_handle_ = saved_pos;
+	return ExplicitTemplateArgParseStep::Failed;
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::tryParseExplicitTemplateArgumentNumericLiteral(
+	const ParseResult& expr_result, TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes,
+	SaveHandle saved_pos, SaveHandle arg_saved_pos) {
+	const ExpressionNode& expr = expr_result.node()->as<ExpressionNode>();
+	if (!std::holds_alternative<NumericLiteralNode>(expr)) {
+		return ExplicitTemplateArgParseStep::NotMatched;
+	}
+	const NumericLiteralNode& lit = std::get<NumericLiteralNode>(expr);
+	const auto& val = lit.value();
+	TypeCategory literal_type = lit.type();	// Get the type of the literal (bool, int, etc.)
+	TemplateTypeArg num_arg;
+	if (const auto* ull_val = std::get_if<unsigned long long>(&val)) {
+		num_arg = TemplateTypeArg(static_cast<int64_t>(*ull_val), literal_type);
+		if (literal_type == TypeCategory::Nullptr) {
+			num_arg.setValueIdentity(FlashCpp::NonTypeValueIdentity::makeNullptr(nativeTypeIndex(TypeCategory::Nullptr)));
+		}
+		discard_saved_token(arg_saved_pos);
+		// Successfully parsed a non-type template argument, continue to check for ',' or '>' or '...'
+	} else if (const auto* d_val = std::get_if<double>(&val)) {
+		num_arg = TemplateTypeArg(static_cast<int64_t>(*d_val), literal_type);
+		discard_saved_token(arg_saved_pos);
+		// Successfully parsed a non-type template argument, continue to check for ',' or '>' or '...'
+	} else {
+		FLASH_LOG(Parser, Error, "Unsupported numeric literal type");
+		restore_token_position(saved_pos);
+		last_failed_template_arg_parse_handle_ = saved_pos;
+		return ExplicitTemplateArgParseStep::Failed;
+	}
+
+	// Check for pack expansion (...)
+	if (peek() == "..."_tok) {
+		advance(); // consume '...'
+		num_arg.is_pack = true;
+		FLASH_LOG(Templates, Trace, "Marked numeric literal as pack expansion");
+	}
+
+	template_args.push_back(num_arg);
+	if (out_type_nodes && expr_result.node().has_value()) {
+		out_type_nodes->push_back(*expr_result.node());
+	}
+
+	// Check for ',' or '>' after the numeric literal (or after pack expansion)
+	if (peek().is_eof()) {
+		restore_token_position(saved_pos);
+		last_failed_template_arg_parse_handle_ = saved_pos;
+		return ExplicitTemplateArgParseStep::Failed;
+	}
+
+	// Phase 5: Handle >> token splitting for nested templates
+	if (peek() == ">>"_tok) {
+		split_right_shift_token();
+	}
+
+	if (peek() == ">"_tok) {
+		advance(); // consume '>'
+		return ExplicitTemplateArgParseStep::Done;
+	}
+
+	if (peek() == ","_tok) {
+		advance(); // consume ','
+		return ExplicitTemplateArgParseStep::Continue;
+	}
+
+	// Unexpected token after numeric literal
+	FLASH_LOG(Parser, Debug, "parse_explicit_template_arguments unexpected token after numeric literal: '",
+			  peek_info().value(), "' (might be comparison operator)");
+	restore_token_position(saved_pos);
+	last_failed_template_arg_parse_handle_ = saved_pos;
+	return ExplicitTemplateArgParseStep::Failed;
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentConstantExpression(
+	const ParseResult& expr_result, TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes,
+	SaveHandle saved_pos, SaveHandle arg_saved_pos) {
+	const ExpressionNode& expr = expr_result.node()->as<ExpressionNode>();
+	FLASH_LOG(
+		Templates,
+		Debug,
+		"Trying to evaluate non-literal expression as constant (sfinae_probe=",
+		template_instantiation_mode_ == TemplateInstantiationMode::SoftProbe,
+		", parsing_template_body=",
+		parsing_template_depth_ > 0,
+		")");
+	auto const_value = tryEvaluateConstantExpression(*expr_result.node(), ConstantEvaluationMode::Speculative);
+	if (const_value.has_value()) {
+		// Successfully evaluated as a constant expression.
+		// Preserve full typed NTTP identity (pointer/reference/member/nullptr/etc)
+		// instead of collapsing to raw integral payload.
+		TemplateTypeArg const_arg = TemplateTypeArg::makeValueIdentity(const_value->identity);
+
+		// Check for pack expansion (...)
+		if (peek() == "..."_tok) {
+			advance(); // consume '...'
+			const_arg.is_pack = true;
+			FLASH_LOG(Templates, Trace, "Marked constant expression as pack expansion");
+		}
+
+		template_args.push_back(const_arg);
+		if (out_type_nodes && expr_result.node().has_value()) {
+			out_type_nodes->push_back(*expr_result.node());
+		}
+		discard_saved_token(arg_saved_pos);
+
+		// Check for ',' or '>' after the expression (or after pack expansion)
+		if (peek().is_eof()) {
+			restore_token_position(saved_pos);
+			last_failed_template_arg_parse_handle_ = saved_pos;
+			return ExplicitTemplateArgParseStep::Failed;
+		}
+
+		// Phase 5: Handle >> token splitting for nested templates
+		if (peek() == ">>"_tok) {
+			split_right_shift_token();
+		}
+
+		if (peek() == ">"_tok) {
+			advance(); // consume '>'
+			return ExplicitTemplateArgParseStep::Done;
+		}
+
+		if (peek() == ","_tok) {
+			advance(); // consume ','
+			return ExplicitTemplateArgParseStep::Continue;
+		}
+
+		// Unexpected token after expression
+		FLASH_LOG(Parser, Debug, "parse_explicit_template_arguments unexpected token after constant expression");
+		restore_token_position(saved_pos);
+		last_failed_template_arg_parse_handle_ = saved_pos;
+		return ExplicitTemplateArgParseStep::Failed;
+	}
+
+	// Constant evaluation failed - check if this is a noexcept or similar expression
+	// that should be accepted as a dependent template argument.
+	// NoexceptExprNode, SizeofExprNode, AlignofExprNode, and TypeTraitExprNode are
+	// compile-time expressions that may contain dependent expressions.
+	// QualifiedIdentifierNode represents patterns like is_same<T, int>::value where
+	// the expression is a static member access that depends on template parameters.
+	// If the next token is a valid delimiter, accept the expression as dependent.
+	auto isDependentCompileTimeExpr = [&](const ExpressionNode& candidate) {
+		return std::holds_alternative<NoexceptExprNode>(candidate) ||
+			   std::holds_alternative<SizeofExprNode>(candidate) ||
+			   std::holds_alternative<SizeofPackNode>(candidate) ||
+			   std::holds_alternative<AlignofExprNode>(candidate) ||
+			   std::holds_alternative<OffsetofExprNode>(candidate) ||
+			   std::holds_alternative<TypeTraitExprNode>(candidate) ||
+			   std::holds_alternative<MemberAccessNode>(candidate) ||
+			   std::holds_alternative<QualifiedIdentifierNode>(candidate) ||
+			   std::holds_alternative<BinaryOperatorNode>(candidate) ||
+			   std::holds_alternative<TernaryOperatorNode>(candidate) ||
+			   std::holds_alternative<UnaryOperatorNode>(candidate) ||
+			   std::holds_alternative<StaticCastNode>(candidate) ||
+			   std::holds_alternative<CallExprNode>(candidate) ||
+			   std::holds_alternative<ConstructorCallNode>(candidate) ||
+			   std::holds_alternative<FoldExpressionNode>(candidate) ||
+			   std::holds_alternative<PackExpansionExprNode>(candidate);
+	};
+	bool is_compile_time_expr = isDependentCompileTimeExpr(expr);
+
+	if (is_compile_time_expr && !peek().is_eof()) {
+		// Handle >> token splitting for nested templates
+		if (peek() == ">>"_tok) {
+			split_right_shift_token();
+		}
+
+		// Before accepting as dependent, check if a QualifiedIdentifierNode is actually
+		// a concrete type (e.g. std::ratio<1,2> which was already instantiated during
+		// expression parsing). Concrete types should fall through to type parsing,
+		// not be marked as dependent compile-time expressions.
+		bool is_concrete_qualified_type = false;
+		if (std::holds_alternative<QualifiedIdentifierNode>(expr) && (peek() == ">"_tok || peek() == ","_tok)) {
+			const auto& qi = std::get<QualifiedIdentifierNode>(expr);
+			std::string_view qname = buildQualifiedNameFromHandle(qi.namespace_handle(), qi.name());
+			const bool variable_template_expression = qi.has_template_arguments() && qualifiedIdNamesVariableTemplate(qi);
+			auto type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(qname));
+			if (!variable_template_expression &&
+				type_it != getTypesByNameMap().end() &&
+				type_it->second != nullptr &&
+				(type_it->second->isTypeAlias() ||
+				 type_it->second->getStructInfo() != nullptr ||
+				 type_it->second->getEnumInfo() != nullptr ||
+				 type_it->second->isTemplateInstantiation() ||
+				 type_it->second->isDependentMemberType())) {
+				FLASH_LOG(Templates, Trace, "QualifiedIdentifierNode '", qname, "' is a concrete type, falling through to type parsing");
+				is_concrete_qualified_type = true;
+				restore_token_position(arg_saved_pos);
+			}
+			if (!is_concrete_qualified_type && qi.has_template_arguments()) {
+				bool names_alias_template = false;
+				if (gTemplateRegistry.lookup_alias_template(qname).has_value()) {
+					names_alias_template = true;
+				} else if (const size_t scope_pos = qname.rfind("::"); scope_pos != std::string_view::npos) {
+					const std::string_view owner_name = qname.substr(0, scope_pos);
+					const std::string_view member_name = qname.substr(scope_pos + 2);
+					std::string_view inherited_member_template_name;
+					if (!member_name.empty()) {
+						inherited_member_template_name =
+							lookup_inherited_member_template_name(
+								StringTable::getOrInternStringHandle(owner_name),
+								StringTable::getOrInternStringHandle(member_name),
+								0);
+					}
+					if (!inherited_member_template_name.empty() && gTemplateRegistry.lookup_alias_template(inherited_member_template_name).has_value()) {
+						names_alias_template = true;
+					}
+				}
+				if (!names_alias_template && gTemplateRegistry.lookup_alias_template(qi.nameHandle()).has_value()) {
+					names_alias_template = true;
+				}
+				if (names_alias_template) {
+					FLASH_LOG(Templates, Trace, "QualifiedIdentifierNode '", qname, "' names an alias template, falling through to type parsing");
+					is_concrete_qualified_type = true;
+					restore_token_position(arg_saved_pos);
+				}
+			}
+		}
+
+		if (!is_concrete_qualified_type &&
+			!currentExplicitTemplateArgumentRejectsValueLike(template_args.size()) &&
+			(peek() == ">"_tok || peek() == ","_tok || peek() == "..."_tok)) {
+			FLASH_LOG(Templates, Trace, "Accepting dependent compile-time expression as template argument");
+			// Create a dependent template argument
+			auto makeDependentCompileTimeArg = [&](StringHandle dependent_name, std::optional<ASTNode> dep_expr) {
+				TypeCategory value_category = dependentExpressionValueCategory(
+					expr,
+					dependent_name.isValid()
+					? std::optional<StringHandle>(dependent_name)
+					: std::nullopt);
+				return TemplateTypeArg::makeDependentValue(dependent_name, value_category, 0, std::move(dep_expr));
+			};
+
+			// For compile-time expressions like sizeof(T), alignof(T), store the AST expression
+			// so it can be re-evaluated during template instantiation with concrete arguments.
+			std::optional<ASTNode> stored_expr = std::nullopt;
+			if (std::holds_alternative<IdentifierNode>(expr) || std::holds_alternative<TemplateParameterReferenceNode>(expr) || isDependentCompileTimeExpr(expr)) {
+				if (expr_result.node().has_value()) {
+					stored_expr = *expr_result.node();
+				}
+			}
+
+			TemplateTypeArg dependent_arg = makeDependentCompileTimeArg(StringHandle{}, stored_expr);
+			if (std::holds_alternative<IdentifierNode>(expr)) {
+				const auto& id = std::get<IdentifierNode>(expr);
+				dependent_arg = makeDependentCompileTimeArg(StringTable::getOrInternStringHandle(id.name()), std::nullopt);
+			} else if (std::holds_alternative<QualifiedIdentifierNode>(expr)) {
+				const auto& qual_id = std::get<QualifiedIdentifierNode>(expr);
+				dependent_arg = makeDependentCompileTimeArg(gNamespaceRegistry.buildQualifiedIdentifier(qual_id.namespace_handle(), qual_id.nameHandle()), std::nullopt);
+			}
+
+			// Check for pack expansion (...)
+			if (peek() == "..."_tok) {
+				advance(); // consume '...'
+				dependent_arg.is_pack = true;
+				FLASH_LOG(Templates, Trace, "Marked compile-time expression as pack expansion");
+			}
+			template_args.push_back(dependent_arg);
+			if (out_type_nodes && expr_result.node().has_value()) {
+				out_type_nodes->push_back(*expr_result.node());
+			}
+			discard_saved_token(arg_saved_pos);
+
+			// Handle >> token splitting again after pack expansion check
+			if (peek() == ">>"_tok) {
+				split_right_shift_token();
+			}
+
+			if (peek() == ">"_tok) {
+				advance(); // consume '>'
+				return ExplicitTemplateArgParseStep::Done;
+			}
+
+			if (peek() == ","_tok) {
+				advance(); // consume ','
+				return ExplicitTemplateArgParseStep::Continue;
+			}
+		}
+	}
+	return ExplicitTemplateArgParseStep::ParseAsType;
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentDependentExpression(
+	const ParseResult& expr_result, TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes,
+	SaveHandle arg_saved_pos) {
+	const ExpressionNode& expr = expr_result.node()->as<ExpressionNode>();
+	FLASH_LOG(Templates, Trace, "Skipping constant expression evaluation (in template body with dependent context)");
+
+	// BUGFIX: Even in a template body, static constexpr members like __g and __d2
+	// in a partial specialization have concrete values and should be evaluated.
+	// Try constant evaluation for simple identifiers that refer to static members.
+	bool evaluated_static_member = false;
+	std::optional<ConstantValue> static_member_value;
+
+	if (std::holds_alternative<IdentifierNode>(expr) && !struct_parsing_context_stack_.empty()) {
+		const auto& id = std::get<IdentifierNode>(expr);
+		StringHandle id_handle = StringTable::getOrInternStringHandle(id.name());
+		const auto& ctx = struct_parsing_context_stack_.back();
+
+		// Check local_struct_info for static constexpr members
+		if (ctx.local_struct_info != nullptr) {
+			for (const auto& static_member : ctx.local_struct_info->static_members) {
+				if (static_member.getName() == id_handle && static_member.initializer.has_value()) {
+					// Try to evaluate the static member's initializer
+					static_member_value = tryEvaluateConstantExpression(*static_member.initializer, ConstantEvaluationMode::Speculative);
+					if (static_member_value.has_value()) {
+						FLASH_LOG(Templates, Trace, "Evaluated static constexpr member '", id.name(), "' to value ", static_member_value->value);
+						evaluated_static_member = true;
+					}
+					break;
+				}
+			}
+		}
+
+		// Also check struct_node's static_members
+		if (!evaluated_static_member && ctx.struct_node != nullptr) {
+			for (const auto& static_member : ctx.struct_node->static_members()) {
+				if (static_member.name == id_handle && static_member.initializer.has_value()) {
+					static_member_value = tryEvaluateConstantExpression(*static_member.initializer, ConstantEvaluationMode::Speculative);
+					if (static_member_value.has_value()) {
+						FLASH_LOG(Templates, Trace, "Evaluated static constexpr member '", id.name(), "' (from struct_node) to value ", static_member_value->value);
+						evaluated_static_member = true;
+					}
+					break;
+				}
+			}
+		}
+	}
+
+	if (evaluated_static_member && static_member_value.has_value()) {
+		// Successfully evaluated static member - preserve full typed NTTP identity.
+		TemplateTypeArg const_arg = TemplateTypeArg::makeValueIdentity(static_member_value->identity);
+
+		// Check for pack expansion (...)
+		if (peek() == "..."_tok) {
+			advance();
+			const_arg.is_pack = true;
+		}
+
+		template_args.push_back(const_arg);
+		discard_saved_token(arg_saved_pos);
+
+		// Handle next token
+		if (peek() == ">>"_tok) {
+			split_right_shift_token();
+		}
+		if (peek() == ">"_tok) {
+			advance();
+			return ExplicitTemplateArgParseStep::Done;  // Break from outer while loop
+		}
+		if (peek() == ","_tok) {
+			advance();
+			return ExplicitTemplateArgParseStep::Continue;  // Continue to next template argument
+		}
+	}
+
+	// During template declaration, expressions like is_int<T>::value are dependent
+	// and cannot be evaluated yet. Check if we successfully parsed such an expression
+	// by verifying that the next token is ',' or '>'
+	FLASH_LOG_FORMAT(Templates, Trace, "After parsing expression, peek_token={}", !peek().is_eof() ? std::string(peek_info().value()) : "N/A");
+
+	// Special case: If we parsed T[N] as an array subscript expression,
+	// this is actually an array type declarator in a specialization pattern,
+	// not an array access. Reparse as a type.
+	bool is_array_subscript = std::holds_alternative<ArraySubscriptNode>(expr);
+	if (is_array_subscript) {
+		FLASH_LOG(Templates, Trace, "Detected array subscript in template arg - reparsing as array type");
+		restore_token_position(arg_saved_pos);
+		// Fall through to type parsing below
+	} else {
+
+		// Special case: If out_type_nodes is provided AND the expression is a simple identifier,
+		// we should fall through to type parsing so identifiers get properly converted to TypeSpecifierNode.
+		// This is needed for deduction guides where template parameters must be TypeSpecifierNode.
+		// However, complex expressions like is_int<T>::value should still be accepted as dependent expressions.
+		//
+		// ALSO: If we parsed a simple identifier followed by '<', we should fall through to type parsing
+		// because this is likely a template type (e.g., enable_if_t<...>), not a value expression.
+		//
+		// ALSO: If followed by '[', this is an array type declarator - must parse as type
+		//
+		// IMPORTANT: If followed by '...', this is pack expansion, NOT a type - accept as dependent expression
+		bool is_simple_identifier = std::holds_alternative<IdentifierNode>(expr) || std::holds_alternative<TemplateParameterReferenceNode>(expr);
+		ExplicitSimpleTemplateArgKind simple_identifier_kind = classifyExplicitSimpleTemplateArg(expr);
+		bool simple_identifier_is_value_like = simple_identifier_kind == ExplicitSimpleTemplateArgKind::ValueLike;
+		// Keep Unknown identifiers potentially type-like here for compatibility
+		// with existing deduction-guide / type-reparse paths. Bare unknown
+		// identifier NTTPs that are immediately followed by a delimiter are
+		// handled earlier by the direct-identifier fast path above.
+		bool simple_identifier_can_be_type_like = is_simple_identifier && !simple_identifier_is_value_like;
+		[[maybe_unused]] bool is_function_call_expr = CallInfo::tryFrom(expr).has_value();
+		bool followed_by_template_args = peek() == "<"_tok;
+		bool followed_by_array_declarator = peek() == "["_tok;
+		bool followed_by_pack_expansion = peek() == "..."_tok;
+		bool followed_by_reference = !peek().is_eof() && (peek() == "&"_tok || peek() == "&&"_tok);
+		bool followed_by_pointer = peek() == "*"_tok;
+		bool should_try_type_parsing = (out_type_nodes != nullptr && simple_identifier_can_be_type_like &&
+										!followed_by_pack_expansion) ||
+									   (simple_identifier_can_be_type_like && followed_by_template_args) ||
+									   (simple_identifier_can_be_type_like && followed_by_array_declarator) ||
+									   (simple_identifier_can_be_type_like && followed_by_reference) ||
+									   (simple_identifier_can_be_type_like && followed_by_pointer);
+
+		if (!should_try_type_parsing && !peek().is_eof() && (peek() == ","_tok || peek() == ">"_tok || peek() == ">>"_tok || peek() == "..."_tok)) {
+			// Check if this is actually a concrete type (not a template parameter)
+			// If it's a concrete struct or type alias, we should fall through to type parsing instead
+			bool is_concrete_type = false;
+			if (std::holds_alternative<IdentifierNode>(expr)) {
+				const auto& id = std::get<IdentifierNode>(expr);
+				auto type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(id.name()));
+				if (type_it != getTypesByNameMap().end()) {
+					const TypeInfo* type_info = type_it->second;
+					// Check if it's a concrete struct (has struct_info_)
+					// OR if it's a type alias that resolves to a concrete type
+					// Type aliases have type_index pointing to the underlying type
+					if (type_info->getStructInfo() != nullptr) {
+						is_concrete_type = true;
+						FLASH_LOG(Templates, Trace, "Identifier '", id.name(), "' is a concrete struct type, falling through to type parsing");
+					} else if (const TypeInfo* underlying = tryGetTypeInfo(type_info->type_index_)) {
+						// Check if this is a type alias (type_index points to underlying type)
+						// and the underlying type is concrete (not a template parameter)
+						// A type is concrete if:
+						// 1. It has struct_info_ (it's a defined struct/class), OR
+						// 2. It's not Type::UserDefined (i.e., it's a built-in type like int, bool, float)
+						// Template parameters are stored as Type::UserDefined without struct_info_,
+						// so this check correctly excludes them while accepting concrete types.
+						if (underlying->getStructInfo() != nullptr || underlying->resolvedType() != TypeCategory::UserDefined) {
+						// It's a type alias to a concrete type (struct or built-in)
+							is_concrete_type = true;
+							FLASH_LOG(Templates, Trace, "Identifier '", id.name(), "' is a type alias to concrete type, falling through to type parsing");
+						}
+					}
+				}
+			} else if (CallInfo::tryFrom(expr).has_value()) {
+				// Call expressions represent a function call expression like test_func<T>()
+				// This is NOT a type - it's a non-type template argument (the result of calling a function)
+				// Previously this code incorrectly treated call expressions with template arguments as a type,
+				// but that was wrong. A function call with template arguments (e.g., test_func<T>()) is still
+				// a function call, not a type. The function returns a value, and that value is used as
+				// the non-type template argument.
+				// DO NOT set is_concrete_type = true here - let it be accepted as a dependent expression.
+				FLASH_LOG(Templates, Trace, "Call expression - treating as function call expression, not a type");
+			} else if (std::holds_alternative<QualifiedIdentifierNode>(expr)) {
+				// QualifiedIdentifierNode can represent a namespace-qualified type like ns::Inner
+				// or a template instantiation like ns::Inner<int> (when the template has already been
+				// instantiated during expression parsing).
+				const auto& qual_id = std::get<QualifiedIdentifierNode>(expr);
+				// Build the qualified name and check if it exists in getTypesByNameMap()
+				std::string_view qualified_name = buildQualifiedNameFromHandle(qual_id.namespace_handle(), qual_id.name());
+				const bool variable_template_expression = qual_id.has_template_arguments() && qualifiedIdNamesVariableTemplate(qual_id);
+				auto type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(qualified_name));
+				if (!variable_template_expression && type_it != getTypesByNameMap().end()) {
+					const TypeInfo* type_info = type_it->second;
+					if (type_info->getStructInfo() != nullptr) {
+						is_concrete_type = true;
+						FLASH_LOG(Templates, Trace, "QualifiedIdentifierNode '", qualified_name, "' is a concrete type, falling through to type parsing");
+					}
+				}
+				// Keep unresolved qualified-ids value-like by default.
+				// Whether `A::B` is a type-id or a non-type expression is
+				// context-sensitive and must be decided against the target
+				// template-parameter kind instead of template-name heuristics.
+				// Forcing unresolved `A::B` to type-like here regresses
+				// non-type contexts such as ValueSlot<Owner::value>.
+			}
+
+			// If it's a concrete type, restore and let type parsing handle it
+			if (is_concrete_type) {
+				restore_token_position(arg_saved_pos);
+				// Fall through to type parsing below
+			} else {
+				// Check if this is a template parameter that has a type substitution available
+				// This enables variable templates inside function templates to work correctly:
+				// e.g., __is_ratio_v<_R1> where _R1 should be substituted with ratio<1,2>
+				bool substituted_type_param = false;
+				bool substituted_value_param = false;
+				bool substituted_pack = false;
+				bool finished_parsing = false;  // Track if we consumed '>' and should break
+				std::string_view param_name_to_check;
+
+				if (const auto* tparam_ref = std::get_if<TemplateParameterReferenceNode>(&expr)) {
+					param_name_to_check = StringTable::getStringView(tparam_ref->param_name());
+				} else if (const auto* id = std::get_if<IdentifierNode>(&expr)) {
+					param_name_to_check = id->name();
+				}
+
+				if (!param_name_to_check.empty()) {
+					// Check if we have a type substitution for this parameter
+					for (const auto& subst : template_param_substitutions_) {
+						if (subst.param_name != param_name_to_check) {
+							continue;
+						}
+						if (subst.is_pack && peek() == "..."_tok) {
+							advance();
+							FLASH_LOG_FORMAT(Templates, Debug, "Expanding template parameter pack '{}' into {} template argument(s)", param_name_to_check, subst.pack_args.size());
+							for (const TemplateTypeArg& pack_arg : subst.pack_args) {
+								TemplateTypeArg expanded_arg = pack_arg;
+								expanded_arg.is_pack = false;
+								template_args.push_back(std::move(expanded_arg));
+								if (out_type_nodes && expr_result.node().has_value()) {
+									out_type_nodes->push_back(*expr_result.node());
+								}
+							}
+							discard_saved_token(arg_saved_pos);
+							substituted_pack = true;
+							if (peek() == ">>"_tok) {
+								split_right_shift_token();
+							}
+							if (peek() == ">"_tok) {
+								advance();
+								finished_parsing = true;
+							} else if (peek() == ","_tok) {
+								advance();
+							}
+							break;
+						}
+						if (subst.is_type_param) {
+							// Found a type substitution! Use it instead of creating a dependent arg
+							FLASH_LOG(Templates, Trace, "Found type substitution for parameter '", param_name_to_check, "' -> ", subst.substituted_type.toString());
+
+							TemplateTypeArg substituted_arg = subst.substituted_type;
+
+							// Check for pack expansion (...)
+							if (peek() == "..."_tok) {
+								advance(); // consume '...'
+								substituted_arg.is_pack = true;
+								FLASH_LOG(Templates, Trace, "Marked substituted type as pack expansion");
+							}
+
+							template_args.push_back(substituted_arg);
+							if (out_type_nodes && expr_result.node().has_value()) {
+								out_type_nodes->push_back(*expr_result.node());
+							}
+							discard_saved_token(arg_saved_pos);
+							substituted_type_param = true;
+
+							// Handle next token
+							if (peek() == ">>"_tok) {
+								split_right_shift_token();
+							}
+							if (peek() == ">"_tok) {
+								advance();
+								finished_parsing = true;
+							} else if (peek() == ","_tok) {
+								advance();
+							}
+							break;  // Break from the for loop
+						} else if (subst.is_value_param) {
+							FLASH_LOG(Templates, Trace, "Found value substitution for parameter '", param_name_to_check, "' -> ", subst.value);
+
+							TemplateTypeArg substituted_arg = TemplateTypeArg::makeValue(subst.value, subst.value_type);
+
+							if (peek() == "..."_tok) {
+								advance(); // consume '...'
+								substituted_arg.is_pack = true;
+								FLASH_LOG(Templates, Trace, "Marked substituted value as pack expansion");
+							}
+
+							template_args.push_back(substituted_arg);
+							discard_saved_token(arg_saved_pos);
+							substituted_value_param = true;
+
+							if (peek() == ">>"_tok) {
+								split_right_shift_token();
+							}
+							if (peek() == ">"_tok) {
+								advance();
+								finished_parsing = true;
+							} else if (peek() == ","_tok) {
+								advance();
+							}
+							break;
+						}
+					}
+				}
+
+				if (substituted_type_param || substituted_value_param || substituted_pack) {
+					if (finished_parsing) {
+						return ExplicitTemplateArgParseStep::Done;  // Break from the outer while loop - we're done
+					}
+					return ExplicitTemplateArgParseStep::Continue;  // Continue to next template argument
+				}
+
+				FLASH_LOG(Templates, Trace, "Accepting dependent expression as template argument");
+				// Successfully parsed a dependent expression
+				// Create a dependent template argument
+				// IMPORTANT: Preserve whether this is a type-like placeholder (e.g. T)
+				// or a value-like dependent expression (e.g. Trait<T>::value).
+				// Try to get the type_index for the template parameter so pattern matching can detect reused parameters.
+				TemplateTypeArg dependent_arg;
+				bool is_value_like_dependent_expr =
+					std::holds_alternative<QualifiedIdentifierNode>(expr) ||
+					std::holds_alternative<MemberAccessNode>(expr) ||
+					std::holds_alternative<NoexceptExprNode>(expr) ||
+					std::holds_alternative<SizeofExprNode>(expr) ||
+					std::holds_alternative<SizeofPackNode>(expr) ||
+					std::holds_alternative<AlignofExprNode>(expr) ||
+					std::holds_alternative<OffsetofExprNode>(expr) ||
+					std::holds_alternative<TypeTraitExprNode>(expr) ||
+					std::holds_alternative<BinaryOperatorNode>(expr) ||
+					std::holds_alternative<TernaryOperatorNode>(expr) ||
+					std::holds_alternative<UnaryOperatorNode>(expr) ||
+					std::holds_alternative<StaticCastNode>(expr) ||
+					std::holds_alternative<CallExprNode>(expr) ||
+					std::holds_alternative<ConstructorCallNode>(expr) ||
+					simple_identifier_kind == ExplicitSimpleTemplateArgKind::ValueLike;
+				if (is_value_like_dependent_expr && !currentExplicitTemplateArgumentRejectsValueLike(template_args.size())) {
+					// Store the original AST expression for dependent NTTP expressions
+					// so it can be re-evaluated during template instantiation
+					std::optional<ASTNode> stored_expr = std::nullopt;
+					if ((std::holds_alternative<IdentifierNode>(expr) ||
+					 std::holds_alternative<TemplateParameterReferenceNode>(expr) ||
+					 std::holds_alternative<QualifiedIdentifierNode>(expr) ||
+					 std::holds_alternative<MemberAccessNode>(expr) ||
+					 std::holds_alternative<SizeofExprNode>(expr) ||
+					 std::holds_alternative<SizeofPackNode>(expr) ||
+					 std::holds_alternative<AlignofExprNode>(expr) ||
+					 std::holds_alternative<OffsetofExprNode>(expr) ||
+					 std::holds_alternative<NoexceptExprNode>(expr) ||
+					 std::holds_alternative<TypeTraitExprNode>(expr) ||
+						 std::holds_alternative<BinaryOperatorNode>(expr) ||
+						 std::holds_alternative<TernaryOperatorNode>(expr) ||
+						 std::holds_alternative<UnaryOperatorNode>(expr) ||
+						 std::holds_alternative<StaticCastNode>(expr) ||
+						 std::holds_alternative<CallExprNode>(expr) ||
+						 std::holds_alternative<ConstructorCallNode>(expr)) &&
+						expr_result.node().has_value()) {
+						stored_expr = *expr_result.node();
+						FLASH_LOG(Templates, Trace, "Storing dependent NTTP expression (sizeof/alignof/etc) for re-evaluation");
+					}
+					dependent_arg = TemplateTypeArg::makeDependentValue(StringHandle{}, dependentExpressionValueCategory(expr, std::nullopt), 0, std::move(stored_expr));
+				} else if (!is_value_like_dependent_expr) {
+					dependent_arg.type_index = nativeTypeIndex(TypeCategory::UserDefined);  // Template parameter is a user-defined type placeholder; will try to look up
+					dependent_arg.is_value = false;	// This is a TYPE parameter, not a value
+				} else {
+					return ExplicitTemplateArgParseStep::ParseAsType;
+				}
+				dependent_arg.is_dependent = true;
+
+				// Try to get the type_index for template parameter references
+				// For TemplateParameterReferenceNode or IdentifierNode that refers to a template parameter
+				if (std::holds_alternative<TemplateParameterReferenceNode>(expr)) {
+					const auto& tparam_ref = std::get<TemplateParameterReferenceNode>(expr);
+					StringHandle param_name = tparam_ref.param_name();
+					// Store the dependent name for placeholder type generation
+					dependent_arg.dependent_name = param_name;
+					// Look up the template parameter type in getTypesByNameMap()
+					auto type_it = getTypesByNameMap().find(param_name);
+					if (type_it != getTypesByNameMap().end()) {
+						dependent_arg.type_index = type_it->second->type_index_;
+						FLASH_LOG(Templates, Trace, "  Found type_index=", dependent_arg.type_index, " for template parameter '", StringTable::getStringView(param_name), "'");
+					}
+				} else if (std::holds_alternative<IdentifierNode>(expr)) {
+					const auto& id = std::get<IdentifierNode>(expr);
+					// Store the dependent name for placeholder type generation
+					dependent_arg.dependent_name = StringTable::getOrInternStringHandle(id.name());
+					// Check if this identifier is a template parameter by looking it up
+					auto type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(id.name()));
+					if (type_it != getTypesByNameMap().end()) {
+						dependent_arg.type_index = type_it->second->type_index_;
+						FLASH_LOG(Templates, Trace, "  Found type_index=", dependent_arg.type_index, " for identifier '", id.name(), "'");
+					} else {
+						// Check if this identifier is a template alias (like void_t)
+						// Template aliases may resolve to concrete types even when used with dependent arguments
+						TemplateNameLookupRequest alias_lookup_request =
+							buildTemplateNameLookupRequest(
+								StringTable::getOrInternStringHandle(id.name()),
+								TemplateNameLookupKind::Ordinary,
+								false);
+						TemplateNameLookupResult alias_lookup = gTemplateRegistry.lookupTemplateName(alias_lookup_request);
+						auto alias_opt = alias_lookup.firstDeclarationOfKind(TemplateDeclarationKind::AliasTemplate);
+						if (alias_opt.has_value()) {
+							const TemplateAliasNode& alias_node = alias_opt->as<TemplateAliasNode>();
+							TypeCategory target_type = canonicalAliasTargetCategoryOf(alias_node);
+
+							// If the alias always resolves to a concrete type (like void_t -> void),
+							// use that concrete type instead of marking as dependent
+							if (target_type == TypeCategory::Void) {
+								FLASH_LOG(Templates, Trace, "Template alias '", id.name(), "' resolves to concrete type ", static_cast<int>(target_type));
+								dependent_arg.setType(target_type);
+								dependent_arg.is_dependent = false;	// Not dependent - resolves to concrete type
+							}
+						}
+					}
+				} else if (std::holds_alternative<QualifiedIdentifierNode>(expr)) {
+					const auto& qual_id = std::get<QualifiedIdentifierNode>(expr);
+					dependent_arg.dependent_name = gNamespaceRegistry.buildQualifiedIdentifier(qual_id.namespace_handle(), qual_id.nameHandle());
+				} else if (std::holds_alternative<MemberAccessNode>(expr)) {
+					// `Trait<T>::value` often arrives as MemberAccess. Prefer a
+					// reconstructible Owner::member marker so later rematerialization
+					// can fold the static member against concrete template arguments
+					// even if expression re-evaluation fails.
+					const auto& member_access = std::get<MemberAccessNode>(expr);
+					std::string_view member_name = member_access.member_name();
+					std::string_view owner_name;
+					ASTNode object_node = member_access.object();
+					if (object_node.is<ExpressionNode>()) {
+						const ExpressionNode& object_expr = object_node.as<ExpressionNode>();
+						if (const auto* object_id = std::get_if<IdentifierNode>(&object_expr)) {
+							owner_name = object_id->name();
+						} else if (const auto* object_qual = std::get_if<QualifiedIdentifierNode>(&object_expr)) {
+							// The qualified owner spelling is interned, so
+							// the owner view stays valid until the
+							// dependent name combines below.
+							owner_name = StringTable::getStringView(gNamespaceRegistry.buildQualifiedIdentifier(object_qual->namespace_handle(), object_qual->nameHandle()));
+						}
+					}
+					if (owner_name.empty()) {
+						if (auto object_type = get_expression_type(object_node); object_type.has_value()) {
+							if (const TypeInfo* object_type_info = tryGetTypeInfo(object_type->type_index()); object_type_info != nullptr && object_type_info->name().isValid()) {
+								owner_name = StringTable::getStringView(object_type_info->name());
+							}
+						}
+					}
+					if (!owner_name.empty() && !member_name.empty()) {
+						dependent_arg.dependent_name = StringTable::getOrInternStringHandle(StringBuilder().append(owner_name).append("::").append(member_name).commit());
+					}
+				}
+
+				// Check for pack expansion (...)
+				if (peek() == "..."_tok) {
+					advance(); // consume '...'
+					dependent_arg.is_pack = true;
+					FLASH_LOG(Templates, Trace, "Marked dependent expression as pack expansion");
+				}
+
+				template_args.push_back(dependent_arg);
+
+				// Store the expression node for deferred base class resolution
+				// This is needed so that type trait expressions like __has_trivial_destructor(T)
+				// can be properly substituted and evaluated during template instantiation
+				if (out_type_nodes && expr_result.node().has_value()) {
+					out_type_nodes->push_back(*expr_result.node());
+				}
+
+				discard_saved_token(arg_saved_pos);
+
+				// Check for ',' or '>' after the expression (or after pack expansion)
+				// Phase 5: Handle >> token splitting for nested templates
+				if (peek() == ">>"_tok) {
+					split_right_shift_token();
+				}
+
+				if (peek() == ">"_tok) {
+					advance(); // consume '>'
+					return ExplicitTemplateArgParseStep::Done;
+				}
+
+				if (peek() == ","_tok) {
+					advance(); // consume ','
+					return ExplicitTemplateArgParseStep::Continue;
+				}
+			}
+		}
+	}  // End of else block for !is_array_subscript
+	return ExplicitTemplateArgParseStep::ParseAsType;
+}
+
+
+
+Parser::ExplicitTemplateArgParseStep Parser::finishExplicitTemplateArgumentType(
+	TypeSpecifierNode& type_node, ASTNode type_ast_node, TemplateArgumentVector& template_args,
+	TemplateAstNodeVector* out_type_nodes, SaveHandle saved_pos, StringHandle dependent_member_probe,
+	bool source_spells_template_id) {
+	bool parsed_reference_to_array_type = false;
+	std::vector<ASTNode> type_id_array_bound_expressions;
+	if (peek() == "("_tok) {
+		parsed_reference_to_array_type = tryConsumeReferenceToArrayDeclarator(type_node, nullptr, nullptr, &type_id_array_bound_expressions);
+	}
+
+	MemberPointerKind member_pointer_kind = MemberPointerKind::None;
+
+	// Detect pointer-to-member declarator: ClassType::*
+	SaveHandle member_saved_pos = save_token_position();
+	const size_t member_saved_pointer_levels = type_node.pointer_levels().size();
+	while (peek() == "*"_tok) {
+		advance();
+		// [dcl.ptr]/1: any following cv-qualifiers apply to this pointer.
+		type_node.add_pointer_level(parse_cv_qualifiers());
+	}
+	if (peek().is_identifier()) {
+		Token owner_token = peek_info();
+		advance(); // consume class/struct identifier
+		if (peek() == "::"_tok) {
+			advance(); // consume '::'
+			if (peek() == "*"_tok) {
+				advance(); // consume '*'
+				member_pointer_kind = MemberPointerKind::Object;
+				const MemberPointerOwnerParse owner = parseMemberPointerOwnerAfterName(owner_token);
+				applyMemberPointerOwner(type_node, owner);
+				std::vector<DeclaratorComponent> components;
+				components.push_back(type_node.has_member_class_type_id()
+					? DeclaratorComponent::memberPointer(type_node.member_class_type_id(), false, CVQualifier::None)
+					: DeclaratorComponent::memberPointer(type_node.member_class_entity(), false, CVQualifier::None));
+				for (const PointerLevel& level : type_node.pointer_levels()) {
+					components.push_back(DeclaratorComponent::pointer(level.cv_qualifier));
+				}
+				type_node.limit_pointer_depth(0);
+				type_node.set_ordered_declarator(std::move(components));
+			} else {
+				restore_token_position(member_saved_pos);
+				type_node.limit_pointer_depth(member_saved_pointer_levels);
+			}
+		} else {
+			restore_token_position(member_saved_pos);
+			type_node.limit_pointer_depth(member_saved_pointer_levels);
+		}
+	}
+
+	// Check for postfix cv-qualifiers: T const, T volatile, T const volatile
+	// This is the C++ postfix const/volatile syntax used in standard library headers
+	// (e.g., "template<typename T> struct is_const<T const>" from <type_traits>)
+	while (!peek().is_eof()) {
+		if (peek() == "const"_tok) {
+			advance();
+			type_node.add_cv_qualifier(CVQualifier::Const);
+		} else if (peek() == "volatile"_tok) {
+			advance();
+			type_node.add_cv_qualifier(CVQualifier::Volatile);
+		} else {
+			break;
+		}
+	}
+
+	CallingConvention direct_function_calling_convention = CallingConvention::Default;
+	if (peek().is_identifier()) {
+		SaveHandle calling_convention_pos = save_token_position();
+		direct_function_calling_convention = parse_calling_convention(direct_function_calling_convention);
+		if (direct_function_calling_convention == CallingConvention::Default || peek() != "("_tok) {
+			restore_token_position(calling_convention_pos);
+			direct_function_calling_convention = CallingConvention::Default;
+		} else {
+			discard_saved_token(calling_convention_pos);
+		}
+	}
+
+	// Check for pointer-to-array syntax: T(*)[] or T(*)[N]
+	// AND function pointer/reference syntax: T(&)() or T(*)() or T(&&)()
+	// This is the syntax used for pointer-to-array types and function types in template arguments
+	// e.g., is_convertible<_FromElementType(*)[], _ToElementType(*)[]>
+	// e.g., declval<_Xp(&)()>() - function reference type
+	if (const ExplicitTemplateArgParseStep paren_type_step =
+			parseExplicitTemplateArgumentParenthesizedType(type_node, parsed_reference_to_array_type, direct_function_calling_convention);
+		paren_type_step == ExplicitTemplateArgParseStep::Failed) {
+		return ExplicitTemplateArgParseStep::Failed;
+	}
+	parseExplicitTemplateArgumentParenthesizedDeclarator(type_node, parsed_reference_to_array_type);
+
+	// Apply pointer/reference modifiers to the type
+	consume_pointer_ref_modifiers(type_node);
+
+	if (template_instantiation_mode_ == TemplateInstantiationMode::SoftProbe &&
+		(type_node.category() == TypeCategory::UserDefined || type_node.category() == TypeCategory::TypeAlias)) {
+		StringHandle type_name_handle = type_node.token().handle();
+		auto subst_it = sfinae_type_map_.find(type_name_handle);
+		if (subst_it != sfinae_type_map_.end() && subst_it->second.is_valid()) {
+			TypeIndex substituted_index = subst_it->second;
+			TypeCategory substituted_category = substituted_index.category();
+			type_node.set_type_index(substituted_index.withCategory(substituted_category));
+			const int substituted_size_bits = getTypeSpecSizeBits(type_node);
+			if (substituted_size_bits > 0) {
+				type_node.set_size_in_bits(substituted_size_bits);
+			}
+		}
+	}
+
+	TemplateParamNameVector parsed_array_dimension_parameter_names;
+	if (const ExplicitTemplateArgParseStep array_step = parseExplicitTemplateArgumentArraySuffixes(
+			type_node, type_id_array_bound_expressions, parsed_array_dimension_parameter_names, saved_pos);
+		array_step == ExplicitTemplateArgParseStep::Failed) {
+		return ExplicitTemplateArgParseStep::Failed;
+	}
+	return classifyExplicitTemplateArgumentType(type_node, type_ast_node, template_args, out_type_nodes, saved_pos,
+		dependent_member_probe, source_spells_template_id, std::move(parsed_array_dimension_parameter_names),
+		member_pointer_kind);
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentParenthesizedType(
+	TypeSpecifierNode& type_node, bool parsed_reference_to_array_type, CallingConvention direct_function_calling_convention) {
+	if (peek() == "("_tok && !parsed_reference_to_array_type) {
+		SaveHandle paren_saved_pos = save_token_position();
+		advance(); // consume '('
+
+		// Skip optional calling convention before ptr-operator, consistent with
+		// parse_declarator() and parse_type_and_name() which call parse_calling_convention()
+		// at the same position. Handles patterns like: _Ret (__cdecl _Arg0::*)(_Types...)
+		CallingConvention paren_calling_convention = parse_calling_convention(CallingConvention::Default);
+
+		// Detect what's inside: *, &, &&, or _Class::* (member pointer)
+		bool is_ptr = false;
+		bool is_lvalue_ref = false;
+		bool is_rvalue_ref = false;
+		bool is_member_ptr = false;
+		Token member_ptr_class_token;
+
+		if (!peek().is_eof()) {
+			if (peek() == "*"_tok) {
+				is_ptr = true;
+				advance(); // consume '*'
+			} else if (peek() == "&&"_tok) {
+				is_rvalue_ref = true;
+				advance(); // consume '&&'
+			} else if (peek() == "&"_tok) {
+				is_lvalue_ref = true;
+				advance(); // consume '&'
+			} else if (peek().is_identifier()) {
+				// Check for member pointer syntax: _Class::*
+				SaveHandle member_check_pos = save_token_position();
+				member_ptr_class_token = peek_info();
+				advance(); // consume class name
+				if (peek() == "::"_tok) {
+					advance(); // consume '::'
+					if (peek() == "*"_tok) {
+						advance(); // consume '*'
+						is_member_ptr = true;
+						is_ptr = true;
+						discard_saved_token(member_check_pos);
+					} else {
+						restore_token_position(member_check_pos);
+					}
+				} else {
+					restore_token_position(member_check_pos);
+				}
+			}
+		}
+
+		if ((is_ptr || is_lvalue_ref || is_rvalue_ref) && peek() == ")"_tok) {
+			advance(); // consume ')'
+
+			// Check what follows: [] for array or () for function
+			if (peek() == "["_tok) {
+				// Pointer-to-array: T(*)[] or T(*)[N]
+				if (is_ptr) {
+					advance(); // consume '['
+
+					// Optional array size
+					std::optional<size_t> ptr_array_size;
+					if (peek() != "]"_tok) {
+						auto size_result = parse_expression(0, ExpressionContext::TemplateTypeArg);
+						if (!size_result.is_error() && size_result.node().has_value()) {
+							if (auto const_size = tryEvaluateConstantExpression(*size_result.node(), ConstantEvaluationMode::Speculative)) {
+								if (const_size->value >= 0) {
+									ptr_array_size = static_cast<size_t>(const_size->value);
+								}
+							}
+						}
+					}
+
+					if (consume("]"_tok)) {
+						// Successfully parsed T(*)[] or T(*)[N]
+						if (is_member_ptr) {
+							type_node.set_member_class_name(member_ptr_class_token.handle());
+							tryBindPublishedMemberClassEntity(type_node);
+							std::vector<DeclaratorComponent> components;
+							components.push_back(type_node.has_member_class_type_id()
+								? DeclaratorComponent::memberPointer(type_node.member_class_type_id(), false, CVQualifier::None)
+								: DeclaratorComponent::memberPointer(type_node.member_class_entity(), false, CVQualifier::None));
+							components.push_back(ptr_array_size.has_value() ? DeclaratorComponent::array(*ptr_array_size) : DeclaratorComponent::unknownBoundArray());
+							for (const PointerLevel& level : type_node.pointer_levels()) {
+								components.push_back(DeclaratorComponent::pointer(level.cv_qualifier));
+							}
+							type_node.limit_pointer_depth(0);
+							type_node.set_array(false, std::nullopt);
+							type_node.set_ordered_declarator(std::move(components));
+						} else {
+							// This is a pointer to array - add pointer level and mark as array
+							type_node.add_pointer_level(CVQualifier::None);
+							type_node.set_array(true, ptr_array_size);
+						}
+						discard_saved_token(paren_saved_pos);
+						FLASH_LOG(Parser, Debug, "Parsed pointer-to-array type T(*)[]");
+					} else {
+						restore_token_position(paren_saved_pos);
+					}
+				} else {
+					// References to arrays are less common, restore for now
+					restore_token_position(paren_saved_pos);
+				}
+			} else if (peek() == "("_tok) {
+				// Function pointer/reference/member: T(&)(...) or T(*)(...) or T(&&)(...) or T(Class::*)(...)
+				advance(); // consume '('
+
+				// Parse parameter list using shared helper
+				std::vector<FunctionType> param_types;
+				bool param_is_variadic = false;
+				bool param_parse_ok = parse_function_type_parameter_list(param_types, param_is_variadic);
+
+				if (!param_parse_ok) {
+					// Parsing failed - restore position
+					restore_token_position(paren_saved_pos);
+				}
+
+				if (param_parse_ok && peek() == ")"_tok) {
+					advance(); // consume ')'
+
+					// Parse trailing cv-qualifiers, ref-qualifiers, and noexcept
+					// For member function pointers: _Res (_Class::*)(_ArgTypes...) const & noexcept
+					// For function pointers: _Res(*)(_ArgTypes...) noexcept(_NE)
+					// For function references: _Res(&)(_ArgTypes...) noexcept
+					FlashCpp::MemberQualifiers qualifiers;
+					FlashCpp::FunctionSpecifiers specifiers;
+					ParseResult qualifier_result =
+						parse_function_type_qualifiers(qualifiers, specifiers);
+					if (qualifier_result.is_error()) {
+						return ExplicitTemplateArgParseStep::Failed;
+					}
+					if (!is_member_ptr && (qualifiers.cv_qualifier != CVQualifier::None || qualifiers.ref_qualifier != ReferenceQualifier::None)) {
+						return ExplicitTemplateArgParseStep::Failed;
+					}
+
+					// Successfully parsed function reference/pointer type!
+					// Capture the return type BEFORE rewriting type_node (mirrors
+					// Parser_Decl_DeclaratorCore.cpp which creates a fresh FunctionPointer node).
+					FunctionSignature func_sig;
+					func_sig.setReturnType(makeFunctionType(type_node));
+					func_sig.return_type_index = type_node.type_index();
+					func_sig.return_pointer_depth = static_cast<int>(type_node.runtime_pointer_depth());
+					func_sig.return_reference_qualifier = type_node.reference_qualifier();
+					type_node.set_reference_qualifier(ReferenceQualifier::None);
+					func_sig.setParameterTypes(std::move(param_types));
+					func_sig.is_variadic = param_is_variadic;
+					func_sig.calling_convention = paren_calling_convention;
+					apply_parsed_function_type_qualifiers(
+						func_sig, qualifiers, specifiers);
+
+					if (is_member_ptr) {
+						type_node.set_type_index(nativeTypeIndex(TypeCategory::MemberFunctionPointer));
+						type_node.set_size_in_bits(64);
+						type_node.limit_pointer_depth(0);
+					} else if (is_ptr) {
+						// Rewrite type_node to canonical FunctionPointer form.
+						// A function pointer type is TypeCategory::FunctionPointer, 64-bit, with no
+						// extra pointer level — the "pointer-ness" is intrinsic to FunctionPointer.
+						// (Compare with Parser_Decl_DeclaratorCore.cpp which does the same.)
+						type_node.set_type_index(nativeTypeIndex(TypeCategory::FunctionPointer));
+						type_node.set_size_in_bits(64);
+						type_node.limit_pointer_depth(0);
+					}
+					type_node.set_function_signature(func_sig);
+
+					if (is_member_ptr) {
+						type_node.set_member_class_name(member_ptr_class_token.handle());
+						tryBindPublishedMemberClassEntity(type_node);
+					}
+
+					if (is_lvalue_ref) {
+						type_node.set_reference_qualifier(ReferenceQualifier::LValueReference);	// lvalue reference
+					} else if (is_rvalue_ref) {
+						type_node.set_reference_qualifier(ReferenceQualifier::RValueReference);	// rvalue reference
+					}
+
+					discard_saved_token(paren_saved_pos);
+					FLASH_LOG(Parser, Debug, "Parsed function ",
+							  is_member_ptr ? "member pointer" : (is_ptr ? "pointer" : (is_rvalue_ref ? "rvalue ref" : "lvalue ref")),
+							  " type in template argument");
+				} else {
+					// Parsing failed - restore position
+					restore_token_position(paren_saved_pos);
+				}
+			} else {
+				// Just (*) or (&) or (&&) without [] or () - restore
+				restore_token_position(paren_saved_pos);
+			}
+		} else {
+			// Not (*, &, &&, or Class::*) - could be a bare function type: _Res(_ArgTypes...)
+			// Try to parse the contents as a parameter list
+			// Save position within the parens
+			SaveHandle func_type_saved_pos = save_token_position();
+			bool is_bare_func_type = false;
+			std::vector<FunctionType> func_param_types;
+			bool func_is_variadic = false;
+
+			// Try to parse as function parameter list using shared helper
+			bool param_parse_ok = parse_function_type_parameter_list(func_param_types, func_is_variadic);
+
+			if (param_parse_ok && peek() == ")"_tok) {
+				advance(); // consume ')'
+				is_bare_func_type = true;
+
+				// Successfully parsed bare function type
+				FunctionSignature func_sig;
+				func_sig.setReturnType(makeFunctionType(type_node));
+				func_sig.return_type_index = type_node.type_index();
+				func_sig.return_pointer_depth = static_cast<int>(type_node.runtime_pointer_depth());
+				func_sig.return_reference_qualifier = type_node.reference_qualifier();
+				type_node.set_reference_qualifier(ReferenceQualifier::None);
+				func_sig.setParameterTypes(std::move(func_param_types));
+				func_sig.is_variadic = func_is_variadic;
+				func_sig.calling_convention = direct_function_calling_convention;
+				FlashCpp::MemberQualifiers qualifiers;
+				FlashCpp::FunctionSpecifiers specifiers;
+				ParseResult qualifier_result = parse_function_type_qualifiers(qualifiers, specifiers);
+				if (qualifier_result.is_error()) {
+					return ExplicitTemplateArgParseStep::Failed;
+				}
+				apply_parsed_function_type_qualifiers(func_sig, qualifiers, specifiers);
+				type_node.set_function_signature(func_sig);
+
+				discard_saved_token(func_type_saved_pos);
+				discard_saved_token(paren_saved_pos);
+				FLASH_LOG(Parser, Debug, "Parsed bare function type in template argument");
+			}
+
+			if (!is_bare_func_type) {
+				restore_token_position(func_type_saved_pos);
+				restore_token_position(paren_saved_pos);
+			}
+		}
+	}
+	return ExplicitTemplateArgParseStep::NotMatched;
+}
+
+void Parser::parseExplicitTemplateArgumentParenthesizedDeclarator(TypeSpecifierNode& type_node, bool parsed_reference_to_array_type) {
+	if (peek() == "("_tok && !parsed_reference_to_array_type) {
+		// [dcl.decl]/5: a nested parenthesized abstract-declarator is still a
+		// type-id. The token after '(' is not required to be a ptr-operator.
+		SaveHandle declarator_start = save_token_position();
+		TypeSpecifierNode structural_target = type_node;
+		std::vector<ASTNode> structural_bounds;
+		ParseResult declarator_result = parse_declarator(structural_target, Linkage::None, &structural_bounds);
+		std::optional<ASTNode> declarator_node = declarator_result.node();
+		const DeclarationNode* declaration = !declarator_result.is_error() && declarator_node ? declarator_node->get_if<DeclarationNode>() : nullptr;
+		if (declaration != nullptr && declaration->identifier_token().value().empty()) {
+			type_node = declaration->type_specifier_node();
+			promoteDeclaratorShapeToOrdered(type_node, structural_bounds);
+			discard_saved_token(declarator_start);
+		} else {
+			restore_token_position(declarator_start);
+			discard_saved_token(declarator_start);
+		}
+	}
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentArraySuffixes(TypeSpecifierNode& type_node,
+	std::span<const ASTNode> type_id_array_bound_expressions, TemplateParamNameVector& parsed_array_dimension_parameter_names,
+	SaveHandle saved_pos) {
+	// Check for array declarators (e.g., T[], T[N], T[][N])
+	bool is_array_type = false;
+	bool parsed_has_unsized_outer_array_dimension = false;
+	std::vector<size_t> parsed_array_dimensions;
+	for (const ASTNode& bound_expression : type_id_array_bound_expressions) {
+		StringHandle dimension_parameter_name{};
+		if (bound_expression.is<ExpressionNode>()) {
+			const ExpressionNode& dimension_expr = bound_expression.as<ExpressionNode>();
+			if (const auto* parameter_ref = std::get_if<TemplateParameterReferenceNode>(&dimension_expr)) {
+				dimension_parameter_name = parameter_ref->param_name();
+			} else if (const auto* identifier = std::get_if<IdentifierNode>(&dimension_expr)) {
+				const StringHandle identifier_name = StringTable::getOrInternStringHandle(identifier->name());
+				auto parameter_kind = currentTemplateParamKind(identifier_name);
+				if (parameter_kind.has_value() && *parameter_kind == TemplateParameterKind::NonType) {
+					dimension_parameter_name = identifier_name;
+				}
+			}
+		}
+		parsed_array_dimension_parameter_names.push_back(dimension_parameter_name);
+	}
+	while (peek() == "["_tok) {
+		const Token opening_bracket_token = peek_info();
+		is_array_type = true;
+		advance(); // consume '['
+		StringHandle dimension_parameter_name{};
+
+		// Optional size expression. [dcl.array]/1: only the outermost
+		// bound may be omitted; an omitted bound is not a missing extent.
+		if (peek() != "]"_tok) {
+			auto size_result = parse_expression(0, ExpressionContext::TemplateTypeArg);
+			if (size_result.is_error() || !size_result.node().has_value()) {
+				restore_token_position(saved_pos);
+				last_failed_template_arg_parse_handle_ = saved_pos;
+				return ExplicitTemplateArgParseStep::Failed;
+			}
+
+			if (auto const_size = tryEvaluateConstantExpression(*size_result.node(), ConstantEvaluationMode::Speculative)) {
+				if (const_size->value >= 0) {
+					parsed_array_dimensions.push_back(static_cast<size_t>(const_size->value));
+				}
+			} else {
+				// Size expression present but not evaluable (e.g., template parameter N)
+				// Use SIZE_MAX as a sentinel to indicate "sized array with unknown size"
+				parsed_array_dimensions.push_back(SIZE_MAX);
+			}
+			if (size_result.node()->is<ExpressionNode>()) {
+				const ExpressionNode& dimension_expr = size_result.node()->as<ExpressionNode>();
+				if (const auto* parameter_ref =
+						std::get_if<TemplateParameterReferenceNode>(&dimension_expr)) {
+					dimension_parameter_name = parameter_ref->param_name();
+				} else if (const auto* identifier =
+						   std::get_if<IdentifierNode>(&dimension_expr)) {
+					const StringHandle identifier_name =
+						StringTable::getOrInternStringHandle(identifier->name());
+					auto parameter_kind = currentTemplateParamKind(identifier_name);
+					if (parameter_kind.has_value() &&
+						*parameter_kind == TemplateParameterKind::NonType) {
+						dimension_parameter_name = identifier_name;
+					}
+				}
+			}
+		} else {
+			// Matches parseArrayDeclaratorSuffix: an omitted bound only
+			// contributes the unknown outer bound. A later omitted bound is
+			// misplaced, so report it at the bracket instead of collapsing the
+			// shape to T[].
+			if (!parsed_array_dimensions.empty() || parsed_has_unsized_outer_array_dimension) {
+				if (template_instantiation_mode_ == TemplateInstantiationMode::SoftProbe) {
+					restore_token_position(saved_pos);
+					last_failed_template_arg_parse_handle_ = saved_pos;
+					return ExplicitTemplateArgParseStep::Failed;
+				}
+				throw makeStructuredCompileError(context_.diagnostics(), DiagnosticId::OmittedArrayBoundNotOutermost, DiagnosticSeverity::Error,
+					lexer_.getSourceLocation(opening_bracket_token), "Only the outermost array bound may be omitted", std::span<const DiagnosticArgument>{});
+			}
+			parsed_array_dimensions.clear();
+			parsed_has_unsized_outer_array_dimension = true;
+		}
+
+		if (!consume("]"_tok)) {
+			restore_token_position(saved_pos);
+			last_failed_template_arg_parse_handle_ = saved_pos;
+			return ExplicitTemplateArgParseStep::Failed;
+		}
+		parsed_array_dimension_parameter_names.push_back(dimension_parameter_name);
+	}
+
+	if (is_array_type) {
+		if (parsed_array_dimensions.empty()) {
+			type_node.set_array(true, std::nullopt);
+		} else {
+			type_node.set_array_dimensions(parsed_array_dimensions);
+		}
+		if (parsed_has_unsized_outer_array_dimension) {
+			type_node.set_unsized_outer_array_dimension(true);
+		}
+	}
+
+	return ExplicitTemplateArgParseStep::NotMatched;
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::classifyExplicitTemplateArgumentType(
+	TypeSpecifierNode& type_node, ASTNode type_ast_node, TemplateArgumentVector& template_args,
+	TemplateAstNodeVector* out_type_nodes, SaveHandle saved_pos, StringHandle dependent_member_probe,
+	bool source_spells_template_id, TemplateParamNameVector parsed_array_dimension_parameter_names,
+	MemberPointerKind member_pointer_kind) {
+	// Check for pack expansion (...)
+	bool is_pack_expansion = false;
+	if (peek() == "..."_tok) {
+		advance(); // consume '...'
+		is_pack_expansion = true;
+	}
+
+	// Create TemplateTypeArg from the fully parsed type
+	TemplateTypeArg arg(type_node);
+	arg.array_dimension_parameter_names = std::move(parsed_array_dimension_parameter_names);
+	arg.is_pack = is_pack_expansion;
+	arg.member_pointer_kind = member_pointer_kind;
+	if (dependent_member_probe.isValid()) {
+		arg.dependent_name = dependent_member_probe;
+	}
+	if (!arg.is_template_template_arg && !arg.is_value) {
+		const TypeInfo* parsed_type_info = type_node.type_index().is_valid() ? tryGetTypeInfo(type_node.type_index()) : nullptr;
+		StringHandle template_name_handle = type_node.token().handle();
+		if (parsed_type_info != nullptr && !parsed_type_info->isDependentPlaceholder() && !parsed_type_info->is_incomplete_instantiation_ &&
+			parsed_type_info->name().isValid()) {
+			template_name_handle = parsed_type_info->name();
+		}
+		const bool parsed_type_is_template_id = parsed_type_info != nullptr && parsed_type_info->isTemplateInstantiation();
+		const bool bare_template_name = type_node.runtime_pointer_depth() == 0 && type_node.reference_qualifier() == ReferenceQualifier::None &&
+			type_node.cv_qualifier() == CVQualifier::None && !type_node.is_array() && !type_node.has_ordered_declarator() &&
+			!type_node.has_function_signature() && !type_node.has_template_specialization();
+		if (template_name_handle.isValid() &&
+			bare_template_name &&
+			!parsed_type_is_template_id &&
+			!source_spells_template_id &&
+			(gTemplateRegistry.lookup_alias_template(template_name_handle).has_value() ||
+			 gTemplateRegistry.lookupTemplate(template_name_handle).has_value() ||
+			 gTemplateRegistry.isClassTemplate(template_name_handle))) {
+			arg = TemplateTypeArg::makeTemplate(template_name_handle);
+			arg.is_pack = is_pack_expansion;
+			FLASH_LOG(Templates, Trace, "Classified explicit template argument '",
+					  StringTable::getStringView(template_name_handle),
+					  "' as a template-template argument");
+		}
+	}
+	if (type_node.category() == TypeCategory::UserDefined || type_node.category() == TypeCategory::TypeAlias) {
+		StringHandle type_name_handle = StringTable::getOrInternStringHandle(type_node.token().value());
+		for (const auto& subst : template_param_substitutions_) {
+			if (subst.is_value_param && subst.param_name == type_name_handle) {
+				FLASH_LOG(Templates, Trace, "Resolved non-type template argument from substitution: ", type_node.token().value(), " -> ", subst.value);
+				arg = TemplateTypeArg::makeValue(subst.value, subst.value_type);
+				arg.is_pack = is_pack_expansion;
+				break;
+			} else if (subst.is_type_param && subst.param_name == type_name_handle) {
+				const TemplateTypeArg& substituted_arg = subst.substituted_type;
+				TypeIndex substituted_index = substituted_arg.type_index;
+				if (!substituted_index.is_valid()) {
+					substituted_index = nativeTypeIndex(substituted_arg.typeEnum());
+				}
+				if (substituted_index.is_valid()) {
+					TypeCategory substituted_category = substituted_arg.typeEnum();
+					type_node.set_type_index(substituted_index.withCategory(substituted_category));
+					for (const CVQualifier cv : substituted_arg.pointer_cv_qualifiers) {
+						type_node.add_pointer_level(cv);
+					}
+					if (substituted_arg.ref_qualifier != ReferenceQualifier::None) {
+						if (type_node.reference_qualifier() == ReferenceQualifier::None) {
+							type_node.set_reference_qualifier(substituted_arg.ref_qualifier);
+						} else if (type_node.reference_qualifier() == ReferenceQualifier::LValueReference ||
+								   substituted_arg.ref_qualifier == ReferenceQualifier::LValueReference) {
+							type_node.set_reference_qualifier(ReferenceQualifier::LValueReference);
+						} else {
+							type_node.set_reference_qualifier(ReferenceQualifier::RValueReference);
+						}
+					}
+					const int substituted_size_bits = getTypeSpecSizeBits(type_node);
+					if (substituted_size_bits > 0) {
+						type_node.set_size_in_bits(substituted_size_bits);
+					}
+					arg = TemplateTypeArg(type_node);
+					arg.is_pack = is_pack_expansion;
+					break;
+				}
+			}
+		}
+	}
+
+	// Check if this type is dependent (contains template parameters)
+	// A type is dependent if:
+	// 1. Its type name is in current_template_param_names_ (it IS a template parameter), AND
+	//    we're NOT in SFINAE context (during SFINAE, template params are substituted)
+	// 2. Its is_incomplete_instantiation_ flag is set (composite type with unresolved template parameters)
+	// 3. It's a UserDefined type with type_index=0 (placeholder)
+	FLASH_LOG_FORMAT(
+		Templates,
+		Debug,
+		"Checking dependency for template argument: type={}, type_index={}, sfinae_probe={}",
+		static_cast<int>(type_node.type()),
+		type_node.type_index(),
+		template_instantiation_mode_ == TemplateInstantiationMode::SoftProbe);
+	if (!arg.is_value &&
+		(type_node.category() == TypeCategory::UserDefined || type_node.category() == TypeCategory::TypeAlias || type_node.category() == TypeCategory::Template)) {
+		// Prefer the source token spelling when it exists, but fall back to the
+		// canonical gTypeInfo name for qualified/composite cases that lost the token text.
+		std::string_view type_name = type_node.token().value();
+		FLASH_LOG_FORMAT(Templates, Trace, "UserDefined type, type_name from token: {}", type_name);
+
+		// Also get the full type name from gTypeInfo for composite/qualified types
+		// The token may only have the base name (e.g., "remove_reference")
+		// but gTypeInfo has the full name (e.g., "remove_reference__Tp::type")
+		std::string_view full_type_name;
+		TypeIndex idx = type_node.type_index();
+		if (const TypeInfo* type_info = tryGetTypeInfo(idx)) {
+			full_type_name = StringTable::getStringView(type_info->name());
+			FLASH_LOG_FORMAT(Templates, Trace, "Full type name from gTypeInfo: {}", full_type_name);
+		}
+
+		if (type_name.empty() && !full_type_name.empty()) {
+			type_name = full_type_name;
+			FLASH_LOG(Templates, Trace, "Using canonical full type name for dependency check");
+		}
+
+		if (!type_name.empty()) {
+			auto matches_identifier = [](std::string_view haystack, std::string_view needle) {
+				size_t pos = haystack.find(needle);
+				auto is_ident_char = [](char ch) {
+					return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_';
+				};
+				while (pos != std::string_view::npos) {
+					bool start_ok = (pos == 0) || !is_ident_char(haystack[pos - 1]);
+					bool end_ok = (pos + needle.size() >= haystack.size()) || !is_ident_char(haystack[pos + needle.size()]);
+					if (start_ok && end_ok) {
+						return true;
+					}
+					pos = haystack.find(needle, pos + 1);
+				}
+				return false;
+			};
+
+			// Check if this is a template parameter name
+			// During SFINAE context (re-parsing), template parameters are substituted with concrete types
+			// so we should NOT mark them as dependent
+			bool is_template_param = false;
+			if (template_instantiation_mode_ != TemplateInstantiationMode::SoftProbe) {
+				for (const auto& param_name : currentTemplateParamNames()) {
+					std::string_view param_sv = StringTable::getStringView(param_name);
+					if (type_name == param_sv || matches_identifier(type_name, param_sv)) {
+						is_template_param = true;
+						break;
+					}
+				}
+			}
+
+			const TypeInfo* arg_type_info = tryGetTypeInfo(idx);
+			if (is_template_param || (arg_type_info != nullptr && (arg_type_info->isDependentPlaceholder() || arg_type_info->is_incomplete_instantiation_))) {
+				arg.is_dependent = true;
+				arg.dependent_name = StringTable::getOrInternStringHandle(type_name);
+				FLASH_LOG_FORMAT(Templates, Trace, "Template argument is dependent (type name: {})", type_name);
+			} else if (template_instantiation_mode_ != TemplateInstantiationMode::SoftProbe) {
+				// Also check the full type name from gTypeInfo for composite/qualified types
+				std::string_view check_name = !full_type_name.empty() ? full_type_name : type_name;
+
+				// Check if this is a qualified identifier (contains ::) which might be a member access
+				// If so, check if the base part contains any template parameter
+				size_t scope_pos = check_name.find("::");
+				if (scope_pos != std::string_view::npos) {
+					// This is a qualified identifier - extract the base part (before ::)
+					std::string_view base_part = check_name.substr(0, scope_pos);
+
+					for (const auto& param_name : currentTemplateParamNames()) {
+						std::string_view param_sv = StringTable::getStringView(param_name);
+						// Check both as standalone identifier AND as substring
+						// BUT only check substring if the base_part contains underscores (mangled names)
+						// This prevents false positives where common substrings match accidentally
+						bool contains_param = matches_identifier(base_part, param_sv);
+						if (!contains_param && base_part.find('_') != std::string_view::npos) {
+							// For mangled names like "remove_reference__Tp", check substring
+							contains_param = base_part.find(param_sv) != std::string_view::npos;
+						}
+						if (contains_param) {
+							arg.is_dependent = true;
+							arg.dependent_name = StringTable::getOrInternStringHandle(check_name);
+							FLASH_LOG_FORMAT(Templates, Trace, "Template argument marked dependent due to qualified identifier with template param: {}", check_name);
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		// Dependent placeholders must be registered with a canonical TypeIndex by
+		// their template-parameter owner before they reach argument classification.
+		if (!arg.is_dependent && !type_node.type_index().is_valid()) {
+			const StringHandle token_name = type_node.token().handle();
+			bool handled_by_target_param = false;
+			if (const TemplateParameterNode* target_param = currentExplicitTemplateArgumentTargetParam(template_args.size());
+				target_param != nullptr && target_param->nameHandle() == token_name) {
+				handled_by_target_param = true;
+				if (target_param->kind() == TemplateParameterKind::NonType) {
+					TypeCategory non_type_category = target_param->has_type() ? target_param->type_specifier_node().type() : TypeCategory::Int;
+					bool was_pack = arg.is_pack;
+					arg = TemplateTypeArg::makeDependentValue(token_name, non_type_category);
+					arg.is_pack = was_pack;
+					FLASH_LOG(Templates, Trace, "Registered target non-type template parameter as dependent template argument");
+				} else {
+					const TypeCategory recovered_type_category = target_param->kind() == TemplateParameterKind::Template ? TypeCategory::Template : TypeCategory::UserDefined;
+					TypeIndex recovered_type_index = target_param->registered_type_index();
+					if (!recovered_type_index.is_valid()) {
+						if (const TypeInfo* target_type_info = findTypeByName(token_name)) {
+							recovered_type_index = target_type_info->type_index_.withCategory(recovered_type_category);
+						} else {
+							TypeInfo& type_info = add_template_param_type(token_name, recovered_type_category, 0);
+							type_info.placeholder_kind_ = DependentPlaceholderKind::DependentArgs;
+							recovered_type_index = type_info.type_index_.withCategory(recovered_type_category);
+						}
+					}
+					type_node.set_type_index(recovered_type_index);
+					arg.type_index = recovered_type_index;
+					arg.is_dependent = true;
+					arg.dependent_name = token_name;
+					FLASH_LOG(Templates, Trace, "Registered target type template parameter as dependent template argument");
+				}
+			}
+			if (!handled_by_target_param) {
+				const auto& current_param_names = currentTemplateParamNames();
+				bool is_current_template_param = std::any_of(current_param_names.begin(), current_param_names.end(), [token_name](StringHandle param_name) {
+						return param_name == token_name;
+					});
+				if (is_current_template_param) {
+					auto param_kind = currentTemplateParamKind(token_name);
+					if (param_kind.has_value() && *param_kind == TemplateParameterKind::NonType) {
+						TypeCategory non_type_category = currentTemplateParamNonTypeCategory(token_name).value_or(TypeCategory::Int);
+						bool was_pack = arg.is_pack;
+						arg = TemplateTypeArg::makeDependentValue(token_name, non_type_category);
+						arg.is_pack = was_pack;
+						FLASH_LOG(Templates, Trace, "Registered missing dependent non-type template argument");
+					} else {
+						TypeInfo& type_info = add_template_param_type(token_name, TypeCategory::UserDefined, 0);
+						type_info.placeholder_kind_ = DependentPlaceholderKind::DependentArgs;
+						type_node.set_type_index(type_info.type_index_.withCategory(TypeCategory::UserDefined));
+						arg.type_index = type_node.type_index();
+						arg.is_dependent = true;
+						arg.dependent_name = token_name;
+						FLASH_LOG(Templates, Trace, "Registered missing dependent placeholder TypeIndex for template argument");
+					}
+				}
+				else if (findTypeByName(token_name) == nullptr) {
+					auto [simple_identifier_kind, prebuilt_arg] = classifyExplicitSimpleTemplateArgName(token_name);
+					if (simple_identifier_kind == ExplicitSimpleTemplateArgKind::ValueLike) {
+						bool was_pack = arg.is_pack;
+						if (prebuilt_arg.has_value() && prebuilt_arg->is_value) {
+							arg = *prebuilt_arg;
+						} else {
+							TypeCategory non_type_category = dependentIdentifierValueCategory(token_name).value_or(TypeCategory::Int);
+							arg = TemplateTypeArg::makeDependentValue(token_name, non_type_category);
+						}
+						arg.is_pack = was_pack;
+						FLASH_LOG(Templates, Trace, "Recovered unresolved template argument as value-like identifier");
+					} else if (parsing_template_depth_ > 0 || !struct_parsing_context_stack_.empty()) {
+						arg.type_index = nativeTypeIndex(TypeCategory::UserDefined);
+						arg.is_value = false;
+						arg.is_dependent = true;
+						arg.dependent_name = token_name;
+						FLASH_LOG(Templates, Trace, "Recovered unresolved template argument as dependent type identifier");
+					} else {
+						restore_token_position(saved_pos);
+						last_failed_template_arg_parse_handle_ = saved_pos;
+						return ExplicitTemplateArgParseStep::Failed;
+					}
+				}
+				else {
+					const TypeInfo* known_type_info = findTypeByName(token_name);
+					if (known_type_info != nullptr && (known_type_info->isDependentPlaceholder() || known_type_info->is_incomplete_instantiation_)) {
+						TypeIndex recovered_type_index = known_type_info->type_index_.withCategory(TypeCategory::UserDefined);
+						type_node.set_type_index(recovered_type_index);
+						arg.type_index = recovered_type_index;
+						arg.is_dependent = true;
+						arg.dependent_name = token_name;
+						FLASH_LOG(Templates, Trace, "Reattached known dependent placeholder TypeIndex for template argument");
+					} else if (parsing_template_depth_ > 0 || !struct_parsing_context_stack_.empty()) {
+						arg.type_index = nativeTypeIndex(TypeCategory::UserDefined);
+						arg.is_value = false;
+						arg.is_dependent = true;
+						arg.dependent_name = token_name;
+						FLASH_LOG(Templates, Trace, "Recovered known-name template argument as dependent type identifier");
+					} else {
+						throw InternalError("Unregistered dependent placeholder type reached template argument classification");
+					}
+				}
+			}
+		}
+	}
+
+	// Also check Struct types - if this is a template class that was parsed with dependent arguments,
+	// the instantiation was skipped and we got back the primary template type
+	// In a template body, if the struct is a registered template and we're using template params, it's dependent
+	// BUT: If this is a template template argument (passing a template class as an argument), it's NOT dependent
+	// even if we're in a template body. A template class like HasType used as a template argument is concrete.
+	if (!arg.is_dependent &&
+		type_node.category() == TypeCategory::Struct &&
+		parsing_template_depth_ > 0 &&
+		template_instantiation_mode_ != TemplateInstantiationMode::SoftProbe) {
+		TypeIndex idx = type_node.type_index();
+		if (const TypeInfo* type_info = tryGetTypeInfo(idx)) {
+			std::string_view type_name = StringTable::getStringView(type_info->name());
+			// Check if this is a template primary (not an instantiation which would have underscores)
+			TemplateNameLookupRequest primary_lookup_request =
+				buildTemplateNameLookupRequest(
+					StringTable::getOrInternStringHandle(type_name),
+					TemplateNameLookupKind::Ordinary,
+					false);
+			TemplateNameLookupResult primary_lookup = gTemplateRegistry.lookupTemplateName(primary_lookup_request);
+			auto template_opt = primary_lookup.firstDeclarationOfKind(TemplateDeclarationKind::ClassTemplate);
+			if (template_opt.has_value() && template_opt->is<TemplateClassDeclarationNode>()) {
+				// This struct type is a template primary
+				// Check if type_name contains any current template parameters
+				// If not, it's a concrete template class being used as a template template argument
+				bool contains_template_param = false;
+				for (const auto& param_name : currentTemplateParamNames()) {
+					if (type_name == param_name) {
+						contains_template_param = true;
+						break;
+					}
+				}
+
+				// Only mark as dependent if the type name itself is a template parameter
+				// A template class like HasType being used as an argument is NOT dependent
+				if (contains_template_param) {
+					FLASH_LOG_FORMAT(Templates, Trace, "Template argument {} is primary template matching template param - marking as dependent", type_name);
+					arg.is_dependent = true;
+					arg.dependent_name = StringTable::getOrInternStringHandle(type_name);
+				} else {
+					FLASH_LOG_FORMAT(Templates, Trace, "Template argument {} is a concrete template class (used as template template arg) - NOT dependent", type_name);
+				}
+			}
+		}
+	}
+
+	template_args.push_back(arg);
+	if (out_type_nodes) {
+		out_type_nodes->push_back(type_ast_node);
+	}
+
+	// Check for ',' or '>'
+	if (peek().is_eof()) {
+		FLASH_LOG(Parser, Error, "parse_explicit_template_arguments unexpected end of tokens");
+		restore_token_position(saved_pos);
+		last_failed_template_arg_parse_handle_ = saved_pos;
+		return ExplicitTemplateArgParseStep::Failed;
+	}
+
+	FLASH_LOG_FORMAT(Parser, Debug, "After adding type argument, peek_token={}", std::string(peek_info().value()));
+
+	// Phase 5: Handle >> token splitting for nested templates
+	// C++20 maximal munch: Foo<Bar<int>> should parse as Foo<Bar<int> >
+	if (peek() == ">>"_tok) {
+		FLASH_LOG(Parser, Debug, "Encountered >> token, splitting for nested template");
+		split_right_shift_token();
+	}
+
+	if (peek() == ">"_tok) {
+		advance(); // consume '>'
+		return ExplicitTemplateArgParseStep::Done;
+	}
+
+	if (peek() == ","_tok) {
+		advance(); // consume ','
+		return ExplicitTemplateArgParseStep::Continue;
+	}
+
+	// Unexpected token
+	FLASH_LOG(Parser, Debug, "parse_explicit_template_arguments unexpected token: '", peek_info().value(), "' (might be comparison operator)");
+	restore_token_position(saved_pos);
+	last_failed_template_arg_parse_handle_ = saved_pos;
+	return ExplicitTemplateArgParseStep::Failed;
+}
+
+Parser::ExplicitTemplateArgParseStep Parser::tryParseExplicitTemplateArgumentVariableTemplateValue(
+	TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes, SaveHandle arg_saved_pos) {
+	if (!explicitTemplateArgumentSourceNamesVariableTemplate() || currentExplicitTemplateArgumentRejectsValueLike(template_args.size())) {
+		return ExplicitTemplateArgParseStep::NotMatched;
+	}
+	auto value_expr_result = parse_expression(2, ExpressionContext::TemplateTypeArg);
+	if (!value_expr_result.is_error() && value_expr_result.node().has_value()) {
+		if (peek() == ">>"_tok) {
+			split_right_shift_token();
+		}
+		if (!peek().is_eof() && (peek() == ","_tok || peek() == ">"_tok || peek() == "..."_tok)) {
+			const ExpressionNode& value_expr = value_expr_result.node()->as<ExpressionNode>();
+			StringHandle dependent_name;
+			if (const auto* id = std::get_if<IdentifierNode>(&value_expr)) {
+				dependent_name = StringTable::getOrInternStringHandle(id->name());
+			} else if (const auto* qual_id = std::get_if<QualifiedIdentifierNode>(&value_expr)) {
+				dependent_name = gNamespaceRegistry.buildQualifiedIdentifier(qual_id->namespace_handle(), qual_id->nameHandle());
+			}
+			TemplateTypeArg dependent_arg = TemplateTypeArg::makeDependentValue(
+				dependent_name,
+				dependentExpressionValueCategory(
+					value_expr,
+					dependent_name.isValid() ? std::optional<StringHandle>(dependent_name) : std::nullopt),
+				0,
+				*value_expr_result.node());
+			if (peek() == "..."_tok) {
+				advance();
+				dependent_arg.is_pack = true;
+			}
+			template_args.push_back(dependent_arg);
+			if (out_type_nodes) {
+				out_type_nodes->push_back(*value_expr_result.node());
+			}
+			if (peek() == ">"_tok) {
+				discard_saved_token(arg_saved_pos);
+				advance();
+				return ExplicitTemplateArgParseStep::Done;
+			}
+			if (peek() == ","_tok) {
+				discard_saved_token(arg_saved_pos);
+				advance();
+				return ExplicitTemplateArgParseStep::Continue;
+			}
+		}
+	}
+	restore_token_position(arg_saved_pos);
+	return ExplicitTemplateArgParseStep::NotMatched;
+}
+
+std::optional<TemplateArgumentVector> Parser::parse_explicit_template_arguments(TemplateAstNodeVector* out_type_nodes) {
+	// Recursion depth guard to prevent stack overflow on deeply nested template arguments.
+	static int template_arg_recursion_depth = 0;
+	constexpr int MAX_TEMPLATE_ARG_RECURSION_DEPTH = 20;
+	struct TemplateArgRecursionGuard {
+		int& depth;
+		TemplateArgRecursionGuard(int& d) : depth(d) { ++depth; }
+		~TemplateArgRecursionGuard() { --depth; }
+	} guard(template_arg_recursion_depth);
+	if (template_arg_recursion_depth > MAX_TEMPLATE_ARG_RECURSION_DEPTH) {
+		FLASH_LOG_FORMAT(Templates, Error, "Hit MAX_TEMPLATE_ARG_RECURSION_DEPTH limit ({}) in parse_explicit_template_arguments", MAX_TEMPLATE_ARG_RECURSION_DEPTH);
+		return std::nullopt;
+	}
+	FLASH_LOG_FORMAT(Templates, Debug, "parse_explicit_template_arguments called, sfinae_probe={}",
+		template_instantiation_mode_ == TemplateInstantiationMode::SoftProbe);
+	// Template arguments are not a C++20 implied-`typename` context.
+	FlashCpp::ScopedState implicit_typename_guard(parsing_implicit_typename_context_);
+	parsing_implicit_typename_context_ = false;
+	auto saved_pos = save_token_position();
+	if (peek() != "<"_tok) {
+		return std::nullopt;
+	}
+	if (saved_pos == last_failed_template_arg_parse_handle_) {
+		return std::nullopt;
+	}
+	advance(); // consume '<'
+	last_failed_template_arg_parse_handle_ = SIZE_MAX;
+	TemplateArgumentVector template_args;
+	if (peek() == ">"_tok) {
+		advance();
+		discard_saved_token(saved_pos);
+		return template_args;
+	}
+	if (peek() == ">>"_tok) {
+		FLASH_LOG(Parser, Debug, "Empty template argument list with >> token, splitting");
+		split_right_shift_token();
+		if (peek() == ">"_tok) {
+			advance();
+			discard_saved_token(saved_pos);
+			return template_args;
+		}
+	}
 	while (true) {
-		// Save position in case type parsing fails
 		SaveHandle arg_saved_pos = save_token_position();
 		StringHandle dependent_member_probe = extractDependentMemberProbeFromCurrentTemplateArg();
-
-		const PublishedTemplateTemplateArgumentParseResult published_template_result =
-			tryParsePublishedTemplateTemplateArgument(template_args, out_type_nodes);
+		const PublishedTemplateTemplateArgumentParseResult published_template_result = tryParsePublishedTemplateTemplateArgument(template_args, out_type_nodes);
 		if (published_template_result == PublishedTemplateTemplateArgumentParseResult::Continue) {
 			discard_saved_token(arg_saved_pos);
 			continue;
@@ -1882,2105 +3800,67 @@ std::optional<TemplateArgumentVector> Parser::parse_explicit_template_arguments(
 			return std::nullopt;
 		}
 		if (peek().is_identifier()) {
-			const Token identifier_token = current_token_;
-			const StringHandle identifier_handle = identifier_token.handle();
-			SaveHandle identifier_saved_pos = save_token_position();
-			advance();
-
-			if (peek() == "..."_tok) {
-				const auto pack_substitution_it = std::ranges::find_if(
-					template_param_substitutions_,
-					[identifier_handle](const TemplateParamSubstitution& substitution) {
-						return substitution.is_pack &&
-							   substitution.param_name == identifier_handle &&
-							   std::ranges::none_of(
-								   substitution.pack_args,
-								   [](const TemplateTypeArg& arg) {
-									   return arg.is_value;
-								   });
-					});
-				if (pack_substitution_it != template_param_substitutions_.end()) {
-					advance();
-					FLASH_LOG_FORMAT(
-						Templates,
-						Debug,
-						"Expanding template type parameter pack '{}' into {} template argument(s)",
-						identifier_token.value(),
-						pack_substitution_it->pack_args.size());
-					for (const TemplateTypeArg& pack_arg : pack_substitution_it->pack_args) {
-						TemplateTypeArg expanded_arg = pack_arg;
-						expanded_arg.is_pack = false;
-						template_args.push_back(expanded_arg);
-						if (out_type_nodes) {
-							out_type_nodes->push_back(emplace_node<TypeSpecifierNode>(
-								makeTypeSpecifierFromTemplateTypeArg(
-									expanded_arg,
-									identifier_token)));
-						}
-					}
-					discard_saved_token(identifier_saved_pos);
-					discard_saved_token(arg_saved_pos);
-					if (peek() == ">>"_tok) {
-						split_right_shift_token();
-					}
-					if (peek() == ">"_tok) {
-						advance();
-						break;
-					}
-					if (peek() == ","_tok) {
-						advance();
-						continue;
-					}
-					restore_token_position(saved_pos);
-					last_failed_template_arg_parse_handle_ = saved_pos;
-					return std::nullopt;
-				}
+			const ExplicitTemplateArgParseStep identifier_step = parseExplicitTemplateArgumentIdentifier(
+				template_args, out_type_nodes, saved_pos, arg_saved_pos, dependent_member_probe);
+			if (identifier_step == ExplicitTemplateArgParseStep::Continue) {
+				continue;
 			}
-
-			if (peek() == "<"_tok) {
-				TemplateNameLookupRequest alias_lookup_request =
-					buildTemplateNameLookupRequest(
-						identifier_handle,
-						TemplateNameLookupKind::Ordinary,
-						false);
-				TemplateNameLookupResult alias_lookup =
-					gTemplateRegistry.lookupTemplateName(alias_lookup_request);
-				auto alias_opt = alias_lookup.firstDeclarationOfKind(
-					TemplateDeclarationKind::AliasTemplate);
-				if (alias_opt.has_value()) {
-					const TemplateAliasNode& alias_node = alias_opt->as<TemplateAliasNode>();
-					TypeCategory target_type = canonicalAliasTargetCategory(alias_node);
-					if (target_type == TypeCategory::Void) {
-						auto alias_args_opt = parse_explicit_template_arguments(
-							alias_node.template_parameters(),
-							static_cast<std::vector<ASTNode>*>(nullptr));
-						if (alias_args_opt.has_value()) {
-							TemplateTypeArg alias_arg;
-							alias_arg.setType(target_type);
-							alias_arg.is_dependent = false;
-							for (const TemplateTypeArg& alias_inner_arg : *alias_args_opt) {
-								if (alias_inner_arg.dependent_name.isValid() &&
-									StringTable::getStringView(alias_inner_arg.dependent_name).find("::") != std::string_view::npos) {
-									alias_arg.dependent_name = alias_inner_arg.dependent_name;
-									break;
-								}
-								if (const TypeInfo* alias_inner_type = tryGetTypeInfo(alias_inner_arg.type_index)) {
-									std::string_view alias_inner_name = StringTable::getStringView(alias_inner_type->name());
-									if (alias_inner_name.find("::") != std::string_view::npos) {
-										alias_arg.dependent_name = StringTable::getOrInternStringHandle(alias_inner_name);
-										break;
-									}
-								}
-							}
-							if (!alias_arg.dependent_name.isValid()) {
-								alias_arg.dependent_name = dependent_member_probe;
-							}
-
-							if (peek() == "..."_tok) {
-								advance();
-								alias_arg.is_pack = true;
-								FLASH_LOG(Templates, Trace, "Marked alias template argument as pack expansion");
-							}
-
-							template_args.push_back(alias_arg);
-							discard_saved_token(identifier_saved_pos);
-							discard_saved_token(arg_saved_pos);
-
-							if (peek() == ">>"_tok) {
-								split_right_shift_token();
-							}
-							if (peek() == ">"_tok) {
-								advance();
-								break;
-							}
-							if (peek() == ","_tok) {
-								advance();
-								continue;
-							}
-
-							FLASH_LOG(Parser, Debug, "parse_explicit_template_arguments unexpected token after alias template argument");
-							restore_token_position(saved_pos);
-							last_failed_template_arg_parse_handle_ = saved_pos;
-							return std::nullopt;
-						}
-					}
-				}
-
-				restore_token_position(identifier_saved_pos);
+			if (identifier_step == ExplicitTemplateArgParseStep::Done) {
+				break;
 			}
-
-			if (peek() == ">>"_tok) {
-				split_right_shift_token();
-			}
-
-			bool is_pack_expansion = false;
-			if (peek() == "..."_tok) {
-				advance();
-				is_pack_expansion = true;
-				if (peek() == ">>"_tok) {
-					split_right_shift_token();
-				}
-			}
-
-			if (peek() == ">"_tok || peek() == ","_tok) {
-				if (parsing_alias_type_id_ &&
-					(gTemplateRegistry.lookup_alias_template(identifier_handle).has_value() ||
-					 gTemplateRegistry.lookupTemplate(identifier_handle).has_value() ||
-					 gTemplateRegistry.isClassTemplate(identifier_handle) ||
-					 (currentTemplateParamKind(identifier_handle).has_value() &&
-					  *currentTemplateParamKind(identifier_handle) == TemplateParameterKind::Template))) {
-					TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(identifier_handle);
-					template_arg.is_pack = is_pack_expansion;
-					template_args.push_back(template_arg);
-					if (out_type_nodes) {
-						out_type_nodes->push_back(ASTNode::emplace_node<ExpressionNode>(IdentifierNode(identifier_token)));
-					}
-					discard_saved_token(identifier_saved_pos);
-					discard_saved_token(arg_saved_pos);
-
-					if (peek() == ">"_tok) {
-						advance();
-						break;
-					}
-
-					advance();
-					continue;
-				}
-
-				auto [simple_identifier_kind, prebuilt_arg] = classifySimpleTemplateArgName(identifier_handle);
-				if (simple_identifier_kind == SimpleTemplateArgKind::ValueLike &&
-					!currentArgRejectsValueLikeParsing()) {
-					// Use the concrete arg returned by the classify call (avoids a second loop over
-					// template_param_substitutions_). Fall back to a dependent-value placeholder when
-					// no concrete substitution was found yet (deferred template-body parse context).
-					TemplateTypeArg simple_arg = prebuilt_arg.value_or(
-						TemplateTypeArg::makeDependentValue(
-							identifier_handle,
-							dependentExpressionValueCategory(
-								ExpressionNode(IdentifierNode(identifier_token)),
-								identifier_handle),
-							0,
-							ASTNode::emplace_node<ExpressionNode>(IdentifierNode(identifier_token))));
-
-					simple_arg.is_pack = is_pack_expansion;
-					template_args.push_back(simple_arg);
-					if (out_type_nodes) {
-						out_type_nodes->push_back(ASTNode::emplace_node<ExpressionNode>(IdentifierNode(identifier_token)));
-					}
-					discard_saved_token(identifier_saved_pos);
-					discard_saved_token(arg_saved_pos);
-
-					if (peek() == ">"_tok) {
-						advance();
-						break;
-					}
-
-					advance();
-					continue;
-				}
-			}
-
-			restore_token_position(identifier_saved_pos);
-		}
-
-		// First, try to parse an expression (for non-type template parameters)
-		// Use parse_expression with ExpressionContext::TemplateTypeArg to handle
-		// member access expressions like is_int<T>::value and complex expressions
-		// like T::value || my_or<Rest...>::value
-		// Precedence 2 allows all binary operators except comma (precedence 1)
-		// The TemplateTypeArg context ensures we stop at '>' and ',' delimiters
-		if (!currentArgRejectsValueLikeParsing()) {
-			auto expr_result = parse_expression(2, ExpressionContext::TemplateTypeArg);
-			if (!expr_result.is_error() && expr_result.node().has_value()) {
-			// Successfully parsed an expression - check if it's a boolean or numeric literal
-			const ExpressionNode& expr = expr_result.node()->as<ExpressionNode>();
-
-			// Handle boolean literals (true/false)
-			if (std::holds_alternative<BoolLiteralNode>(expr)) {
-				const BoolLiteralNode& lit = std::get<BoolLiteralNode>(expr);
-				TemplateTypeArg bool_arg(lit.value() ? 1 : 0, TypeCategory::Bool);
-
-				// Check for pack expansion (...)
-				if (peek() == "..."_tok) {
-					advance(); // consume '...'
-					bool_arg.is_pack = true;
-					FLASH_LOG(Templates, Trace, "Marked boolean literal as pack expansion");
-				}
-
-				template_args.push_back(bool_arg);
-				if (out_type_nodes && expr_result.node().has_value()) {
-					out_type_nodes->push_back(*expr_result.node());
-				}
-				discard_saved_token(arg_saved_pos);
-
-				// Check for ',' or '>' after the boolean literal (or after pack expansion)
-				if (peek().is_eof()) {
-					restore_token_position(saved_pos);
-					last_failed_template_arg_parse_handle_ = saved_pos;
-					return std::nullopt;
-				}
-
-				// Phase 5: Handle >> token splitting for nested templates
-				if (peek() == ">>"_tok) {
-					split_right_shift_token();
-				}
-
-				if (peek() == ">"_tok) {
-					advance(); // consume '>'
-					break;
-				}
-
-				if (peek() == ","_tok) {
-					advance(); // consume ','
-					continue;
-				}
-
-				// Unexpected token after boolean literal
-				FLASH_LOG(Parser, Debug, "parse_explicit_template_arguments unexpected token after boolean literal");
-				restore_token_position(saved_pos);
-				last_failed_template_arg_parse_handle_ = saved_pos;
+			if (identifier_step == ExplicitTemplateArgParseStep::Failed) {
 				return std::nullopt;
 			}
-
-			// Handle numeric literals
-			if (std::holds_alternative<NumericLiteralNode>(expr)) {
-				const NumericLiteralNode& lit = std::get<NumericLiteralNode>(expr);
-				const auto& val = lit.value();
-				TypeCategory literal_type = lit.type();	// Get the type of the literal (bool, int, etc.)
-				TemplateTypeArg num_arg;
-				if (const auto* ull_val = std::get_if<unsigned long long>(&val)) {
-					num_arg = TemplateTypeArg(static_cast<int64_t>(*ull_val), literal_type);
-					if (literal_type == TypeCategory::Nullptr) {
-						num_arg.setValueIdentity(FlashCpp::NonTypeValueIdentity::makeNullptr(nativeTypeIndex(TypeCategory::Nullptr)));
-					}
-					discard_saved_token(arg_saved_pos);
-					// Successfully parsed a non-type template argument, continue to check for ',' or '>' or '...'
-				} else if (const auto* d_val = std::get_if<double>(&val)) {
-					num_arg = TemplateTypeArg(static_cast<int64_t>(*d_val), literal_type);
-					discard_saved_token(arg_saved_pos);
-					// Successfully parsed a non-type template argument, continue to check for ',' or '>' or '...'
-				} else {
-					FLASH_LOG(Parser, Error, "Unsupported numeric literal type");
-					restore_token_position(saved_pos);
-					last_failed_template_arg_parse_handle_ = saved_pos;
-					return std::nullopt;
-				}
-
-				// Check for pack expansion (...)
-				if (peek() == "..."_tok) {
-					advance(); // consume '...'
-					num_arg.is_pack = true;
-					FLASH_LOG(Templates, Trace, "Marked numeric literal as pack expansion");
-				}
-
-				template_args.push_back(num_arg);
-				if (out_type_nodes && expr_result.node().has_value()) {
-					out_type_nodes->push_back(*expr_result.node());
-				}
-
-				// Check for ',' or '>' after the numeric literal (or after pack expansion)
-				if (peek().is_eof()) {
-					restore_token_position(saved_pos);
-					last_failed_template_arg_parse_handle_ = saved_pos;
-					return std::nullopt;
-				}
-
-				// Phase 5: Handle >> token splitting for nested templates
-				if (peek() == ">>"_tok) {
-					split_right_shift_token();
-				}
-
-				if (peek() == ">"_tok) {
-					advance(); // consume '>'
-					break;
-				}
-
-				if (peek() == ","_tok) {
-					advance(); // consume ','
-					continue;
-				}
-
-				// Unexpected token after numeric literal
-				FLASH_LOG(Parser, Debug, "parse_explicit_template_arguments unexpected token after numeric literal: '",
-						  peek_info().value(), "' (might be comparison operator)");
-				restore_token_position(saved_pos);
-				last_failed_template_arg_parse_handle_ = saved_pos;
+		}
+		const TemplateParameterNode* target_param = currentExplicitTemplateArgumentTargetParam(template_args.size());
+		if (target_param == nullptr || target_param->kind() == TemplateParameterKind::NonType) {
+			const ExplicitTemplateArgParseStep expression_step = parseExplicitTemplateArgumentExpression(template_args, out_type_nodes, saved_pos, arg_saved_pos);
+			if (expression_step == ExplicitTemplateArgParseStep::Continue) {
+				continue;
+			}
+			if (expression_step == ExplicitTemplateArgParseStep::Done) {
+				break;
+			}
+			if (expression_step == ExplicitTemplateArgParseStep::Failed) {
 				return std::nullopt;
 			}
-
-			// Expression is not a numeric literal - try to evaluate it as a constant expression
-			// This handles cases like is_int<T>::value where the expression needs evaluation
-			// Always attempt constant evaluation first. Non-dependent expressions such as
-			// pointer/function-pointer NTTPs in explicit specializations must materialize to
-			// concrete identities even when parsed inside template declarations. Dependent
-			// expressions naturally fall through when evaluation fails.
-			bool should_try_constant_eval =
-				!expressionHasUnsubstitutedDependency(
-					expressionHasUnsubstitutedDependency,
-					*expr_result.node());
-			if (should_try_constant_eval) {
-				FLASH_LOG(
-					Templates,
-					Debug,
-					"Trying to evaluate non-literal expression as constant (sfinae_probe=",
-					template_instantiation_mode_ == TemplateInstantiationMode::SoftProbe,
-					", parsing_template_body=",
-					parsing_template_depth_ > 0,
-					")");
-				auto const_value = tryEvaluateConstantExpression(*expr_result.node(), ConstantEvaluationMode::Speculative);
-				if (const_value.has_value()) {
-					// Successfully evaluated as a constant expression.
-					// Preserve full typed NTTP identity (pointer/reference/member/nullptr/etc)
-					// instead of collapsing to raw integral payload.
-					TemplateTypeArg const_arg = TemplateTypeArg::makeValueIdentity(const_value->identity);
-
-					// Check for pack expansion (...)
-					if (peek() == "..."_tok) {
-						advance(); // consume '...'
-						const_arg.is_pack = true;
-						FLASH_LOG(Templates, Trace, "Marked constant expression as pack expansion");
-					}
-
-					template_args.push_back(const_arg);
-					if (out_type_nodes && expr_result.node().has_value()) {
-						out_type_nodes->push_back(*expr_result.node());
-					}
-					discard_saved_token(arg_saved_pos);
-
-					// Check for ',' or '>' after the expression (or after pack expansion)
-					if (peek().is_eof()) {
-						restore_token_position(saved_pos);
-						last_failed_template_arg_parse_handle_ = saved_pos;
-						return std::nullopt;
-					}
-
-					// Phase 5: Handle >> token splitting for nested templates
-					if (peek() == ">>"_tok) {
-						split_right_shift_token();
-					}
-
-					if (peek() == ">"_tok) {
-						advance(); // consume '>'
-						break;
-					}
-
-					if (peek() == ","_tok) {
-						advance(); // consume ','
-						continue;
-					}
-
-					// Unexpected token after expression
-					FLASH_LOG(Parser, Debug, "parse_explicit_template_arguments unexpected token after constant expression");
-					restore_token_position(saved_pos);
-					last_failed_template_arg_parse_handle_ = saved_pos;
-					return std::nullopt;
-				}
-
-				// Constant evaluation failed - check if this is a noexcept or similar expression
-				// that should be accepted as a dependent template argument.
-				// NoexceptExprNode, SizeofExprNode, AlignofExprNode, and TypeTraitExprNode are
-				// compile-time expressions that may contain dependent expressions.
-				// QualifiedIdentifierNode represents patterns like is_same<T, int>::value where
-				// the expression is a static member access that depends on template parameters.
-				// If the next token is a valid delimiter, accept the expression as dependent.
-				auto isDependentCompileTimeExpr = [&](const ExpressionNode& candidate) {
-					return std::holds_alternative<NoexceptExprNode>(candidate) ||
-						   std::holds_alternative<SizeofExprNode>(candidate) ||
-						   std::holds_alternative<SizeofPackNode>(candidate) ||
-						   std::holds_alternative<AlignofExprNode>(candidate) ||
-						   std::holds_alternative<OffsetofExprNode>(candidate) ||
-						   std::holds_alternative<TypeTraitExprNode>(candidate) ||
-						   std::holds_alternative<MemberAccessNode>(candidate) ||
-						   std::holds_alternative<QualifiedIdentifierNode>(candidate) ||
-						   std::holds_alternative<BinaryOperatorNode>(candidate) ||
-						   std::holds_alternative<TernaryOperatorNode>(candidate) ||
-						   std::holds_alternative<UnaryOperatorNode>(candidate) ||
-						   std::holds_alternative<StaticCastNode>(candidate) ||
-						   std::holds_alternative<CallExprNode>(candidate) ||
-						   std::holds_alternative<ConstructorCallNode>(candidate) ||
-						   std::holds_alternative<FoldExpressionNode>(candidate) ||
-						   std::holds_alternative<PackExpansionExprNode>(candidate);
-				};
-				bool is_compile_time_expr = isDependentCompileTimeExpr(expr);
-
-				if (is_compile_time_expr && !peek().is_eof()) {
-					// Handle >> token splitting for nested templates
-					if (peek() == ">>"_tok) {
-						split_right_shift_token();
-					}
-
-					// Before accepting as dependent, check if a QualifiedIdentifierNode is actually
-					// a concrete type (e.g. std::ratio<1,2> which was already instantiated during
-					// expression parsing). Concrete types should fall through to type parsing,
-					// not be marked as dependent compile-time expressions.
-					bool is_concrete_qualified_type = false;
-					if (std::holds_alternative<QualifiedIdentifierNode>(expr) &&
-						(peek() == ">"_tok || peek() == ","_tok)) {
-						const auto& qi = std::get<QualifiedIdentifierNode>(expr);
-						std::string_view qname = buildQualifiedNameFromHandle(qi.namespace_handle(), qi.name());
-						const bool variable_template_expression =
-							qi.has_template_arguments() && qualifiedIdNamesVariableTemplate(qi);
-						auto type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(qname));
-						if (!variable_template_expression &&
-							type_it != getTypesByNameMap().end() &&
-							type_it->second != nullptr &&
-							(type_it->second->isTypeAlias() ||
-							 type_it->second->getStructInfo() != nullptr ||
-							 type_it->second->getEnumInfo() != nullptr ||
-							 type_it->second->isTemplateInstantiation() ||
-							 type_it->second->isDependentMemberType())) {
-							FLASH_LOG(Templates, Trace, "QualifiedIdentifierNode '", qname,
-									  "' is a concrete type, falling through to type parsing");
-							is_concrete_qualified_type = true;
-							restore_token_position(arg_saved_pos);
-						}
-						if (!is_concrete_qualified_type && qi.has_template_arguments()) {
-							bool names_alias_template = false;
-							if (gTemplateRegistry.lookup_alias_template(qname).has_value()) {
-								names_alias_template = true;
-							} else if (const size_t scope_pos = qname.rfind("::");
-									   scope_pos != std::string_view::npos) {
-								const std::string_view owner_name = qname.substr(0, scope_pos);
-								const std::string_view member_name = qname.substr(scope_pos + 2);
-								std::string_view inherited_member_template_name;
-								if (!member_name.empty()) {
-									inherited_member_template_name =
-										lookup_inherited_member_template_name(
-											StringTable::getOrInternStringHandle(owner_name),
-											StringTable::getOrInternStringHandle(member_name),
-											0);
-								}
-								if (!inherited_member_template_name.empty() &&
-									gTemplateRegistry.lookup_alias_template(
-										inherited_member_template_name)
-										.has_value()) {
-									names_alias_template = true;
-								}
-							}
-							if (!names_alias_template &&
-								gTemplateRegistry.lookup_alias_template(qi.nameHandle()).has_value()) {
-								names_alias_template = true;
-							}
-							if (names_alias_template) {
-								FLASH_LOG(Templates, Trace, "QualifiedIdentifierNode '", qname,
-										  "' names an alias template, falling through to type parsing");
-								is_concrete_qualified_type = true;
-								restore_token_position(arg_saved_pos);
-							}
-						}
-					}
-
-					if (!is_concrete_qualified_type &&
-						!currentArgRejectsValueLikeParsing() &&
-						(peek() == ">"_tok || peek() == ","_tok || peek() == "..."_tok)) {
-						FLASH_LOG(Templates, Trace, "Accepting dependent compile-time expression as template argument");
-						// Create a dependent template argument
-						auto makeDependentCompileTimeArg = [&](StringHandle dependent_name, std::optional<ASTNode> dep_expr) {
-							TypeCategory value_category = dependentExpressionValueCategory(
-								expr,
-								dependent_name.isValid()
-								? std::optional<StringHandle>(dependent_name)
-								: std::nullopt);
-							return TemplateTypeArg::makeDependentValue(dependent_name, value_category, 0, std::move(dep_expr));
-						};
-
-						// For compile-time expressions like sizeof(T), alignof(T), store the AST expression
-						// so it can be re-evaluated during template instantiation with concrete arguments.
-						std::optional<ASTNode> stored_expr = std::nullopt;
-						if (std::holds_alternative<IdentifierNode>(expr) ||
-							std::holds_alternative<TemplateParameterReferenceNode>(expr) ||
-							isDependentCompileTimeExpr(expr)) {
-							if (expr_result.node().has_value()) {
-								stored_expr = *expr_result.node();
-							}
-						}
-
-						TemplateTypeArg dependent_arg = makeDependentCompileTimeArg(StringHandle{}, stored_expr);
-						if (std::holds_alternative<IdentifierNode>(expr)) {
-							const auto& id = std::get<IdentifierNode>(expr);
-							dependent_arg = makeDependentCompileTimeArg(
-								StringTable::getOrInternStringHandle(id.name()), std::nullopt);
-						} else if (std::holds_alternative<QualifiedIdentifierNode>(expr)) {
-							const auto& qual_id = std::get<QualifiedIdentifierNode>(expr);
-							dependent_arg = makeDependentCompileTimeArg(
-								gNamespaceRegistry.buildQualifiedIdentifier(
-									qual_id.namespace_handle(),
-									qual_id.nameHandle()),
-								std::nullopt);
-						}
-
-						// Check for pack expansion (...)
-						if (peek() == "..."_tok) {
-							advance(); // consume '...'
-							dependent_arg.is_pack = true;
-							FLASH_LOG(Templates, Trace, "Marked compile-time expression as pack expansion");
-						}
-						template_args.push_back(dependent_arg);
-						if (out_type_nodes && expr_result.node().has_value()) {
-							out_type_nodes->push_back(*expr_result.node());
-						}
-						discard_saved_token(arg_saved_pos);
-
-						// Handle >> token splitting again after pack expansion check
-						if (peek() == ">>"_tok) {
-							split_right_shift_token();
-						}
-
-						if (peek() == ">"_tok) {
-							advance(); // consume '>'
-							break;
-						}
-
-						if (peek() == ","_tok) {
-							advance(); // consume ','
-							continue;
-						}
-					}
-				}
-			} else {
-				FLASH_LOG(Templates, Trace, "Skipping constant expression evaluation (in template body with dependent context)");
-
-				// BUGFIX: Even in a template body, static constexpr members like __g and __d2
-				// in a partial specialization have concrete values and should be evaluated.
-				// Try constant evaluation for simple identifiers that refer to static members.
-				bool evaluated_static_member = false;
-				std::optional<ConstantValue> static_member_value;
-
-				if (std::holds_alternative<IdentifierNode>(expr) && !struct_parsing_context_stack_.empty()) {
-					const auto& id = std::get<IdentifierNode>(expr);
-					StringHandle id_handle = StringTable::getOrInternStringHandle(id.name());
-					const auto& ctx = struct_parsing_context_stack_.back();
-
-					// Check local_struct_info for static constexpr members
-					if (ctx.local_struct_info != nullptr) {
-						for (const auto& static_member : ctx.local_struct_info->static_members) {
-							if (static_member.getName() == id_handle && static_member.initializer.has_value()) {
-								// Try to evaluate the static member's initializer
-								static_member_value = tryEvaluateConstantExpression(*static_member.initializer, ConstantEvaluationMode::Speculative);
-								if (static_member_value.has_value()) {
-									FLASH_LOG(Templates, Trace, "Evaluated static constexpr member '", id.name(),
-											  "' to value ", static_member_value->value);
-									evaluated_static_member = true;
-								}
-								break;
-							}
-						}
-					}
-
-					// Also check struct_node's static_members
-					if (!evaluated_static_member && ctx.struct_node != nullptr) {
-						for (const auto& static_member : ctx.struct_node->static_members()) {
-							if (static_member.name == id_handle && static_member.initializer.has_value()) {
-								static_member_value = tryEvaluateConstantExpression(*static_member.initializer, ConstantEvaluationMode::Speculative);
-								if (static_member_value.has_value()) {
-									FLASH_LOG(Templates, Trace, "Evaluated static constexpr member '", id.name(),
-											  "' (from struct_node) to value ", static_member_value->value);
-									evaluated_static_member = true;
-								}
-								break;
-							}
-						}
-					}
-				}
-
-				if (evaluated_static_member && static_member_value.has_value()) {
-					// Successfully evaluated static member - preserve full typed NTTP identity.
-					TemplateTypeArg const_arg = TemplateTypeArg::makeValueIdentity(static_member_value->identity);
-
-					// Check for pack expansion (...)
-					if (peek() == "..."_tok) {
-						advance();
-						const_arg.is_pack = true;
-					}
-
-					template_args.push_back(const_arg);
-					discard_saved_token(arg_saved_pos);
-
-					// Handle next token
-					if (peek() == ">>"_tok) {
-						split_right_shift_token();
-					}
-					if (peek() == ">"_tok) {
-						advance();
-						break;  // Break from outer while loop
-					}
-					if (peek() == ","_tok) {
-						advance();
-						continue;  // Continue to next template argument
-					}
-				}
-
-				// During template declaration, expressions like is_int<T>::value are dependent
-				// and cannot be evaluated yet. Check if we successfully parsed such an expression
-				// by verifying that the next token is ',' or '>'
-				FLASH_LOG_FORMAT(Templates, Trace, "After parsing expression, peek_token={}",
-								 !peek().is_eof() ? std::string(peek_info().value()) : "N/A");
-
-				// Special case: If we parsed T[N] as an array subscript expression,
-				// this is actually an array type declarator in a specialization pattern,
-				// not an array access. Reparse as a type.
-				bool is_array_subscript = std::holds_alternative<ArraySubscriptNode>(expr);
-				if (is_array_subscript) {
-					FLASH_LOG(Templates, Trace, "Detected array subscript in template arg - reparsing as array type");
-					restore_token_position(arg_saved_pos);
-					// Fall through to type parsing below
-				} else {
-
-					// Special case: If out_type_nodes is provided AND the expression is a simple identifier,
-					// we should fall through to type parsing so identifiers get properly converted to TypeSpecifierNode.
-					// This is needed for deduction guides where template parameters must be TypeSpecifierNode.
-					// However, complex expressions like is_int<T>::value should still be accepted as dependent expressions.
-					//
-					// ALSO: If we parsed a simple identifier followed by '<', we should fall through to type parsing
-					// because this is likely a template type (e.g., enable_if_t<...>), not a value expression.
-					//
-					// ALSO: If followed by '[', this is an array type declarator - must parse as type
-					//
-					// IMPORTANT: If followed by '...', this is pack expansion, NOT a type - accept as dependent expression
-					bool is_simple_identifier = std::holds_alternative<IdentifierNode>(expr) ||
-												std::holds_alternative<TemplateParameterReferenceNode>(expr);
-					SimpleTemplateArgKind simple_identifier_kind = classifySimpleTemplateArg(expr);
-					bool simple_identifier_is_value_like = simple_identifier_kind == SimpleTemplateArgKind::ValueLike;
-					// Keep Unknown identifiers potentially type-like here for compatibility
-					// with existing deduction-guide / type-reparse paths. Bare unknown
-					// identifier NTTPs that are immediately followed by a delimiter are
-					// handled earlier by the direct-identifier fast path above.
-					bool simple_identifier_can_be_type_like = is_simple_identifier && !simple_identifier_is_value_like;
-					[[maybe_unused]] bool is_function_call_expr = CallInfo::tryFrom(expr).has_value();
-					bool followed_by_template_args = peek() == "<"_tok;
-					bool followed_by_array_declarator = peek() == "["_tok;
-					bool followed_by_pack_expansion = peek() == "..."_tok;
-					bool followed_by_reference = !peek().is_eof() && (peek() == "&"_tok || peek() == "&&"_tok);
-					bool followed_by_pointer = peek() == "*"_tok;
-					bool should_try_type_parsing = (out_type_nodes != nullptr && simple_identifier_can_be_type_like &&
-													!followed_by_pack_expansion) ||
-												   (simple_identifier_can_be_type_like && followed_by_template_args) ||
-												   (simple_identifier_can_be_type_like && followed_by_array_declarator) ||
-												   (simple_identifier_can_be_type_like && followed_by_reference) ||
-												   (simple_identifier_can_be_type_like && followed_by_pointer);
-
-					if (!should_try_type_parsing && !peek().is_eof() &&
-						(peek() == ","_tok || peek() == ">"_tok || peek() == ">>"_tok || peek() == "..."_tok)) {
-						// Check if this is actually a concrete type (not a template parameter)
-						// If it's a concrete struct or type alias, we should fall through to type parsing instead
-						bool is_concrete_type = false;
-						if (std::holds_alternative<IdentifierNode>(expr)) {
-							const auto& id = std::get<IdentifierNode>(expr);
-							auto type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(id.name()));
-							if (type_it != getTypesByNameMap().end()) {
-								const TypeInfo* type_info = type_it->second;
-								// Check if it's a concrete struct (has struct_info_)
-								// OR if it's a type alias that resolves to a concrete type
-								// Type aliases have type_index pointing to the underlying type
-								if (type_info->getStructInfo() != nullptr) {
-									is_concrete_type = true;
-									FLASH_LOG(Templates, Trace, "Identifier '", id.name(), "' is a concrete struct type, falling through to type parsing");
-								} else if (const TypeInfo* underlying = tryGetTypeInfo(type_info->type_index_)) {
-									// Check if this is a type alias (type_index points to underlying type)
-									// and the underlying type is concrete (not a template parameter)
-									// A type is concrete if:
-									// 1. It has struct_info_ (it's a defined struct/class), OR
-									// 2. It's not Type::UserDefined (i.e., it's a built-in type like int, bool, float)
-									// Template parameters are stored as Type::UserDefined without struct_info_,
-									// so this check correctly excludes them while accepting concrete types.
-									if (underlying->getStructInfo() != nullptr ||
-										underlying->resolvedType() != TypeCategory::UserDefined) {
-									// It's a type alias to a concrete type (struct or built-in)
-										is_concrete_type = true;
-										FLASH_LOG(Templates, Trace, "Identifier '", id.name(), "' is a type alias to concrete type, falling through to type parsing");
-									}
-								}
-							}
-						} else if (CallInfo::tryFrom(expr).has_value()) {
-							// Call expressions represent a function call expression like test_func<T>()
-							// This is NOT a type - it's a non-type template argument (the result of calling a function)
-							// Previously this code incorrectly treated call expressions with template arguments as a type,
-							// but that was wrong. A function call with template arguments (e.g., test_func<T>()) is still
-							// a function call, not a type. The function returns a value, and that value is used as
-							// the non-type template argument.
-							// DO NOT set is_concrete_type = true here - let it be accepted as a dependent expression.
-							FLASH_LOG(Templates, Trace, "Call expression - treating as function call expression, not a type");
-						} else if (std::holds_alternative<QualifiedIdentifierNode>(expr)) {
-							// QualifiedIdentifierNode can represent a namespace-qualified type like ns::Inner
-							// or a template instantiation like ns::Inner<int> (when the template has already been
-							// instantiated during expression parsing).
-							const auto& qual_id = std::get<QualifiedIdentifierNode>(expr);
-							// Build the qualified name and check if it exists in getTypesByNameMap()
-							std::string_view qualified_name = buildQualifiedNameFromHandle(qual_id.namespace_handle(), qual_id.name());
-							const bool variable_template_expression =
-								qual_id.has_template_arguments() && qualifiedIdNamesVariableTemplate(qual_id);
-							auto type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(qualified_name));
-							if (!variable_template_expression &&
-								type_it != getTypesByNameMap().end()) {
-								const TypeInfo* type_info = type_it->second;
-								if (type_info->getStructInfo() != nullptr) {
-									is_concrete_type = true;
-									FLASH_LOG(Templates, Trace, "QualifiedIdentifierNode '", qualified_name, "' is a concrete type, falling through to type parsing");
-								}
-							}
-							// Keep unresolved qualified-ids value-like by default.
-							// Whether `A::B` is a type-id or a non-type expression is
-							// context-sensitive and must be decided against the target
-							// template-parameter kind instead of template-name heuristics.
-							// Forcing unresolved `A::B` to type-like here regresses
-							// non-type contexts such as ValueSlot<Owner::value>.
-						}
-
-						// If it's a concrete type, restore and let type parsing handle it
-						if (is_concrete_type) {
-							restore_token_position(arg_saved_pos);
-							// Fall through to type parsing below
-						} else {
-							// Check if this is a template parameter that has a type substitution available
-							// This enables variable templates inside function templates to work correctly:
-							// e.g., __is_ratio_v<_R1> where _R1 should be substituted with ratio<1,2>
-							bool substituted_type_param = false;
-							bool substituted_value_param = false;
-							bool substituted_pack = false;
-							bool finished_parsing = false;  // Track if we consumed '>' and should break
-							std::string_view param_name_to_check;
-
-							if (const auto* tparam_ref = std::get_if<TemplateParameterReferenceNode>(&expr)) {
-								param_name_to_check = StringTable::getStringView(tparam_ref->param_name());
-							} else if (const auto* id = std::get_if<IdentifierNode>(&expr)) {
-								param_name_to_check = id->name();
-							}
-
-							if (!param_name_to_check.empty()) {
-								// Check if we have a type substitution for this parameter
-								for (const auto& subst : template_param_substitutions_) {
-									if (subst.param_name != param_name_to_check) {
-										continue;
-									}
-									if (subst.is_pack && peek() == "..."_tok) {
-										advance();
-										FLASH_LOG_FORMAT(
-											Templates,
-											Debug,
-											"Expanding template parameter pack '{}' into {} template argument(s)",
-											param_name_to_check,
-											subst.pack_args.size());
-										for (const TemplateTypeArg& pack_arg : subst.pack_args) {
-											TemplateTypeArg expanded_arg = pack_arg;
-											expanded_arg.is_pack = false;
-											template_args.push_back(std::move(expanded_arg));
-											if (out_type_nodes && expr_result.node().has_value()) {
-												out_type_nodes->push_back(*expr_result.node());
-											}
-										}
-										discard_saved_token(arg_saved_pos);
-										substituted_pack = true;
-										if (peek() == ">>"_tok) {
-											split_right_shift_token();
-										}
-										if (peek() == ">"_tok) {
-											advance();
-											finished_parsing = true;
-										} else if (peek() == ","_tok) {
-											advance();
-										}
-										break;
-									}
-									if (subst.is_type_param) {
-										// Found a type substitution! Use it instead of creating a dependent arg
-										FLASH_LOG(Templates, Trace, "Found type substitution for parameter '",
-												  param_name_to_check, "' -> ", subst.substituted_type.toString());
-
-										TemplateTypeArg substituted_arg = subst.substituted_type;
-
-										// Check for pack expansion (...)
-										if (peek() == "..."_tok) {
-											advance(); // consume '...'
-											substituted_arg.is_pack = true;
-											FLASH_LOG(Templates, Trace, "Marked substituted type as pack expansion");
-										}
-
-										template_args.push_back(substituted_arg);
-										if (out_type_nodes && expr_result.node().has_value()) {
-											out_type_nodes->push_back(*expr_result.node());
-										}
-										discard_saved_token(arg_saved_pos);
-										substituted_type_param = true;
-
-										// Handle next token
-										if (peek() == ">>"_tok) {
-											split_right_shift_token();
-										}
-										if (peek() == ">"_tok) {
-											advance();
-											finished_parsing = true;
-										} else if (peek() == ","_tok) {
-											advance();
-										}
-										break;  // Break from the for loop
-									} else if (subst.is_value_param) {
-										FLASH_LOG(Templates, Trace, "Found value substitution for parameter '",
-												  param_name_to_check, "' -> ", subst.value);
-
-										TemplateTypeArg substituted_arg = TemplateTypeArg::makeValue(
-											subst.value,
-											subst.value_type);
-
-										if (peek() == "..."_tok) {
-											advance(); // consume '...'
-											substituted_arg.is_pack = true;
-											FLASH_LOG(Templates, Trace, "Marked substituted value as pack expansion");
-										}
-
-										template_args.push_back(substituted_arg);
-										discard_saved_token(arg_saved_pos);
-										substituted_value_param = true;
-
-										if (peek() == ">>"_tok) {
-											split_right_shift_token();
-										}
-										if (peek() == ">"_tok) {
-											advance();
-											finished_parsing = true;
-										} else if (peek() == ","_tok) {
-											advance();
-										}
-										break;
-									}
-								}
-							}
-
-							if (substituted_type_param || substituted_value_param || substituted_pack) {
-								if (finished_parsing) {
-									break;  // Break from the outer while loop - we're done
-								}
-								continue;  // Continue to next template argument
-							}
-
-							FLASH_LOG(Templates, Trace, "Accepting dependent expression as template argument");
-							// Successfully parsed a dependent expression
-							// Create a dependent template argument
-							// IMPORTANT: Preserve whether this is a type-like placeholder (e.g. T)
-							// or a value-like dependent expression (e.g. Trait<T>::value).
-							// Try to get the type_index for the template parameter so pattern matching can detect reused parameters.
-							TemplateTypeArg dependent_arg;
-							bool is_value_like_dependent_expr =
-								std::holds_alternative<QualifiedIdentifierNode>(expr) ||
-								std::holds_alternative<MemberAccessNode>(expr) ||
-								std::holds_alternative<NoexceptExprNode>(expr) ||
-								std::holds_alternative<SizeofExprNode>(expr) ||
-								std::holds_alternative<SizeofPackNode>(expr) ||
-								std::holds_alternative<AlignofExprNode>(expr) ||
-								std::holds_alternative<OffsetofExprNode>(expr) ||
-								std::holds_alternative<TypeTraitExprNode>(expr) ||
-								std::holds_alternative<BinaryOperatorNode>(expr) ||
-								std::holds_alternative<TernaryOperatorNode>(expr) ||
-								std::holds_alternative<UnaryOperatorNode>(expr) ||
-								std::holds_alternative<StaticCastNode>(expr) ||
-								std::holds_alternative<CallExprNode>(expr) ||
-								std::holds_alternative<ConstructorCallNode>(expr) ||
-								simple_identifier_kind == SimpleTemplateArgKind::ValueLike;
-							if (is_value_like_dependent_expr &&
-								!currentArgRejectsValueLikeParsing()) {
-								// Store the original AST expression for dependent NTTP expressions
-								// so it can be re-evaluated during template instantiation
-								std::optional<ASTNode> stored_expr = std::nullopt;
-								if ((std::holds_alternative<IdentifierNode>(expr) ||
-								 std::holds_alternative<TemplateParameterReferenceNode>(expr) ||
-								 std::holds_alternative<QualifiedIdentifierNode>(expr) ||
-								 std::holds_alternative<MemberAccessNode>(expr) ||
-								 std::holds_alternative<SizeofExprNode>(expr) ||
-								 std::holds_alternative<SizeofPackNode>(expr) ||
-								 std::holds_alternative<AlignofExprNode>(expr) ||
-								 std::holds_alternative<OffsetofExprNode>(expr) ||
-								 std::holds_alternative<NoexceptExprNode>(expr) ||
-								 std::holds_alternative<TypeTraitExprNode>(expr) ||
-									 std::holds_alternative<BinaryOperatorNode>(expr) ||
-									 std::holds_alternative<TernaryOperatorNode>(expr) ||
-									 std::holds_alternative<UnaryOperatorNode>(expr) ||
-									 std::holds_alternative<StaticCastNode>(expr) ||
-									 std::holds_alternative<CallExprNode>(expr) ||
-									 std::holds_alternative<ConstructorCallNode>(expr)) &&
-									expr_result.node().has_value()) {
-									stored_expr = *expr_result.node();
-									FLASH_LOG(Templates, Trace, "Storing dependent NTTP expression (sizeof/alignof/etc) for re-evaluation");
-								}
-								dependent_arg = TemplateTypeArg::makeDependentValue(
-									StringHandle{},
-									dependentExpressionValueCategory(expr),
-									0,
-									std::move(stored_expr));
-							} else if (!is_value_like_dependent_expr) {
-								dependent_arg.type_index = nativeTypeIndex(TypeCategory::UserDefined);  // Template parameter is a user-defined type placeholder; will try to look up
-								dependent_arg.is_value = false;	// This is a TYPE parameter, not a value
-							} else {
-								goto try_type_template_argument_parse;
-							}
-							dependent_arg.is_dependent = true;
-
-							// Try to get the type_index for template parameter references
-							// For TemplateParameterReferenceNode or IdentifierNode that refers to a template parameter
-							if (std::holds_alternative<TemplateParameterReferenceNode>(expr)) {
-								const auto& tparam_ref = std::get<TemplateParameterReferenceNode>(expr);
-								StringHandle param_name = tparam_ref.param_name();
-								// Store the dependent name for placeholder type generation
-								dependent_arg.dependent_name = param_name;
-								// Look up the template parameter type in getTypesByNameMap()
-								auto type_it = getTypesByNameMap().find(param_name);
-								if (type_it != getTypesByNameMap().end()) {
-									dependent_arg.type_index = type_it->second->type_index_;
-									FLASH_LOG(Templates, Trace, "  Found type_index=", dependent_arg.type_index,
-											  " for template parameter '", StringTable::getStringView(param_name), "'");
-								}
-							} else if (std::holds_alternative<IdentifierNode>(expr)) {
-								const auto& id = std::get<IdentifierNode>(expr);
-								// Store the dependent name for placeholder type generation
-								dependent_arg.dependent_name = StringTable::getOrInternStringHandle(id.name());
-								// Check if this identifier is a template parameter by looking it up
-								auto type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(id.name()));
-								if (type_it != getTypesByNameMap().end()) {
-									dependent_arg.type_index = type_it->second->type_index_;
-									FLASH_LOG(Templates, Trace, "  Found type_index=", dependent_arg.type_index,
-											  " for identifier '", id.name(), "'");
-								} else {
-									// Check if this identifier is a template alias (like void_t)
-									// Template aliases may resolve to concrete types even when used with dependent arguments
-									TemplateNameLookupRequest alias_lookup_request =
-										buildTemplateNameLookupRequest(
-											StringTable::getOrInternStringHandle(id.name()),
-											TemplateNameLookupKind::Ordinary,
-											false);
-									TemplateNameLookupResult alias_lookup =
-										gTemplateRegistry.lookupTemplateName(alias_lookup_request);
-									auto alias_opt = alias_lookup.firstDeclarationOfKind(
-										TemplateDeclarationKind::AliasTemplate);
-									if (alias_opt.has_value()) {
-										const TemplateAliasNode& alias_node = alias_opt->as<TemplateAliasNode>();
-										TypeCategory target_type = canonicalAliasTargetCategory(alias_node);
-
-										// If the alias always resolves to a concrete type (like void_t -> void),
-										// use that concrete type instead of marking as dependent
-										if (target_type == TypeCategory::Void) {
-											FLASH_LOG(Templates, Trace, "Template alias '", id.name(),
-													  "' resolves to concrete type ", static_cast<int>(target_type));
-											dependent_arg.setType(target_type);
-											dependent_arg.is_dependent = false;	// Not dependent - resolves to concrete type
-										}
-									}
-								}
-							} else if (std::holds_alternative<QualifiedIdentifierNode>(expr)) {
-								const auto& qual_id = std::get<QualifiedIdentifierNode>(expr);
-								dependent_arg.dependent_name =
-									gNamespaceRegistry.buildQualifiedIdentifier(
-										qual_id.namespace_handle(),
-										qual_id.nameHandle());
-							} else if (std::holds_alternative<MemberAccessNode>(expr)) {
-								// `Trait<T>::value` often arrives as MemberAccess. Prefer a
-								// reconstructible Owner::member marker so later rematerialization
-								// can fold the static member against concrete template arguments
-								// even if expression re-evaluation fails.
-								const auto& member_access = std::get<MemberAccessNode>(expr);
-								std::string_view member_name = member_access.member_name();
-								std::string_view owner_name;
-								ASTNode object_node = member_access.object();
-								if (object_node.is<ExpressionNode>()) {
-									const ExpressionNode& object_expr = object_node.as<ExpressionNode>();
-									if (const auto* object_id = std::get_if<IdentifierNode>(&object_expr)) {
-										owner_name = object_id->name();
-									} else if (const auto* object_qual =
-												   std::get_if<QualifiedIdentifierNode>(&object_expr)) {
-										// The qualified owner spelling is interned, so
-										// the owner view stays valid until the
-										// dependent name combines below.
-										owner_name = StringTable::getStringView(
-											gNamespaceRegistry.buildQualifiedIdentifier(
-												object_qual->namespace_handle(),
-												object_qual->nameHandle()));
-									}
-								}
-								if (owner_name.empty()) {
-									if (auto object_type = get_expression_type(object_node);
-										object_type.has_value()) {
-										if (const TypeInfo* object_type_info =
-												tryGetTypeInfo(object_type->type_index());
-											object_type_info != nullptr &&
-											object_type_info->name().isValid()) {
-											owner_name = StringTable::getStringView(
-												object_type_info->name());
-										}
-									}
-								}
-								if (!owner_name.empty() && !member_name.empty()) {
-									dependent_arg.dependent_name =
-										StringTable::getOrInternStringHandle(
-											StringBuilder()
-												.append(owner_name)
-												.append("::")
-												.append(member_name)
-												.commit());
-								}
-							}
-
-							// Check for pack expansion (...)
-							if (peek() == "..."_tok) {
-								advance(); // consume '...'
-								dependent_arg.is_pack = true;
-								FLASH_LOG(Templates, Trace, "Marked dependent expression as pack expansion");
-							}
-
-							template_args.push_back(dependent_arg);
-
-							// Store the expression node for deferred base class resolution
-							// This is needed so that type trait expressions like __has_trivial_destructor(T)
-							// can be properly substituted and evaluated during template instantiation
-							if (out_type_nodes && expr_result.node().has_value()) {
-								out_type_nodes->push_back(*expr_result.node());
-							}
-
-							discard_saved_token(arg_saved_pos);
-
-							// Check for ',' or '>' after the expression (or after pack expansion)
-							// Phase 5: Handle >> token splitting for nested templates
-							if (peek() == ">>"_tok) {
-								split_right_shift_token();
-							}
-
-							if (peek() == ">"_tok) {
-								advance(); // consume '>'
-								break;
-							}
-
-							if (peek() == ","_tok) {
-								advance(); // consume ','
-								continue;
-							}
-						}
-					}
-				}  // End of else block for !is_array_subscript
-			}
-
-				// Expression is not a numeric literal or evaluable constant - fall through to type parsing
-			}
 		}
-
-		// Expression parsing failed or wasn't a numeric literal - try parsing a type
-try_type_template_argument_parse:
 		restore_token_position(arg_saved_pos);
-		auto sourceSpellsTemplateId = [&]() {
-			SaveHandle lookahead_pos = save_token_position();
-			ScopeGuard lookahead_guard([&]() {
-				discard_saved_token(lookahead_pos);
-			});
-			if (peek() == "::"_tok) {
-				advance();
-			}
-			if (!peek().is_identifier()) {
-				restore_token_position(lookahead_pos);
-				return false;
-			}
-			advance();
-			while (peek() == "::"_tok) {
-				advance();
-				if (peek() == "template"_tok) {
-					advance();
-				}
-				if (!peek().is_identifier()) {
-					restore_token_position(lookahead_pos);
-					return false;
-				}
-				advance();
-			}
-			const bool has_template_arguments = peek() == "<"_tok;
-			restore_token_position(lookahead_pos);
-			return has_template_arguments;
-		};
-		const bool source_spells_template_id = sourceSpellsTemplateId();
-		auto sourceTemplateIdNamesVariableTemplate = [&]() {
-			SaveHandle lookahead_pos = save_token_position();
-			ScopeGuard lookahead_guard([&]() {
-				discard_saved_token(lookahead_pos);
-			});
-			if (peek() == "::"_tok) {
-				advance();
-			}
-			if (!peek().is_identifier()) {
-				restore_token_position(lookahead_pos);
-				return false;
-			}
-			StringHandle first_name = peek_info().handle();
-			StringHandle candidate_name = first_name;
-			advance();
-			StringBuilder qualified_name_builder;
-			qualified_name_builder.append(StringTable::getStringView(first_name));
-			while (peek() == "::"_tok) {
-				advance();
-				if (peek() == "template"_tok) {
-					advance();
-				}
-				if (!peek().is_identifier()) {
-					restore_token_position(lookahead_pos);
-					return false;
-				}
-				candidate_name = peek_info().handle();
-				qualified_name_builder.append("::").append(peek_info().value());
-				advance();
-			}
-			const bool has_template_arguments = peek() == "<"_tok;
-			std::string_view qualified_name = qualified_name_builder.commit();
-			bool names_variable_template =
-				gTemplateRegistry.lookupVariableTemplate(qualified_name).has_value() ||
-				gTemplateRegistry.lookupVariableTemplate(candidate_name).has_value();
-			if (!names_variable_template && qualified_name.find("::") == std::string_view::npos) {
-				NamespaceHandle current_namespace = gSymbolTable.get_current_namespace_handle();
-				if (!current_namespace.isGlobal()) {
-					StringHandle qualified_handle =
-						gNamespaceRegistry.buildQualifiedIdentifier(current_namespace, candidate_name);
-					names_variable_template =
-						qualified_handle.isValid() &&
-						gTemplateRegistry.lookupVariableTemplate(qualified_handle).has_value();
-				}
-			}
-			restore_token_position(lookahead_pos);
-			return has_template_arguments && names_variable_template;
-		};
-		const bool source_spells_variable_template_id = sourceTemplateIdNamesVariableTemplate();
-		if (source_spells_variable_template_id && !currentArgRejectsValueLikeParsing()) {
-			auto value_expr_result = parse_expression(2, ExpressionContext::TemplateTypeArg);
-			if (!value_expr_result.is_error() && value_expr_result.node().has_value()) {
-				if (peek() == ">>"_tok) {
-					split_right_shift_token();
-				}
-				if (!peek().is_eof() &&
-					(peek() == ","_tok || peek() == ">"_tok || peek() == "..."_tok)) {
-					const ExpressionNode& value_expr =
-						value_expr_result.node()->as<ExpressionNode>();
-					StringHandle dependent_name;
-					if (const auto* id = std::get_if<IdentifierNode>(&value_expr)) {
-						dependent_name = StringTable::getOrInternStringHandle(id->name());
-					} else if (const auto* qual_id =
-								   std::get_if<QualifiedIdentifierNode>(&value_expr)) {
-						dependent_name = gNamespaceRegistry.buildQualifiedIdentifier(
-							qual_id->namespace_handle(),
-							qual_id->nameHandle());
-					}
-					TemplateTypeArg dependent_arg = TemplateTypeArg::makeDependentValue(
-						dependent_name,
-						dependentExpressionValueCategory(
-							value_expr,
-							dependent_name.isValid()
-								? std::optional<StringHandle>(dependent_name)
-								: std::nullopt),
-						0,
-						*value_expr_result.node());
-					if (peek() == "..."_tok) {
-						advance();
-						dependent_arg.is_pack = true;
-					}
-					template_args.push_back(dependent_arg);
-					if (out_type_nodes) {
-						out_type_nodes->push_back(*value_expr_result.node());
-					}
-					if (peek() == ">"_tok) {
-						discard_saved_token(arg_saved_pos);
-						advance();
-						break;
-					}
-					if (peek() == ","_tok) {
-						discard_saved_token(arg_saved_pos);
-						advance();
-						continue;
-					}
-				}
-			}
-			restore_token_position(arg_saved_pos);
+		const bool source_spells_template_id = explicitTemplateArgumentSourceSpellsTemplateId();
+		const ExplicitTemplateArgParseStep variable_value_step = tryParseExplicitTemplateArgumentVariableTemplateValue(template_args, out_type_nodes, arg_saved_pos);
+		if (variable_value_step == ExplicitTemplateArgParseStep::Continue) {
+			continue;
+		}
+		if (variable_value_step == ExplicitTemplateArgParseStep::Done) {
+			break;
 		}
 		auto type_result = parse_type_specifier();
 		if (type_result.is_error() || !type_result.node().has_value()) {
-			// Neither type nor expression parsing worked
 			FLASH_LOG(Parser, Debug, "parse_explicit_template_arguments failed to parse type or expression (might be comparison operator)");
 			restore_token_position(saved_pos);
 			last_failed_template_arg_parse_handle_ = saved_pos;
 			return std::nullopt;
 		}
-
-		// [dcl.ref]/1 and [dcl.fct]/1: a reference on a callable's return type is
-		// written before its declarator (`T& (*)(T)`). The template-parameter
-		// fast path in parse_type_specifier returns before consuming it, so take
-		// it here and carry it into the function signature below.
 		if (peek() == "&"_tok || peek() == "&&"_tok) {
 			const bool rvalue_reference = peek() == "&&"_tok;
 			advance();
 			type_result.node()->as<TypeSpecifierNode>().set_reference_qualifier(
 				rvalue_reference ? ReferenceQualifier::RValueReference : ReferenceQualifier::LValueReference);
 		}
-		// Successfully parsed a type
 		TypeSpecifierNode& type_node = type_result.node()->as<TypeSpecifierNode>();
-		// Reference-to-array type-ids use a parenthesized declarator group that
-		// this parser's pointer/function cases do not consume. Reuse the named
-		// declarator parser's abstract form so `T (&)[N]` keeps both wrappers.
-		bool parsed_reference_to_array_type = false;
-		std::vector<ASTNode> type_id_array_bound_expressions;
-		if (peek() == "("_tok) {
-			parsed_reference_to_array_type =
-				tryConsumeReferenceToArrayDeclarator(
-					type_node,
-					nullptr,
-					nullptr,
-					&type_id_array_bound_expressions);
-		}
-
-		MemberPointerKind member_pointer_kind = MemberPointerKind::None;
-
-		// Detect pointer-to-member declarator: ClassType::*
-		SaveHandle member_saved_pos = save_token_position();
-		const size_t member_saved_pointer_levels = type_node.pointer_levels().size();
-		while (peek() == "*"_tok) {
-			advance();
-			// [dcl.ptr]/1: any following cv-qualifiers apply to this pointer.
-			type_node.add_pointer_level(parse_cv_qualifiers());
-		}
-		if (peek().is_identifier()) {
-			Token owner_token = peek_info();
-			advance(); // consume class/struct identifier
-			if (peek() == "::"_tok) {
-				advance(); // consume '::'
-				if (peek() == "*"_tok) {
-					advance(); // consume '*'
-					member_pointer_kind = MemberPointerKind::Object;
-					const MemberPointerOwnerParse owner = parseMemberPointerOwnerAfterName(owner_token);
-					applyMemberPointerOwner(type_node, owner);
-					std::vector<DeclaratorComponent> components;
-					components.push_back(type_node.has_member_class_type_id()
-						? DeclaratorComponent::memberPointer(type_node.member_class_type_id(), false, CVQualifier::None)
-						: DeclaratorComponent::memberPointer(type_node.member_class_entity(), false, CVQualifier::None));
-					for (const PointerLevel& level : type_node.pointer_levels()) {
-						components.push_back(DeclaratorComponent::pointer(level.cv_qualifier));
-					}
-					type_node.limit_pointer_depth(0);
-					type_node.set_ordered_declarator(std::move(components));
-				} else {
-					restore_token_position(member_saved_pos);
-					type_node.limit_pointer_depth(member_saved_pointer_levels);
-				}
-			} else {
-				restore_token_position(member_saved_pos);
-				type_node.limit_pointer_depth(member_saved_pointer_levels);
-			}
-		}
-
-		// Check for postfix cv-qualifiers: T const, T volatile, T const volatile
-		// This is the C++ postfix const/volatile syntax used in standard library headers
-		// (e.g., "template<typename T> struct is_const<T const>" from <type_traits>)
-		while (!peek().is_eof()) {
-			if (peek() == "const"_tok) {
-				advance();
-				type_node.add_cv_qualifier(CVQualifier::Const);
-			} else if (peek() == "volatile"_tok) {
-				advance();
-				type_node.add_cv_qualifier(CVQualifier::Volatile);
-			} else {
-				break;
-			}
-		}
-
-		CallingConvention direct_function_calling_convention = CallingConvention::Default;
-		if (peek().is_identifier()) {
-			SaveHandle calling_convention_pos = save_token_position();
-			direct_function_calling_convention = parse_calling_convention(direct_function_calling_convention);
-			if (direct_function_calling_convention == CallingConvention::Default || peek() != "("_tok) {
-				restore_token_position(calling_convention_pos);
-				direct_function_calling_convention = CallingConvention::Default;
-			} else {
-				discard_saved_token(calling_convention_pos);
-			}
-		}
-
-		// Check for pointer-to-array syntax: T(*)[] or T(*)[N]
-		// AND function pointer/reference syntax: T(&)() or T(*)() or T(&&)()
-		// This is the syntax used for pointer-to-array types and function types in template arguments
-		// e.g., is_convertible<_FromElementType(*)[], _ToElementType(*)[]>
-		// e.g., declval<_Xp(&)()>() - function reference type
-		if (peek() == "("_tok && !parsed_reference_to_array_type) {
-			SaveHandle paren_saved_pos = save_token_position();
-			advance(); // consume '('
-
-			// Skip optional calling convention before ptr-operator, consistent with
-			// parse_declarator() and parse_type_and_name() which call parse_calling_convention()
-			// at the same position. Handles patterns like: _Ret (__cdecl _Arg0::*)(_Types...)
-			CallingConvention paren_calling_convention = parse_calling_convention(CallingConvention::Default);
-
-			// Detect what's inside: *, &, &&, or _Class::* (member pointer)
-			bool is_ptr = false;
-			bool is_lvalue_ref = false;
-			bool is_rvalue_ref = false;
-			bool is_member_ptr = false;
-			Token member_ptr_class_token;
-
-			if (!peek().is_eof()) {
-				if (peek() == "*"_tok) {
-					is_ptr = true;
-					advance(); // consume '*'
-				} else if (peek() == "&&"_tok) {
-					is_rvalue_ref = true;
-					advance(); // consume '&&'
-				} else if (peek() == "&"_tok) {
-					is_lvalue_ref = true;
-					advance(); // consume '&'
-				} else if (peek().is_identifier()) {
-					// Check for member pointer syntax: _Class::*
-					SaveHandle member_check_pos = save_token_position();
-					member_ptr_class_token = peek_info();
-					advance(); // consume class name
-					if (peek() == "::"_tok) {
-						advance(); // consume '::'
-						if (peek() == "*"_tok) {
-							advance(); // consume '*'
-							is_member_ptr = true;
-							is_ptr = true;
-							discard_saved_token(member_check_pos);
-						} else {
-							restore_token_position(member_check_pos);
-						}
-					} else {
-						restore_token_position(member_check_pos);
-					}
-				}
-			}
-
-			if ((is_ptr || is_lvalue_ref || is_rvalue_ref) &&
-				peek() == ")"_tok) {
-				advance(); // consume ')'
-
-				// Check what follows: [] for array or () for function
-				if (peek() == "["_tok) {
-					// Pointer-to-array: T(*)[] or T(*)[N]
-					if (is_ptr) {
-						advance(); // consume '['
-
-						// Optional array size
-						std::optional<size_t> ptr_array_size;
-						if (peek() != "]"_tok) {
-							auto size_result = parse_expression(0, ExpressionContext::TemplateTypeArg);
-							if (!size_result.is_error() && size_result.node().has_value()) {
-								if (auto const_size = tryEvaluateConstantExpression(*size_result.node(), ConstantEvaluationMode::Speculative)) {
-									if (const_size->value >= 0) {
-										ptr_array_size = static_cast<size_t>(const_size->value);
-									}
-								}
-							}
-						}
-
-						if (consume("]"_tok)) {
-							// Successfully parsed T(*)[] or T(*)[N]
-							if (is_member_ptr) {
-								type_node.set_member_class_name(member_ptr_class_token.handle());
-								tryBindPublishedMemberClassEntity(type_node);
-								std::vector<DeclaratorComponent> components;
-								components.push_back(type_node.has_member_class_type_id()
-									? DeclaratorComponent::memberPointer(type_node.member_class_type_id(), false, CVQualifier::None)
-									: DeclaratorComponent::memberPointer(type_node.member_class_entity(), false, CVQualifier::None));
-								components.push_back(ptr_array_size.has_value() ? DeclaratorComponent::array(*ptr_array_size) : DeclaratorComponent::unknownBoundArray());
-								for (const PointerLevel& level : type_node.pointer_levels()) {
-									components.push_back(DeclaratorComponent::pointer(level.cv_qualifier));
-								}
-								type_node.limit_pointer_depth(0);
-								type_node.set_array(false, std::nullopt);
-								type_node.set_ordered_declarator(std::move(components));
-							} else {
-								// This is a pointer to array - add pointer level and mark as array
-								type_node.add_pointer_level(CVQualifier::None);
-								type_node.set_array(true, ptr_array_size);
-							}
-							discard_saved_token(paren_saved_pos);
-							FLASH_LOG(Parser, Debug, "Parsed pointer-to-array type T(*)[]");
-						} else {
-							restore_token_position(paren_saved_pos);
-						}
-					} else {
-						// References to arrays are less common, restore for now
-						restore_token_position(paren_saved_pos);
-					}
-				} else if (peek() == "("_tok) {
-					// Function pointer/reference/member: T(&)(...) or T(*)(...) or T(&&)(...) or T(Class::*)(...)
-					advance(); // consume '('
-
-					// Parse parameter list using shared helper
-					std::vector<FunctionType> param_types;
-					bool param_is_variadic = false;
-					bool param_parse_ok = parse_function_type_parameter_list(param_types, param_is_variadic);
-
-					if (!param_parse_ok) {
-						// Parsing failed - restore position
-						restore_token_position(paren_saved_pos);
-					}
-
-					if (param_parse_ok && peek() == ")"_tok) {
-						advance(); // consume ')'
-
-						// Parse trailing cv-qualifiers, ref-qualifiers, and noexcept
-						// For member function pointers: _Res (_Class::*)(_ArgTypes...) const & noexcept
-						// For function pointers: _Res(*)(_ArgTypes...) noexcept(_NE)
-						// For function references: _Res(&)(_ArgTypes...) noexcept
-						FlashCpp::MemberQualifiers qualifiers;
-						FlashCpp::FunctionSpecifiers specifiers;
-						ParseResult qualifier_result =
-							parse_function_type_qualifiers(qualifiers, specifiers);
-						if (qualifier_result.is_error()) {
-							return std::nullopt;
-						}
-						if (!is_member_ptr &&
-							(qualifiers.cv_qualifier != CVQualifier::None ||
-							 qualifiers.ref_qualifier != ReferenceQualifier::None)) {
-							return std::nullopt;
-						}
-
-						// Successfully parsed function reference/pointer type!
-						// Capture the return type BEFORE rewriting type_node (mirrors
-						// Parser_Decl_DeclaratorCore.cpp which creates a fresh FunctionPointer node).
-						FunctionSignature func_sig;
-						func_sig.setReturnType(makeFunctionType(type_node));
-						func_sig.return_type_index = type_node.type_index();
-						func_sig.return_pointer_depth = static_cast<int>(type_node.runtime_pointer_depth());
-						func_sig.return_reference_qualifier = type_node.reference_qualifier();
-						type_node.set_reference_qualifier(ReferenceQualifier::None);
-						func_sig.setParameterTypes(std::move(param_types));
-						func_sig.is_variadic = param_is_variadic;
-						func_sig.calling_convention = paren_calling_convention;
-						apply_parsed_function_type_qualifiers(
-							func_sig, qualifiers, specifiers);
-
-						if (is_member_ptr) {
-							type_node.set_type_index(nativeTypeIndex(TypeCategory::MemberFunctionPointer));
-							type_node.set_size_in_bits(64);
-							type_node.limit_pointer_depth(0);
-						} else if (is_ptr) {
-							// Rewrite type_node to canonical FunctionPointer form.
-							// A function pointer type is TypeCategory::FunctionPointer, 64-bit, with no
-							// extra pointer level — the "pointer-ness" is intrinsic to FunctionPointer.
-							// (Compare with Parser_Decl_DeclaratorCore.cpp which does the same.)
-							type_node.set_type_index(nativeTypeIndex(TypeCategory::FunctionPointer));
-							type_node.set_size_in_bits(64);
-							type_node.limit_pointer_depth(0);
-						}
-						type_node.set_function_signature(func_sig);
-
-						if (is_member_ptr) {
-							type_node.set_member_class_name(
-								member_ptr_class_token.handle());
-							tryBindPublishedMemberClassEntity(type_node);
-						}
-
-						if (is_lvalue_ref) {
-							type_node.set_reference_qualifier(ReferenceQualifier::LValueReference);	// lvalue reference
-						} else if (is_rvalue_ref) {
-							type_node.set_reference_qualifier(ReferenceQualifier::RValueReference);	// rvalue reference
-						}
-
-						discard_saved_token(paren_saved_pos);
-						FLASH_LOG(Parser, Debug, "Parsed function ",
-								  is_member_ptr ? "member pointer" : (is_ptr ? "pointer" : (is_rvalue_ref ? "rvalue ref" : "lvalue ref")),
-								  " type in template argument");
-					} else {
-						// Parsing failed - restore position
-						restore_token_position(paren_saved_pos);
-					}
-				} else {
-					// Just (*) or (&) or (&&) without [] or () - restore
-					restore_token_position(paren_saved_pos);
-				}
-			} else {
-				// Not (*, &, &&, or Class::*) - could be a bare function type: _Res(_ArgTypes...)
-				// Try to parse the contents as a parameter list
-				// Save position within the parens
-				SaveHandle func_type_saved_pos = save_token_position();
-				bool is_bare_func_type = false;
-				std::vector<FunctionType> func_param_types;
-				bool func_is_variadic = false;
-
-				// Try to parse as function parameter list using shared helper
-				bool param_parse_ok = parse_function_type_parameter_list(func_param_types, func_is_variadic);
-
-				if (param_parse_ok && peek() == ")"_tok) {
-					advance(); // consume ')'
-					is_bare_func_type = true;
-
-					// Successfully parsed bare function type
-					FunctionSignature func_sig;
-					func_sig.setReturnType(makeFunctionType(type_node));
-					func_sig.return_type_index = type_node.type_index();
-					func_sig.return_pointer_depth = static_cast<int>(type_node.runtime_pointer_depth());
-					func_sig.return_reference_qualifier = type_node.reference_qualifier();
-					type_node.set_reference_qualifier(ReferenceQualifier::None);
-					func_sig.setParameterTypes(std::move(func_param_types));
-					func_sig.is_variadic = func_is_variadic;
-					func_sig.calling_convention = direct_function_calling_convention;
-					FlashCpp::MemberQualifiers qualifiers;
-					FlashCpp::FunctionSpecifiers specifiers;
-					ParseResult qualifier_result =
-						parse_function_type_qualifiers(qualifiers, specifiers);
-					if (qualifier_result.is_error()) {
-						return std::nullopt;
-					}
-					apply_parsed_function_type_qualifiers(
-						func_sig, qualifiers, specifiers);
-					type_node.set_function_signature(func_sig);
-
-					discard_saved_token(func_type_saved_pos);
-					discard_saved_token(paren_saved_pos);
-					FLASH_LOG(Parser, Debug, "Parsed bare function type in template argument");
-				}
-
-				if (!is_bare_func_type) {
-					restore_token_position(func_type_saved_pos);
-					restore_token_position(paren_saved_pos);
-				}
-			}
-		}
-
-		// [temp.arg.type]: a parenthesized abstract declarator that is not a
-		// projectable pointer-to-array or function type, such as int (*[2])[4],
-		// is still the type-id. Reuse the declarator grammar so the ordered
-		// spine is what gets stored.
-		if (peek() == "("_tok && !parsed_reference_to_array_type) {
-			// [dcl.decl]/5: a nested parenthesized abstract-declarator is still a
-			// type-id. The token after '(' is not required to be a ptr-operator.
-			SaveHandle declarator_start = save_token_position();
-			TypeSpecifierNode structural_target = type_node;
-			std::vector<ASTNode> structural_bounds;
-			ParseResult declarator_result = parse_declarator(structural_target, Linkage::None, &structural_bounds);
-			std::optional<ASTNode> declarator_node = declarator_result.node();
-			const DeclarationNode* declaration = !declarator_result.is_error() && declarator_node ? declarator_node->get_if<DeclarationNode>() : nullptr;
-			if (declaration != nullptr && declaration->identifier_token().value().empty()) {
-				type_node = declaration->type_specifier_node();
-				promoteDeclaratorShapeToOrdered(type_node, structural_bounds);
-				discard_saved_token(declarator_start);
-			} else {
-				restore_token_position(declarator_start);
-				discard_saved_token(declarator_start);
-			}
-		}
-
-		// Apply pointer/reference modifiers to the type
-		consume_pointer_ref_modifiers(type_node);
-
-		if (template_instantiation_mode_ == TemplateInstantiationMode::SoftProbe &&
-			(type_node.category() == TypeCategory::UserDefined || type_node.category() == TypeCategory::TypeAlias)) {
-			StringHandle type_name_handle = type_node.token().handle();
-			auto subst_it = sfinae_type_map_.find(type_name_handle);
-			if (subst_it != sfinae_type_map_.end() && subst_it->second.is_valid()) {
-				TypeIndex substituted_index = subst_it->second;
-				TypeCategory substituted_category = substituted_index.category();
-				type_node.set_type_index(substituted_index.withCategory(substituted_category));
-				const int substituted_size_bits = getTypeSpecSizeBits(type_node);
-				if (substituted_size_bits > 0) {
-					type_node.set_size_in_bits(substituted_size_bits);
-				}
-			}
-		}
-
-		// Check for array declarators (e.g., T[], T[N], T[][N])
-		bool is_array_type = false;
-		bool parsed_has_unsized_outer_array_dimension = false;
-		std::vector<size_t> parsed_array_dimensions;
-		TemplateParamNameVector parsed_array_dimension_parameter_names;
-		for (const ASTNode& bound_expression : type_id_array_bound_expressions) {
-			StringHandle dimension_parameter_name{};
-			if (bound_expression.is<ExpressionNode>()) {
-				const ExpressionNode& dimension_expr = bound_expression.as<ExpressionNode>();
-				if (const auto* parameter_ref =
-						std::get_if<TemplateParameterReferenceNode>(&dimension_expr)) {
-					dimension_parameter_name = parameter_ref->param_name();
-				} else if (const auto* identifier =
-						   std::get_if<IdentifierNode>(&dimension_expr)) {
-					const StringHandle identifier_name =
-						StringTable::getOrInternStringHandle(identifier->name());
-					auto parameter_kind = currentTemplateParamKind(identifier_name);
-					if (parameter_kind.has_value() &&
-						*parameter_kind == TemplateParameterKind::NonType) {
-						dimension_parameter_name = identifier_name;
-					}
-				}
-			}
-			parsed_array_dimension_parameter_names.push_back(dimension_parameter_name);
-		}
-		while (peek() == "["_tok) {
-			const Token opening_bracket_token = peek_info();
-			is_array_type = true;
-			advance(); // consume '['
-			StringHandle dimension_parameter_name{};
-
-			// Optional size expression. [dcl.array]/1: only the outermost
-			// bound may be omitted; an omitted bound is not a missing extent.
-			if (peek() != "]"_tok) {
-				auto size_result = parse_expression(0, ExpressionContext::TemplateTypeArg);
-				if (size_result.is_error() || !size_result.node().has_value()) {
-					restore_token_position(saved_pos);
-					last_failed_template_arg_parse_handle_ = saved_pos;
-					return std::nullopt;
-				}
-
-				if (auto const_size = tryEvaluateConstantExpression(*size_result.node(), ConstantEvaluationMode::Speculative)) {
-					if (const_size->value >= 0) {
-						parsed_array_dimensions.push_back(static_cast<size_t>(const_size->value));
-					}
-				} else {
-					// Size expression present but not evaluable (e.g., template parameter N)
-					// Use SIZE_MAX as a sentinel to indicate "sized array with unknown size"
-					parsed_array_dimensions.push_back(SIZE_MAX);
-				}
-				if (size_result.node()->is<ExpressionNode>()) {
-					const ExpressionNode& dimension_expr = size_result.node()->as<ExpressionNode>();
-					if (const auto* parameter_ref =
-							std::get_if<TemplateParameterReferenceNode>(&dimension_expr)) {
-						dimension_parameter_name = parameter_ref->param_name();
-					} else if (const auto* identifier =
-							   std::get_if<IdentifierNode>(&dimension_expr)) {
-						const StringHandle identifier_name =
-							StringTable::getOrInternStringHandle(identifier->name());
-						auto parameter_kind = currentTemplateParamKind(identifier_name);
-						if (parameter_kind.has_value() &&
-							*parameter_kind == TemplateParameterKind::NonType) {
-							dimension_parameter_name = identifier_name;
-						}
-					}
-				}
-			} else {
-				// Matches parseArrayDeclaratorSuffix: an omitted bound only
-				// contributes the unknown outer bound. A later omitted bound is
-				// misplaced, so report it at the bracket instead of collapsing the
-				// shape to T[].
-				if (!parsed_array_dimensions.empty() || parsed_has_unsized_outer_array_dimension) {
-					if (template_instantiation_mode_ == TemplateInstantiationMode::SoftProbe) {
-						restore_token_position(saved_pos);
-						last_failed_template_arg_parse_handle_ = saved_pos;
-						return std::nullopt;
-					}
-					throw makeStructuredCompileError(context_.diagnostics(), DiagnosticId::OmittedArrayBoundNotOutermost, DiagnosticSeverity::Error,
-						lexer_.getSourceLocation(opening_bracket_token), "Only the outermost array bound may be omitted", std::span<const DiagnosticArgument>{});
-				}
-				parsed_array_dimensions.clear();
-				parsed_has_unsized_outer_array_dimension = true;
-			}
-
-			if (!consume("]"_tok)) {
-				restore_token_position(saved_pos);
-				last_failed_template_arg_parse_handle_ = saved_pos;
-				return std::nullopt;
-			}
-			parsed_array_dimension_parameter_names.push_back(dimension_parameter_name);
-		}
-
-		if (is_array_type) {
-			if (parsed_array_dimensions.empty()) {
-				type_node.set_array(true, std::nullopt);
-			} else {
-				type_node.set_array_dimensions(parsed_array_dimensions);
-			}
-			if (parsed_has_unsized_outer_array_dimension) {
-				type_node.set_unsized_outer_array_dimension(true);
-			}
-		}
-
-		// Check for pack expansion (...)
-		bool is_pack_expansion = false;
-		if (peek() == "..."_tok) {
-			advance(); // consume '...'
-			is_pack_expansion = true;
-		}
-
-		// Create TemplateTypeArg from the fully parsed type
-		TemplateTypeArg arg(type_node);
-		arg.array_dimension_parameter_names =
-			std::move(parsed_array_dimension_parameter_names);
-		arg.is_pack = is_pack_expansion;
-		arg.member_pointer_kind = member_pointer_kind;
-		if (dependent_member_probe.isValid()) {
-			arg.dependent_name = dependent_member_probe;
-		}
-		if (!arg.is_template_template_arg && !arg.is_value) {
-			const TypeInfo* parsed_type_info = type_node.type_index().is_valid()
-				? tryGetTypeInfo(type_node.type_index())
-				: nullptr;
-			StringHandle template_name_handle = type_node.token().handle();
-			if (parsed_type_info != nullptr && !parsed_type_info->isDependentPlaceholder() && !parsed_type_info->is_incomplete_instantiation_ &&
-				parsed_type_info->name().isValid()) {
-				template_name_handle = parsed_type_info->name();
-			}
-			const bool parsed_type_is_template_id =
-				parsed_type_info != nullptr && parsed_type_info->isTemplateInstantiation();
-			const bool bare_template_name = type_node.runtime_pointer_depth() == 0 && type_node.reference_qualifier() == ReferenceQualifier::None &&
-				type_node.cv_qualifier() == CVQualifier::None && !type_node.is_array() && !type_node.has_ordered_declarator() &&
-				!type_node.has_function_signature() && !type_node.has_template_specialization();
-			if (template_name_handle.isValid() &&
-				bare_template_name &&
-				!parsed_type_is_template_id &&
-				!source_spells_template_id &&
-				(gTemplateRegistry.lookup_alias_template(template_name_handle).has_value() ||
-				 gTemplateRegistry.lookupTemplate(template_name_handle).has_value() ||
-				 gTemplateRegistry.isClassTemplate(template_name_handle))) {
-				arg = TemplateTypeArg::makeTemplate(template_name_handle);
-				arg.is_pack = is_pack_expansion;
-				FLASH_LOG(Templates, Trace, "Classified explicit template argument '",
-						  StringTable::getStringView(template_name_handle),
-						  "' as a template-template argument");
-			}
-		}
-		if (type_node.category() == TypeCategory::UserDefined || type_node.category() == TypeCategory::TypeAlias) {
-			StringHandle type_name_handle = StringTable::getOrInternStringHandle(type_node.token().value());
-			for (const auto& subst : template_param_substitutions_) {
-				if (subst.is_value_param && subst.param_name == type_name_handle) {
-					FLASH_LOG(Templates, Trace, "Resolved non-type template argument from substitution: ",
-							  type_node.token().value(), " -> ", subst.value);
-					arg = TemplateTypeArg::makeValue(subst.value, subst.value_type);
-					arg.is_pack = is_pack_expansion;
-					break;
-				} else if (subst.is_type_param && subst.param_name == type_name_handle) {
-					const TemplateTypeArg& substituted_arg = subst.substituted_type;
-					TypeIndex substituted_index = substituted_arg.type_index;
-					if (!substituted_index.is_valid()) {
-						substituted_index = nativeTypeIndex(substituted_arg.typeEnum());
-					}
-					if (substituted_index.is_valid()) {
-						TypeCategory substituted_category = substituted_arg.typeEnum();
-						type_node.set_type_index(substituted_index.withCategory(substituted_category));
-						for (const CVQualifier cv : substituted_arg.pointer_cv_qualifiers) {
-							type_node.add_pointer_level(cv);
-						}
-						if (substituted_arg.ref_qualifier != ReferenceQualifier::None) {
-							if (type_node.reference_qualifier() == ReferenceQualifier::None) {
-								type_node.set_reference_qualifier(substituted_arg.ref_qualifier);
-							} else if (type_node.reference_qualifier() == ReferenceQualifier::LValueReference ||
-									   substituted_arg.ref_qualifier == ReferenceQualifier::LValueReference) {
-								type_node.set_reference_qualifier(ReferenceQualifier::LValueReference);
-							} else {
-								type_node.set_reference_qualifier(ReferenceQualifier::RValueReference);
-							}
-						}
-						const int substituted_size_bits = getTypeSpecSizeBits(type_node);
-						if (substituted_size_bits > 0) {
-							type_node.set_size_in_bits(substituted_size_bits);
-						}
-						arg = TemplateTypeArg(type_node);
-						arg.is_pack = is_pack_expansion;
-						break;
-					}
-				}
-			}
-		}
-
-		// Check if this type is dependent (contains template parameters)
-		// A type is dependent if:
-		// 1. Its type name is in current_template_param_names_ (it IS a template parameter), AND
-		//    we're NOT in SFINAE context (during SFINAE, template params are substituted)
-		// 2. Its is_incomplete_instantiation_ flag is set (composite type with unresolved template parameters)
-		// 3. It's a UserDefined type with type_index=0 (placeholder)
-		FLASH_LOG_FORMAT(
-			Templates,
-			Debug,
-			"Checking dependency for template argument: type={}, type_index={}, sfinae_probe={}",
-			static_cast<int>(type_node.type()),
-			type_node.type_index(),
-			template_instantiation_mode_ == TemplateInstantiationMode::SoftProbe);
-		if (!arg.is_value &&
-			(type_node.category() == TypeCategory::UserDefined || type_node.category() == TypeCategory::TypeAlias || type_node.category() == TypeCategory::Template)) {
-			// Prefer the source token spelling when it exists, but fall back to the
-			// canonical gTypeInfo name for qualified/composite cases that lost the token text.
-			std::string_view type_name = type_node.token().value();
-			FLASH_LOG_FORMAT(Templates, Trace, "UserDefined type, type_name from token: {}", type_name);
-
-			// Also get the full type name from gTypeInfo for composite/qualified types
-			// The token may only have the base name (e.g., "remove_reference")
-			// but gTypeInfo has the full name (e.g., "remove_reference__Tp::type")
-			std::string_view full_type_name;
-			TypeIndex idx = type_node.type_index();
-			if (const TypeInfo* type_info = tryGetTypeInfo(idx)) {
-				full_type_name = StringTable::getStringView(type_info->name());
-				FLASH_LOG_FORMAT(Templates, Trace, "Full type name from gTypeInfo: {}", full_type_name);
-			}
-
-			if (type_name.empty() && !full_type_name.empty()) {
-				type_name = full_type_name;
-				FLASH_LOG(Templates, Trace, "Using canonical full type name for dependency check");
-			}
-
-			if (!type_name.empty()) {
-				auto matches_identifier = [](std::string_view haystack, std::string_view needle) {
-					size_t pos = haystack.find(needle);
-					auto is_ident_char = [](char ch) {
-						return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_';
-					};
-					while (pos != std::string_view::npos) {
-						bool start_ok = (pos == 0) || !is_ident_char(haystack[pos - 1]);
-						bool end_ok = (pos + needle.size() >= haystack.size()) || !is_ident_char(haystack[pos + needle.size()]);
-						if (start_ok && end_ok) {
-							return true;
-						}
-						pos = haystack.find(needle, pos + 1);
-					}
-					return false;
-				};
-
-				// Check if this is a template parameter name
-				// During SFINAE context (re-parsing), template parameters are substituted with concrete types
-				// so we should NOT mark them as dependent
-				bool is_template_param = false;
-				if (template_instantiation_mode_ != TemplateInstantiationMode::SoftProbe) {
-					for (const auto& param_name : currentTemplateParamNames()) {
-						std::string_view param_sv = StringTable::getStringView(param_name);
-						if (type_name == param_sv || matches_identifier(type_name, param_sv)) {
-							is_template_param = true;
-							break;
-						}
-					}
-				}
-
-				const TypeInfo* arg_type_info = tryGetTypeInfo(idx);
-				if (is_template_param ||
-					(arg_type_info != nullptr &&
-						(arg_type_info->isDependentPlaceholder() ||
-						 arg_type_info->is_incomplete_instantiation_))) {
-					arg.is_dependent = true;
-					arg.dependent_name = StringTable::getOrInternStringHandle(type_name);
-					FLASH_LOG_FORMAT(Templates, Trace, "Template argument is dependent (type name: {})", type_name);
-				} else if (template_instantiation_mode_ != TemplateInstantiationMode::SoftProbe) {
-					// Also check the full type name from gTypeInfo for composite/qualified types
-					std::string_view check_name = !full_type_name.empty() ? full_type_name : type_name;
-
-					// Check if this is a qualified identifier (contains ::) which might be a member access
-					// If so, check if the base part contains any template parameter
-					size_t scope_pos = check_name.find("::");
-					if (scope_pos != std::string_view::npos) {
-						// This is a qualified identifier - extract the base part (before ::)
-						std::string_view base_part = check_name.substr(0, scope_pos);
-
-						for (const auto& param_name : currentTemplateParamNames()) {
-							std::string_view param_sv = StringTable::getStringView(param_name);
-							// Check both as standalone identifier AND as substring
-							// BUT only check substring if the base_part contains underscores (mangled names)
-							// This prevents false positives where common substrings match accidentally
-							bool contains_param = matches_identifier(base_part, param_sv);
-							if (!contains_param && base_part.find('_') != std::string_view::npos) {
-								// For mangled names like "remove_reference__Tp", check substring
-								contains_param = base_part.find(param_sv) != std::string_view::npos;
-							}
-							if (contains_param) {
-								arg.is_dependent = true;
-								arg.dependent_name = StringTable::getOrInternStringHandle(check_name);
-								FLASH_LOG_FORMAT(Templates, Trace, "Template argument marked dependent due to qualified identifier with template param: {}", check_name);
-								break;
-							}
-						}
-					}
-				}
-			}
-
-			// Dependent placeholders must be registered with a canonical TypeIndex by
-			// their template-parameter owner before they reach argument classification.
-			if (!arg.is_dependent && !type_node.type_index().is_valid()) {
-				const StringHandle token_name = type_node.token().handle();
-				bool handled_by_target_param = false;
-				if (const TemplateParameterNode* target_param = currentTargetTemplateParam();
-					target_param != nullptr &&
-					target_param->nameHandle() == token_name) {
-					handled_by_target_param = true;
-					if (target_param->kind() == TemplateParameterKind::NonType) {
-						TypeCategory non_type_category = target_param->has_type()
-							? target_param->type_specifier_node().type()
-							: TypeCategory::Int;
-						bool was_pack = arg.is_pack;
-						arg = TemplateTypeArg::makeDependentValue(token_name, non_type_category);
-						arg.is_pack = was_pack;
-						FLASH_LOG(Templates, Trace, "Registered target non-type template parameter as dependent template argument");
-					} else {
-						const TypeCategory recovered_type_category =
-							target_param->kind() == TemplateParameterKind::Template
-								? TypeCategory::Template
-								: TypeCategory::UserDefined;
-						TypeIndex recovered_type_index = target_param->registered_type_index();
-						if (!recovered_type_index.is_valid()) {
-							if (const TypeInfo* target_type_info = findTypeByName(token_name)) {
-								recovered_type_index =
-									target_type_info->type_index_.withCategory(recovered_type_category);
-							} else {
-								TypeInfo& type_info = add_template_param_type(
-									token_name,
-									recovered_type_category,
-									0);
-								type_info.placeholder_kind_ = DependentPlaceholderKind::DependentArgs;
-								recovered_type_index = type_info.type_index_.withCategory(recovered_type_category);
-							}
-						}
-						type_node.set_type_index(recovered_type_index);
-						arg.type_index = recovered_type_index;
-						arg.is_dependent = true;
-						arg.dependent_name = token_name;
-						FLASH_LOG(Templates, Trace, "Registered target type template parameter as dependent template argument");
-					}
-				}
-				if (!handled_by_target_param) {
-					const auto& current_param_names = currentTemplateParamNames();
-					bool is_current_template_param = std::any_of(
-						current_param_names.begin(),
-						current_param_names.end(),
-						[token_name](StringHandle param_name) {
-							return param_name == token_name;
-						});
-					if (is_current_template_param) {
-						auto param_kind = currentTemplateParamKind(token_name);
-						if (param_kind.has_value() && *param_kind == TemplateParameterKind::NonType) {
-							TypeCategory non_type_category =
-								currentTemplateParamNonTypeCategory(token_name).value_or(TypeCategory::Int);
-							bool was_pack = arg.is_pack;
-							arg = TemplateTypeArg::makeDependentValue(token_name, non_type_category);
-							arg.is_pack = was_pack;
-							FLASH_LOG(Templates, Trace, "Registered missing dependent non-type template argument");
-						} else {
-							TypeInfo& type_info = add_template_param_type(token_name, TypeCategory::UserDefined, 0);
-							type_info.placeholder_kind_ = DependentPlaceholderKind::DependentArgs;
-							type_node.set_type_index(type_info.type_index_.withCategory(TypeCategory::UserDefined));
-							arg.type_index = type_node.type_index();
-							arg.is_dependent = true;
-							arg.dependent_name = token_name;
-							FLASH_LOG(Templates, Trace, "Registered missing dependent placeholder TypeIndex for template argument");
-						}
-					}
-					else if (findTypeByName(token_name) == nullptr) {
-						auto [simple_identifier_kind, prebuilt_arg] = classifySimpleTemplateArgName(token_name);
-						if (simple_identifier_kind == SimpleTemplateArgKind::ValueLike) {
-							bool was_pack = arg.is_pack;
-							if (prebuilt_arg.has_value() && prebuilt_arg->is_value) {
-								arg = *prebuilt_arg;
-							} else {
-								TypeCategory non_type_category =
-									dependentIdentifierValueCategory(token_name).value_or(TypeCategory::Int);
-								arg = TemplateTypeArg::makeDependentValue(token_name, non_type_category);
-							}
-							arg.is_pack = was_pack;
-							FLASH_LOG(Templates, Trace, "Recovered unresolved template argument as value-like identifier");
-						} else if (parsing_template_depth_ > 0 ||
-								   !struct_parsing_context_stack_.empty()) {
-							arg.type_index = nativeTypeIndex(TypeCategory::UserDefined);
-							arg.is_value = false;
-							arg.is_dependent = true;
-							arg.dependent_name = token_name;
-							FLASH_LOG(Templates, Trace, "Recovered unresolved template argument as dependent type identifier");
-						} else {
-							restore_token_position(saved_pos);
-							last_failed_template_arg_parse_handle_ = saved_pos;
-							return std::nullopt;
-						}
-					}
-					else {
-						const TypeInfo* known_type_info = findTypeByName(token_name);
-						if (known_type_info != nullptr &&
-							(known_type_info->isDependentPlaceholder() ||
-							 known_type_info->is_incomplete_instantiation_)) {
-							TypeIndex recovered_type_index =
-								known_type_info->type_index_.withCategory(TypeCategory::UserDefined);
-							type_node.set_type_index(recovered_type_index);
-							arg.type_index = recovered_type_index;
-							arg.is_dependent = true;
-							arg.dependent_name = token_name;
-							FLASH_LOG(Templates, Trace, "Reattached known dependent placeholder TypeIndex for template argument");
-						} else if (parsing_template_depth_ > 0 ||
-								   !struct_parsing_context_stack_.empty()) {
-							arg.type_index = nativeTypeIndex(TypeCategory::UserDefined);
-							arg.is_value = false;
-							arg.is_dependent = true;
-							arg.dependent_name = token_name;
-							FLASH_LOG(Templates, Trace, "Recovered known-name template argument as dependent type identifier");
-						} else {
-							throw InternalError("Unregistered dependent placeholder type reached template argument classification");
-						}
-					}
-				}
-			}
-		}
-
-		// Also check Struct types - if this is a template class that was parsed with dependent arguments,
-		// the instantiation was skipped and we got back the primary template type
-		// In a template body, if the struct is a registered template and we're using template params, it's dependent
-		// BUT: If this is a template template argument (passing a template class as an argument), it's NOT dependent
-		// even if we're in a template body. A template class like HasType used as a template argument is concrete.
-		if (!arg.is_dependent &&
-			type_node.category() == TypeCategory::Struct &&
-			parsing_template_depth_ > 0 &&
-			template_instantiation_mode_ != TemplateInstantiationMode::SoftProbe) {
-			TypeIndex idx = type_node.type_index();
-			if (const TypeInfo* type_info = tryGetTypeInfo(idx)) {
-				std::string_view type_name = StringTable::getStringView(type_info->name());
-				// Check if this is a template primary (not an instantiation which would have underscores)
-				TemplateNameLookupRequest primary_lookup_request =
-					buildTemplateNameLookupRequest(
-						StringTable::getOrInternStringHandle(type_name),
-						TemplateNameLookupKind::Ordinary,
-						false);
-				TemplateNameLookupResult primary_lookup =
-					gTemplateRegistry.lookupTemplateName(primary_lookup_request);
-				auto template_opt = primary_lookup.firstDeclarationOfKind(
-					TemplateDeclarationKind::ClassTemplate);
-				if (template_opt.has_value() && template_opt->is<TemplateClassDeclarationNode>()) {
-					// This struct type is a template primary
-					// Check if type_name contains any current template parameters
-					// If not, it's a concrete template class being used as a template template argument
-					bool contains_template_param = false;
-					for (const auto& param_name : currentTemplateParamNames()) {
-						if (type_name == param_name) {
-							contains_template_param = true;
-							break;
-						}
-					}
-
-					// Only mark as dependent if the type name itself is a template parameter
-					// A template class like HasType being used as an argument is NOT dependent
-					if (contains_template_param) {
-						FLASH_LOG_FORMAT(Templates, Trace, "Template argument {} is primary template matching template param - marking as dependent", type_name);
-						arg.is_dependent = true;
-						arg.dependent_name = StringTable::getOrInternStringHandle(type_name);
-					} else {
-						FLASH_LOG_FORMAT(Templates, Trace, "Template argument {} is a concrete template class (used as template template arg) - NOT dependent", type_name);
-					}
-				}
-			}
-		}
-
-		template_args.push_back(arg);
-		if (out_type_nodes) {
-			out_type_nodes->push_back(*type_result.node());
-		}
-
-		// Check for ',' or '>'
-		if (peek().is_eof()) {
-			FLASH_LOG(Parser, Error, "parse_explicit_template_arguments unexpected end of tokens");
-			restore_token_position(saved_pos);
-			last_failed_template_arg_parse_handle_ = saved_pos;
-			return std::nullopt;
-		}
-
-		FLASH_LOG_FORMAT(Parser, Debug, "After adding type argument, peek_token={}", std::string(peek_info().value()));
-
-		// Phase 5: Handle >> token splitting for nested templates
-		// C++20 maximal munch: Foo<Bar<int>> should parse as Foo<Bar<int> >
-		if (peek() == ">>"_tok) {
-			FLASH_LOG(Parser, Debug, "Encountered >> token, splitting for nested template");
-			split_right_shift_token();
-		}
-
-		if (peek() == ">"_tok) {
-			advance(); // consume '>'
-			break;
-		}
-
-		if (peek() == ","_tok) {
-			advance(); // consume ','
+		const ExplicitTemplateArgParseStep type_step = finishExplicitTemplateArgumentType(
+			type_node, *type_result.node(), template_args, out_type_nodes, saved_pos, dependent_member_probe,
+			source_spells_template_id);
+		if (type_step == ExplicitTemplateArgParseStep::Continue) {
 			continue;
 		}
-
-		// Unexpected token
-		FLASH_LOG(Parser, Debug, "parse_explicit_template_arguments unexpected token: '", peek_info().value(), "' (might be comparison operator)");
-		restore_token_position(saved_pos);
-		last_failed_template_arg_parse_handle_ = saved_pos;
+		if (type_step == ExplicitTemplateArgParseStep::Done) {
+			break;
+		}
 		return std::nullopt;
 	}
-
-	// Success - discard saved position
 	discard_saved_token(saved_pos);
-	last_failed_template_arg_parse_handle_ = SIZE_MAX;  // Clear failure marker on success
+	last_failed_template_arg_parse_handle_ = SIZE_MAX;
 	return template_args;
 }
 
@@ -4471,9 +4351,14 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 			return std::nullopt;
 		}
 		// Concrete templates (alias, class, or registered): not dependent.
+		const std::optional<TemplateDeclId> published_primary = tryResolvePublishedTemplateArgumentDecl(name);
 		if (gTemplateRegistry.lookup_alias_template(name).has_value() || gTemplateRegistry.lookupTemplate(name).has_value() ||
-			gTemplateRegistry.isClassTemplate(name) || tryResolvePublishedTemplateArgumentDecl(name).has_value()) {
-			return TemplateTypeArg::makeTemplate(name);
+			gTemplateRegistry.isClassTemplate(name) || published_primary.has_value()) {
+			TemplateTypeArg arg = TemplateTypeArg::makeTemplate(name);
+			if (published_primary.has_value()) {
+				arg.template_decl_id = *published_primary;
+			}
+			return arg;
 		}
 		// Template template parameter: the name is a bound parameter, not a concrete
 		// template.  Mark the arg as dependent so that try_instantiate_class_template

@@ -2232,6 +2232,11 @@ void Parser::normalizeDependentNonTypeTemplateArgs(
 
 Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInstantiation(std::string_view alias_template_name,
 	std::span<const TemplateTypeArg> template_args) {
+	return materializeAliasTemplateInstantiation(alias_template_name, template_args, nullptr);
+}
+
+Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInstantiation(std::string_view alias_template_name,
+	std::span<const TemplateTypeArg> template_args, const ASTNode* resolved_alias_pattern) {
 	// Alias materialization can recurse through itself and
 	// materializeTemplateInstantiationForLookup (an indirectly recursive alias
 	// graph). Bound the logical depth and report an implementation limit instead
@@ -2257,8 +2262,9 @@ Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInsta
 	AliasTemplateMaterializationResult result;
 	std::optional<TypeSpecifierNode> resolved_deferred_decltype_spec;
 	const TemplateAliasNode* alias_node = nullptr;
-	if (auto alias_entry = findAliasTemplateBySpelling(alias_template_name);
-		alias_entry.has_value() && alias_entry->is<TemplateAliasNode>()) {
+	if (resolved_alias_pattern != nullptr && resolved_alias_pattern->is<TemplateAliasNode>()) {
+		alias_node = &resolved_alias_pattern->as<TemplateAliasNode>();
+	} else if (auto alias_entry = findAliasTemplateBySpelling(alias_template_name); alias_entry.has_value() && alias_entry->is<TemplateAliasNode>()) {
 		alias_node = &alias_entry->as<TemplateAliasNode>();
 	}
 	const OuterTemplateBinding* outer_binding =
@@ -3511,7 +3517,7 @@ Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInsta
 Parser::AliasTemplateMaterializationResult Parser::materializeTemplateInstantiationForLookup(
 	std::string_view template_name,
 	std::span<const TemplateTypeArg> template_args) {
-	if (gTemplateRegistry.lookup_alias_template(template_name).has_value()) {
+	if (const std::optional<ASTNode> alias_entry = findAliasTemplateBySpelling(template_name); alias_entry.has_value() && alias_entry->is<TemplateAliasNode>()) {
 		AliasTemplateMaterializationResult alias_result =
 			materializeAliasTemplateInstantiation(template_name, template_args);
 		if (!alias_result.instantiated_name.empty()) {
@@ -3552,6 +3558,19 @@ Parser::AliasTemplateMaterializationResult Parser::materializeTemplateInstantiat
 		result.resolved_type_info = findTypeByName(StringTable::getOrInternStringHandle(result.instantiated_name));
 	}
 	return result;
+}
+
+Parser::AliasTemplateMaterializationResult Parser::materializePublishedTemplateInstantiationForLookup(
+	std::string_view template_name,
+	TemplateDeclId published_primary,
+	std::span<const TemplateTypeArg> template_args) {
+	if (!published_primary) {
+		return materializeTemplateInstantiationForLookup(template_name, template_args);
+	}
+	FlashCpp::ScopedStateCopy published_override_guard(published_template_lookup_override_);
+	published_template_lookup_override_ = PublishedTemplateLookupOverride{
+		StringTable::getOrInternStringHandle(template_name), published_primary};
+	return materializeTemplateInstantiationForLookup(template_name, template_args);
 }
 
 Parser::AliasTemplateMaterializationResult Parser::resolveCanonicalInstantiatedOwnerForLookup(
@@ -5317,8 +5336,8 @@ Parser::BaseClassTarget Parser::instantiateBaseTemplate(std::string_view base_cl
 	}
 
 	// First check if the base class is a template alias (like bool_constant)
-	auto alias_entry = gTemplateRegistry.lookup_alias_template(base_class_name);
-	if (alias_entry.has_value()) {
+	auto alias_entry = findAliasTemplateBySpelling(base_class_name);
+	if (alias_entry.has_value() && alias_entry->is<TemplateAliasNode>()) {
 		FLASH_LOG(Parser, Debug, "Base class '", base_class_name, "' is a template alias - resolving");
 
 		const TemplateAliasNode& alias_node = alias_entry->as<TemplateAliasNode>();
@@ -5485,15 +5504,18 @@ Parser::BaseClassTarget Parser::instantiateBaseTemplate(std::string_view base_cl
 	// routes explicit function-template names through this helper, so non-class
 	// templates must report "not a class instantiation" instead of falling into
 	// the base-class-only internal error below.
-	TemplateNameLookupRequest base_template_lookup_request =
-		buildTemplateNameLookupRequest(
-			StringTable::getOrInternStringHandle(base_class_name),
-			TemplateNameLookupKind::Qualified,
-			false);
-	TemplateNameLookupResult base_template_lookup =
-		gTemplateRegistry.lookupTemplateName(base_template_lookup_request);
-	auto template_entry = base_template_lookup.firstDeclarationOfKind(
-		TemplateDeclarationKind::ClassTemplate);
+	std::optional<ASTNode> template_entry;
+	if (published_template_lookup_override_.has_value() && published_template_lookup_override_->name == StringTable::getOrInternStringHandle(base_class_name)) {
+		template_entry = findClassTemplatePatternBySpelling(base_class_name);
+	} else {
+		TemplateNameLookupRequest base_template_lookup_request =
+			buildTemplateNameLookupRequest(
+				StringTable::getOrInternStringHandle(base_class_name),
+				TemplateNameLookupKind::Qualified,
+				false);
+		TemplateNameLookupResult base_template_lookup = gTemplateRegistry.lookupTemplateName(base_template_lookup_request);
+		template_entry = base_template_lookup.firstDeclarationOfKind(TemplateDeclarationKind::ClassTemplate);
+	}
 	if (template_entry && template_entry->is<TemplateClassDeclarationNode>()) {
 		auto instance = try_instantiate_class_template(base_class_name, template_args, false);
 		if (instance.declaration && instance.declaration->is<StructDeclarationNode>()) {

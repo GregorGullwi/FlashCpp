@@ -372,37 +372,6 @@ FlashCpp returns 1 while Clang runs the program successfully; scalar variable
 template initializers are unaffected. Pre-existing and unrelated to canonical
 data-symbol naming; no regression is added while the initializer bug is open.
 
-## Class-member template-template argument initializers can become zero
-
-A variable template instantiated with a plain-class member class template as
-its template-template argument can emit a zero initializer even for a constant
-`sizeof` expression:
-
-```cpp
-template <template <class> class TT>
-constexpr long long holder = sizeof(TT<long long>) + 1;
-struct Owner {
-	template <class T>
-	struct Inner {
-		T value;
-		long long extra;
-	};
-};
-volatile long long sink;
-int main() { sink = holder<Owner::Inner>; return sink == 17 ? 0 : 1; }
-```
-
-FlashCpp emits zero instead of 17 while Clang runs the program successfully.
-The canonical data symbol itself (`holder<Owner::Inner>`) is published and
-pinned in both ABI corpora; only the initializer value is lost. The runtime
-regression therefore checks class-member holder values with a literal
-initializer and checks addresses for width/record instantiations. Relatedly,
-taking the address of a variable template inside an inline member body can fail
-with `Base variable not found in scope for ComputeAddress`, and reading a
-constexpr class-member-template holder inside a member body can leave an
-undefined symbol reference. These are pre-existing codegen/initializer issues
-outside canonical data-symbol naming.
-
 ## Same-spelled member variable-template owners resolve to the first namespace
 
 An unqualified member variable template call in a namespace whose class owner

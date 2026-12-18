@@ -5994,9 +5994,11 @@ TypeSpecifierNode ExpressionSubstitutor::substituteInTypeCore(const TypeSpecifie
 						std::string_view concrete_template_name =
 							StringTable::getStringView(subst.template_name_handle);
 						Parser::AliasTemplateMaterializationResult materialized_type =
-							parser_.templateEngine().materializeTemplateInstantiationForLookup(
-								concrete_template_name,
-								substituted_args.args);
+							subst.template_decl_id
+								? parser_.templateEngine().materializePublishedTemplateInstantiationForLookup(
+									  concrete_template_name, subst.template_decl_id, substituted_args.args)
+								: parser_.templateEngine().materializeTemplateInstantiationForLookup(
+									  concrete_template_name, substituted_args.args);
 						if (const TypeInfo* resolved_type_info = materialized_type.resolved_type_info) {
 							TypeSpecifierNode resolved_type(
 								resolved_type_info->registeredTypeIndex().withCategory(
