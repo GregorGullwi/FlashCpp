@@ -619,10 +619,12 @@ public:
 	// Required hard-use default-argument publications escape enclosing
 	// speculative probe rollback by replaying outside the aborted transaction.
 	size_t requiredDefaultArgReplayMark() const;
+	uint64_t currentRequiredDefaultArgReplaySegment() const;
 	void recordRequiredDefaultArgPublication(const TemplateParameterNode& param, std::span<const TemplateParameterNode> template_params,
 		std::span<const TemplateTypeArg> template_args, NamespaceHandle source_namespace);
-	void completeRequiredDefaultArgTransaction(size_t mark, bool committed);
+	void completeRequiredDefaultArgTransaction(size_t mark, bool committed, bool allow_replay);
 	void discardRequiredDefaultArgReplaysForOwner(const void* owner);
+	void drainRequiredDefaultArgReplays();
 	void validateParserPublicationCheckpoint(std::size_t handle) const;
 	void validateParserPublicationContexts(std::size_t handle, bool rollback) const;
 	void restoreParserCursor(std::size_t handle);
@@ -680,6 +682,7 @@ public:
 		if (parseResult.is_error()) {
 			last_error_ = parseResult.error_message();
 		}
+		drainRequiredDefaultArgReplays();
 		return parseResult;
 	}
 
@@ -835,6 +838,7 @@ private:
 	std::string last_error_;
 	struct RequiredDefaultArgReplay {
 		size_t param_index = 0;
+		uint64_t replay_segment = 0;
 		std::vector<TemplateParameterNode> template_params;
 		std::vector<TemplateTypeArg> template_args;
 		NamespaceHandle source_namespace{};
@@ -842,8 +846,10 @@ private:
 		bool needs_replay = false;
 	};
 	std::vector<RequiredDefaultArgReplay> pending_required_default_arg_replays_;
+	uint64_t next_required_default_arg_replay_segment_ = 1;
 	const void* active_required_default_candidate_ = nullptr;
 	bool force_reparse_required_default_arg_ = false;
+	bool draining_required_default_arg_replays_ = false;
 
 	// Track current function for __FUNCTION__, __func__, __PRETTY_FUNCTION__
 	// Store pointer to the FunctionDeclarationNode which contains all the info we need
@@ -1932,6 +1938,7 @@ private:
 
 	struct FrontendPublicationCheckpoint {
 		SaveHandle token_handle = SIZE_MAX;
+		uint64_t required_default_replay_segment = 0;
 		size_t member_function_context_count = 0;
 		size_t struct_parsing_context_count = 0;
 		const FunctionDeclarationNode* current_function = nullptr;
@@ -1972,6 +1979,7 @@ private:
 		size_t ast_discarded_nodes_size_ = 0;
 		// SIZE_MAX means no publication transaction was open at save time.
 		size_t deferred_front_root_count = SIZE_MAX;
+		size_t deferred_front_root_checkpoint_handle = SIZE_MAX;
 		TokenPosition lexer_position_;  // Store the lexer position with each save
 #if WITH_PARSER_RUNTIME_STATS
 		size_t tokens_advanced_at_save_ = 0;  // Snapshot of tokens_advanced for delta tracking

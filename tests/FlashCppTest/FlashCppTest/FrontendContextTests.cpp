@@ -1031,6 +1031,33 @@ TEST_SUITE("FrontendContext") {
 		fixture.clearPendingReceiverCallAnnotationsForTest();
 	}
 
+	TEST_CASE("Pending receiver annotation validity sweep drops discarded owning functions") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		fixture.clearPendingReceiverCallAnnotationsForTest();
+		const Token callee_token(Token::Type::Identifier, std::string_view("pending_receiver_owner_probe"), 1, 1, 0);
+		const TypeSpecifierNode callee_type(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+		const DeclarationNode callee_declaration(callee_type, callee_token);
+		ASTNode call_node = ASTNode::emplace_node<CallExprNode>(
+			CalleeDescriptor::freeFunction(callee_declaration), ChunkedVector<ASTNode>{}, callee_token);
+		const FunctionDeclarationNode* discarded_owner = reinterpret_cast<const FunctionDeclarationNode*>(&callee_declaration);
+		fixture.appendPendingReceiverCallAnnotationForTest(call_node.as<CallExprNode>(), discarded_owner);
+		CHECK(fixture.pendingReceiverCallAnnotationCountForTest() == 1);
+		fixture.rollbackDiscardedAstStateForTest();
+		CHECK(fixture.pendingReceiverCallAnnotationCountForTest() == 0);
+	}
+
 	TEST_CASE("Pending copy-init annotations restore drained entries on rollback") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();
@@ -1279,6 +1306,286 @@ TEST_SUITE("FrontendContext") {
 		CHECK(after_subscript_mismatch.declaration_records == before_subscript_mismatch.declaration_records);
 		CHECK(after_subscript_mismatch.canonical_type_records == before_subscript_mismatch.canonical_type_records);
 		CHECK(fixture.parser.get_nodes().size() == subscript_mismatch_roots);
+	}
+
+	TEST_CASE("Required hard-use replay survives outer rollback, nested commits, cached repeats, and multiple defaults") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"template<int N> struct RequiredReplayRecordA { using type = int; }; "
+			"template<int N> struct RequiredReplayRecordB { using type = int; }; "
+			"template<int N> struct RequiredReplayRecordC { using type = int; }; "
+			"template<int N> struct RequiredReplayRecordD { using type = int; }; "
+			"template<int N> struct RequiredReplayRecordE { using type = int; }; "
+			"template<int N> struct RequiredReplayLeaf { char bytes[N]; }; "
+			"template<int N> struct RequiredReplayFactory { using type = RequiredReplayLeaf<N>; }; "
+			"template<int N> struct RequiredReplayPrefixRecord { using type = int; }; "
+			"struct HardUseSingleReplayOwner { template<class T, class U = typename RequiredReplayRecordA<sizeof(T)>::type> "
+			"int pick(T value) { return static_cast<int>(sizeof(T)); } }; "
+			"struct HardUseCachedReplayOwner { template<class T, class U = typename RequiredReplayRecordB<sizeof(T)>::type> "
+			"int pick(T value) { return static_cast<int>(sizeof(T)); } }; "
+			"struct HardUseNestedReplayOwner { template<class T, class U = typename RequiredReplayRecordC<sizeof(T)>::type> "
+			"int pick(T value) { return static_cast<int>(sizeof(T)); } }; "
+			"struct RequiredReplayChainOwner { template<class T, class U = typename RequiredReplayRecordD<sizeof(T)>::type, "
+			"class V = typename RequiredReplayRecordE<sizeof(T)>::type> int pick(T value) requires (sizeof(T) == 0) { return 0; } }; "
+			"struct RequiredReplayTypedPrefixOwner { template<class T, class U = typename RequiredReplayFactory<sizeof(T)>::type, "
+			"class V = typename RequiredReplayPrefixRecord<sizeof(U)>::type> int pick(T value) requires (sizeof(T) == 0) { return 0; } };";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const TypeSpecifierNode short_type(TypeCategory::Short, TypeQualifier::None, 16, Token{}, CVQualifier::None);
+		TemplateArgumentVector explicit_args;
+		explicit_args.push_back(TemplateTypeArg(short_type));
+		const auto call_explicit = [&](std::string_view owner) {
+			return template_engine.tryInstantiateMemberFunctionTemplateExplicit(owner, "pick", explicit_args);
+		};
+		const auto root_count = [&]() {
+			return fixture.parser.get_nodes().size();
+		};
+		const auto count_struct_roots = [&]() {
+			size_t count = 0;
+			for (const ASTNode& root : fixture.parser.get_nodes()) {
+				if (root.is<StructDeclarationNode>()) {
+					++count;
+				}
+			}
+			return count;
+		};
+
+		const size_t single_roots_before = root_count();
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			REQUIRE(call_explicit("HardUseSingleReplayOwner").has_value());
+		});
+		CHECK(root_count() == single_roots_before + 1);
+
+		const size_t cached_roots_before = root_count();
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			const std::optional<ASTNode> first = call_explicit("HardUseCachedReplayOwner");
+			REQUIRE(first.has_value());
+			const std::optional<ASTNode> second = call_explicit("HardUseCachedReplayOwner");
+			REQUIRE(second.has_value());
+			CHECK(second->raw_pointer() == first->raw_pointer());
+		});
+		CHECK(root_count() == cached_roots_before + 1);
+
+		const size_t nested_roots_before = root_count();
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			fixture.runScratchTransaction(context, true, [&] {
+				REQUIRE(call_explicit("HardUseNestedReplayOwner").has_value());
+			});
+		});
+		CHECK(root_count() == nested_roots_before + 1);
+
+		const size_t chain_roots_before = root_count();
+		const size_t chain_structs_before = count_struct_roots();
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			CHECK_FALSE(call_explicit("RequiredReplayChainOwner").has_value());
+		});
+		CHECK(root_count() == chain_roots_before + 2);
+		CHECK(count_struct_roots() == chain_structs_before + 2);
+
+		const size_t typed_roots_before = root_count();
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			CHECK_FALSE(call_explicit("RequiredReplayTypedPrefixOwner").has_value());
+		});
+		CHECK(root_count() >= typed_roots_before + 3);
+	}
+
+	TEST_CASE("Failed required default replay throws instead of silently dropping the publication") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		const Token param_token(Token::Type::Identifier, std::string_view("ReplayFailureParam"), 1, 1, 0);
+		TemplateParameterNode invalid_param(StringTable::getOrInternStringHandle("ReplayFailureParam"), param_token);
+		invalid_param.set_default_value(ASTNode{});
+		std::vector<TemplateParameterNode> params;
+		params.push_back(invalid_param);
+		TemplateArgumentVector args;
+		args.push_back(TemplateTypeArg::makeType(nativeTypeIndex(TypeCategory::Int)));
+		CHECK_THROWS_AS(fixture.runScratchTransaction(context, false, [&] {
+			fixture.recordRequiredDefaultArgPublicationForTest(
+				params[0], std::span<const TemplateParameterNode>(params.data(), params.size()),
+				std::span<const TemplateTypeArg>(args.data(), args.size()));
+		}), InternalError);
+		CHECK(fixture.pendingRequiredDefaultArgReplayCountForTest() == 0);
+		CHECK_NOTHROW(fixture.runDestructorRollbackScratchTransaction(context, [&] {
+			fixture.recordRequiredDefaultArgPublicationForTest(
+				params[0], std::span<const TemplateParameterNode>(params.data(), params.size()),
+				std::span<const TemplateTypeArg>(args.data(), args.size()));
+		}));
+		CHECK(fixture.pendingRequiredDefaultArgReplayCountForTest() == 1);
+		CHECK_THROWS_AS(fixture.runScratchTransaction(context, true, [] {}), InternalError);
+		CHECK(fixture.pendingRequiredDefaultArgReplayCountForTest() == 0);
+	}
+
+	TEST_CASE("Rolled-back pointer cache writes invalidate surviving AST keys safely") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		const auto make_literal = [](uint64_t value) {
+			return ASTNode::emplace_node<ExpressionNode>(
+				NumericLiteralNode(Token{}, value, TypeCategory::Int, TypeQualifier::None, 32));
+		};
+		const TypeSpecifierNode int_type(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+		const TypeSpecifierNode long_long_type(TypeCategory::LongLong, TypeQualifier::None, 64, Token{}, CVQualifier::None);
+		const ASTNode surviving_expression = make_literal(4);
+		CHECK(fixture.semantic_analysis.analyzeExpressionTypeQuery(surviving_expression).hasValue());
+		fixture.cacheOverloadResolutionArgTypeForTest(surviving_expression, int_type);
+		const ASTNode left = make_literal(1);
+		const ASTNode right = make_literal(2);
+		const ASTNode subscript_node = ASTNode::emplace_node<ExpressionNode>(
+			ArraySubscriptNode(left, right, Token(Token::Type::Operator, std::string_view("["), 1, 1, 0)));
+		const ArraySubscriptNode& subscript = std::get<ArraySubscriptNode>(subscript_node.as<ExpressionNode>());
+		const Token function_token(Token::Type::Identifier, std::string_view("cache_subscript_target"), 1, 1, 0);
+		DeclarationNode function_declaration(int_type, function_token);
+		const ASTNode function_node = ASTNode::emplace_node<FunctionDeclarationNode>(function_declaration, "CacheSubscriptOwner");
+		const FunctionDeclarationNode* original_function = &function_node.as<FunctionDeclarationNode>();
+		fixture.setResolvedSubscriptCacheForTest(subscript, original_function);
+		CHECK(fixture.semantic_analysis.getResolvedOpSubscriptQuery(&subscript).function == original_function);
+		const FunctionDeclarationNode* stale_function = nullptr;
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			fixture.cacheOverloadResolutionArgTypeForTest(surviving_expression, long_long_type);
+			const TypeSpecifierQueryResult overwritten = fixture.semantic_analysis.getOverloadResolutionArgTypeQuery(surviving_expression);
+			REQUIRE(overwritten.hasValue());
+			REQUIRE(overwritten.type.has_value());
+			CHECK(overwritten.type->type() == TypeCategory::LongLong);
+			const ASTNode stale_node = ASTNode::emplace_node<FunctionDeclarationNode>(function_declaration, "StaleSubscriptOwner");
+			stale_function = &stale_node.as<FunctionDeclarationNode>();
+			fixture.setResolvedSubscriptCacheForTest(subscript, stale_function);
+			CHECK(fixture.semantic_analysis.getResolvedOpSubscriptQuery(&subscript).function == stale_function);
+		});
+		CHECK(stale_function != nullptr);
+		const TypeSpecifierQueryResult surviving_query = fixture.semantic_analysis.getOverloadResolutionArgTypeQuery(surviving_expression);
+		CHECK(surviving_query.state != TypeSpecifierQueryResult::State::Available);
+		const std::optional<TypeSpecifierNode> recomputed = fixture.semantic_analysis.getOverloadResolutionArgType(surviving_expression);
+		REQUIRE(recomputed.has_value());
+		CHECK(recomputed->type() == TypeCategory::Int);
+		CHECK(fixture.semantic_analysis.getResolvedOpSubscriptQuery(&subscript).state ==
+			ResolvedFunctionQueryResult::State::NotYetAnalyzed);
+	}
+
+	TEST_CASE("Rollback truncates ODR special-member records and cast-info table entries") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		const StringHandle owner_name = StringTable::getOrInternStringHandle("OdrRollbackOwner");
+		StructTypeInfo struct_info(owner_name, AccessSpecifier::Public, false, NamespaceRegistry::GLOBAL_NAMESPACE);
+		const TypeId owner_type_id{77};
+		const auto make_literal = [](uint64_t value) {
+			return ASTNode::emplace_node<ExpressionNode>(
+				NumericLiteralNode(Token{}, value, TypeCategory::Int, TypeQualifier::None, 32));
+		};
+		const size_t odr_before = fixture.odrUsedSpecialMemberCountForTest();
+		const size_t cast_before = fixture.castInfoTableCountForTest();
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			fixture.recordOdrUsedSpecialMemberForTest(
+				owner_type_id, struct_info, SpecialMemberKind::CopyConstructor, make_literal(5));
+			CHECK(fixture.odrUsedSpecialMemberCountForTest() == odr_before + 1);
+			fixture.allocateCastInfoForTest();
+			fixture.allocateCastInfoForTest();
+			CHECK(fixture.castInfoTableCountForTest() == cast_before + 2);
+			fixture.runScratchTransaction(context, true, [&] {
+				fixture.allocateCastInfoForTest();
+				CHECK(fixture.castInfoTableCountForTest() == cast_before + 3);
+			});
+			CHECK(fixture.castInfoTableCountForTest() == cast_before + 3);
+		});
+		CHECK(fixture.odrUsedSpecialMemberCountForTest() == odr_before);
+		CHECK(fixture.castInfoTableCountForTest() == cast_before);
+		const ASTNode surviving_declaration = make_literal(6);
+		fixture.recordOdrUsedSpecialMemberForTest(
+			owner_type_id, struct_info, SpecialMemberKind::CopyConstructor, surviving_declaration);
+		CHECK(fixture.odrUsedSpecialMemberCountForTest() == odr_before + 1);
+	}
+
+	TEST_CASE("Nested token restore ignores deferred-root counts from closed checkpoints") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		const auto make_late_variable = [](std::string_view name) {
+			const Token name_token(Token::Type::Identifier, name, 1, 1, 0);
+			const ASTNode type_node = ASTNode::emplace_node<TypeSpecifierNode>(
+				TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+			const ASTNode declaration = ASTNode::emplace_node<DeclarationNode>(type_node, name_token);
+			return ASTNode::emplace_node<VariableDeclarationNode>(declaration, std::nullopt, StorageClass::None);
+		};
+		const size_t root_count_before = fixture.parser.get_nodes().size();
+		const size_t pending_count_before = fixture.pendingSemanticRootCountForTest();
+		const ASTNode parent_root = make_late_variable("deferred_parent_checkpoint");
+		const ASTNode child_root = make_late_variable("deferred_child_checkpoint");
+		size_t inner_token = 0;
+		fixture.runScratchTransaction(context, false, [&] {
+			fixture.parser.registerLateMaterializedTopLevelNodeFront(parent_root);
+			fixture.runScratchTransaction(context, true, [&] {
+				inner_token = fixture.saveTokenForTest();
+				fixture.parser.registerLateMaterializedTopLevelNodeFront(child_root);
+			});
+			CHECK(fixture.deferredFrontRootCountForTest() == 2);
+			CHECK(fixture.hasInstantiatedNodeKeyForTest(parent_root));
+			CHECK(fixture.hasInstantiatedNodeKeyForTest(child_root));
+			fixture.restoreTokenForTest(inner_token);
+			fixture.forgetSavedTokenForTest(inner_token);
+			CHECK(fixture.deferredFrontRootCountForTest() == 2);
+			CHECK(fixture.hasInstantiatedNodeKeyForTest(parent_root));
+			CHECK(fixture.hasInstantiatedNodeKeyForTest(child_root));
+			CHECK(fixture.pendingSemanticRootCountForTest() == pending_count_before + 2);
+		});
+		CHECK(fixture.parser.get_nodes().size() == root_count_before);
+		CHECK(fixture.deferredFrontRootCountForTest() == 0);
+		CHECK_FALSE(fixture.hasInstantiatedNodeKeyForTest(parent_root));
+		CHECK_FALSE(fixture.hasInstantiatedNodeKeyForTest(child_root));
+		CHECK(fixture.pendingSemanticRootCountForTest() == pending_count_before);
 	}
 
 	TEST_CASE("Scratch rollback restores virtual member vtable pointers and member addresses") {

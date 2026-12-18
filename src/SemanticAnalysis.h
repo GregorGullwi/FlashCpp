@@ -387,6 +387,13 @@ public:
 	void commitPendingCopyInitAnnotationsFrom(size_t mark);
 	void rollbackPendingCopyInitAnnotationsTo(size_t mark);
 	void rollbackDiscardedAstState();
+	size_t pointerCacheJournalMark() const;
+	void clearPointerCacheJournal();
+	void rollbackPointerCacheJournal(size_t mark);
+	size_t odrUsedSpecialMemberCount() const;
+	void rollbackOdrUsedSpecialMembersTo(size_t count);
+	size_t castInfoTableCount() const;
+	void rollbackCastInfoTableTo(size_t count);
 	// Slot journal access used by the frontend publication transaction.
 	size_t expressionSlotJournalMark() const;
 	// Start a new deduplication segment for record snapshots, returning the
@@ -1181,6 +1188,8 @@ private:
 	OperatorOverloadResult tryResolveBinaryOperatorTemplateOverload(BinaryOperatorNode& bin_op,
 		OverloadableOperator op_kind, const CanonicalTypeDesc& lhs_desc, const TypeSpecifierNode& rhs_type_spec);
 
+	void journalPointerCacheWrite(const void* key);
+
 	// State
 	Parser* parser_ = nullptr;
 	CompileContext& context_;
@@ -1270,6 +1279,7 @@ private:
 	};
 	std::vector<PendingReceiverCallAnnotation> pending_receiver_call_annotations_;
 	std::vector<std::vector<PendingReceiverCallAnnotation>> pending_receiver_call_annotation_snapshots_;
+	std::vector<const void*> pointer_cache_write_journal_;
 	std::vector<const FunctionDeclarationNode*> current_function_stack_;
 	// Index of the scope holding the innermost function's parameters. A returned
 	// name bound there is a parameter, and parameters are never NRVO candidates
