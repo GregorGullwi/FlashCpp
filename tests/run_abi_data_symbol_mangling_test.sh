@@ -24,6 +24,7 @@ _ZN8data_abi10plain_wideE
 _ZN8data_abi10WideHolderIyE4wideE
 _ZN8data_abi11const_arrayE
 _ZN8data_abi13PayloadHolderINS_6HolderIiEEE7payloadE
+_ZN8data_abi13shadow_holderI11ShadowAliasEE
 _ZN8data_abi13plain_payloadE
 _ZN8data_abi13plain_pointerE
 _ZN8data_abi14volatile_arrayE
@@ -81,6 +82,13 @@ data_symbols() {
 cat > "$workdir/forward.cpp" <<'EOF'
 template <template <class> class TT>
 long long global_ttp_var = 29;
+template <class T>
+struct GlobalShadowWrap {
+	T value;
+	long long extra;
+};
+template <class T>
+using ShadowAlias = GlobalShadowWrap<T>;
 
 namespace data_abi {
 
@@ -89,6 +97,10 @@ struct Payload {
 	short narrow;
 };
 template<class T> struct Tag { T value; };
+template <class T>
+struct LocalShadowWrap {
+	T value;
+};
 
 template<class T> struct Box {
 	static int value;
@@ -179,6 +191,8 @@ struct TtpOwner {
 };
 template <template <class> class TT>
 long long global_ttp_holder = 28;
+template <template <class> class TT>
+long long shadow_holder = 30;
 
 struct CallbackOwner {
 	int field;
@@ -286,6 +300,8 @@ const Payload *ttp_owner_other_address() { return &data_abi::TtpOwner::other<Ttp
 long long *global_ttp_holder_address() { return &data_abi::global_ttp_holder<TtpWrap>; }
 
 template <class T>
+using ShadowAlias = LocalShadowWrap<T>;
+template <class T>
 using TtpWrapAlias = TtpWrap<T>;
 template <class T, class U>
 using TtpPairAlias = TtpPair<T, U>;
@@ -353,6 +369,7 @@ const int *ttp_binder_fixed_alias_address() { return &data_abi::ttp_binder<TtpFi
 
 long long *ttp_holder_member_alias_address() { return &data_abi::ttp_holder<data_abi::TtpAliasOwner::Alias>; }
 long long *ttp_holder_class_member_address() { return &data_abi::ttp_holder<data_abi::TtpClassOwner::Inner>; }
+long long *shadow_holder_global_address() { return &data_abi::shadow_holder<::ShadowAlias>; }
 
 }
 EOF
@@ -360,6 +377,13 @@ EOF
 cat > "$workdir/reversed.cpp" <<'EOF'
 template <template <class> class TT>
 long long global_ttp_var = 29;
+template <class T>
+struct GlobalShadowWrap {
+	T value;
+	long long extra;
+};
+template <class T>
+using ShadowAlias = GlobalShadowWrap<T>;
 
 namespace data_abi {
 
@@ -421,10 +445,16 @@ struct TtpPair {
 	U second;
 };
 template <class T>
+struct LocalShadowWrap {
+	T value;
+};
+template <class T>
 struct TtpWrap {
 	T value;
 };
 
+template <class T>
+using ShadowAlias = LocalShadowWrap<T>;
 template <class T>
 using TtpWrapAlias = TtpWrap<T>;
 template <class T, class U>
@@ -465,6 +495,8 @@ struct TtpClassOwner {
 
 template <template <class> class TT>
 long long global_ttp_holder = 28;
+template <template <class> class TT>
+long long shadow_holder = 30;
 struct TtpOwner {
 	template <template <class> class TT, class U>
 	static constexpr U other = U(27);
@@ -547,6 +579,7 @@ const int *ttp_binder_fixed_alias_address() { return &data_abi::ttp_binder<TtpFi
 
 long long *ttp_holder_member_alias_address() { return &data_abi::ttp_holder<data_abi::TtpAliasOwner::Alias>; }
 long long *ttp_holder_class_member_address() { return &data_abi::ttp_holder<data_abi::TtpClassOwner::Inner>; }
+long long *shadow_holder_global_address() { return &data_abi::shadow_holder<::ShadowAlias>; }
 
 long long *global_ttp_holder_address() { return &data_abi::global_ttp_holder<TtpWrap>; }
 

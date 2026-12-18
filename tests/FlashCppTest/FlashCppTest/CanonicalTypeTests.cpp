@@ -14060,6 +14060,60 @@ TEST_CASE("Plain class-owned template-template argument encodes from published o
 		"??$holder@UInner@Owner@ttp_encoder_ns@@@ttp_encoder_ns@@3_JA");
 }
 
+TEST_CASE("Duplicate template-template member specializations emit one global definition") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear();
+	gConceptRegistry.clear();
+	gSymbolTable.clear();
+	initialize_native_types();
+	FrontendContext context;
+	CompileContext compile_context;
+	compile_context.setInputFile("duplicate_global_definition.cpp");
+	Lexer lexer(
+		"namespace dedup_ns {\n"
+		"\ttemplate <class T> struct Wrap { T value; };\n"
+		"\tstruct Owner {\n"
+		"\t\ttemplate <template <class> class TT>\n"
+		"\t\tstatic constexpr long long member = sizeof(TT<long long>) + 1;\n"
+		"\t};\n"
+		"\tconst long long *inner_address() { return &Owner::member<Wrap>; }\n"
+		"}\n"
+		"const long long *outer_address() { return &dedup_ns::Owner::member<dedup_ns::Wrap>; }\n");
+	SemanticAnalysis sema(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, sema);
+	TemplateEngine template_engine;
+	parser.attachTemplateEngine(template_engine);
+	REQUIRE(!parser.parse().is_error());
+	sema.run();
+	AstToIr converter(gSymbolTable, compile_context, parser, sema);
+	const auto& ast = parser.get_nodes();
+	for (size_t index = 0; index < ast.size();) {
+		const ASTNode node = ast[index];
+		const void* visited_key = node.raw_pointer();
+		converter.visit(node);
+		size_t next_index = index + 1;
+		if (visited_key != nullptr) {
+			for (size_t search_index = index; search_index < ast.size(); ++search_index) {
+				if (ast[search_index].raw_pointer() == visited_key) {
+					next_index = search_index + 1;
+					break;
+				}
+			}
+		}
+		index = next_index;
+	}
+	std::unordered_map<StringHandle, size_t> definition_counts;
+	for (const IrInstruction& instruction : converter.getIr().getInstructions()) {
+		if (instruction.getOpcode() != IrOpcode::GlobalVariableDecl) {
+			continue;
+		}
+		const GlobalVariableDeclOp& op = instruction.getTypedPayload<GlobalVariableDeclOp>();
+		++definition_counts[op.var_name];
+	}
+	REQUIRE(definition_counts.size() == 1);
+	CHECK(definition_counts.begin()->second == 1);
+}
+
 TEST_CASE("Member variable templates keep template-template parameters dependent") {
 	clearLegacyTypeTablesForTesting();
 	gTemplateRegistry.clear();
