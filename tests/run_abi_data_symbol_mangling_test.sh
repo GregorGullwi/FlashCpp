@@ -61,6 +61,7 @@ _Z14global_ttp_varIN8data_abi12TtpWrapAliasEE
 _ZN8data_abi10ttp_binderINS_12TtpWrapAliasENS_7TtpPairIsxEEEE
 _ZN8data_abi10ttp_binderINS_13TtpFixedAliasENS_7PayloadEEE
 _ZN8data_abi10ttp_holderINS_12TtpWrapAliasEEE
+_ZN8data_abi10ttp_holderINS_13TtpClassOwner5InnerEEE
 _ZN8data_abi10ttp_holderINS_13TtpAliasOwner5AliasEEE
 _ZN8data_abi10ttp_holderINS_15ttp_alias_scope5AliasEEE
 _ZN8data_abi10ttp_holderINS_15ttp_alias_scope5inner5AliasEEE
@@ -315,6 +316,12 @@ struct TtpAliasOwner {
 	template <class T>
 	using Alias = TtpWrap<T>;
 };
+struct TtpClassOwner {
+	template <class T>
+	struct Inner {
+		T value;
+	};
+};
 
 long long *global_ttp_var_address() { return &global_ttp_var<TtpWrap>; }
 
@@ -345,6 +352,7 @@ long long *ttp_holder_inner_alias_address() { return &data_abi::ttp_holder<data_
 const int *ttp_binder_fixed_alias_address() { return &data_abi::ttp_binder<TtpFixedAlias, Payload>; }
 
 long long *ttp_holder_member_alias_address() { return &data_abi::ttp_holder<data_abi::TtpAliasOwner::Alias>; }
+long long *ttp_holder_class_member_address() { return &data_abi::ttp_holder<data_abi::TtpClassOwner::Inner>; }
 
 }
 EOF
@@ -417,6 +425,44 @@ struct TtpWrap {
 	T value;
 };
 
+template <class T>
+using TtpWrapAlias = TtpWrap<T>;
+template <class T, class U>
+using TtpPairAlias = TtpPair<T, U>;
+namespace ttp_alias_alt {
+template <class T>
+using TtpWrapAlias = TtpWrap<T>;
+}
+namespace ttp_alias_scope {
+template <class T>
+struct Wrap {
+	T value;
+};
+template <class T>
+using Alias = Wrap<T>;
+namespace inner {
+template <class T>
+struct Wrap {
+	T value;
+	long long extra;
+};
+template <class T>
+using Alias = Wrap<T>;
+}
+}
+template <class T>
+using TtpFixedAlias = TtpWrap<long long>;
+struct TtpAliasOwner {
+	template <class T>
+	using Alias = TtpWrap<T>;
+};
+struct TtpClassOwner {
+	template <class T>
+	struct Inner {
+		T value;
+	};
+};
+
 template <template <class> class TT>
 long long global_ttp_holder = 28;
 struct TtpOwner {
@@ -471,38 +517,6 @@ int *plain_pointer = nullptr;
 
 int *explicit_asm_address() { return &data_abi::explicit_asm_value; }
 
-template <class T>
-using TtpWrapAlias = TtpWrap<T>;
-template <class T, class U>
-using TtpPairAlias = TtpPair<T, U>;
-namespace ttp_alias_alt {
-template <class T>
-using TtpWrapAlias = TtpWrap<T>;
-}
-namespace ttp_alias_scope {
-template <class T>
-struct Wrap {
-	T value;
-};
-template <class T>
-using Alias = Wrap<T>;
-namespace inner {
-template <class T>
-struct Wrap {
-	T value;
-	long long extra;
-};
-template <class T>
-using Alias = Wrap<T>;
-}
-}
-template <class T>
-using TtpFixedAlias = TtpWrap<long long>;
-struct TtpAliasOwner {
-	template <class T>
-	using Alias = TtpWrap<T>;
-};
-
 long long *global_ttp_var_address() { return &global_ttp_var<TtpWrap>; }
 
 long long *global_ttp_var_alias_address() { return &global_ttp_var<TtpWrapAlias>; }
@@ -532,6 +546,7 @@ long long *ttp_holder_inner_alias_address() { return &data_abi::ttp_holder<data_
 const int *ttp_binder_fixed_alias_address() { return &data_abi::ttp_binder<TtpFixedAlias, Payload>; }
 
 long long *ttp_holder_member_alias_address() { return &data_abi::ttp_holder<data_abi::TtpAliasOwner::Alias>; }
+long long *ttp_holder_class_member_address() { return &data_abi::ttp_holder<data_abi::TtpClassOwner::Inner>; }
 
 long long *global_ttp_holder_address() { return &data_abi::global_ttp_holder<TtpWrap>; }
 

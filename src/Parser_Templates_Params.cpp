@@ -1023,6 +1023,205 @@ std::optional<TemplateArgumentVector> Parser::parse_explicit_template_arguments(
 	return parse_explicit_template_arguments(out_type_nodes);
 }
 
+std::optional<StringHandle> Parser::tryResolvePublishedTemplateTemplateArgumentInScope(
+	std::span<const StringHandle> components, bool global_qualified) {
+	if (components.empty()) {
+		return std::nullopt;
+	}
+	FrontendContext& front_end = requireFrontendContext();
+	const TemplateDeclTable& declarations = front_end.templateDecls();
+	const StringHandle member_name = components.back();
+	const auto findPublished = [&](OwnerId owner) -> std::optional<TemplateDeclId> {
+		if (const std::optional<TemplateDeclId> published = declarations.findPrimaryClassTemplate(owner, member_name);
+			published.has_value()) {
+			return verifyPublishedPrimaryClassTemplateDecl(*published);
+		}
+		if (const std::optional<TemplateDeclId> published = declarations.findPrimaryAliasTemplate(owner, member_name);
+			published.has_value()) {
+			return verifyPublishedPrimaryAliasTemplateDecl(*published);
+		}
+		return std::nullopt;
+	};
+	const auto handleFor = [&](TemplateDeclId declaration, StringHandle fallback) -> std::optional<StringHandle> {
+		if (const std::optional<StringHandle> qualified =
+				NameMangling::tryGetPublishedTemplateTemplateArgumentQualifiedName(declaration);
+			qualified.has_value()) {
+			return qualified;
+		}
+		if (fallback.isValid()) {
+			return fallback;
+		}
+		return std::nullopt;
+	};
+	const auto resolveContextDeclaration = [&](const StructDeclarationNode* node, std::string_view context_name,
+											   TypeIndex type_index) -> const StructDeclarationNode* {
+		if (node != nullptr) {
+			return node;
+		}
+		if (type_index.is_valid()) {
+			if (const TypeInfo* info = tryGetTypeInfo(type_index); info != nullptr) {
+				if (const StructTypeInfo* struct_info = info->getStructInfo(); struct_info != nullptr) {
+					return struct_info->declaration_node;
+				}
+			}
+		}
+		(void)context_name;
+		return nullptr;
+	};
+	const auto qualifiedPrefixFor = [&](const StructDeclarationNode* node, std::string_view context_name,
+										TypeIndex type_index) -> StringHandle {
+		const StructDeclarationNode* declaration = resolveContextDeclaration(node, context_name, type_index);
+		StringHandle qualified{};
+		if (declaration != nullptr) {
+			qualified = getStructQualifiedNameForRegistration(*declaration);
+		}
+		if (!context_name.empty()) {
+			const StringHandle context_handle = StringTable::getOrInternStringHandle(context_name);
+			if (!qualified.isValid() ||
+				(context_name.find("::") != std::string_view::npos &&
+				 StringTable::getStringView(qualified).find("::") == std::string_view::npos)) {
+				qualified = context_handle;
+			}
+		}
+		if (qualified.isValid()) {
+			return qualified;
+		}
+		if (type_index.is_valid()) {
+			if (const TypeInfo* info = tryGetTypeInfo(type_index);
+				info != nullptr && info->name().isValid()) {
+				return info->name();
+			}
+		}
+		return StringHandle{};
+	};
+	const auto tryClassScope = [&](const StructDeclarationNode* node, std::string_view context_name,
+								   TypeIndex type_index) -> std::optional<StringHandle> {
+		const StructDeclarationNode* declaration = resolveContextDeclaration(node, context_name, type_index);
+		if (declaration == nullptr || components.size() != 1) {
+			return std::nullopt;
+		}
+		const StringHandle prefix = qualifiedPrefixFor(node, context_name, type_index);
+		if (!prefix.isValid()) {
+			return std::nullopt;
+		}
+		const auto tryOwner = [&](OwnerId owner) -> std::optional<StringHandle> {
+			const std::optional<TemplateDeclId> published = findPublished(owner);
+			if (!published.has_value()) {
+				return std::nullopt;
+			}
+			const StringHandle fallback = StringTable::getOrInternStringHandle(
+				StringBuilder().append(StringTable::getStringView(prefix)).append("::")
+					.append(StringTable::getStringView(member_name)).commit());
+			return handleFor(*published, fallback);
+		};
+		if (declaration->has_entity_id()) {
+			if (const std::optional<StringHandle> found =
+					tryOwner(ownerIdFromClassEntity(declaration->entity_id()));
+				found.has_value()) {
+				return found;
+			}
+		}
+		if (declaration->has_template_decl_id()) {
+			if (const std::optional<StringHandle> found =
+					tryOwner(ownerIdFromTemplateDecl(declaration->template_decl_id()));
+				found.has_value()) {
+				return found;
+			}
+		}
+		if (active_template_decl_id_) {
+			if (const std::optional<StringHandle> found = tryOwner(ownerIdFromTemplateDecl(active_template_decl_id_));
+				found.has_value()) {
+				return found;
+			}
+		}
+		return std::nullopt;
+	};
+	const auto tryQualifiedClassScope = [&](const StructDeclarationNode* node, std::string_view context_name,
+											TypeIndex type_index) -> std::optional<StringHandle> {
+		const StructDeclarationNode* declaration = resolveContextDeclaration(node, context_name, type_index);
+		if (declaration == nullptr || components.size() <= 1) {
+			return std::nullopt;
+		}
+		const StringHandle prefix = qualifiedPrefixFor(node, context_name, type_index);
+		if (!prefix.isValid()) {
+			return std::nullopt;
+		}
+		const StringHandle relative = gNamespaceRegistry.buildQualifiedIdentifier(components);
+		const StringHandle candidate = StringTable::getOrInternStringHandle(
+			StringBuilder().append(StringTable::getStringView(prefix)).append("::")
+				.append(StringTable::getStringView(relative)).commit());
+		if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(candidate);
+			published.has_value()) {
+			return handleFor(*published, candidate);
+		}
+		return std::nullopt;
+	};
+	if (components.size() == 1) {
+		for (auto it = member_function_context_stack_.rbegin(); it != member_function_context_stack_.rend(); ++it) {
+			if (const std::optional<StringHandle> found =
+					tryClassScope(it->struct_node, StringTable::getStringView(it->struct_name), it->struct_type_index);
+				found.has_value()) {
+				return found;
+			}
+		}
+		for (auto it = struct_parsing_context_stack_.rbegin(); it != struct_parsing_context_stack_.rend(); ++it) {
+			if (const std::optional<StringHandle> found =
+					tryClassScope(it->struct_node, it->struct_name, TypeIndex{});
+				found.has_value()) {
+				return found;
+			}
+		}
+		NamespaceHandle ns = gSymbolTable.get_current_namespace_handle();
+		while (ns.isValid()) {
+			const OwnerId owner = ownerIdFromNamespaceHandle(ns);
+			if (const std::optional<TemplateDeclId> published = findPublished(owner); published.has_value()) {
+				const StringHandle fallback = gNamespaceRegistry.buildQualifiedIdentifier(ns, member_name);
+				return handleFor(*published, fallback);
+			}
+			if (ns.isGlobal()) {
+				break;
+			}
+			ns = gNamespaceRegistry.getParent(ns);
+		}
+		return std::nullopt;
+	}
+	const StringHandle relative = gNamespaceRegistry.buildQualifiedIdentifier(components);
+	if (global_qualified) {
+		if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(relative);
+			published.has_value()) {
+			return handleFor(*published, relative);
+		}
+		return std::nullopt;
+	}
+	for (auto it = member_function_context_stack_.rbegin(); it != member_function_context_stack_.rend(); ++it) {
+		if (const std::optional<StringHandle> found =
+				tryQualifiedClassScope(it->struct_node, StringTable::getStringView(it->struct_name), it->struct_type_index);
+			found.has_value()) {
+			return found;
+		}
+	}
+	for (auto it = struct_parsing_context_stack_.rbegin(); it != struct_parsing_context_stack_.rend(); ++it) {
+		if (const std::optional<StringHandle> found =
+				tryQualifiedClassScope(it->struct_node, it->struct_name, TypeIndex{});
+			found.has_value()) {
+			return found;
+		}
+	}
+	NamespaceHandle ns = gSymbolTable.get_current_namespace_handle();
+	while (ns.isValid()) {
+		const StringHandle candidate = gNamespaceRegistry.buildQualifiedIdentifier(ns, relative);
+		if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(candidate);
+			published.has_value()) {
+			return handleFor(*published, candidate);
+		}
+		if (ns.isGlobal()) {
+			break;
+		}
+		ns = gNamespaceRegistry.getParent(ns);
+	}
+	return std::nullopt;
+}
+
 std::optional<StringHandle> Parser::tryConsumePublishedTemplateTemplateArgumentName(Token& resolved_token) {
 	if (peek().is_identifier()) {
 		const std::optional<TemplateParameterKind> parameter_kind = currentTemplateParamKind(peek_info().handle());
@@ -1037,16 +1236,22 @@ std::optional<StringHandle> Parser::tryConsumePublishedTemplateTemplateArgumentN
 		advance();
 	}
 	if (!peek().is_identifier()) {
-		restore_token_position(start);
+		restoreAndDiscardTokenPosition(start);
 		return std::nullopt;
 	}
-	std::vector<Token> component_tokens;
+	std::vector<StringHandle> components;
+	size_t last_line = 0;
+	size_t last_column = 0;
+	size_t last_file_index = 0;
 	while (true) {
-		Token component = peek_info();
+		const Token component = peek_info();
+		components.push_back(component.handle());
+		last_line = component.line();
+		last_column = component.column();
+		last_file_index = component.file_index();
 		advance();
-		component_tokens.push_back(component);
 		if (peek() == "<"_tok) {
-			restore_token_position(start);
+			restoreAndDiscardTokenPosition(start);
 			return std::nullopt;
 		}
 		if (peek() == "::"_tok) {
@@ -1055,7 +1260,7 @@ std::optional<StringHandle> Parser::tryConsumePublishedTemplateTemplateArgumentN
 				advance();
 			}
 			if (!peek().is_identifier()) {
-				restore_token_position(start);
+				restoreAndDiscardTokenPosition(start);
 				return std::nullopt;
 			}
 			continue;
@@ -1063,59 +1268,54 @@ std::optional<StringHandle> Parser::tryConsumePublishedTemplateTemplateArgumentN
 		break;
 	}
 	if (!(peek() == ">"_tok || peek() == ">>"_tok || peek() == ","_tok || peek() == "..."_tok)) {
-		restore_token_position(start);
+		restoreAndDiscardTokenPosition(start);
 		return std::nullopt;
 	}
-	std::vector<StringHandle> handles;
-	handles.reserve(component_tokens.size());
-	for (const Token& component : component_tokens) {
-		handles.push_back(component.handle());
-	}
-	const StringHandle relative = gNamespaceRegistry.buildQualifiedIdentifier(handles);
-	const auto isKnownTemplateName = [&](StringHandle candidate) {
-		return tryResolvePublishedTemplateArgumentDecl(candidate).has_value() ||
-			gTemplateRegistry.lookup_alias_template(candidate).has_value() || gTemplateRegistry.isClassTemplate(candidate);
-	};
-	StringHandle resolved{};
-	if (component_tokens.size() == 1) {
-		const StringHandle simple = component_tokens.front().handle();
-		if (!global_qualified) {
-			if (const std::optional<TemplateParameterKind> parameter_kind = currentTemplateParamKind(simple);
-				parameter_kind.has_value() && *parameter_kind == TemplateParameterKind::Template) {
-				restore_token_position(start);
-				return std::nullopt;
-			}
-		}
-	}
-	if (global_qualified) {
-		if (isKnownTemplateName(relative)) {
-			resolved = relative;
-		}
-	} else {
-		NamespaceHandle ns = gSymbolTable.get_current_namespace_handle();
-		while (ns.isValid()) {
-			const StringHandle candidate = gNamespaceRegistry.buildQualifiedIdentifier(ns, relative);
-			if (isKnownTemplateName(candidate)) {
-				resolved = candidate;
-				break;
-			}
-			if (ns.isGlobal()) {
-				break;
-			}
-			ns = gNamespaceRegistry.getParent(ns);
-		}
-		if (!resolved.isValid() && isKnownTemplateName(relative)) {
-			resolved = relative;
-		}
-	}
-	if (!resolved.isValid()) {
-		restore_token_position(start);
+	const std::optional<StringHandle> resolved = tryResolvePublishedTemplateTemplateArgumentInScope(
+		std::span<const StringHandle>(components.data(), components.size()), global_qualified);
+	if (!resolved.has_value()) {
+		restoreAndDiscardTokenPosition(start);
 		return std::nullopt;
 	}
-	const Token& last_token = component_tokens.back();
-	resolved_token = Token(Token::Type::Identifier, StringTable::getStringView(resolved), last_token.line(), last_token.column(), last_token.file_index());
+	resolved_token = Token(Token::Type::Identifier, StringTable::getStringView(*resolved), last_line, last_column, last_file_index);
 	discard_saved_token(start);
-	return resolved;
+	return *resolved;
+}
+
+Parser::PublishedTemplateTemplateArgumentParseResult Parser::tryParsePublishedTemplateTemplateArgument(
+	TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes) {
+	const TemplateParameterNode* target_param = currentExplicitTemplateArgumentTargetParam(template_args.size());
+	if (target_param == nullptr || target_param->kind() != TemplateParameterKind::Template) {
+		return PublishedTemplateTemplateArgumentParseResult::NotMatched;
+	}
+	Token resolved_token{};
+	const std::optional<StringHandle> resolved = tryConsumePublishedTemplateTemplateArgumentName(resolved_token);
+	if (!resolved.has_value()) {
+		return PublishedTemplateTemplateArgumentParseResult::NotMatched;
+	}
+	bool is_pack = false;
+	if (peek() == "..."_tok) {
+		advance();
+		is_pack = true;
+	}
+	if (peek() == ">>"_tok) {
+		split_right_shift_token();
+	}
+	TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(*resolved);
+	template_arg.is_pack = is_pack;
+	template_args.push_back(template_arg);
+	if (out_type_nodes) {
+		out_type_nodes->push_back(ASTNode::emplace_node<ExpressionNode>(IdentifierNode(resolved_token)));
+	}
+	if (peek() == ">"_tok) {
+		advance();
+		return PublishedTemplateTemplateArgumentParseResult::Done;
+	}
+	if (peek() == ","_tok) {
+		advance();
+		return PublishedTemplateTemplateArgumentParseResult::Continue;
+	}
+	return PublishedTemplateTemplateArgumentParseResult::Invalid;
 }
 
 std::optional<TemplateArgumentVector> Parser::parse_explicit_template_arguments(TemplateAstNodeVector* out_type_nodes) {
@@ -1665,40 +1865,22 @@ std::optional<TemplateArgumentVector> Parser::parse_explicit_template_arguments(
 		SaveHandle arg_saved_pos = save_token_position();
 		StringHandle dependent_member_probe = extractDependentMemberProbeFromCurrentTemplateArg();
 
-		if (const TemplateParameterNode* target_param = currentTargetTemplateParam();
-			target_param != nullptr && target_param->kind() == TemplateParameterKind::Template) {
-			Token resolved_token{};
-			if (const std::optional<StringHandle> resolved = tryConsumePublishedTemplateTemplateArgumentName(resolved_token);
-				resolved.has_value()) {
-				bool is_pack = false;
-				if (peek() == "..."_tok) {
-					advance();
-					is_pack = true;
-				}
-				if (peek() == ">>"_tok) {
-					split_right_shift_token();
-				}
-				TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(*resolved);
-				template_arg.is_pack = is_pack;
-				template_args.push_back(template_arg);
-				if (out_type_nodes) {
-					out_type_nodes->push_back(ASTNode::emplace_node<ExpressionNode>(IdentifierNode(resolved_token)));
-				}
-				discard_saved_token(arg_saved_pos);
-				if (peek() == ">"_tok) {
-					advance();
-					break;
-				}
-				if (peek() == ","_tok) {
-					advance();
-					continue;
-				}
-				restore_token_position(saved_pos);
-				last_failed_template_arg_parse_handle_ = saved_pos;
-				return std::nullopt;
-			}
+		const PublishedTemplateTemplateArgumentParseResult published_template_result =
+			tryParsePublishedTemplateTemplateArgument(template_args, out_type_nodes);
+		if (published_template_result == PublishedTemplateTemplateArgumentParseResult::Continue) {
+			discard_saved_token(arg_saved_pos);
+			continue;
 		}
-
+		if (published_template_result == PublishedTemplateTemplateArgumentParseResult::Done) {
+			discard_saved_token(arg_saved_pos);
+			break;
+		}
+		if (published_template_result == PublishedTemplateTemplateArgumentParseResult::Invalid) {
+			discard_saved_token(arg_saved_pos);
+			restore_token_position(saved_pos);
+			last_failed_template_arg_parse_handle_ = saved_pos;
+			return std::nullopt;
+		}
 		if (peek().is_identifier()) {
 			const Token identifier_token = current_token_;
 			const StringHandle identifier_handle = identifier_token.handle();

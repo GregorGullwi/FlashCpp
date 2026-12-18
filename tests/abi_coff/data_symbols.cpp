@@ -235,6 +235,12 @@ struct TtpAliasOwner {
 	template <class T>
 	using Alias = TtpWrap<T>;
 };
+struct TtpClassOwner {
+	template <class T>
+	struct Inner {
+		T value;
+	};
+};
 
 long long *global_ttp_var_address() { return &global_ttp_var<TtpWrap>; }
 
@@ -265,5 +271,6 @@ long long *ttp_holder_inner_alias_address() { return &data_abi::ttp_holder<data_
 const int *ttp_binder_fixed_alias_address() { return &data_abi::ttp_binder<TtpFixedAlias, Payload>; }
 
 long long *ttp_holder_member_alias_address() { return &data_abi::ttp_holder<data_abi::TtpAliasOwner::Alias>; }
+long long *ttp_holder_class_member_address() { return &data_abi::ttp_holder<data_abi::TtpClassOwner::Inner>; }
 
 }

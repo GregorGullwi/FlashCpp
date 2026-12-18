@@ -326,7 +326,11 @@ prefixes `$$Y`), not the aliased class-template primary; GCC canonicalizes to
 the target. The canonical argument link therefore stores the published alias
 `TemplateDeclId` and both encoders emit the published alias declaration name;
 plain-class member class-template and member alias-template arguments now parse
-and publish through the same owner/declaration identity path. MSVC data
+and publish through the same owner/declaration identity path. Template-template
+argument candidate selection consults enclosing class/template scopes and
+published declarations through `TemplateDeclTable` before any legacy registry
+fallback in the existing parser path; the parser probe restores and discards
+its token checkpoint on every failure path. MSVC data
 encoding uses the storage/access kind, then applies the data-object trailing
 qualifier and pointer/reference/member-pointer and array rules with
 qualification carried on canonical array elements. Both encoders consume
@@ -341,13 +345,15 @@ The COFF corpus pins forward and dependency-preserving reversed declaration
 groups in `tests/abi_coff/data_symbols*`, including namespace/global/member
 variable templates whose template-template arguments select same-named class
 and alias templates from different scopes, alias-to-specialization arguments,
-plain-class member alias arguments, and mixed native widths and records; the
-Itanium corpus `tests/run_abi_data_symbol_mangling_test.sh` checks the same two
-orders byte-for-byte against clang, including `extern "C"` and explicit asm
-data. `tests/test_canonical_data_symbol_identity_ret0.cpp` exercises mixed
-widths, records, aliases, static members, and variable templates at runtime
-across two scopes with reversed declaration groups and verifies writes through
-alias-owned addresses and cross-scope isolation.
+plain-class member class-template and member alias arguments, and mixed native
+widths and records; the reversed fixture declares the alias templates before
+the variable-template declarations it reverses. The Itanium corpus
+`tests/run_abi_data_symbol_mangling_test.sh` checks the same two orders
+byte-for-byte against clang, including `extern "C"` and explicit asm data.
+`tests/test_canonical_data_symbol_identity_ret0.cpp` exercises mixed widths,
+records, aliases, static members, and variable templates at runtime across two
+scopes with reversed declaration groups and verifies writes through alias-owned
+addresses and cross-scope isolation.
 `tests/test_canonical_variable_template_template_arg_ret0.cpp` covers
 same-spelled wrapper templates in reversed declaration and use orders,
 global-versus-namespace unqualified selection, member variable templates and
@@ -356,10 +362,18 @@ distinct specializations.
 `tests/test_canonical_alias_template_template_arg_ret0.cpp` covers same-named
 alias template-template arguments across two scopes with reversed declaration
 and use orders, alias targets of different widths and records, alias-to-
-specialization arguments, plain-class member alias arguments, distinct alias
-and target addresses, and member variable templates. The explicit-name and
+specialization arguments, plain-class member alias and class-template
+arguments, distinct alias and target addresses, and member variable templates;
+volatile runtime reads verify the scalar width, binder, and member values, while
+record-typed variable-template addresses are checked without reading values
+(which remain a documented pre-existing gap). The explicit-name and
 same-arity owner-order regressions pin direct C/asm symbols and reversed
-specialization materialization.
+specialization materialization. `tests/test_canonical_member_template_argument_shadowing_ret0.cpp`
+covers same-named outer namespace versus enclosing class member templates and
+aliases, including class-template members that stay fail closed for canonical
+publication, and `tests/test_canonical_deep_template_template_argument_ret0.cpp`
+exercises a sixteen-level nested template-template argument list under the
+normal process stack.
 
 ### Itanium template owners and arguments
 

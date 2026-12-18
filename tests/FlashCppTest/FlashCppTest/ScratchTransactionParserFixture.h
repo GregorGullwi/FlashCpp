@@ -26,6 +26,25 @@ public:
 		return parser.member_function_context_stack_.size();
 	}
 
+	size_t activeParserLocalCheckpointCountForTest() const {
+		return parser.active_parser_local_checkpoint_count_;
+	}
+
+	size_t activeSavedTokenCountForTest() const {
+		size_t active = 0;
+		for (const std::optional<Parser::SavedToken>& slot : parser.saved_tokens_) {
+			if (slot.has_value()) {
+				++active;
+			}
+		}
+		return active;
+	}
+
+	std::optional<StringHandle> probeFailedTemplateTemplateArgumentForTest() {
+		Token resolved_token{};
+		return parser.tryConsumePublishedTemplateTemplateArgumentName(resolved_token);
+	}
+
 	void setExpressionSlotForTest(const ASTNode& node, const SemanticSlot& slot) {
 		semantic_analysis.setSlot(node, slot);
 	}
