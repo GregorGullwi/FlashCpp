@@ -145,6 +145,21 @@ private:
 		StringHandle owner_name{};
 		OuterTemplateBinding outer_binding;
 	};
+	struct SubstitutionTemplateTarget {
+		StringHandle name{};
+		TemplateDeclId published_primary{};
+	};
+	std::optional<SubstitutionTemplateTarget> resolveSubstitutionTemplateTarget(std::string_view template_name) const;
+	Parser::AliasTemplateMaterializationResult materializeTemplateInstantiationForSubstitution(
+		std::string_view template_name,
+		std::span<const TemplateTypeArg> template_args) const;
+	Parser::AliasTemplateMaterializationResult materializeTemplateInstantiationForSubstitution(
+		std::string_view template_name,
+		TemplateDeclId published_primary,
+		std::span<const TemplateTypeArg> template_args) const;
+	Parser::AliasTemplateMaterializationResult materializeAliasTemplateInstantiationForSubstitution(
+		std::string_view template_name,
+		std::span<const TemplateTypeArg> template_args) const;
 
 	// Handlers for different expression types
 	ASTNode substituteConstructorCall(const ConstructorCallNode& ctor);

@@ -372,6 +372,20 @@ FlashCpp returns 1 while Clang runs the program successfully; scalar variable
 template initializers are unaffected. Pre-existing and unrelated to canonical
 data-symbol naming; no regression is added while the initializer bug is open.
 
+## Taking a variable-template address inside an inline member body fails code generation
+
+Taking the address of a variable template inside an inline member body can fail
+with `Base variable not found in scope for ComputeAddress`. This is a
+pre-existing codegen/address-of issue outside canonical data-symbol naming; no
+regression is added while the bug is open.
+
+## Constexpr class-member-template holders reference undefined symbols in member bodies
+
+Reading a constexpr class-member-template holder inside a member body can leave
+an undefined symbol reference. This is a pre-existing initializer/symbol issue
+outside canonical data-symbol naming; no regression is added while the bug is
+open.
+
 ## Same-spelled member variable-template owners resolve to the first namespace
 
 An unqualified member variable template call in a namespace whose class owner

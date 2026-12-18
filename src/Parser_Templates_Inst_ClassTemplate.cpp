@@ -1823,10 +1823,17 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			return true;
 		}
 		if (arg.is_template_template_arg) {
+			if (arg.template_decl_id) {
+				return !tryResolveConcreteTemplateTemplateArgument(arg).has_value();
+			}
 			if (!arg.template_name_handle.isValid()) {
 				return true;
 			}
-			return !gTemplateRegistry.lookupTemplate(arg.template_name_handle).has_value();
+			if (tryResolvePublishedTemplateArgumentDecl(arg.template_name_handle).has_value()) {
+				return false;
+			}
+			return !gTemplateRegistry.lookupTemplate(arg.template_name_handle).has_value() &&
+				!gTemplateRegistry.lookup_alias_template(arg.template_name_handle).has_value();
 		}
 		if (arg.is_value || !arg.type_index.is_valid()) {
 			return false;
@@ -1844,6 +1851,11 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			std::string_view concrete_name = StringTable::getStringView(subst.concrete_template_name);
 			FLASH_LOG(Templates, Trace, "Redirecting template template param '", template_name,
 						"' -> '", concrete_name, "'");
+			FlashCpp::ScopedStateCopy published_override_guard(published_template_lookup_override_);
+			if (subst.concrete_template_decl_id) {
+				published_template_lookup_override_ = PublishedTemplateLookupOverride{
+					subst.concrete_template_name, subst.concrete_template_decl_id};
+			}
 			auto redirected = try_instantiate_class_template(concrete_name, template_args, force_eager);
 			class_result_type = redirected.class_type;
 			return redirected.declaration;
@@ -6686,6 +6698,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 								   substitution.concrete_template_name.isValid()) {
 							substitution_arg = TemplateTypeArg::makeTemplate(
 								substitution.concrete_template_name);
+							substitution_arg.template_decl_id = substitution.concrete_template_decl_id;
 						} else if (substitution.is_value_param) {
 							if (substitution.typed_value_identity.has_value()) {
 								substitution_arg = TemplateTypeArg::makeValueIdentity(
@@ -7130,7 +7143,12 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 				if (const TypeInfo* type_info = tryGetTypeInfo(default_type.type_index())) {
 					tpl_name_handle = type_info->name();
 				}
-				filled_template_args.push_back(TemplateTypeArg::makeTemplate(tpl_name_handle));
+				TemplateTypeArg default_template_arg = TemplateTypeArg::makeTemplate(tpl_name_handle);
+				if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(tpl_name_handle);
+					published.has_value()) {
+					default_template_arg.template_decl_id = *published;
+				}
+				filled_template_args.push_back(default_template_arg);
 			}
 		}
 
@@ -7699,30 +7717,56 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 			};
 			FLASH_LOG_FORMAT(Templates, Trace, "Processing deferred template base '{}' with {} template args",
 							 StringTable::getStringView(deferred_base.base_template_name), deferred_base.template_arguments.size());
+			FlashCpp::ScopedStateCopy published_base_guard(published_template_lookup_override_);
+			const std::optional<AliasTargetTemplateHeadBinding> deferred_base_head_binding =
+				tryResolveAliasTargetTemplateHeadBinding(
+					deferred_base.base_template_name,
+					std::span<const TemplateParameterNode>(template_params.data(), template_params.size()),
+					template_args_to_use);
+			TemplateDeclId deferred_base_published_primary{};
+			StringHandle resolved_base_template_name = deferred_base.base_template_name;
+			if (deferred_base_head_binding.has_value()) {
+				resolved_base_template_name = deferred_base_head_binding->spelling;
+				deferred_base_published_primary = deferred_base_head_binding->published_primary;
+				if (deferred_base_published_primary) {
+					published_template_lookup_override_ = PublishedTemplateLookupOverride{
+						resolved_base_template_name, deferred_base_published_primary};
+				}
+			}
 			DeferredBaseReplayContextScope deferred_base_replay_scope(
 				*this,
 				deferred_base,
 				class_decl.name(),
 				template_params,
 				template_args_to_use);
-			TemplateNameLookupResult deferred_base_template_lookup =
-				gTemplateRegistry.lookupTemplateName(
-					buildTemplateNameLookupRequest(
-						deferred_base.base_template_name,
-						TemplateNameLookupKind::Ordinary,
-						false));
-			StringHandle resolved_base_template_name =
-				deferred_base_template_lookup.resolved_name.isValid()
-					? deferred_base_template_lookup.resolved_name
-					: deferred_base.base_template_name;
-
 			const TemplateParameterVector* deferred_base_template_params = nullptr;
-			if (auto base_template_node =
-					deferred_base_template_lookup.firstDeclarationOfKind(
-						TemplateDeclarationKind::ClassTemplate);
-				base_template_node.has_value() &&
-				base_template_node->is<TemplateClassDeclarationNode>()) {
-				deferred_base_template_params = &base_template_node->as<TemplateClassDeclarationNode>().template_parameters();
+			if (deferred_base_published_primary) {
+				if (const std::optional<ASTNode> base_template_node =
+						findClassTemplatePatternBySpelling(
+							StringTable::getStringView(resolved_base_template_name));
+					base_template_node.has_value() &&
+					base_template_node->is<TemplateClassDeclarationNode>()) {
+					deferred_base_template_params =
+						&base_template_node->as<TemplateClassDeclarationNode>().template_parameters();
+				}
+			} else {
+				TemplateNameLookupResult deferred_base_template_lookup =
+					gTemplateRegistry.lookupTemplateName(
+						buildTemplateNameLookupRequest(
+							resolved_base_template_name,
+							TemplateNameLookupKind::Ordinary,
+							false));
+				if (deferred_base_template_lookup.resolved_name.isValid()) {
+					resolved_base_template_name = deferred_base_template_lookup.resolved_name;
+				}
+				if (auto base_template_node =
+						deferred_base_template_lookup.firstDeclarationOfKind(
+							TemplateDeclarationKind::ClassTemplate);
+					base_template_node.has_value() &&
+					base_template_node->is<TemplateClassDeclarationNode>()) {
+					deferred_base_template_params =
+						&base_template_node->as<TemplateClassDeclarationNode>().template_parameters();
+				}
 			}
 			auto makeTypeIndexForDeferredBaseNttp = [&](size_t arg_index, std::span<const TemplateTypeArg> resolved_args) {
 				TypeIndex target_index{};
@@ -8566,8 +8610,10 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 					continue;
 				}
 
-				AliasTemplateMaterializationResult materialized_base =
-					materializeTemplateInstantiationForLookup(base_template_name, resolved_args);
+				AliasTemplateMaterializationResult materialized_base = deferred_base_published_primary
+					? materializePublishedTemplateInstantiationForLookup(
+						base_template_name, deferred_base_published_primary, resolved_args)
+					: materializeTemplateInstantiationForLookup(base_template_name, resolved_args);
 				if (materialized_base.resolved_type_info != nullptr) {
 					final_base_name = StringTable::getStringView(materialized_base.resolved_type_info->name());
 				} else if (!materialized_base.instantiated_name.empty()) {

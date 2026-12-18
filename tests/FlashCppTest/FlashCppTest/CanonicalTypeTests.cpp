@@ -14004,6 +14004,87 @@ TEST_CASE("Dependent template-template arguments fail closed before concrete res
 	TemplateTypeArg dependent = TemplateTypeArg::makeTemplate(wrap);
 	dependent.is_dependent = true;
 	CHECK_FALSE(tryResolveConcreteTemplateTemplateArgument(dependent).has_value());
+	TemplateTypeArg hinted = TemplateTypeArg::makeTemplate(
+		StringTable::getOrInternStringHandle("not_a_template"));
+	hinted.template_decl_id = *primary;
+	CHECK(tryResolveConcreteTemplateTemplateArgument(hinted) == primary);
+	TemplateTypeArg invalid_hint = TemplateTypeArg::makeTemplate(wrap);
+	invalid_hint.template_decl_id = TemplateDeclId{999999};
+	CHECK_FALSE(tryResolveConcreteTemplateTemplateArgument(invalid_hint).has_value());
+}
+
+TEST_CASE("Global-qualified template-template resolution stays rooted and searches inherited bases") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear();
+	gConceptRegistry.clear();
+	gSymbolTable.clear();
+	initialize_native_types();
+	FrontendContext context;
+	CompileContext compile_context;
+	compile_context.setInputFile("qualified_template_template_resolution.cpp");
+	Lexer lexer(
+		"struct TtpGlobalOwner { template<class T> using W = T; };\n"
+		"namespace ttp_shadow_scope {\n"
+		"struct TtpGlobalOwner { template<class T> using W = T; };\n"
+		"struct TtpAbsentOwner { template<class T> using W = T; };\n"
+		"}\n"
+		"struct TtpBaseOwner {\n"
+		"	template<class T> using Alias = T;\n"
+		"	template<class T> struct Inner { T value; };\n"
+		"};\n"
+		"struct TtpDerivedOwner : TtpBaseOwner {};\n");
+	SemanticAnalysis sema(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, sema);
+	REQUIRE(!parser.parse().is_error());
+	const auto owner_primary_alias = [&](std::string_view owner_name) -> std::optional<TemplateDeclId> {
+		const TypeInfo* owner_info = findTypeByName(StringTable::getOrInternStringHandle(owner_name));
+		if (owner_info == nullptr) {
+			return std::nullopt;
+		}
+		const StructTypeInfo* owner_struct = owner_info->getStructInfo();
+		if (owner_struct == nullptr || owner_struct->declaration_node == nullptr ||
+			!owner_struct->declaration_node->has_entity_id()) {
+			return std::nullopt;
+		}
+		return context.templateDecls().findPrimaryAliasTemplate(
+			ownerIdFromClassEntity(owner_struct->declaration_node->entity_id()),
+			StringTable::getOrInternStringHandle("W"));
+	};
+	const std::optional<TemplateDeclId> global_owner_primary = owner_primary_alias("TtpGlobalOwner");
+	const std::optional<TemplateDeclId> shadow_owner_primary =
+		owner_primary_alias("ttp_shadow_scope::TtpGlobalOwner");
+	const std::optional<TemplateDeclId> absent_owner_primary =
+		owner_primary_alias("ttp_shadow_scope::TtpAbsentOwner");
+	REQUIRE(global_owner_primary.has_value());
+	REQUIRE(shadow_owner_primary.has_value());
+	REQUIRE(absent_owner_primary.has_value());
+	CHECK(global_owner_primary != shadow_owner_primary);
+	CHECK(tryResolvePublishedTemplateArgumentDecl(StringTable::getOrInternStringHandle("TtpGlobalOwner::W")) ==
+		global_owner_primary);
+	CHECK(tryResolvePublishedTemplateArgumentDecl(StringTable::getOrInternStringHandle("::TtpGlobalOwner::W")) ==
+		global_owner_primary);
+	CHECK(tryResolvePublishedTemplateArgumentDecl(
+		StringTable::getOrInternStringHandle("ttp_shadow_scope::TtpGlobalOwner::W")) == shadow_owner_primary);
+	CHECK_FALSE(tryResolvePublishedTemplateArgumentDecl(
+		StringTable::getOrInternStringHandle("TtpAbsentOwner::W")).has_value());
+	CHECK_FALSE(tryResolvePublishedTemplateArgumentDecl(
+		StringTable::getOrInternStringHandle("::TtpAbsentOwner::W")).has_value());
+	CHECK(tryResolvePublishedTemplateArgumentDecl(
+		StringTable::getOrInternStringHandle("ttp_shadow_scope::TtpAbsentOwner::W")) == absent_owner_primary);
+	const std::optional<TemplateDeclId> base_alias_primary = tryResolvePublishedTemplateArgumentDecl(
+		StringTable::getOrInternStringHandle("TtpBaseOwner::Alias"));
+	const std::optional<TemplateDeclId> base_inner_primary = tryResolvePublishedTemplateArgumentDecl(
+		StringTable::getOrInternStringHandle("TtpBaseOwner::Inner"));
+	REQUIRE(base_alias_primary.has_value());
+	REQUIRE(base_inner_primary.has_value());
+	CHECK(tryResolvePublishedTemplateArgumentDecl(StringTable::getOrInternStringHandle("TtpDerivedOwner::Alias")) ==
+		base_alias_primary);
+	CHECK(tryResolvePublishedTemplateArgumentDecl(StringTable::getOrInternStringHandle("::TtpDerivedOwner::Alias")) ==
+		base_alias_primary);
+	CHECK(tryResolvePublishedTemplateArgumentDecl(StringTable::getOrInternStringHandle("TtpDerivedOwner::Inner")) ==
+		base_inner_primary);
+	CHECK(tryResolvePublishedTemplateArgumentDecl(StringTable::getOrInternStringHandle("::TtpDerivedOwner::Inner")) ==
+		base_inner_primary);
 }
 
 TEST_CASE("Plain class-owned template-template argument encodes from published owner identity") {

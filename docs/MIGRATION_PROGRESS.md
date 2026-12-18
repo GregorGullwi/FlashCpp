@@ -330,7 +330,17 @@ and publish through the same owner/declaration identity path. Template-template
 argument candidate selection consults enclosing class/template scopes and
 published declarations through `TemplateDeclTable` before any legacy registry
 fallback in the existing parser path; the parser probe restores and discards
-its token checkpoint on every failure path. Member variable-template
+its token checkpoint on every failure path. Qualified and global-qualified
+owner paths resolve from the global namespace through published namespace and
+class identities, so a missing global owner fails closed instead of falling
+back to a same-named namespace member; inherited base-class alias and class
+templates are found through each base's recorded `TypeIndex`, never an
+unqualified spelling lookup. Template-template arguments carry their published
+`TemplateDeclId` hint through `TemplateArgInfo`, substitution snapshots,
+function/member/lazy body replay, identifier and call substitution, alias/type
+materialization, class-template member types, and primary template-template
+base instantiation, so same-spelled namespace aliases cannot override the
+published argument. Member variable-template
 definitions activate their own template parameters, preserving enclosing
 parameters, while parsing the type and initializer, so a template-template
 parameter such as `TT` in `sizeof(TT<U>)` remains a dependent placeholder
@@ -380,10 +390,18 @@ specialization materialization. `tests/test_canonical_member_template_argument_s
 covers same-named outer namespace versus enclosing class member templates and
 aliases, global-qualified `::` lookup bypassing namespace/class shadowing,
 inherited base-class alias and class templates shadowing namespace templates,
-and class-template members that stay fail closed for canonical publication, and
+`TT<T>::value` variable templates, function-template and lazy/member replay,
+alias and member-type materialization, template-template base materialization,
+qualified and global-qualified inherited alias/class-template lookup, and
+class-template members that stay fail closed for canonical publication;
+`tests/test_canonical_global_qualified_template_template_argument_missing_e1605.cpp`
+pins the fail-closed global-qualified missing-owner diagnostic with only a
+namespace-scoped `Owner::W` present, and
 `tests/test_canonical_deep_template_template_argument_ret0.cpp` exercises a
 sixteen-level nested template-template argument list under the normal process
-stack.
+stack. Native tests cover hint precedence and invalid-hint rejection in
+`tryResolveConcreteTemplateTemplateArgument`, global-rooted multi-component
+resolution with global/namespace shadowing, and inherited-base member lookup.
 
 ### Itanium template owners and arguments
 

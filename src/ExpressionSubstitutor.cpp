@@ -1491,7 +1491,7 @@ ExpressionSubstitutor::MaterializedStoredTemplateArgs ExpressionSubstitutor::mat
 						}
 						if (!base_template_name.empty()) {
 							Parser::AliasTemplateMaterializationResult materialized_nested =
-								parser_.templateEngine().materializeTemplateInstantiationForLookup(
+								materializeTemplateInstantiationForSubstitution(
 									base_template_name,
 									nested_materialized_args.args);
 							const TypeInfo* resolved_nested_type =
@@ -1499,7 +1499,7 @@ ExpressionSubstitutor::MaterializedStoredTemplateArgs ExpressionSubstitutor::mat
 							if (resolved_nested_type == nullptr &&
 								qualified_base_template_name != arg_type_info->baseTemplateName()) {
 								materialized_nested =
-									parser_.templateEngine().materializeTemplateInstantiationForLookup(
+									materializeTemplateInstantiationForSubstitution(
 										StringTable::getStringView(arg_type_info->baseTemplateName()),
 										nested_materialized_args.args);
 								resolved_nested_type = materialized_nested.resolved_type_info;
@@ -1734,8 +1734,101 @@ TemplateArgumentVector ExpressionSubstitutor::materializeDependentRecordTemplate
 	return materialized_args;
 }
 
-Parser::AliasTemplateMaterializationResult
-ExpressionSubstitutor::materializeDependentQualifiedRecordOwner(
+std::optional<ExpressionSubstitutor::SubstitutionTemplateTarget> ExpressionSubstitutor::resolveSubstitutionTemplateTarget(
+	std::string_view template_name) const {
+	if (template_name.empty()) {
+		return std::nullopt;
+	}
+	const StringHandle name_handle = StringTable::getOrInternStringHandle(template_name);
+	if (const auto binding_it = param_map_.find(template_name);
+		binding_it != param_map_.end() && binding_it->second.is_template_template_arg &&
+		binding_it->second.template_name_handle.isValid()) {
+		return SubstitutionTemplateTarget{binding_it->second.template_name_handle, binding_it->second.template_decl_id};
+	}
+	bool found_binding = false;
+	bool conflicting_hints = false;
+	TemplateDeclId unique_primary{};
+	const auto consider = [&](const TemplateTypeArg& arg) {
+		if (!arg.is_template_template_arg || arg.template_name_handle != name_handle) {
+			return;
+		}
+		if (!found_binding) {
+			found_binding = true;
+			unique_primary = arg.template_decl_id;
+			return;
+		}
+		if (unique_primary != arg.template_decl_id) {
+			conflicting_hints = true;
+		}
+	};
+	for (const auto& [name, arg] : param_map_) {
+		(void)name;
+		consider(arg);
+	}
+	for (const auto& [name, args] : pack_map_) {
+		(void)name;
+		for (const TemplateTypeArg& arg : args) {
+			consider(arg);
+		}
+	}
+	if (!found_binding) {
+		return std::nullopt;
+	}
+	TemplateDeclId published_primary = conflicting_hints ? TemplateDeclId{} : unique_primary;
+	if (!published_primary && StringTable::getStringView(name_handle).starts_with("::")) {
+		if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(name_handle);
+			published.has_value()) {
+			published_primary = *published;
+		}
+	}
+	return SubstitutionTemplateTarget{name_handle, published_primary};
+}
+
+Parser::AliasTemplateMaterializationResult ExpressionSubstitutor::materializeTemplateInstantiationForSubstitution(
+	std::string_view template_name,
+	TemplateDeclId published_primary,
+	std::span<const TemplateTypeArg> template_args) const {
+	if (published_primary) {
+		return parser_.templateEngine().materializePublishedTemplateInstantiationForLookup(
+			template_name, published_primary, template_args);
+	}
+	return materializeTemplateInstantiationForSubstitution(template_name, template_args);
+}
+
+Parser::AliasTemplateMaterializationResult ExpressionSubstitutor::materializeTemplateInstantiationForSubstitution(
+	std::string_view template_name,
+	std::span<const TemplateTypeArg> template_args) const {
+	const std::optional<SubstitutionTemplateTarget> target = resolveSubstitutionTemplateTarget(template_name);
+	const std::string_view resolved_name = target.has_value()
+		? StringTable::getStringView(target->name)
+		: template_name;
+	if (target.has_value() && target->published_primary) {
+		return parser_.templateEngine().materializePublishedTemplateInstantiationForLookup(
+			resolved_name, target->published_primary, template_args);
+	}
+	return parser_.templateEngine().materializeTemplateInstantiationForLookup(resolved_name, template_args);
+}
+
+Parser::AliasTemplateMaterializationResult ExpressionSubstitutor::materializeAliasTemplateInstantiationForSubstitution(
+	std::string_view template_name,
+	std::span<const TemplateTypeArg> template_args) const {
+	const std::optional<SubstitutionTemplateTarget> target = resolveSubstitutionTemplateTarget(template_name);
+	const std::string_view resolved_name = target.has_value()
+		? StringTable::getStringView(target->name)
+		: template_name;
+	if (target.has_value() && target->published_primary) {
+		return parser_.templateEngine().materializePublishedTemplateInstantiationForLookup(
+			resolved_name, target->published_primary, template_args);
+	}
+	Parser::AliasTemplateMaterializationResult materialized =
+		parser_.templateEngine().materializeAliasTemplateInstantiation(resolved_name, template_args);
+	if (materialized.resolved_type_info == nullptr && !materialized.resolved_type_specifier.has_value()) {
+		materialized = parser_.templateEngine().materializeTemplateInstantiationForLookup(resolved_name, template_args);
+	}
+	return materialized;
+}
+
+Parser::AliasTemplateMaterializationResult ExpressionSubstitutor::materializeDependentQualifiedRecordOwner(
 	const TypeInfo::DependentQualifiedNameRecord& dependent_name,
 	int depth,
 	bool prefer_current_owner_type_name,
@@ -1812,7 +1905,7 @@ ExpressionSubstitutor::materializeDependentQualifiedRecordOwner(
 								return false;
 							}
 							materialized_owner =
-								parser_.templateEngine().materializeTemplateInstantiationForLookup(
+								materializeTemplateInstantiationForSubstitution(
 									StringBuilder()
 										.append(owner_prefix)
 										.append("::")
@@ -1928,7 +2021,7 @@ ExpressionSubstitutor::materializeDependentQualifiedRecordOwner(
 					}
 					if (materialized_owner.instantiated_name.empty()) {
 						materialized_owner =
-							parser_.templateEngine().materializeTemplateInstantiationForLookup(
+							materializeTemplateInstantiationForSubstitution(
 								owner_name, owner_args);
 					}
 					if (materialized_owner.instantiated_name.empty()) {
@@ -1980,12 +2073,27 @@ ExpressionSubstitutor::materializeDependentQualifiedRecordOwner(
 					owner_args.size()))) {
 			break;
 		}
+		TemplateDeclId owner_published_hint{};
 		if (auto owner_template_subst_it = param_map_.find(owner_name);
 			owner_template_subst_it != param_map_.end() &&
 			owner_template_subst_it->second.is_template_template_arg &&
 			owner_template_subst_it->second.template_name_handle.isValid()) {
 			owner_name = StringTable::getStringView(
 				owner_template_subst_it->second.template_name_handle);
+			owner_published_hint = owner_template_subst_it->second.template_decl_id;
+		}
+		if (owner_published_hint) {
+			materialized_owner =
+				materializeTemplateInstantiationForSubstitution(
+					owner_name,
+					owner_published_hint,
+					std::span<const TemplateTypeArg>(
+						owner_args.data(),
+						owner_args.size()));
+			if (!materialized_owner.instantiated_name.empty() ||
+				materialized_owner.resolved_type_info != nullptr) {
+				break;
+			}
 		}
 		materialized_owner =
 			parser_.resolveCanonicalInstantiatedOwnerForLookup(
@@ -2008,7 +2116,7 @@ ExpressionSubstitutor::materializeDependentQualifiedRecordOwner(
 			}
 			if (materialized_owner.instantiated_name.empty()) {
 				materialized_owner =
-					parser_.templateEngine().materializeTemplateInstantiationForLookup(
+					materializeTemplateInstantiationForSubstitution(
 						owner_name, owner_args);
 			}
 			if (materialized_owner.instantiated_name.empty()) {
@@ -2380,7 +2488,7 @@ ExpressionSubstitutor::lookupMaterializedDependentMember(const TypeInfo& type_in
 			/*evaluate_dependent_member_values=*/true,
 			depth);
 	Parser::AliasTemplateMaterializationResult materialized_base =
-		parser_.templateEngine().materializeTemplateInstantiationForLookup(
+		materializeTemplateInstantiationForSubstitution(
 			base_template_name,
 			concrete_base_args.args);
 	std::string_view materialized_base_name = materialized_base.canonicalName();
@@ -3139,7 +3247,14 @@ ASTNode ExpressionSubstitutor::substituteFunctionCallImpl(const CallExprNode& ca
 							if (gTemplateRegistry.lookup_alias_template(type_name).has_value() ||
 								gTemplateRegistry.lookupTemplate(type_name).has_value() ||
 								gTemplateRegistry.isClassTemplate(type_name)) {
-								substituted_template_args.push_back(TemplateTypeArg::makeTemplate(type_name));
+								TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(type_name);
+								if (const std::optional<SubstitutionTemplateTarget> target =
+										resolveSubstitutionTemplateTarget(identifier->name());
+									target.has_value() && target->published_primary) {
+									template_arg.template_name_handle = target->name;
+									template_arg.template_decl_id = target->published_primary;
+								}
+								substituted_template_args.push_back(template_arg);
 								continue;
 							}
 							if (const TypeInfo* type_info = findTypeByName(type_name)) {
@@ -3565,12 +3680,12 @@ ASTNode ExpressionSubstitutor::substituteFunctionCallImpl(const CallExprNode& ca
 			}
 
 			Parser::AliasTemplateMaterializationResult materialized_type =
-				parser_.templateEngine().materializeTemplateInstantiationForLookup(
+				materializeTemplateInstantiationForSubstitution(
 					!qualified_name.empty() ? qualified_name : func_name,
 					substituted_template_args);
 			if (materialized_type.resolved_type_info == nullptr && !qualified_name.empty()) {
 				materialized_type =
-					parser_.templateEngine().materializeTemplateInstantiationForLookup(
+					materializeTemplateInstantiationForSubstitution(
 						func_name,
 						substituted_template_args);
 			}
@@ -4861,7 +4976,7 @@ ASTNode ExpressionSubstitutor::substituteQualifiedIdentifier(const QualifiedIden
 				// Now instantiate the concrete template with the parsed args
 				if (!instantiation_args.empty()) {
 					Parser::AliasTemplateMaterializationResult materialized_type =
-						parser_.templateEngine().materializeTemplateInstantiationForLookup(concrete_template_name, instantiation_args);
+						materializeTemplateInstantiationForSubstitution(concrete_template_name, ttp_arg.template_decl_id, instantiation_args);
 					if (!materialized_type.instantiated_name.empty()) {
 						StringHandle instantiated_name_handle =
 							StringTable::getOrInternStringHandle(materialized_type.instantiated_name);
@@ -5121,7 +5236,7 @@ ASTNode ExpressionSubstitutor::substituteQualifiedIdentifier(const QualifiedIden
 		FLASH_LOG(Templates, Trace, "  Triggering instantiation of template '", base_template_name,
 				  "' with ", inst_args.size(), " arguments");
 		Parser::AliasTemplateMaterializationResult materialized_namespace =
-			parser_.templateEngine().materializeTemplateInstantiationForLookup(base_template_name, inst_args);
+			materializeTemplateInstantiationForSubstitution(base_template_name, inst_args);
 		std::string_view instantiated_name = canonicalizeLookupOwnerForMember(
 			materialized_namespace,
 			qual_id.name());
@@ -5161,7 +5276,7 @@ ASTNode ExpressionSubstitutor::substituteQualifiedIdentifier(const QualifiedIden
 		if (can_instantiate_with_zero_args) {
 			FLASH_LOG(Templates, Trace, "  Empty pack expansion for '", base_template_name, "', instantiating with 0 args");
 			Parser::AliasTemplateMaterializationResult materialized_namespace =
-				parser_.templateEngine().materializeTemplateInstantiationForLookup(base_template_name, {});
+				materializeTemplateInstantiationForSubstitution(base_template_name, {});
 			std::string_view instantiated_name = canonicalizeLookupOwnerForMember(
 				materialized_namespace,
 				qual_id.name());
@@ -5787,9 +5902,13 @@ TypeSpecifierNode ExpressionSubstitutor::substituteInTypeCore(const TypeSpecifie
 						StringTable::getStringView(type_info->baseTemplateName());
 				}
 				if (!base_template_name.empty()) {
-					std::optional<ASTNode> alias_entry =
-						gTemplateRegistry.lookup_alias_template(base_template_name);
-					if (!alias_entry.has_value() &&
+					const std::optional<SubstitutionTemplateTarget> base_target =
+						resolveSubstitutionTemplateTarget(base_template_name);
+					const bool base_has_published_hint = base_target.has_value() && base_target->published_primary;
+					std::optional<ASTNode> alias_entry = base_has_published_hint
+						? std::nullopt
+						: gTemplateRegistry.lookup_alias_template(base_template_name);
+					if (!base_has_published_hint && !alias_entry.has_value() &&
 						qualified_base_template_name != type_info->baseTemplateName()) {
 						alias_entry =
 							gTemplateRegistry.lookup_alias_template(
@@ -5862,34 +5981,19 @@ TypeSpecifierNode ExpressionSubstitutor::substituteInTypeCore(const TypeSpecifie
 						}
 					}
 					Parser::AliasTemplateMaterializationResult materialized_type =
-						parser_.templateEngine().materializeAliasTemplateInstantiation(
+						materializeAliasTemplateInstantiationForSubstitution(
 							base_template_name,
 							materialized_args.args);
 					const TypeInfo* resolved_type_info =
 						materialized_type.resolved_type_info;
 					if (resolved_type_info == nullptr &&
-						!materialized_type.resolved_type_specifier.has_value()) {
-						materialized_type =
-							parser_.templateEngine().materializeTemplateInstantiationForLookup(
-								base_template_name,
-								materialized_args.args);
-						resolved_type_info = materialized_type.resolved_type_info;
-					}
-					if (resolved_type_info == nullptr &&
 						!materialized_type.resolved_type_specifier.has_value() &&
 						qualified_base_template_name != type_info->baseTemplateName()) {
 						materialized_type =
-							parser_.templateEngine().materializeAliasTemplateInstantiation(
+							materializeAliasTemplateInstantiationForSubstitution(
 								StringTable::getStringView(type_info->baseTemplateName()),
 								materialized_args.args);
 						resolved_type_info = materialized_type.resolved_type_info;
-						if (resolved_type_info == nullptr) {
-							materialized_type =
-								parser_.templateEngine().materializeTemplateInstantiationForLookup(
-									StringTable::getStringView(type_info->baseTemplateName()),
-									materialized_args.args);
-							resolved_type_info = materialized_type.resolved_type_info;
-						}
 					}
 					if (resolved_type_info == nullptr &&
 						!materialized_type.resolved_type_specifier.has_value() &&
@@ -5994,11 +6098,8 @@ TypeSpecifierNode ExpressionSubstitutor::substituteInTypeCore(const TypeSpecifie
 						std::string_view concrete_template_name =
 							StringTable::getStringView(subst.template_name_handle);
 						Parser::AliasTemplateMaterializationResult materialized_type =
-							subst.template_decl_id
-								? parser_.templateEngine().materializePublishedTemplateInstantiationForLookup(
-									  concrete_template_name, subst.template_decl_id, substituted_args.args)
-								: parser_.templateEngine().materializeTemplateInstantiationForLookup(
-									  concrete_template_name, substituted_args.args);
+							materializeTemplateInstantiationForSubstitution(
+								concrete_template_name, subst.template_decl_id, substituted_args.args);
 						if (const TypeInfo* resolved_type_info = materialized_type.resolved_type_info) {
 							TypeSpecifierNode resolved_type(
 								resolved_type_info->registeredTypeIndex().withCategory(
@@ -6067,7 +6168,7 @@ TypeSpecifierNode ExpressionSubstitutor::substituteInTypeCore(const TypeSpecifie
 						collectCurrentBoundTemplateArgs("ExpressionSubstitutor::substituteInType");
 					if (!current_inst_args.empty()) {
 						Parser::AliasTemplateMaterializationResult materialized_type =
-							parser_.templateEngine().materializeTemplateInstantiationForLookup(
+							materializeTemplateInstantiationForSubstitution(
 								StringTable::getStringView(owner_base_name),
 								current_inst_args);
 						if (const TypeInfo* resolved_type_info = materialized_type.resolved_type_info) {
@@ -6090,7 +6191,7 @@ TypeSpecifierNode ExpressionSubstitutor::substituteInTypeCore(const TypeSpecifie
 					materializeStoredTemplateArgs(*type_info, /*evaluate_dependent_member_values=*/false, kInitialDependentMemberTypeResolutionDepth);
 				if (substituted_args.had_substitution) {
 					Parser::AliasTemplateMaterializationResult materialized_type =
-						parser_.templateEngine().materializeTemplateInstantiationForLookup(base_name, substituted_args.args);
+						materializeTemplateInstantiationForSubstitution(base_name, substituted_args.args);
 					if (const TypeInfo* resolved_type_info = materialized_type.resolved_type_info) {
 						TypeIndex new_type_index = resolved_type_info->registeredTypeIndex();
 						FLASH_LOG(Templates, Trace, "  Successfully materialized template: ", base_name, " with type_index=", new_type_index);

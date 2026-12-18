@@ -464,6 +464,7 @@ void copyTemplateArgInfoScalarFields(TypeInfo::TemplateArgInfo& dst, const TypeI
 	dst.dependent_name = src.dependent_name;
 	dst.is_template_template_arg = src.is_template_template_arg;
 	dst.template_name = src.template_name;
+	dst.template_decl_id = src.template_decl_id;
 	dst.member_pointer_kind = src.member_pointer_kind;
 	dst.member_class_name = src.member_class_name;
 	dst.injected_class_declaration = src.injected_class_declaration;
@@ -515,6 +516,7 @@ TypeInfo::TemplateArgInfo::TemplateArgInfo(const TemplateArgInfo& other)
 	  dependent_name(other.dependent_name),
 	  is_template_template_arg(other.is_template_template_arg),
 	  template_name(other.template_name),
+	  template_decl_id(other.template_decl_id),
 	  member_pointer_kind(other.member_pointer_kind),
 	  member_class_name(other.member_class_name),
 	  injected_class_declaration(other.injected_class_declaration),
@@ -547,6 +549,7 @@ TypeInfo::TemplateArgInfo::TemplateArgInfo(TemplateArgInfo&& other) noexcept
 	  dependent_name(other.dependent_name),
 	  is_template_template_arg(other.is_template_template_arg),
 	  template_name(other.template_name),
+	  template_decl_id(other.template_decl_id),
 	  member_pointer_kind(other.member_pointer_kind),
 	  member_class_name(other.member_class_name),
 	  injected_class_declaration(other.injected_class_declaration),
