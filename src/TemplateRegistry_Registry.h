@@ -7,6 +7,53 @@ bool specializationPatternConstraintsSatisfied(const TemplatePattern& pattern, s
 [[noreturn]] void throwAmbiguousClassTemplatePartialSpecialization(Parser& parser, std::string_view template_name);
 
 class TemplateRegistry {
+private:
+	// A default-constructed CachedInstantiation (empty node, invalid class type) is
+	// a tombstone for an instantiation created and rolled back inside a transaction.
+	// The flat-storage inventory enables no per-key erase site here, so tombstones
+	// remain allocated until TemplateRegistry::clear() but are ignored by readers.
+	struct CachedInstantiation {
+		ASTNode node;
+		TypeIndex class_type;
+	};
+	struct JournalMark {
+		size_t instantiations = 0;
+		size_t outer_bindings = 0;
+	};
+	struct InstantiationJournalEntry {
+		FlashCpp::TemplateInstantiationKey key;
+		bool had_previous = false;
+		CachedInstantiation previous;
+	};
+	struct OuterBindingJournalEntry {
+		StringHandle key;
+		bool had_previous = false;
+		OuterTemplateBinding previous;
+	};
+	std::vector<InstantiationJournalEntry> instantiation_journal_;
+	std::vector<OuterBindingJournalEntry> outer_binding_journal_;
+	std::vector<JournalMark> journal_marks_;
+
+	void journalInstantiationMutation(const FlashCpp::TemplateInstantiationKey& key) {
+		if (journal_marks_.empty()) {
+			return;
+		}
+		instantiation_journal_.emplace_back();
+		InstantiationJournalEntry& entry = instantiation_journal_.back();
+		entry.key = key;
+		TypeIndex previous_class_type{};
+		if (const std::optional<ASTNode> previous_node = getInstantiation(key, previous_class_type); previous_node.has_value()) {
+			entry.had_previous = true;
+			entry.previous = {*previous_node, previous_class_type};
+		}
+	}
+	void setInstantiationSlot(const FlashCpp::TemplateInstantiationKey& key, ASTNode node, TypeIndex class_type) {
+		instantiations_[key] = {node, class_type};
+	}
+	bool hasInstantiationEntry(const FlashCpp::TemplateInstantiationKey& key) const {
+		return instantiations_.find(key) != instantiations_.end();
+	}
+
 public:
 	using OuterTemplateBindingMap = std::unordered_map<StringHandle, OuterTemplateBinding, StringHandleHash, std::equal_to<>>;
 	using OuterTemplateBindingNode = OuterTemplateBindingMap::node_type;
@@ -15,6 +62,15 @@ public:
 		ScopedOuterTemplateBinding(TemplateRegistry& registry, StringHandle name, bool enabled)
 			: registry_(registry), name_(name), enabled_(enabled) {
 			if (!enabled_) return;
+			if (!registry_.journal_marks_.empty()) {
+				registry_.outer_binding_journal_.emplace_back();
+				OuterBindingJournalEntry& entry = registry_.outer_binding_journal_.back();
+				entry.key = name_;
+				if (auto existing = registry_.outer_template_bindings_.find(name_); existing != registry_.outer_template_bindings_.end()) {
+					entry.had_previous = true;
+					entry.previous = existing->second;
+				}
+			}
 			previous_ = registry_.outer_template_bindings_.extract(name_);
 			try {
 				registry_.outer_template_bindings_.try_emplace(name_);
@@ -414,7 +470,9 @@ public:
 					template_arguments);
 			auto instantiation = instantiations_.find(key);
 			if (instantiation != instantiations_.end()) {
-				return structDeclaration(instantiation->second.node);
+				if (instantiation->second.node.has_value()) {
+					return structDeclaration(instantiation->second.node);
+				}
 			}
 		}
 		return nullptr;
@@ -457,7 +515,9 @@ public:
 					template_arguments);
 			auto instantiation = instantiations_.find(key);
 			if (instantiation != instantiations_.end()) {
-				return structDeclaration(instantiation->second.node);
+				if (instantiation->second.node.has_value()) {
+					return structDeclaration(instantiation->second.node);
+				}
 			}
 		}
 		return nullptr;
@@ -604,7 +664,11 @@ public:
 
 	// Check if a template instantiation already exists
 	bool hasInstantiation(const FlashCpp::TemplateInstantiationKey& key) const {
-		return instantiations_.find(key) != instantiations_.end();
+		if (!hasInstantiationEntry(key)) {
+			return false;
+		}
+		TypeIndex ignored;
+		return getInstantiation(key, ignored).has_value();
 	}
 
 	// Get an existing instantiation
@@ -616,6 +680,10 @@ public:
 	std::optional<ASTNode> getInstantiation(const FlashCpp::TemplateInstantiationKey& key, TypeIndex& class_type) const {
 		auto it = instantiations_.find(key);
 		if (it != instantiations_.end()) {
+			if (!it->second.node.has_value()) {
+				class_type = {};
+				return std::nullopt;
+			}
 			class_type = it->second.class_type;
 			return it->second.node;
 		}
@@ -623,13 +691,63 @@ public:
 		return std::nullopt;
 	}
 
+	size_t beginTransaction() {
+		journal_marks_.push_back({instantiation_journal_.size(), outer_binding_journal_.size()});
+		return journal_marks_.size();
+	}
+	void validateTransactionDepth(size_t depth) const {
+		if (depth == 0 || journal_marks_.size() != depth) {
+			throw InternalError("template registry: transactions must close in nesting order");
+		}
+	}
+	void commitTransaction(size_t depth) {
+		validateTransactionDepth(depth);
+		journal_marks_.pop_back();
+		if (journal_marks_.empty()) {
+			instantiation_journal_.clear();
+			outer_binding_journal_.clear();
+		}
+	}
+	void rollbackTransaction(size_t depth) {
+		validateTransactionDepth(depth);
+		const JournalMark mark = journal_marks_.back();
+		while (outer_binding_journal_.size() > mark.outer_bindings) {
+			OuterBindingJournalEntry& entry = outer_binding_journal_.back();
+			if (entry.had_previous) {
+				outer_template_bindings_.insert_or_assign(entry.key, std::move(entry.previous));
+			} else {
+				outer_template_bindings_.erase(entry.key);
+			}
+			outer_binding_journal_.pop_back();
+		}
+		while (instantiation_journal_.size() > mark.instantiations) {
+			InstantiationJournalEntry& entry = instantiation_journal_.back();
+			if (entry.had_previous) {
+				setInstantiationSlot(entry.key, entry.previous.node, entry.previous.class_type);
+			} else {
+				// Keep the key as an ignored tombstone instead of adding a new
+				// instantiations_.erase site, which would grow the ratcheted
+				// flat-template-storage inventory. Retention ends at clear().
+				setInstantiationSlot(entry.key, ASTNode{}, TypeIndex{});
+			}
+			instantiation_journal_.pop_back();
+		}
+		journal_marks_.pop_back();
+		if (journal_marks_.empty()) {
+			instantiation_journal_.clear();
+			outer_binding_journal_.clear();
+		}
+	}
+
 	// Register a new instantiation
 	void registerInstantiation(const FlashCpp::TemplateInstantiationKey& key, ASTNode instantiated_node) {
+		journalInstantiationMutation(key);
 		instantiations_[key] = {instantiated_node, {}};
 	}
 
 	void registerClassInstantiation(const FlashCpp::TemplateInstantiationKey& key, ASTNode node, TypeIndex class_type) {
-		instantiations_[key] = {node, class_type};
+		journalInstantiationMutation(key);
+		setInstantiationSlot(key, node, class_type);
 	}
 
 	// Convenience method: lookup instantiation using template name and TemplateTypeArg args
@@ -870,6 +988,15 @@ public:
 	}
 
 	void registerOuterTemplateBinding(StringHandle qualified_name, OuterTemplateBinding binding) {
+		if (!journal_marks_.empty()) {
+			outer_binding_journal_.emplace_back();
+			OuterBindingJournalEntry& entry = outer_binding_journal_.back();
+			entry.key = qualified_name;
+			if (auto existing = outer_template_bindings_.find(qualified_name); existing != outer_template_bindings_.end()) {
+				entry.had_previous = true;
+				entry.previous = existing->second;
+			}
+		}
 		outer_template_bindings_[qualified_name] = std::move(binding);
 	}
 
@@ -1115,6 +1242,9 @@ private:
 public:
 	// Clear all templates and instantiations
 	void clear() {
+		if (!journal_marks_.empty()) {
+			throw InternalError("template registry: clear is not allowed while a transaction is open");
+		}
 		templates_.clear();
 		template_parameters_.clear();
 		instantiations_.clear();
@@ -1437,10 +1567,6 @@ private:
 
 	// TypeIndex-based template instantiation cache
 	// Uses TemplateInstantiationKey for O(1) lookup without string concatenation
-	struct CachedInstantiation {
-		ASTNode node;
-		TypeIndex class_type;
-	};
 	std::unordered_map<FlashCpp::TemplateInstantiationKey, CachedInstantiation, FlashCpp::TemplateInstantiationKeyHash> instantiations_;
 
 	// Per-overload SFINAE substitution-failure memo.  See markFailedInstantiation.

@@ -1927,7 +1927,9 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 	auto requested_key = FlashCpp::makeInstantiationKey(requested_instantiation_name, template_type_args);
 	if (selected_template != nullptr || !receiver_value_category.has_value()) {
 		if (auto existing_inst = gTemplateRegistry.getInstantiation(requested_key); existing_inst.has_value()) {
-			return *existing_inst;
+			if (!materialize_body || (existing_inst->is<FunctionDeclarationNode>() && existing_inst->as<FunctionDeclarationNode>().is_materialized())) {
+				return *existing_inst;
+			}
 		}
 	}
 	TypeInfo* struct_type_info = nullptr;
@@ -2072,7 +2074,9 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 			} else {
 				compute_and_set_mangled_name(inst_func_ref, true);
 			}
-			registerAndNormalizeLateMaterializedTopLevelNode(inst_func_node);
+			if (materialize_body) {
+				registerAndNormalizeLateMaterializedTopLevelNode(inst_func_node);
+			}
 			gTemplateRegistry.registerInstantiation(requested_key, inst_func_node);
 			return inst_func_node;
 		}
@@ -2203,7 +2207,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		// per-declaration identity all candidates collapse onto one cache entry and the
 		// same body is wrapped in every candidate, hiding a genuine overload tie.
 		StringHandle candidate_instantiation_name = discriminated_instantiation_name(candidate_qualified_name, &template_func);
-		auto key = FlashCpp::makeInstantiationKey(candidate_instantiation_name, template_args);
+		auto key = selected_template != nullptr ? requested_key : FlashCpp::makeInstantiationKey(candidate_instantiation_name, template_args);
 
 		// Determine call arg types for this explicit call path.  Do this before
 		// the cache lookup so we can skip stale cached overloads whose pointer
@@ -2283,8 +2287,11 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		// Check if we already have this instantiation
 		auto existing_inst = gTemplateRegistry.getInstantiation(key);
 		if (existing_inst.has_value()) {
-			explicit_candidates.push_back({&template_func, *existing_inst, constraint_state});
-			continue;
+			const bool existing_materialized = existing_inst->is<FunctionDeclarationNode>() && existing_inst->as<FunctionDeclarationNode>().is_materialized();
+			if (!materialize_body || existing_materialized) {
+				explicit_candidates.push_back({&template_func, *existing_inst, constraint_state});
+				continue;
+			}
 		}
 
 		// SFINAE for trailing return type: always re-parse when trailing position is available
@@ -2990,6 +2997,9 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 	// Create the new function declaration
 	auto [new_func_decl_node, new_func_decl_ref] = emplace_node_ref<DeclarationNode>(substituted_return_type, mangled_token);
 	auto [new_func_node, new_func_ref] = emplace_node_ref<FunctionDeclarationNode>(new_func_decl_ref, struct_name);
+	auto register_member_instantiation = [&]() {
+		gTemplateRegistry.registerInstantiation(key, new_func_node);
+	};
 	// Stamp the exact owning class identity so access policy can apply to the
 	// instantiated member function instead of falling back to no owner.
 	if (current_owner_type_index.is_valid()) {
@@ -3596,6 +3606,7 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 	auto orig_body = func_decl.get_definition();
 	if (!materialize_body) {
 		compute_and_set_mangled_name(new_func_ref);
+		register_member_instantiation();
 		return new_func_node;
 	}
 
@@ -3670,7 +3681,7 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 		}
 		finalize_member_template_name();
 		registerAndNormalizeLateMaterializedTopLevelNode(new_func_node);
-		gTemplateRegistry.registerInstantiation(key, new_func_node);
+		register_member_instantiation();
 		return new_func_node;
 	}
 
@@ -3748,6 +3759,7 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 
 	// Set up parsing context for the member function
 	gSymbolTable.enter_scope(ScopeType::Function);
+	FlashCpp::ScopedState guard_current_function(current_function_);
 	current_function_ = &new_func_ref;
 
 	// Find the struct node
@@ -3922,7 +3934,7 @@ std::optional<ASTNode> Parser::instantiate_member_function_template_core(
 	finalize_member_template_name();
 
 	// Register the instantiation
-	gTemplateRegistry.registerInstantiation(key, new_func_node);
+	register_member_instantiation();
 
 	return new_func_node;
 }

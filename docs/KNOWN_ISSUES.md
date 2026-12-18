@@ -1176,11 +1176,23 @@ the drain, with the same context-less fallback as the constexpr probe helper.
 Remaining speculative paths outside `FrontendScratchTransaction` need explicit retirement:
 canonical-shape probes using `CanonicalTypeTransaction`, substitution/partial-specialization and
 overload-resolution/SFINAE probes outside the constexpr path, including member-template candidate
-deduction and default-template-argument phases and conversion-function signature probes, committed
-`SemanticAnalysis::tryMaterializeLazyCallTarget` and `tryMaterializeLazyReceiverMemberTarget`
-materialization, and EH/throw-catch paths. The process-global `gLazyMemberResolver` cache and
-`gTemplateRegistry`/`LazyMemberInstantiationRegistry` writes during instantiation are not journaled by
-frontend scratch transactions. The semantic expression result arena in `FrontendContext`
+deduction and default-template-argument phases, and EH/throw-catch paths. Conversion-function
+signature probes instantiate every candidate in a rolled-back scratch transaction and commit only the
+selected signature or definition. Lazy-member materialization reached inside an enclosing scratch
+transaction now rolls back its lazy-member registry entries, ODR-use marks and cached signatures,
+template-registry instantiation and outer-binding entries, parsed bodies, pending roots, member
+attachments, vtable state, semantic results and diagnostics with that transaction. The process-global
+`gLazyMemberResolver` cache; the remaining `gTemplateRegistry` maps (`templates_`,
+`template_parameters_`, `specializations_`, `specialization_patterns_`,
+`class_template_specialization_patterns_`, `failed_instantiations_`, `out_of_line_variables_`,
+`out_of_line_members_`, `out_of_line_nested_classes_`, `alias_templates_`, `variable_templates_`,
+`variable_template_specializations_`, `deduction_guides_`, `instantiation_to_pattern_`, and pattern
+metadata such as `class_template_names_`, `pattern_struct_names_`, `pattern_to_base_name_`, and
+`partial_pattern_type_infos_`); and the lazy-class/static-member/type-alias registries are still not
+journaled by frontend scratch transactions. Rolled-back `TemplateRegistry` instantiations are hidden
+with tombstones rather than erased because the ratcheted flat-template-storage inventory permits no
+per-key raw-map erase site; those keys remain allocated in the process-global map until `clear()`.
+The semantic expression result arena in `FrontendContext`
 is journaled in `FrontendScratchTransaction`: records are truncated to the mark on rollback, and the
 journaled syntax-handle bridge and slot projections are restored before `ExprId` values are reused;
 binary-operation facts use the same count-based mark. When a handle rewrite retires an existing record,

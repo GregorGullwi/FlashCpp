@@ -262,6 +262,8 @@ struct FrontendPublicationJournalMark {
 	size_t context_depth = 0;
 	size_t namespace_depth = 0;
 	size_t legacy_type_registry_depth = 0;
+	size_t template_registry_depth = 0;
+	size_t lazy_member_registry_depth = 0;
 	size_t scope_count = 0;
 	TransactionalSemanticExpressionResults::Mark semantic_result_count = 0;
 	size_t expression_slot_journal_count = 0;

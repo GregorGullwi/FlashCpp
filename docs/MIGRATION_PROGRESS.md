@@ -50,10 +50,20 @@ rewrites, in-place slot refreshes, binary-operation facts, and in-place
 constant-expression probes issued by template substitution, the pending-root
 normalization they trigger, constructor-template candidate probes,
 member-template shape-selection probes, failed lazy member signature probes,
-committed lazy-member signature reuse, and the explicit drains in function-call
-substitution are now enlisted in that transaction; the remaining speculative
-normalization paths are tracked in
+committed lazy-member signature reuse, conversion-function candidate signature
+probes with selected-only materialization, and the explicit drains in
+function-call substitution are now enlisted in that transaction; the remaining
+speculative normalization paths are tracked in
 [known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
+`test_conversion_template_probe_rollback_ret42.cpp`,
+`test_lazy_member_materialization_rollback_ret42.cpp`, and
+`test_conversion_template_member_pointer_identity_ret42.cpp` guard the
+mixed-width, record, member-pointer, template and declaration-order behavior,
+while `test_conversion_template_unresolved_member_pointer_owner_e1704.cpp` pins
+clean rejection of unresolved member-pointer owners. `FrontendContextTests` pin
+probe rollback counts, selected signature reuse, `Definition` body
+materialization, non-template preference and no-template paths, lazy-member
+signature-cache/registry rollback, and transaction-safe registry clearing.
 Throw operands publish their canonical type before lowering.
 
 IR lowering no longer resolves name-based global lvalue metadata for reference
@@ -737,13 +747,28 @@ These seed adjacent slices; the authoritative inventory is
   probes, including the pending-root normalization those probes trigger,
   constructor-template candidate and member-template shape probes, failed lazy
   member signature probes, and explicit drains in function-call substitution are
-  integrated with frontend scratch transactions. Committed
+  integrated with frontend scratch transactions. Conversion-function signature
+  probes run every candidate in a rolled-back scratch transaction and commit only
+  the selected signature or body. Committed
   `tryMaterializeLazyCallTarget`/`tryMaterializeLazyReceiverMemberTarget`
-  materialization, member-template candidate deduction/default-argument phases,
-  conversion-function signature probes, canonical-shape probes, and EH/throw-catch
-  paths remain outside. The process-global `gLazyMemberResolver` cache,
-  `gTemplateRegistry`, and `LazyMemberInstantiationRegistry` writes during
-  instantiation are not journaled. The namespace and type-registry journals remain
+  materialization is covered when reached under an enclosing scratch transaction:
+  rollback restores the lazy-member registry, ODR-use marks, cached signatures,
+  the template-registry instantiation cache and outer-binding map, parsed bodies,
+  pending roots, member attachments, vtable state, semantic results, and
+  diagnostics. Member-template candidate deduction/default-argument phases,
+  canonical-shape probes, and EH/throw-catch paths remain outside. The
+  process-global `gLazyMemberResolver` cache; the remaining `gTemplateRegistry`
+  maps (`templates_`, `template_parameters_`, `specializations_`,
+  `specialization_patterns_`, `class_template_specialization_patterns_`,
+  `failed_instantiations_`, `out_of_line_variables_`, `out_of_line_members_`,
+  `out_of_line_nested_classes_`, `alias_templates_`, `variable_templates_`,
+  `variable_template_specializations_`, `deduction_guides_`,
+  `instantiation_to_pattern_`, and pattern metadata); and the
+  lazy-class/static-member/type-alias registries are not journaled. Rolled-back
+  template-registry instantiations use retained tombstones rather than erasure
+  to keep the flat-template-storage inventory unchanged, and both journaled
+  registries reject `clear()` while a transaction is open. The namespace and
+  type-registry journals remain
   process-global: overlapping frontend transactions from different contexts are
   rejected, but ordinary writes from another context are not isolated. See
   [known issues](KNOWN_ISSUES.md).

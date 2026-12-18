@@ -260,6 +260,38 @@ FrontendContext& requireActiveFrontendContext() {
 	return *context;
 }
 
+size_t beginTemplateRegistryJournal() {
+	return gTemplateRegistry.beginTransaction();
+}
+
+void validateTemplateRegistryJournal(size_t depth) {
+	gTemplateRegistry.validateTransactionDepth(depth);
+}
+
+void commitTemplateRegistryJournal(size_t depth) {
+	gTemplateRegistry.commitTransaction(depth);
+}
+
+void rollbackTemplateRegistryJournal(size_t depth) {
+	gTemplateRegistry.rollbackTransaction(depth);
+}
+
+size_t beginLazyMemberRegistryJournal() {
+	return LazyMemberInstantiationRegistry::getInstance().beginTransaction();
+}
+
+void validateLazyMemberRegistryJournal(size_t depth) {
+	LazyMemberInstantiationRegistry::getInstance().validateTransactionDepth(depth);
+}
+
+void commitLazyMemberRegistryJournal(size_t depth) {
+	LazyMemberInstantiationRegistry::getInstance().commitTransaction(depth);
+}
+
+void rollbackLazyMemberRegistryJournal(size_t depth) {
+	LazyMemberInstantiationRegistry::getInstance().rollbackTransaction(depth);
+}
+
 } // namespace
 
 FrontendContext& requirePersistentScopePublicationContext(const SymbolTable& table) {
@@ -285,11 +317,15 @@ FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& 
 	const size_t context_depth = context.publication_transaction_depth_ + 1U;
 	size_t namespace_depth = 0;
 	LegacyTypeRegistryJournalMark legacy_type_registry_depth = 0;
+	size_t template_registry_depth = 0;
+	size_t lazy_member_registry_depth = 0;
 	size_t opened_tables = 0;
 	try {
 		parser_publication_handle = parser_journal.saveParserCursor();
 		namespace_depth = gNamespaceRegistry.beginPublicationTransaction();
 		legacy_type_registry_depth = beginLegacyTypeRegistryJournal();
+		template_registry_depth = beginTemplateRegistryJournal();
+		lazy_member_registry_depth = beginLazyMemberRegistryJournal();
 		for (SymbolTable* table : context.persistent_scope_publication_tables_) {
 			const size_t table_depth = table->beginPublicationTransaction();
 			if (table_depth != context_depth) {
@@ -301,6 +337,12 @@ FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& 
 	} catch (...) {
 		while (opened_tables > 0) {
 			context.persistent_scope_publication_tables_[--opened_tables]->rollbackPublicationTransaction(context_depth);
+		}
+		if (lazy_member_registry_depth != 0) {
+			rollbackLazyMemberRegistryJournal(lazy_member_registry_depth);
+		}
+		if (template_registry_depth != 0) {
+			rollbackTemplateRegistryJournal(template_registry_depth);
 		}
 		if (legacy_type_registry_depth != 0) {
 			rollbackLegacyTypeRegistryJournal(legacy_type_registry_depth);
@@ -365,7 +407,8 @@ FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& 
 		expression_slot_journal_count = sema->expressionSlotJournalMark();
 		previous_expression_slot_journal_segment_start = sema->beginExpressionSlotJournalSegment();
 	}
-	return FrontendPublicationJournalMark{context_depth, namespace_depth, legacy_type_registry_depth, context.scope_records_.size(),
+	return FrontendPublicationJournalMark{context_depth, namespace_depth, legacy_type_registry_depth, template_registry_depth,
+		lazy_member_registry_depth, context.scope_records_.size(),
 		context.semanticExpressionResults().mark(), expression_slot_journal_count, previous_expression_slot_journal_segment_start,
 		context.nrvoFacts().mark(), context.nrvoExitExprIds().size(),
 		context.newExpressionInitializerLeaves().size(),
@@ -405,6 +448,8 @@ Parser& validateFrontendPublicationJournal(const FrontendContext& context, const
 	}
 	gNamespaceRegistry.validatePublicationTransactionDepth(mark.namespace_depth);
 	validateLegacyTypeRegistryJournal(mark.legacy_type_registry_depth);
+	validateTemplateRegistryJournal(mark.template_registry_depth);
+	validateLazyMemberRegistryJournal(mark.lazy_member_registry_depth);
 	if (rollback) {
 		parser.validateParserPublicationRollback(mark.parser_publication_handle);
 	}
@@ -420,6 +465,8 @@ void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicat
 	}
 	gNamespaceRegistry.commitPublicationTransaction(mark.namespace_depth);
 	commitLegacyTypeRegistryJournal(mark.legacy_type_registry_depth);
+	commitTemplateRegistryJournal(mark.template_registry_depth);
+	commitLazyMemberRegistryJournal(mark.lazy_member_registry_depth);
 	parser.discardParserCursor(mark.parser_publication_handle);
 	--context.publication_transaction_depth_;
 	if (context.publication_transaction_depth_ == 0) {
@@ -537,6 +584,8 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 	while (context.scope_records_.size() > mark.scope_count) context.scope_records_.pop_back();
 	context.current_scope_id_ = mark.current_scope_id;
 	gNamespaceRegistry.rollbackPublicationTransaction(mark.namespace_depth);
+	rollbackLazyMemberRegistryJournal(mark.lazy_member_registry_depth);
+	rollbackTemplateRegistryJournal(mark.template_registry_depth);
 	rollbackLegacyTypeRegistryJournal(mark.legacy_type_registry_depth);
 	for (size_t index = context.legacy_qualified_identifier_rewrites_.size(); index > mark.legacy_qualified_identifier_rewrite_count; --index) {
 		LegacyQualifiedIdentifierRewrite& rewrite = context.legacy_qualified_identifier_rewrites_[index - 1];

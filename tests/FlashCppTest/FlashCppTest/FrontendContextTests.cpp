@@ -539,6 +539,509 @@ TEST_SUITE("FrontendContext") {
 		CHECK(struct_info->vtable_symbol == initial_vtable_symbol);
 	}
 
+	TEST_CASE("Conversion template probes reuse selected signatures and roll back rejected candidates") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"template<class T> concept AtLeastTwoByteProbe = sizeof(T) >= 2; "
+			"template<class T> concept ExactFourByteProbe = sizeof(T) == 4; "
+			"struct SelectedConversionProbe { "
+			"template<AtLeastTwoByteProbe T> operator T() const { return static_cast<T>(7); } "
+			"template<AtLeastTwoByteProbe T> requires ExactFourByteProbe<T> operator T() const { return static_cast<T>(9); } "
+			"}; "
+			"struct RejectedConversionProbe { "
+			"template<class T> requires ExactFourByteProbe<T> operator T() const { return T{}; } "
+			"}; "
+			"struct AmbiguousConversionProbeA { template<class T> operator T() const { return T{}; } }; "
+			"struct AmbiguousConversionProbeB { template<class T> operator T() const { return T{}; } }; "
+			"struct AmbiguousConversionProbeSource : AmbiguousConversionProbeA, AmbiguousConversionProbeB {};";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const auto make_source_type = [&](std::string_view name) {
+			const TypeInfo* info = findTypeByName(StringTable::getOrInternStringHandle(name));
+			REQUIRE(info != nullptr);
+			TypeSpecifierNode type(TypeCategory::Struct, TypeQualifier::None, 8, Token{}, CVQualifier::None);
+			type.set_type_index(info->registeredTypeIndex());
+			tryBindPublishedTypeEntity(type);
+			REQUIRE(type.has_type_entity());
+			return type;
+		};
+		const TypeSpecifierNode int_target(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+		const TypeSpecifierNode short_target(TypeCategory::Short, TypeQualifier::None, 16, Token{}, CVQualifier::None);
+		const ASTNode argument = ASTNode::emplace_node<ExpressionNode>(
+			IdentifierNode(Token(Token::Type::Identifier, std::string_view("source"), 0, 0, 0)));
+		const size_t frontend_diagnostics_before = context.diagnostics().diagnostics().size();
+		const size_t parser_diagnostics_before = fixture.parser.diagnostics().diagnostics().size();
+		// Each conversion result still materializes helper syntax records classified
+		// as SyntaxAstFamily::Other; every typed syntax family and the declaration,
+		// entity, canonical, template and semantic-result state must stay stable.
+		const auto check_non_other_syntax_families_unchanged = [](const FrontendTelemetrySnapshot& before_snapshot,
+			const FrontendTelemetrySnapshot& after_snapshot) {
+			for (size_t family = 0; family < static_cast<size_t>(SyntaxAstFamily::Other); ++family) {
+				CHECK(after_snapshot.syntax_family_counts[family] == before_snapshot.syntax_family_counts[family]);
+			}
+		};
+
+		const TypeSpecifierNode selected_source = make_source_type("SelectedConversionProbe");
+		const FrontendTelemetrySnapshot selected_before = context.telemetrySnapshot();
+		const ArgumentConversionInfo selected_first = fixture.semantic_analysis.buildCallArgumentConversion(selected_source, int_target, &argument);
+		REQUIRE(selected_first.is_valid);
+		CHECK(selected_first.rank == ConversionRank::UserDefined);
+		CHECK(selected_first.user_defined_identity.kind == UserDefinedConversionIdentity::Kind::ConversionFunctionTemplate);
+		const FrontendTelemetrySnapshot selected_after_first = context.telemetrySnapshot();
+		CHECK(selected_after_first.syntax_objects > selected_before.syntax_objects);
+		CHECK(selected_after_first.declaration_records >= selected_before.declaration_records);
+		FrontendTelemetrySnapshot selected_previous = selected_after_first;
+		for (int probe = 0; probe < 2; ++probe) {
+			const ArgumentConversionInfo repeated =
+				fixture.semantic_analysis.buildCallArgumentConversion(selected_source, int_target, &argument);
+			REQUIRE(repeated.is_valid);
+			CHECK(sameUserDefinedConversionIdentity(selected_first, repeated));
+			const FrontendTelemetrySnapshot after_repeat = context.telemetrySnapshot();
+			check_non_other_syntax_families_unchanged(selected_previous, after_repeat);
+			CHECK(after_repeat.declaration_records == selected_previous.declaration_records);
+			CHECK(after_repeat.entity_records == selected_previous.entity_records);
+			CHECK(after_repeat.canonical_type_records == selected_previous.canonical_type_records);
+			CHECK(after_repeat.dependent_expression_records == selected_previous.dependent_expression_records);
+			CHECK(after_repeat.template_declaration_records == selected_previous.template_declaration_records);
+			CHECK(after_repeat.semantic_expression_result_records == selected_previous.semantic_expression_result_records);
+			selected_previous = after_repeat;
+		}
+
+		const TypeSpecifierNode rejected_source = make_source_type("RejectedConversionProbe");
+		const FrontendTelemetrySnapshot rejected_before = context.telemetrySnapshot();
+		const size_t rejected_slot_mark = fixture.semantic_analysis.expressionSlotJournalMark();
+		const size_t rejected_result_count = context.semanticExpressionResults().size();
+		for (int probe = 0; probe < 2; ++probe) {
+			(void)fixture.semantic_analysis.buildCallArgumentConversion(rejected_source, short_target, &argument);
+			const FrontendTelemetrySnapshot after_rejected = context.telemetrySnapshot();
+			check_non_other_syntax_families_unchanged(rejected_before, after_rejected);
+			CHECK(after_rejected.declaration_records == rejected_before.declaration_records);
+			CHECK(after_rejected.entity_records == rejected_before.entity_records);
+			CHECK(after_rejected.canonical_type_records == rejected_before.canonical_type_records);
+			CHECK(after_rejected.dependent_expression_records == rejected_before.dependent_expression_records);
+			CHECK(after_rejected.template_declaration_records == rejected_before.template_declaration_records);
+			CHECK(after_rejected.semantic_expression_result_records == rejected_before.semantic_expression_result_records);
+			CHECK(context.semanticExpressionResults().size() == rejected_result_count);
+			CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == rejected_slot_mark);
+		}
+
+		const TypeSpecifierNode ambiguous_source = make_source_type("AmbiguousConversionProbeSource");
+		const FrontendTelemetrySnapshot ambiguous_before = context.telemetrySnapshot();
+		const size_t ambiguous_slot_mark = fixture.semantic_analysis.expressionSlotJournalMark();
+		const size_t ambiguous_result_count = context.semanticExpressionResults().size();
+		for (int probe = 0; probe < 2; ++probe) {
+			const ArgumentConversionInfo ambiguous = fixture.semantic_analysis.buildCallArgumentConversion(ambiguous_source, int_target, &argument);
+			REQUIRE(ambiguous.is_valid);
+			CHECK(ambiguous.rank == ConversionRank::UserDefined);
+			const FrontendTelemetrySnapshot after_ambiguous = context.telemetrySnapshot();
+			check_non_other_syntax_families_unchanged(ambiguous_before, after_ambiguous);
+			CHECK(after_ambiguous.declaration_records == ambiguous_before.declaration_records);
+			CHECK(after_ambiguous.entity_records == ambiguous_before.entity_records);
+			CHECK(after_ambiguous.canonical_type_records == ambiguous_before.canonical_type_records);
+			CHECK(after_ambiguous.dependent_expression_records == ambiguous_before.dependent_expression_records);
+			CHECK(after_ambiguous.template_declaration_records == ambiguous_before.template_declaration_records);
+			CHECK(after_ambiguous.semantic_expression_result_records == ambiguous_before.semantic_expression_result_records);
+			CHECK(context.semanticExpressionResults().size() == ambiguous_result_count);
+			CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == ambiguous_slot_mark);
+		}
+		CHECK(context.diagnostics().diagnostics().size() == frontend_diagnostics_before);
+		CHECK(fixture.parser.diagnostics().diagnostics().size() == parser_diagnostics_before);
+	}
+
+	TEST_CASE("Best user-defined conversion rolls back losing template winner and handles no-template sources") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"struct MixedConversionProbe { "
+			"operator int() const { return 7; } "
+			"template<class T> operator T() const { return static_cast<T>(9); } "
+			"}; "
+			"struct NonTemplateConversionProbe { operator int() const { return 5; } };";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const auto make_source_type = [&](std::string_view name) {
+			const TypeInfo* info = findTypeByName(StringTable::getOrInternStringHandle(name));
+			REQUIRE(info != nullptr);
+			TypeSpecifierNode type(TypeCategory::Struct, TypeQualifier::None, 8, Token{}, CVQualifier::None);
+			type.set_type_index(info->registeredTypeIndex());
+			tryBindPublishedTypeEntity(type);
+			REQUIRE(type.has_type_entity());
+			return type;
+		};
+		TypeSpecifierNode const_int_lvalue(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::Const);
+		const_int_lvalue.set_reference_qualifier(ReferenceQualifier::LValueReference);
+		const size_t frontend_diagnostics_before = context.diagnostics().diagnostics().size();
+		const size_t parser_diagnostics_before = fixture.parser.diagnostics().diagnostics().size();
+		const TypeSpecifierNode mixed_source = make_source_type("MixedConversionProbe");
+		const FrontendTelemetrySnapshot mixed_before = context.telemetrySnapshot();
+		const size_t mixed_slot_mark = fixture.semantic_analysis.expressionSlotJournalMark();
+		const size_t mixed_result_count = context.semanticExpressionResults().size();
+		const auto mixed_selection = fixture.semantic_analysis.selectBestUserDefinedConversionForOverloadResolution(
+			mixed_source, const_int_lvalue, ConversionFunctionContext::Implicit, false, ValueCategory::PRValue,
+			FunctionTemplateInstantiation::SignatureOnly);
+		REQUIRE(mixed_selection.has_value());
+		REQUIRE(!mixed_selection->ambiguous);
+		REQUIRE(mixed_selection->function != nullptr);
+		CHECK(mixed_selection->conversion_template == nullptr);
+		const FrontendTelemetrySnapshot mixed_after = context.telemetrySnapshot();
+		CHECK(mixed_after.declaration_records == mixed_before.declaration_records);
+		CHECK(mixed_after.entity_records == mixed_before.entity_records);
+		CHECK(mixed_after.dependent_expression_records == mixed_before.dependent_expression_records);
+		CHECK(mixed_after.template_declaration_records == mixed_before.template_declaration_records);
+		CHECK(mixed_after.semantic_expression_result_records == mixed_before.semantic_expression_result_records);
+		CHECK(context.semanticExpressionResults().size() == mixed_result_count);
+		CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == mixed_slot_mark);
+		const auto mixed_repeat = fixture.semantic_analysis.selectBestUserDefinedConversionForOverloadResolution(
+			mixed_source, const_int_lvalue, ConversionFunctionContext::Implicit, false, ValueCategory::PRValue,
+			FunctionTemplateInstantiation::SignatureOnly);
+		REQUIRE(mixed_repeat.has_value());
+		REQUIRE(!mixed_repeat->ambiguous);
+		CHECK(mixed_repeat->function == mixed_selection->function);
+		CHECK(mixed_repeat->conversion_template == nullptr);
+		const FrontendTelemetrySnapshot mixed_repeat_after = context.telemetrySnapshot();
+		CHECK(mixed_repeat_after.syntax_objects == mixed_after.syntax_objects);
+		CHECK(mixed_repeat_after.declaration_records == mixed_after.declaration_records);
+		CHECK(mixed_repeat_after.entity_records == mixed_after.entity_records);
+		CHECK(mixed_repeat_after.canonical_type_records == mixed_after.canonical_type_records);
+		CHECK(mixed_repeat_after.template_declaration_records == mixed_after.template_declaration_records);
+		const TypeSpecifierNode non_template_source = make_source_type("NonTemplateConversionProbe");
+		const FrontendTelemetrySnapshot non_template_before = context.telemetrySnapshot();
+		const auto non_template_selection = fixture.semantic_analysis.selectBestUserDefinedConversionForOverloadResolution(
+			non_template_source, const_int_lvalue, ConversionFunctionContext::Implicit, false, ValueCategory::PRValue,
+			FunctionTemplateInstantiation::SignatureOnly);
+		REQUIRE(non_template_selection.has_value());
+		REQUIRE(!non_template_selection->ambiguous);
+		REQUIRE(non_template_selection->function != nullptr);
+		CHECK(non_template_selection->conversion_template == nullptr);
+		const FrontendTelemetrySnapshot non_template_after = context.telemetrySnapshot();
+		CHECK(non_template_after.declaration_records == non_template_before.declaration_records);
+		CHECK(non_template_after.entity_records == non_template_before.entity_records);
+		CHECK(non_template_after.template_declaration_records == non_template_before.template_declaration_records);
+		const auto non_template_repeat = fixture.semantic_analysis.selectBestUserDefinedConversionForOverloadResolution(
+			non_template_source, const_int_lvalue, ConversionFunctionContext::Implicit, false, ValueCategory::PRValue,
+			FunctionTemplateInstantiation::SignatureOnly);
+		REQUIRE(non_template_repeat.has_value());
+		REQUIRE(!non_template_repeat->ambiguous);
+		CHECK(non_template_repeat->function == non_template_selection->function);
+		CHECK(non_template_repeat->conversion_template == nullptr);
+		const FrontendTelemetrySnapshot non_template_repeat_after = context.telemetrySnapshot();
+		CHECK(non_template_repeat_after.syntax_objects == non_template_after.syntax_objects);
+		CHECK(non_template_repeat_after.declaration_records == non_template_after.declaration_records);
+		CHECK(non_template_repeat_after.canonical_type_records == non_template_after.canonical_type_records);
+		CHECK(context.diagnostics().diagnostics().size() == frontend_diagnostics_before);
+		CHECK(fixture.parser.diagnostics().diagnostics().size() == parser_diagnostics_before);
+	}
+
+	TEST_CASE("Speculative conversion template selection commits provisionally and restores registry reuse") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source = "struct ProvisionalConversionProbe { template<class T> operator T() const { return T{}; } };";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const TypeInfo* source_info = findTypeByName(StringTable::getOrInternStringHandle("ProvisionalConversionProbe"));
+		REQUIRE(source_info != nullptr);
+		TypeSpecifierNode source_type(TypeCategory::Struct, TypeQualifier::None, 8, Token{}, CVQualifier::None);
+		source_type.set_type_index(source_info->registeredTypeIndex());
+		tryBindPublishedTypeEntity(source_type);
+		REQUIRE(source_type.has_type_entity());
+		const TypeSpecifierNode int_target(TypeCategory::Int, TypeQualifier::None, 32, Token{}, CVQualifier::None);
+		const ASTNode argument = ASTNode::emplace_node<ExpressionNode>(
+			IdentifierNode(Token(Token::Type::Identifier, std::string_view("source"), 0, 0, 0)));
+		const size_t frontend_diagnostics_before = context.diagnostics().diagnostics().size();
+		const size_t parser_diagnostics_before = fixture.parser.diagnostics().diagnostics().size();
+		const FrontendTelemetrySnapshot before = context.telemetrySnapshot();
+		const size_t slot_mark = fixture.semantic_analysis.expressionSlotJournalMark();
+		const size_t result_count = context.semanticExpressionResults().size();
+		FrontendTelemetrySnapshot after_first_probe;
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			const ArgumentConversionInfo first = fixture.semantic_analysis.buildCallArgumentConversion(source_type, int_target, &argument);
+			REQUIRE(first.is_valid);
+			CHECK(first.rank == ConversionRank::UserDefined);
+			CHECK(first.user_defined_identity.kind == UserDefinedConversionIdentity::Kind::ConversionFunctionTemplate);
+			after_first_probe = context.telemetrySnapshot();
+			CHECK(after_first_probe.syntax_objects > before.syntax_objects);
+			CHECK(after_first_probe.declaration_records >= before.declaration_records);
+			const ArgumentConversionInfo repeated = fixture.semantic_analysis.buildCallArgumentConversion(source_type, int_target, &argument);
+			REQUIRE(repeated.is_valid);
+			CHECK(sameUserDefinedConversionIdentity(first, repeated));
+			const FrontendTelemetrySnapshot after_repeated_probe = context.telemetrySnapshot();
+			for (size_t family = 0; family < static_cast<size_t>(SyntaxAstFamily::Other); ++family) {
+				CHECK(after_repeated_probe.syntax_family_counts[family] == after_first_probe.syntax_family_counts[family]);
+			}
+			CHECK(after_repeated_probe.declaration_records == after_first_probe.declaration_records);
+			CHECK(after_repeated_probe.entity_records == after_first_probe.entity_records);
+			CHECK(after_repeated_probe.canonical_type_records == after_first_probe.canonical_type_records);
+			CHECK(after_repeated_probe.template_declaration_records == after_first_probe.template_declaration_records);
+			CHECK(after_repeated_probe.semantic_expression_result_records == after_first_probe.semantic_expression_result_records);
+		});
+		const FrontendTelemetrySnapshot after_rollback = context.telemetrySnapshot();
+		CHECK(after_rollback.syntax_objects == before.syntax_objects);
+		CHECK(after_rollback.declaration_records == before.declaration_records);
+		CHECK(after_rollback.entity_records == before.entity_records);
+		CHECK(after_rollback.canonical_type_records == before.canonical_type_records);
+		CHECK(after_rollback.dependent_expression_records == before.dependent_expression_records);
+		CHECK(after_rollback.template_declaration_records == before.template_declaration_records);
+		CHECK(after_rollback.semantic_expression_result_records == before.semantic_expression_result_records);
+		CHECK(context.semanticExpressionResults().size() == result_count);
+		CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == slot_mark);
+		CHECK(context.diagnostics().diagnostics().size() == frontend_diagnostics_before);
+		CHECK(fixture.parser.diagnostics().diagnostics().size() == parser_diagnostics_before);
+		const ArgumentConversionInfo committed = fixture.semantic_analysis.buildCallArgumentConversion(source_type, int_target, &argument);
+		REQUIRE(committed.is_valid);
+		CHECK(committed.rank == ConversionRank::UserDefined);
+		const FrontendTelemetrySnapshot after_committed = context.telemetrySnapshot();
+		CHECK(after_committed.syntax_objects > before.syntax_objects);
+		CHECK(after_committed.declaration_records >= before.declaration_records);
+		const FrontendTelemetrySnapshot committed_snapshot = after_committed;
+		const ArgumentConversionInfo committed_repeat = fixture.semantic_analysis.buildCallArgumentConversion(source_type, int_target, &argument);
+		REQUIRE(committed_repeat.is_valid);
+		CHECK(sameUserDefinedConversionIdentity(committed, committed_repeat));
+		const FrontendTelemetrySnapshot after_committed_repeat = context.telemetrySnapshot();
+		for (size_t family = 0; family < static_cast<size_t>(SyntaxAstFamily::Other); ++family) {
+			CHECK(after_committed_repeat.syntax_family_counts[family] == committed_snapshot.syntax_family_counts[family]);
+		}
+		CHECK(after_committed_repeat.declaration_records == committed_snapshot.declaration_records);
+		CHECK(after_committed_repeat.canonical_type_records == committed_snapshot.canonical_type_records);
+		const auto definition = fixture.semantic_analysis.selectBestUserDefinedConversionForOverloadResolution(source_type, int_target,
+			ConversionFunctionContext::Implicit, false, ValueCategory::PRValue, FunctionTemplateInstantiation::Definition);
+		REQUIRE(definition.has_value());
+		REQUIRE(!definition->ambiguous);
+		REQUIRE(definition->function != nullptr);
+		CHECK(definition->function->is_materialized());
+		CHECK(definition->function->get_definition().has_value());
+		const FrontendTelemetrySnapshot after_definition = context.telemetrySnapshot();
+		const auto definition_repeat = fixture.semantic_analysis.selectBestUserDefinedConversionForOverloadResolution(source_type, int_target,
+			ConversionFunctionContext::Implicit, false, ValueCategory::PRValue, FunctionTemplateInstantiation::Definition);
+		REQUIRE(definition_repeat.has_value());
+		REQUIRE(!definition_repeat->ambiguous);
+		CHECK(definition_repeat->function == definition->function);
+		CHECK(definition_repeat->function->is_materialized());
+		const FrontendTelemetrySnapshot after_definition_repeat = context.telemetrySnapshot();
+		for (size_t family = 0; family < static_cast<size_t>(SyntaxAstFamily::Other); ++family) {
+			CHECK(after_definition_repeat.syntax_family_counts[family] == after_definition.syntax_family_counts[family]);
+		}
+		CHECK(after_definition_repeat.declaration_records == after_definition.declaration_records);
+		CHECK(after_definition_repeat.canonical_type_records == after_definition.canonical_type_records);
+	}
+
+	TEST_CASE("Template registry transaction journals roll back outer binding writes") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		ScratchTransactionParserFixture fixture(context);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		const StringHandle binding_name = StringTable::getOrInternStringHandle("SpeculativeBindingOwner::member");
+		REQUIRE(gTemplateRegistry.getOuterTemplateBinding(binding_name) == nullptr);
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			CHECK_THROWS_AS(gTemplateRegistry.clear(), InternalError);
+			CHECK_THROWS_AS(LazyMemberInstantiationRegistry::getInstance().clear(), InternalError);
+			OuterTemplateBinding binding;
+			binding.param_names.push_back(StringTable::getOrInternStringHandle("T"));
+			gTemplateRegistry.registerOuterTemplateBinding(binding_name, std::move(binding));
+			REQUIRE(gTemplateRegistry.getOuterTemplateBinding(binding_name) != nullptr);
+		});
+		CHECK(gTemplateRegistry.getOuterTemplateBinding(binding_name) == nullptr);
+		OuterTemplateBinding committed_binding;
+		committed_binding.param_names.push_back(StringTable::getOrInternStringHandle("T"));
+		gTemplateRegistry.registerOuterTemplateBinding(binding_name, std::move(committed_binding));
+		CHECK(gTemplateRegistry.getOuterTemplateBinding(binding_name) != nullptr);
+	}
+
+	TEST_CASE("Rolled-back lazy member materialization restores registries and member state") {
+		clearLegacyTypeTablesForTesting();
+		gTemplateRegistry.clear();
+		gConceptRegistry.clear();
+		gSymbolTable.clear();
+		auto globals = ScopeGuard([] {
+			clearLegacyTypeTablesForTesting();
+			gTemplateRegistry.clear();
+			gConceptRegistry.clear();
+			gSymbolTable.clear();
+		});
+		initialize_native_types();
+		FrontendContext context;
+		const std::string source =
+			"template<class T> struct LazyRollbackStore { "
+			"T value; "
+			"long long describe(T input) const { return static_cast<long long>(value) + static_cast<long long>(sizeof(input)); } "
+			"}; "
+			"void* lazy_member_pointer = &LazyRollbackStore<int>::describe; "
+			"int main() { return 0; }";
+		ScratchTransactionParserFixture fixture(context, source);
+		TemplateEngine template_engine;
+		fixture.parser.attachTemplateEngine(template_engine);
+		REQUIRE(!fixture.parser.parse().is_error());
+		const StringHandle describe_name = StringTable::getOrInternStringHandle("describe");
+		const StructTypeInfo* struct_info = nullptr;
+		const StructMemberFunction* stub_member = nullptr;
+		const FunctionDeclarationNode* stub_declaration = nullptr;
+		for (const auto& [type_name, type_info] : getTypesByNameMap()) {
+			if (type_info == nullptr || !type_info->isTemplateInstantiation()) {
+				continue;
+			}
+			const StructTypeInfo* candidate = type_info->getStructInfo();
+			if (candidate == nullptr || !StringTable::getStringView(type_name).starts_with("LazyRollbackStore")) {
+				continue;
+			}
+			for (const StructMemberFunction& member : candidate->member_functions) {
+				if (!member.getName().isValid() || member.getName() != describe_name) {
+					continue;
+				}
+				const FunctionDeclarationNode* function = get_function_decl_node(member.function_decl);
+				if (function != nullptr && function->needs_body_materialization()) {
+					struct_info = candidate;
+					stub_member = &member;
+					stub_declaration = function;
+					break;
+				}
+			}
+			if (struct_info != nullptr) {
+				break;
+			}
+		}
+		REQUIRE(struct_info != nullptr);
+		REQUIRE(stub_member != nullptr);
+		REQUIRE(stub_declaration != nullptr);
+		const StringHandle owner_name = struct_info->name;
+		const StringHandle qualified_member_name = StringTable::getOrInternStringHandle(
+			StringBuilder().append(owner_name).append("::describe").commit());
+		const OuterTemplateBinding* const outer_binding_before = gTemplateRegistry.getOuterTemplateBinding(qualified_member_name);
+		auto& lazy_registry = LazyMemberInstantiationRegistry::getInstance();
+		const size_t uninstantiated_before = lazy_registry.getUninstantiatedCount();
+		const size_t odr_used_before = lazy_registry.getOdrUsedCount();
+		const size_t initial_member_count = struct_info->member_functions.size();
+		const size_t frontend_diagnostics_before = context.diagnostics().diagnostics().size();
+		const size_t parser_diagnostics_before = fixture.parser.diagnostics().diagnostics().size();
+		const FrontendTelemetrySnapshot before = context.telemetrySnapshot();
+		const size_t slot_mark = fixture.semantic_analysis.expressionSlotJournalMark();
+		const size_t result_count = context.semanticExpressionResults().size();
+		const size_t root_count_before = fixture.parser.get_nodes().size();
+		const bool describe_is_const = stub_declaration->is_const_member_function();
+		const auto lazy_info = lazy_registry.getLazyMemberInfo(owner_name, describe_name, describe_is_const);
+		REQUIRE(lazy_info.has_value());
+		const StringHandle lazy_signature_key = lazy_info->registry_key;
+		const LazyMemberKey lazy_member_key = LazyMemberKey::exact(owner_name, describe_name, describe_is_const, lazy_signature_key, stub_declaration);
+		REQUIRE(lazy_registry.needsInstantiation(lazy_member_key));
+		const ASTNode baseline_signature = fixture.parser.get_nodes().front();
+		const ASTNode overwrite_signature = fixture.parser.get_nodes().back();
+		REQUIRE(baseline_signature.raw_pointer() != overwrite_signature.raw_pointer());
+		lazy_registry.cacheMaterializedSignature(lazy_signature_key, baseline_signature);
+		const auto cached_baseline = lazy_registry.getCachedMaterializedSignature(lazy_signature_key);
+		REQUIRE(cached_baseline.has_value());
+		CHECK(cached_baseline->raw_pointer() == baseline_signature.raw_pointer());
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			lazy_registry.cacheMaterializedSignature(lazy_signature_key, overwrite_signature);
+			const auto cached_overwrite = lazy_registry.getCachedMaterializedSignature(lazy_signature_key);
+			REQUIRE(cached_overwrite.has_value());
+			CHECK(cached_overwrite->raw_pointer() == overwrite_signature.raw_pointer());
+			lazy_registry.markInstantiated(lazy_member_key);
+			CHECK_FALSE(lazy_registry.needsInstantiation(lazy_member_key));
+			CHECK_FALSE(lazy_registry.getCachedMaterializedSignature(lazy_signature_key).has_value());
+		});
+		CHECK(lazy_registry.needsInstantiation(lazy_member_key));
+		CHECK(lazy_registry.needsInstantiationAny(owner_name, describe_name));
+		const auto restored_signature = lazy_registry.getCachedMaterializedSignature(lazy_signature_key);
+		REQUIRE(restored_signature.has_value());
+		CHECK(restored_signature->raw_pointer() == baseline_signature.raw_pointer());
+		CHECK_FALSE(lazy_registry.isOdrUsed(owner_name, describe_name, describe_is_const));
+		fixture.inRolledBackScratchTransaction(context, [&] {
+			const FunctionDeclarationNode* materialized = fixture.tryMaterializeLazyCallTargetForTest(*stub_declaration);
+			REQUIRE(materialized != nullptr);
+			CHECK(materialized != stub_declaration);
+			CHECK(materialized->is_materialized());
+			CHECK(materialized->get_definition().has_value());
+			CHECK(lazy_registry.getUninstantiatedCount() == uninstantiated_before - 1);
+			CHECK(lazy_registry.getOdrUsedCount() == odr_used_before + 1);
+			CHECK(gTemplateRegistry.getOuterTemplateBinding(qualified_member_name) != nullptr);
+			CHECK(fixture.parser.get_nodes().size() > root_count_before);
+		});
+		const FrontendTelemetrySnapshot after_rollback = context.telemetrySnapshot();
+		CHECK(after_rollback.syntax_objects == before.syntax_objects);
+		CHECK(after_rollback.declaration_records == before.declaration_records);
+		CHECK(after_rollback.entity_records == before.entity_records);
+		CHECK(after_rollback.canonical_type_records == before.canonical_type_records);
+		CHECK(after_rollback.dependent_expression_records == before.dependent_expression_records);
+		CHECK(after_rollback.template_declaration_records == before.template_declaration_records);
+		CHECK(after_rollback.semantic_expression_result_records == before.semantic_expression_result_records);
+		CHECK(context.semanticExpressionResults().size() == result_count);
+		CHECK(fixture.semantic_analysis.expressionSlotJournalMark() == slot_mark);
+		CHECK(context.diagnostics().diagnostics().size() == frontend_diagnostics_before);
+		CHECK(fixture.parser.diagnostics().diagnostics().size() == parser_diagnostics_before);
+		CHECK(lazy_registry.getUninstantiatedCount() == uninstantiated_before);
+		CHECK(lazy_registry.getOdrUsedCount() == odr_used_before);
+		CHECK_FALSE(lazy_registry.isOdrUsed(owner_name, describe_name, describe_is_const));
+		CHECK(lazy_registry.needsInstantiationAny(owner_name, describe_name));
+		CHECK(gTemplateRegistry.getOuterTemplateBinding(qualified_member_name) == outer_binding_before);
+		CHECK(struct_info->member_functions.size() == initial_member_count);
+		CHECK(&struct_info->member_functions.front() == stub_member);
+		CHECK(get_function_decl_node(struct_info->member_functions.front().function_decl) == stub_declaration);
+		CHECK(fixture.parser.get_nodes().size() == root_count_before);
+		const FunctionDeclarationNode* committed = fixture.tryMaterializeLazyCallTargetForTest(*stub_declaration);
+		REQUIRE(committed != nullptr);
+		CHECK(committed != stub_declaration);
+		CHECK(committed->is_materialized());
+		CHECK(committed->get_definition().has_value());
+		CHECK(lazy_registry.getOdrUsedCount() == odr_used_before + 1);
+		CHECK(gTemplateRegistry.getOuterTemplateBinding(qualified_member_name) != nullptr);
+		const FrontendTelemetrySnapshot after_committed = context.telemetrySnapshot();
+		CHECK(after_committed.syntax_objects > before.syntax_objects);
+		CHECK(after_committed.declaration_records >= before.declaration_records);
+		const FunctionDeclarationNode* repeated = fixture.tryMaterializeLazyCallTargetForTest(*stub_declaration);
+		REQUIRE(repeated != nullptr);
+		CHECK(repeated == committed);
+		const FrontendTelemetrySnapshot after_repeated = context.telemetrySnapshot();
+		CHECK(after_repeated.syntax_objects == after_committed.syntax_objects);
+		CHECK(after_repeated.declaration_records == after_committed.declaration_records);
+		CHECK(after_repeated.canonical_type_records == after_committed.canonical_type_records);
+	}
+
 	TEST_CASE("Constexpr evaluation handles a manually built 64-level binary expression") {
 		clearLegacyTypeTablesForTesting();
 		gTemplateRegistry.clear();

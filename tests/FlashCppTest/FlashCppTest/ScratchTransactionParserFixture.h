@@ -176,6 +176,10 @@ public:
 		parser.last_calling_convention_ = convention;
 	}
 
+	const FunctionDeclarationNode* tryMaterializeLazyCallTargetForTest(const FunctionDeclarationNode& function_decl) {
+		return semantic_analysis.tryMaterializeLazyCallTarget(&function_decl);
+	}
+
 	CompileContext compile_context;
 	Lexer lexer;
 	SemanticAnalysis semantic_analysis;

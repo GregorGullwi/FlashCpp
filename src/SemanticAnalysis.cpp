@@ -14233,6 +14233,12 @@ std::optional<TemplateArgumentVector> SemanticAnalysis::deduceConversionTemplate
 	CanonicalTypeTransaction transaction(types);
 	const auto pattern = importCanonicalFunctionTemplateTypePattern(function, function_template, function_template.template_decl_id(), std::nullopt);
 	TypeSpecifierNode target = target_type;
+	if (target.has_member_class() && !target.has_ordered_declarator()) {
+		tryBindPublishedMemberClassEntity(target);
+		if (target.has_member_class_entity() || target.has_member_class_type_id()) {
+			promoteDeclaratorShapeToOrdered(target);
+		}
+	}
 	tryBindPublishedTypeEntity(target);
 	const auto target_import = tryImportSupportedCanonicalWithClassFallback(types, target, CanonicalTypeImportContext::Exact);
 	if (!pattern.has_value() || !target_import.has_value() || types.hasDependentTypeComponents(*target_import)) {
@@ -14335,8 +14341,12 @@ std::optional<TemplateArgumentVector> SemanticAnalysis::deduceConversionTemplate
 		bindings.param_name_to_arg.emplace(parameter.nameHandle(),
 			TemplateTypeArg::makeValue(std::bit_cast<int64_t>(value.array_extent), parameter.type_specifier_node().type_index()));
 	}
+	auto deduced = parser().deduceTemplateArgsFromCall(parameters, {}, bindings, SIZE_MAX, 0, function.namespace_handle());
+	if (!deduced.has_value()) {
+		return std::nullopt;
+	}
 	transaction.commit();
-	return parser().deduceTemplateArgsFromCall(parameters, {}, bindings, SIZE_MAX, 0, function.namespace_handle());
+	return deduced;
 }
 
 struct SemanticAnalysis::ConversionFunctionTemplateCandidate {
@@ -14419,26 +14429,54 @@ std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectBe
 		(!target_type.is_reference() || conversionOperatorResultBindsLvalueReference(*non_template, target_type))) {
 		return non_template;
 	}
-	const auto template_selection =
-		trySelectConversionFunctionTemplate(source_type, target_type, conversion_context, source_value_category, instantiation);
-	if (!non_template.has_value()) {
-		return template_selection;
+	FrontendContext* context = frontendContext();
+	bool use_template_selection = false;
+	std::optional<UserDefinedConversionOperatorSelection> template_selection;
+	auto decide_template_selection = [&]() {
+		use_template_selection = false;
+		if (!template_selection.has_value()) {
+			return;
+		}
+		if (!non_template.has_value()) {
+			use_template_selection = true;
+			return;
+		}
+		if (non_template->ambiguous || non_template->function == nullptr) {
+			return;
+		}
+		if (template_selection->ambiguous || template_selection->function == nullptr) {
+			return;
+		}
+		const bool non_template_direct = conversionOperatorResultBindsLvalueReference(*non_template, target_type);
+		const bool template_direct = conversionOperatorResultBindsLvalueReference(*template_selection, target_type);
+		if (non_template_direct != template_direct) {
+			use_template_selection = template_direct;
+			return;
+		}
+		use_template_selection = template_selection->trailing_standard_rank < non_template->trailing_standard_rank;
+	};
+	if (context != nullptr && isParserAttached()) {
+		const auto templates = collectConversionFunctionTemplates(source_type, source_value_category);
+		if (!templates.empty()) {
+			Parser::ScopedParserCheckpointDeferral checkpoint_deferral(parser());
+			FrontendScratchTransaction transaction = context->beginScratchTransaction();
+			Parser::ScopedParserCheckpointSuppression checkpoint_suppression(parser());
+			template_selection = selectConversionFunctionTemplate(templates, target_type, conversion_context, source_value_category, instantiation);
+			decide_template_selection();
+			checkpoint_suppression.suppress();
+			if (use_template_selection || !template_selection.has_value() || template_selection->ambiguous || template_selection->function == nullptr) {
+				transaction.commit();
+			}
+		} else {
+			decide_template_selection();
+		}
+	} else {
+		if (isParserAttached()) {
+			template_selection = trySelectConversionFunctionTemplate(source_type, target_type, conversion_context, source_value_category, instantiation);
+		}
+		decide_template_selection();
 	}
-	if (!template_selection.has_value()) {
-		return non_template;
-	}
-	if (non_template->ambiguous || non_template->function == nullptr) {
-		return non_template;
-	}
-	if (template_selection->ambiguous || template_selection->function == nullptr) {
-		return non_template;
-	}
-	const bool non_template_direct = conversionOperatorResultBindsLvalueReference(*non_template, target_type);
-	const bool template_direct = conversionOperatorResultBindsLvalueReference(*template_selection, target_type);
-	if (non_template_direct != template_direct) {
-		return template_direct ? template_selection : non_template;
-	}
-	if (template_selection->trailing_standard_rank < non_template->trailing_standard_rank) {
+	if (use_template_selection) {
 		return template_selection;
 	}
 	return non_template;
@@ -14453,24 +14491,25 @@ std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectBe
 std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectConversionFunctionTemplate(
 	std::span<const ConversionFunctionTemplateCandidate> templates, const TypeSpecifierNode& target_type,
 	ConversionFunctionContext conversion_context, ValueCategory source_value_category, FunctionTemplateInstantiation instantiation) {
+	if (templates.empty()) {
+		return std::nullopt;
+	}
 	struct Candidate {
 		UserDefinedConversionOperatorSelection selection;
-		TemplateArgumentVector arguments;
-		StringHandle owner_name;
-		StringHandle member_name;
+		size_t template_index;
 		size_t depth;
 		bool direct_lvalue_binding;
 	};
-	std::vector<Candidate> candidates;
 	const bool target_lvalue_reference = target_type.is_lvalue_reference();
 	const bool target_accepts_temporary = target_type.is_rvalue_reference() || target_type.top_level_cv_qualifier() == CVQualifier::Const;
-	for (const auto& member : templates) {
+	auto evaluate_candidate = [&](const ConversionFunctionTemplateCandidate& member, size_t template_index,
+		FunctionTemplateInstantiation candidate_instantiation, Candidate& candidate) -> bool {
 		const auto& function_template = *member.declaration;
 		const auto arguments = deduceConversionTemplateArguments(function_template, target_type);
 		if (!arguments.has_value() || (functionTemplateHasAssociatedConstraints(function_template) &&
 			!functionTemplateConstraintsProven(function_template,
 				std::span<const TemplateParameterNode>(function_template.template_parameters()), *arguments, *arguments))) {
-			continue;
+			return false;
 		}
 		CanonicalTypeTable& types = requireFrontendContext().canonicalTypes();
 		const TypeInfo* owner_info = tryGetTypeInfo(member.owner_type);
@@ -14478,25 +14517,24 @@ std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectCo
 		TypeId specialization_key{};
 		if (owner_specialization.has_value()) {
 			specialization_key = tryBuildCanonicalClassSpecializationKey(types, function_template.template_decl_id(),
-				std::span<const TemplateParameterNode>(function_template.template_parameters()), *arguments, *owner_specialization)
-				.value_or(TypeId{});
+				std::span<const TemplateParameterNode>(function_template.template_parameters()), *arguments, *owner_specialization).value_or(TypeId{});
 		}
 		const auto signature = parser().try_instantiate_member_function_template_explicit_candidate(member.owner_name.view(), member.name.view(),
-			*arguments, FunctionTemplateInstantiation::SignatureOnly, &function_template, source_value_category);
+			*arguments, candidate_instantiation, &function_template, source_value_category);
 		const FunctionDeclarationNode* instantiated = signature.has_value() ? signature->get_if<FunctionDeclarationNode>() : nullptr;
 		if (instantiated == nullptr || (conversion_context == ConversionFunctionContext::Implicit && instantiated->is_explicit())) {
-			continue;
+			return false;
 		}
 		const TypeSpecifierNode& result = instantiated->decl_node().type_specifier_node();
 		const bool direct_lvalue_binding = target_lvalue_reference && result.is_lvalue_reference();
 		if (target_type.is_reference() && !direct_lvalue_binding && !target_accepts_temporary) {
-			continue;
+			return false;
 		}
 		const auto tail = tryBuildCanonicalConversionFunctionTailPlan(result, target_type, source_value_category);
 		if (!tail.has_value() || !tail->is_valid || tail->rank > ConversionRank::QualificationAdjustment) {
 			FLASH_LOG_FORMAT(Templates, Trace, "Conversion template tail rejected: {} result={} target={}", member.name.view(),
 				result.getReadableString(), target_type.getReadableString());
-			continue;
+			return false;
 		}
 		UserDefinedConversionOperatorSelection selection;
 		selection.function = instantiated;
@@ -14507,68 +14545,106 @@ std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectCo
 		selection.trailing_standard_rank = tail->rank;
 		selection.member_cv_qualifier = member.cv;
 		selection.access = member.access;
-		candidates.push_back({selection, *arguments, member.owner_name, member.name, member.depth, direct_lvalue_binding});
-	}
-
-	const auto is_better = [this, source_value_category](const Candidate& lhs, const Candidate& rhs) {
-		if (lhs.direct_lvalue_binding != rhs.direct_lvalue_binding) {
-			return lhs.direct_lvalue_binding;
-		}
-		if (lhs.depth != rhs.depth) {
-			return lhs.depth < rhs.depth;
-		}
-		const uint8_t lhs_cv = static_cast<uint8_t>(lhs.selection.member_cv_qualifier);
-		const uint8_t rhs_cv = static_cast<uint8_t>(rhs.selection.member_cv_qualifier);
-		if (lhs_cv != rhs_cv) {
-			return (lhs_cv & ~rhs_cv) == 0;
-		}
-		const auto& lhs_template = *lhs.selection.conversion_template;
-		const auto& rhs_template = *rhs.selection.conversion_template;
-		const ReferenceQualifier preferred_ref = source_value_category == ValueCategory::LValue ? ReferenceQualifier::LValueReference
-			: ReferenceQualifier::RValueReference;
-		const bool lhs_preferred_ref = lhs_template.function_decl_node().function_reference_qualifier() == preferred_ref;
-		const bool rhs_preferred_ref = rhs_template.function_decl_node().function_reference_qualifier() == preferred_ref;
-		if (lhs_preferred_ref != rhs_preferred_ref) {
-			return lhs_preferred_ref;
-		}
-		if (lhs.selection.trailing_standard_rank != rhs.selection.trailing_standard_rank) {
-			return lhs.selection.trailing_standard_rank < rhs.selection.trailing_standard_rank;
-		}
-		const CanonicalTemplatePartialOrdering ordering = compareFunctionTemplatePartialOrdering(lhs_template, rhs_template);
-		if (ordering != CanonicalTemplatePartialOrdering::Equivalent) {
-			return ordering == CanonicalTemplatePartialOrdering::FirstMoreSpecialized;
-		}
-		const bool lhs_constrained = functionTemplateHasAssociatedConstraints(lhs_template);
-		const bool rhs_constrained = functionTemplateHasAssociatedConstraints(rhs_template);
-		if (lhs_constrained != rhs_constrained) {
-			return lhs_constrained;
-		}
-		return lhs_constrained && FlashCpp::detail::compareMemberTemplateConstraints(requireFrontendContext().canonicalTypes(), lhs_template,
-			rhs_template) == FlashCpp::detail::ConstraintSubsumptionOrdering::FirstSubsumesSecond;
+		candidate = {selection, template_index, member.depth, direct_lvalue_binding};
+		return true;
 	};
-
-	const Candidate* best = nullptr;
-	for (const Candidate& candidate : candidates) {
-		if (std::ranges::any_of(candidates, [&](const Candidate& other) { return &other != &candidate && is_better(other, candidate); })) {
-			continue;
+	FrontendContext& context = requireFrontendContext();
+	std::optional<UserDefinedConversionOperatorSelection> ambiguous_selection;
+	size_t winner_template_index = SIZE_MAX;
+	{
+		Parser::ScopedParserCheckpointDeferral checkpoint_deferral(parser());
+		FrontendScratchTransaction transaction = context.beginScratchTransaction();
+		Parser::ScopedParserCheckpointSuppression checkpoint_suppression(parser());
+		std::vector<Candidate> candidates;
+		candidates.reserve(templates.size());
+		for (size_t index = 0; index < templates.size(); ++index) {
+			Candidate candidate{};
+			if (evaluate_candidate(templates[index], index, FunctionTemplateInstantiation::SignatureOnly, candidate)) {
+				candidates.push_back(std::move(candidate));
+			}
 		}
-		if (best != nullptr) {
-			auto ambiguous = best->selection;
-			ambiguous.ambiguous = true;
-			return ambiguous;
+		const auto is_better = [this, source_value_category](const Candidate& lhs, const Candidate& rhs) {
+			if (lhs.direct_lvalue_binding != rhs.direct_lvalue_binding) {
+				return lhs.direct_lvalue_binding;
+			}
+			if (lhs.depth != rhs.depth) {
+				return lhs.depth < rhs.depth;
+			}
+			const uint8_t lhs_cv = static_cast<uint8_t>(lhs.selection.member_cv_qualifier);
+			const uint8_t rhs_cv = static_cast<uint8_t>(rhs.selection.member_cv_qualifier);
+			if (lhs_cv != rhs_cv) {
+				return (lhs_cv & ~rhs_cv) == 0;
+			}
+			const auto& lhs_template = *lhs.selection.conversion_template;
+			const auto& rhs_template = *rhs.selection.conversion_template;
+			const ReferenceQualifier preferred_ref = source_value_category == ValueCategory::LValue ? ReferenceQualifier::LValueReference
+				: ReferenceQualifier::RValueReference;
+			const bool lhs_preferred_ref = lhs_template.function_decl_node().function_reference_qualifier() == preferred_ref;
+			const bool rhs_preferred_ref = rhs_template.function_decl_node().function_reference_qualifier() == preferred_ref;
+			if (lhs_preferred_ref != rhs_preferred_ref) {
+				return lhs_preferred_ref;
+			}
+			if (lhs.selection.trailing_standard_rank != rhs.selection.trailing_standard_rank) {
+				return lhs.selection.trailing_standard_rank < rhs.selection.trailing_standard_rank;
+			}
+			const CanonicalTemplatePartialOrdering ordering = compareFunctionTemplatePartialOrdering(lhs_template, rhs_template);
+			if (ordering != CanonicalTemplatePartialOrdering::Equivalent) {
+				return ordering == CanonicalTemplatePartialOrdering::FirstMoreSpecialized;
+			}
+			const bool lhs_constrained = functionTemplateHasAssociatedConstraints(lhs_template);
+			const bool rhs_constrained = functionTemplateHasAssociatedConstraints(rhs_template);
+			if (lhs_constrained != rhs_constrained) {
+				return lhs_constrained;
+			}
+			return lhs_constrained && FlashCpp::detail::compareMemberTemplateConstraints(requireFrontendContext().canonicalTypes(), lhs_template,
+				rhs_template) == FlashCpp::detail::ConstraintSubsumptionOrdering::FirstSubsumesSecond;
+		};
+		const Candidate* best = nullptr;
+		bool is_ambiguous = false;
+		for (const Candidate& candidate : candidates) {
+			if (std::ranges::any_of(candidates, [&](const Candidate& other) { return &other != &candidate && is_better(other, candidate); })) {
+				continue;
+			}
+			if (best != nullptr) {
+				is_ambiguous = true;
+				break;
+			}
+			best = &candidate;
 		}
-		best = &candidate;
+		if (best != nullptr && is_ambiguous) {
+			ambiguous_selection = best->selection;
+			ambiguous_selection->function = nullptr;
+			ambiguous_selection->ambiguous = true;
+			ambiguous_selection->template_specialization = TypeId{};
+			ambiguous_selection->trailing_base_target = TypeId{};
+		} else if (best != nullptr) {
+			winner_template_index = best->template_index;
+		}
+		checkpoint_suppression.suppress();
+		transaction.rollback();
 	}
-	if (best == nullptr) {
+	if (ambiguous_selection.has_value()) {
+		return ambiguous_selection;
+	}
+	if (winner_template_index == SIZE_MAX) {
 		return std::nullopt;
 	}
-	auto selection = best->selection;
-	if (instantiation == FunctionTemplateInstantiation::Definition) {
-		const auto function = parser().try_instantiate_member_function_template_explicit_candidate(best->owner_name.view(), best->member_name.view(),
-			best->arguments, instantiation, selection.conversion_template, source_value_category);
-		selection.function = function.has_value() ? function->get_if<FunctionDeclarationNode>() : nullptr;
+	// Candidate probes are speculative: re-evaluate only the winner in the
+	// enclosing publication boundary so its signature or definition commits
+	// together with its canonical specialization identity.
+	Parser::ScopedParserCheckpointDeferral checkpoint_deferral(parser());
+	FrontendScratchTransaction transaction = context.beginScratchTransaction();
+	Parser::ScopedParserCheckpointSuppression checkpoint_suppression(parser());
+	Candidate winner{};
+	std::optional<UserDefinedConversionOperatorSelection> result;
+	if (evaluate_candidate(templates[winner_template_index], winner_template_index, instantiation, winner)) {
+		result = winner.selection;
 	}
-	return selection.function != nullptr ? std::optional(selection) : std::nullopt;
+	checkpoint_suppression.suppress();
+	if (result.has_value()) {
+		transaction.commit();
+	}
+	return result;
 }
 
 std::optional<UserDefinedConversionOperatorSelection> SemanticAnalysis::selectBuiltinSubscriptConversionTemplate(
@@ -14697,7 +14773,7 @@ ArgumentConversionInfo SemanticAnalysis::buildCallArgumentConversion(const TypeS
 	const ValueCategory source_category = argument_type.is_lvalue_reference() ? ValueCategory::LValue : inferExpressionValueCategory(*argument_node);
 	const auto selected = selectBestUserDefinedConversion(argument_type, parameter_type, ConversionFunctionContext::Implicit, false, source_category,
 		FunctionTemplateInstantiation::SignatureOnly);
-	if (!selected.has_value() || selected->function == nullptr) {
+	if (!selected.has_value()) {
 		return conversion;
 	}
 	if (selected->ambiguous) {
@@ -14707,6 +14783,9 @@ ArgumentConversionInfo SemanticAnalysis::buildCallArgumentConversion(const TypeS
 		// diagnoses it, and it ties against every other user-defined candidate.
 		ArgumentConversionInfo ambiguous_sequence{ConversionRank::UserDefined, &parameter_type, true, ConversionRank::NoMatch};
 		return ambiguous_sequence;
+	}
+	if (selected->function == nullptr) {
+		return conversion;
 	}
 	ArgumentConversionInfo selected_info{ConversionRank::UserDefined, &parameter_type, true, selected->trailing_standard_rank};
 	selected_info.user_defined_identity = makeUserDefinedConversionFunctionIdentity(*selected);

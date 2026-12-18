@@ -246,10 +246,103 @@ inline StringHandle getLazyMemberRegistryKeyForOwner(
 // Registry for tracking uninstantiated template member functions
 // Allows lazy (on-demand) instantiation for better compilation performance
 class LazyMemberInstantiationRegistry {
+private:
+	struct JournalMark {
+		size_t lazy_member_count = 0;
+		size_t lookup_bucket_count = 0;
+		size_t cached_signature_count = 0;
+		size_t odr_used_count = 0;
+	};
+	struct LazyMemberJournalEntry {
+		StringHandle key;
+		bool had_previous = false;
+		std::optional<LazyMemberFunctionInfo> previous;
+	};
+	struct LookupBucketJournalEntry {
+		StringHandle lookup_key;
+		bool had_bucket = false;
+		TemplateVector<StringHandle, 2> previous_bucket;
+	};
+	struct CachedSignatureJournalEntry {
+		StringHandle key;
+		bool had_previous = false;
+		ASTNode previous;
+	};
+	struct OdrUsedJournalEntry {
+		StringHandle key;
+	};
+	std::vector<LazyMemberJournalEntry> lazy_member_journal_;
+	std::vector<LookupBucketJournalEntry> lookup_bucket_journal_;
+	std::vector<CachedSignatureJournalEntry> cached_signature_journal_;
+	std::vector<OdrUsedJournalEntry> odr_used_journal_;
+	std::vector<JournalMark> transaction_marks_;
 public:
 	static LazyMemberInstantiationRegistry& getInstance() {
 		static LazyMemberInstantiationRegistry instance;
 		return instance;
+	}
+
+	size_t beginTransaction() {
+		transaction_marks_.push_back({lazy_member_journal_.size(), lookup_bucket_journal_.size(), cached_signature_journal_.size(), odr_used_journal_.size()});
+		return transaction_marks_.size();
+	}
+	void validateTransactionDepth(size_t depth) const {
+		if (depth == 0 || transaction_marks_.size() != depth) {
+			throw InternalError("lazy member registry: transactions must close in nesting order");
+		}
+	}
+	void commitTransaction(size_t depth) {
+		validateTransactionDepth(depth);
+		transaction_marks_.pop_back();
+		if (transaction_marks_.empty()) {
+			lazy_member_journal_.clear();
+			lookup_bucket_journal_.clear();
+			cached_signature_journal_.clear();
+			odr_used_journal_.clear();
+		}
+	}
+	void rollbackTransaction(size_t depth) {
+		validateTransactionDepth(depth);
+		const JournalMark mark = transaction_marks_.back();
+		while (odr_used_journal_.size() > mark.odr_used_count) {
+			const StringHandle key = odr_used_journal_.back().key;
+			odr_used_journal_.pop_back();
+			odr_used_.erase(key);
+		}
+		while (cached_signature_journal_.size() > mark.cached_signature_count) {
+			CachedSignatureJournalEntry& entry = cached_signature_journal_.back();
+			if (entry.had_previous) {
+				cached_materialized_signatures_.insert_or_assign(entry.key, std::move(entry.previous));
+			} else {
+				cached_materialized_signatures_.erase(entry.key);
+			}
+			cached_signature_journal_.pop_back();
+		}
+		while (lookup_bucket_journal_.size() > mark.lookup_bucket_count) {
+			LookupBucketJournalEntry& entry = lookup_bucket_journal_.back();
+			if (entry.had_bucket) {
+				lazy_member_lookup_.insert_or_assign(entry.lookup_key, std::move(entry.previous_bucket));
+			} else {
+				lazy_member_lookup_.erase(entry.lookup_key);
+			}
+			lookup_bucket_journal_.pop_back();
+		}
+		while (lazy_member_journal_.size() > mark.lazy_member_count) {
+			LazyMemberJournalEntry& entry = lazy_member_journal_.back();
+			if (entry.had_previous) {
+				lazy_members_.insert_or_assign(entry.key, std::move(*entry.previous));
+			} else {
+				lazy_members_.erase(entry.key);
+			}
+			lazy_member_journal_.pop_back();
+		}
+		transaction_marks_.pop_back();
+		if (transaction_marks_.empty()) {
+			lazy_member_journal_.clear();
+			lookup_bucket_journal_.clear();
+			cached_signature_journal_.clear();
+			odr_used_journal_.clear();
+		}
 	}
 
 	// Append the shared "instantiated_class_name::member_function_name" prefix.
@@ -300,8 +393,29 @@ public:
 			info.identity.instantiated_owner_name,
 			lookup_name,
 			info.identity.is_const_method);
+		auto bucket_it = lazy_member_lookup_.find(lookup_key);
+		const bool bucket_exists = bucket_it != lazy_member_lookup_.end();
+		const bool key_in_bucket = bucket_exists && std::find(bucket_it->second.begin(), bucket_it->second.end(), key) != bucket_it->second.end();
+		if (!transaction_marks_.empty()) {
+			lazy_member_journal_.emplace_back();
+			LazyMemberJournalEntry& info_entry = lazy_member_journal_.back();
+			info_entry.key = key;
+			if (auto existing = lazy_members_.find(key); existing != lazy_members_.end()) {
+				info_entry.had_previous = true;
+				info_entry.previous = existing->second;
+			}
+			if (!key_in_bucket) {
+				lookup_bucket_journal_.emplace_back();
+				LookupBucketJournalEntry& bucket_entry = lookup_bucket_journal_.back();
+				bucket_entry.lookup_key = lookup_key;
+				if (bucket_it != lazy_member_lookup_.end()) {
+					bucket_entry.had_bucket = true;
+					bucket_entry.previous_bucket = bucket_it->second;
+				}
+			}
+		}
 		auto& bucket = lazy_member_lookup_[lookup_key];
-		if (std::find(bucket.begin(), bucket.end(), key) == bucket.end()) {
+		if (!key_in_bucket) {
 			bucket.push_back(key);
 		}
 		lazy_members_[key] = std::move(info);
@@ -405,7 +519,16 @@ public:
 		if (!exact_registry_key.isValid() || lazy_members_.find(exact_registry_key) == lazy_members_.end()) {
 			return;
 		}
-		cached_materialized_signatures_[exact_registry_key] = signature;
+		if (!transaction_marks_.empty()) {
+			cached_signature_journal_.emplace_back();
+			CachedSignatureJournalEntry& entry = cached_signature_journal_.back();
+			entry.key = exact_registry_key;
+			if (auto existing = cached_materialized_signatures_.find(exact_registry_key); existing != cached_materialized_signatures_.end()) {
+				entry.had_previous = true;
+				entry.previous = existing->second;
+			}
+		}
+		cached_materialized_signatures_.insert_or_assign(exact_registry_key, signature);
 	}
 
 	// Mark a member function as instantiated (remove from lazy registry)
@@ -456,14 +579,14 @@ public:
 	void markOdrUsed(const LazyMemberKey& key) {
 		if (key.hasExactRegistryKey()) {
 			if (lazy_members_.find(key.exact_registry_key) != lazy_members_.end()) {
-				odr_used_.insert(key.exact_registry_key);
+				insertOdrUsedKey(key.exact_registry_key);
 				return;
 			}
 		}
 
 		if (std::optional<StringHandle> exact_key = resolveUniqueLiveKey(key);
 			exact_key.has_value()) {
-			odr_used_.insert(*exact_key);
+			insertOdrUsedKey(*exact_key);
 		}
 	}
 
@@ -503,7 +626,7 @@ public:
 	void markOdrUsedAllInClass(StringHandle instantiated_class_name) {
 		for (const auto& [key_handle, info] : lazy_members_) {
 			if (info.identity.instantiated_owner_name == instantiated_class_name) {
-				odr_used_.insert(key_handle);
+				insertOdrUsedKey(key_handle);
 			}
 		}
 	}
@@ -540,6 +663,9 @@ public:
 
 	// Clear all lazy members (for testing)
 	void clear() {
+		if (!transaction_marks_.empty()) {
+			throw InternalError("lazy member registry: clear is not allowed while a transaction is open");
+		}
 		lazy_members_.clear();
 		lazy_member_lookup_.clear();
 		cached_materialized_signatures_.clear();
@@ -589,6 +715,12 @@ public:
 
 private:
 	LazyMemberInstantiationRegistry() = default;
+
+	void insertOdrUsedKey(StringHandle key) {
+		if (odr_used_.insert(key).second && !transaction_marks_.empty()) {
+			odr_used_journal_.push_back({key});
+		}
+	}
 
 	std::optional<StringHandle> resolveUniqueLiveKey(const LazyMemberKey& key) const {
 		if (key.declaration_identity != nullptr) {
@@ -689,6 +821,27 @@ private:
 			effectiveLookupName(it->second.identity),
 			it->second.identity.is_const_method);
 		auto bucket_it = lazy_member_lookup_.find(lookup_key);
+		if (!transaction_marks_.empty()) {
+			lazy_member_journal_.emplace_back();
+			LazyMemberJournalEntry& info_entry = lazy_member_journal_.back();
+			info_entry.key = exact_key;
+			info_entry.had_previous = true;
+			info_entry.previous = it->second;
+			if (bucket_it != lazy_member_lookup_.end()) {
+				lookup_bucket_journal_.emplace_back();
+				LookupBucketJournalEntry& bucket_entry = lookup_bucket_journal_.back();
+				bucket_entry.lookup_key = lookup_key;
+				bucket_entry.had_bucket = true;
+				bucket_entry.previous_bucket = bucket_it->second;
+			}
+			cached_signature_journal_.emplace_back();
+			CachedSignatureJournalEntry& signature_entry = cached_signature_journal_.back();
+			signature_entry.key = exact_key;
+			if (auto cached_it = cached_materialized_signatures_.find(exact_key); cached_it != cached_materialized_signatures_.end()) {
+				signature_entry.had_previous = true;
+				signature_entry.previous = cached_it->second;
+			}
+		}
 		if (bucket_it != lazy_member_lookup_.end()) {
 			auto& bucket = bucket_it->second;
 			TemplateVector<StringHandle, 2> filtered_bucket;
