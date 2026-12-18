@@ -1971,8 +1971,12 @@ private:
 	// Collected template instantiations for deferred generation
 	std::vector<TemplateInstantiationInfo> collected_template_instantiations_;
 
-	// Track emitted static members to avoid duplicates
+	// Track canonical emission names of static members, inherited static storage,
+	// and global variable definitions to avoid duplicate GlobalVariableDeclOps.
 	std::unordered_set<StringHandle> emitted_static_members_;
+	bool claimGlobalStorageEmission(StringHandle emission_name) {
+		return emitted_static_members_.insert(emission_name).second;
+	}
 
 	// Track emitted static local storage. A non-capturing lambda body is
 	// lowered for both operator() and __invoke, but its statics share one object.

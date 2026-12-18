@@ -331,37 +331,90 @@ pointers, references, qualified and multidimensional arrays, pointer-to-array
 data, function pointers, and member pointers all use the canonical encoders.
 Variable templates publish their primary declaration and canonical
 specialization, including template-type arguments, template-template arguments
-resolved to a published class-template primary under its declared namespace or
-plain class owner (template-owned primaries stay fail closed), and owner
-specializations; the plain-class-owner encoder branch is covered at the
-resolver/encoder level only because the parser currently aborts on that source
-shape, see [known issues](KNOWN_ISSUES.md#member-class-template-argument-triggers-a-parser-fatal-error). MSVC data encoding uses the
-storage/access kind, then applies the data-object trailing qualifier and
-pointer/reference/member-pointer and array rules with qualification carried on
-canonical array elements. Both encoders consume canonical template-template
-links: Itanium writes the template name with the same substitution candidates
-as a template-id prefix, and MSVC writes the template name with the declaration
-tag. Unpublishable shapes fail closed to the compatibility path; both the MSVC
-and Itanium data entry points convert encoder `InternalError` failures into an
-empty compatibility result.
+resolved to a published class-template or alias-template primary under its
+declared namespace or plain class owner (template-owned primaries and aliases
+stay fail closed), and owner specializations. Verified Clang/MSVC ABI behavior
+mangles an alias template-template argument with the alias template name (MSVC
+prefixes `$$Y`), not the aliased class-template primary; GCC canonicalizes to
+the target. The canonical argument link therefore stores the published alias
+`TemplateDeclId` and both encoders emit the published alias declaration name;
+plain-class member class-template and member alias-template arguments now parse
+and publish through the same owner/declaration identity path. Template-template
+argument candidate selection consults enclosing class/template scopes and
+published declarations through `TemplateDeclTable` before any legacy registry
+fallback in the existing parser path; the parser probe restores and discards
+its token checkpoint on every failure path. Qualified and global-qualified
+owner paths resolve from the global namespace through published namespace and
+class identities, so a missing global owner fails closed instead of falling
+back to a same-named namespace member; inherited base-class alias and class
+templates are found through each base's recorded `TypeIndex`, never an
+unqualified spelling lookup. Template-template arguments carry their published
+`TemplateDeclId` hint through `TemplateArgInfo`, substitution snapshots,
+function/member/lazy body replay, identifier and call substitution, alias/type
+materialization, class-template member types, and primary template-template
+base instantiation, so same-spelled namespace aliases cannot override the
+published argument. Member variable-template
+definitions activate their own template parameters, preserving enclosing
+parameters, while parsing the type and initializer, so a template-template
+parameter such as `TT` in `sizeof(TT<U>)` remains a dependent placeholder
+instead of probing primary class-template lookup. MSVC data
+encoding uses the storage/access kind, then applies the data-object trailing
+qualifier and pointer/reference/member-pointer and array rules with
+qualification carried on canonical array elements. Both encoders consume
+canonical template-template links: Itanium writes the template name with the
+same substitution candidates as a template-id prefix, and MSVC writes the
+template name with the declaration tag (`$$Y` for alias templates).
+Unpublishable shapes fail closed to the compatibility path; both the MSVC and
+Itanium data entry points convert encoder `InternalError` failures into an
+empty compatibility result. IR lowering claims the canonical emission name
+across template static members, inherited static definitions, and global
+variable-template definitions, so repeated materializations emit one storage
+definition instead of duplicate global symbols.
 
 The COFF corpus pins forward and dependency-preserving reversed declaration
 groups in `tests/abi_coff/data_symbols*`, including namespace/global/member
-variable templates whose template-template arguments select same-named wrapper
-templates from different scopes and mixed native widths and records; the
-Itanium corpus `tests/run_abi_data_symbol_mangling_test.sh` checks the same two
-orders byte-for-byte against clang, including `extern "C"` and explicit asm
-data. `tests/test_canonical_data_symbol_identity_ret0.cpp` exercises mixed
-widths, records, aliases, static members, and variable templates at runtime
-across two scopes with reversed declaration groups and verifies writes through
-alias-owned addresses and cross-scope isolation.
+variable templates whose template-template arguments select same-named class
+and alias templates from different scopes, alias-to-specialization arguments,
+plain-class member class-template and member alias arguments, global-qualified
+single-name alias selection over a same-named namespace alias, and mixed native
+widths and records; the reversed fixture declares the alias templates before
+the variable-template declarations it reverses. The Itanium corpus
+`tests/run_abi_data_symbol_mangling_test.sh` checks the same two orders
+byte-for-byte against clang, including `extern "C"` and explicit asm data.
+`tests/test_canonical_data_symbol_identity_ret0.cpp` exercises mixed widths,
+records, aliases, static members, and variable templates at runtime across two
+scopes with reversed declaration groups and verifies writes through alias-owned
+addresses and cross-scope isolation.
 `tests/test_canonical_variable_template_template_arg_ret0.cpp` covers
 same-spelled wrapper templates in reversed declaration and use orders,
 global-versus-namespace unqualified selection, member variable templates and
 class-template-owned variable templates, and rejects pointer aliasing between
-distinct specializations. The explicit-name and same-arity owner-order
-regressions pin direct C/asm symbols and reversed specialization
-materialization.
+distinct specializations.
+`tests/test_canonical_alias_template_template_arg_ret0.cpp` covers same-named
+alias template-template arguments across two scopes with reversed declaration
+and use orders, alias targets of different widths and records, alias-to-
+specialization arguments, plain-class member alias and class-template
+arguments, distinct alias and target addresses, and member variable templates;
+volatile runtime reads verify the scalar width, binder, and member values, while
+record-typed variable-template addresses are checked without reading values
+(which remain a documented pre-existing gap). The explicit-name and
+same-arity owner-order regressions pin direct C/asm symbols and reversed
+specialization materialization. `tests/test_canonical_member_template_argument_shadowing_ret0.cpp`
+covers same-named outer namespace versus enclosing class member templates and
+aliases, global-qualified `::` lookup bypassing namespace/class shadowing,
+inherited base-class alias and class templates shadowing namespace templates,
+`TT<T>::value` variable templates, function-template and lazy/member replay,
+alias and member-type materialization, template-template base materialization,
+qualified and global-qualified inherited alias/class-template lookup, and
+class-template members that stay fail closed for canonical publication;
+`tests/test_canonical_global_qualified_template_template_argument_missing_e1605.cpp`
+pins the fail-closed global-qualified missing-owner diagnostic with only a
+namespace-scoped `Owner::W` present, and
+`tests/test_canonical_deep_template_template_argument_ret0.cpp` exercises a
+sixteen-level nested template-template argument list under the normal process
+stack. Native tests cover hint precedence and invalid-hint rejection in
+`tryResolveConcreteTemplateTemplateArgument`, global-rooted multi-component
+resolution with global/namespace shadowing, and inherited-base member lookup.
 
 ### Itanium template owners and arguments
 

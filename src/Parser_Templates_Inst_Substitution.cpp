@@ -437,8 +437,14 @@ namespace {
 			return TemplateTypeArg::makeDependentValue(
 				qualified_name,
 				target_template_param->type_specifier_node().type());
-		case TemplateParameterKind::Template:
-			return TemplateTypeArg::makeTemplate(qualified_name);
+		case TemplateParameterKind::Template: {
+			TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(qualified_name);
+			if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(qualified_name);
+				published.has_value()) {
+				template_arg.template_decl_id = *published;
+			}
+			return template_arg;
+		}
 		case TemplateParameterKind::Type:
 			return std::nullopt;
 		}
@@ -1247,21 +1253,39 @@ std::optional<TemplateTypeArg> Parser::materializeDeferredAliasTemplateArg(
 						});
 				};
 				auto materialize_lookup =
-					[this](const TypeInfo& source_type_info, std::span<const TemplateTypeArg> concrete_instantiation_args) {
-						StringHandle qualified_base_template_name =
+					[this, &template_parameters, template_args](
+						const TypeInfo& source_type_info,
+						std::span<const TemplateTypeArg> concrete_instantiation_args) {
+						StringHandle target_handle{};
+						TemplateDeclId target_published_primary{};
+						if (const std::optional<AliasTargetTemplateHeadBinding> head_binding =
+								tryResolveAliasTargetTemplateHeadBinding(
+									source_type_info.baseTemplateName(),
+									template_parameters,
+									template_args);
+							head_binding.has_value()) {
+							target_handle = head_binding->spelling;
+							target_published_primary = head_binding->published_primary;
+						}
+						const StringHandle qualified_base_template_name =
 							gNamespaceRegistry.buildQualifiedIdentifier(
 								source_type_info.sourceNamespace(),
 								source_type_info.baseTemplateName());
+						if (!target_handle.isValid()) {
+							target_handle = qualified_base_template_name;
+						}
 						std::string_view base_template_name =
-							StringTable::getStringView(qualified_base_template_name);
+							StringTable::getStringView(target_handle);
 						AliasTemplateMaterializationResult materialized_type;
 						if (!base_template_name.empty()) {
-							materialized_type =
-								materializeTemplateInstantiationForLookup(
-									base_template_name,
-									concrete_instantiation_args);
+							materialized_type = target_published_primary
+								? materializePublishedTemplateInstantiationForLookup(
+									base_template_name, target_published_primary, concrete_instantiation_args)
+								: materializeTemplateInstantiationForLookup(
+									base_template_name, concrete_instantiation_args);
 						}
-						if ((materialized_type.resolved_type_info == nullptr &&
+						if (!target_published_primary &&
+							(materialized_type.resolved_type_info == nullptr &&
 							 materialized_type.instantiated_name.empty()) &&
 							qualified_base_template_name != source_type_info.baseTemplateName()) {
 							materialized_type =
@@ -2232,6 +2256,11 @@ void Parser::normalizeDependentNonTypeTemplateArgs(
 
 Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInstantiation(std::string_view alias_template_name,
 	std::span<const TemplateTypeArg> template_args) {
+	return materializeAliasTemplateInstantiation(alias_template_name, template_args, nullptr);
+}
+
+Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInstantiation(std::string_view alias_template_name,
+	std::span<const TemplateTypeArg> template_args, const ASTNode* resolved_alias_pattern) {
 	// Alias materialization can recurse through itself and
 	// materializeTemplateInstantiationForLookup (an indirectly recursive alias
 	// graph). Bound the logical depth and report an implementation limit instead
@@ -2257,8 +2286,9 @@ Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInsta
 	AliasTemplateMaterializationResult result;
 	std::optional<TypeSpecifierNode> resolved_deferred_decltype_spec;
 	const TemplateAliasNode* alias_node = nullptr;
-	if (auto alias_entry = findAliasTemplateBySpelling(alias_template_name);
-		alias_entry.has_value() && alias_entry->is<TemplateAliasNode>()) {
+	if (resolved_alias_pattern != nullptr && resolved_alias_pattern->is<TemplateAliasNode>()) {
+		alias_node = &resolved_alias_pattern->as<TemplateAliasNode>();
+	} else if (auto alias_entry = findAliasTemplateBySpelling(alias_template_name); alias_entry.has_value() && alias_entry->is<TemplateAliasNode>()) {
 		alias_node = &alias_entry->as<TemplateAliasNode>();
 	}
 	const OuterTemplateBinding* outer_binding =
@@ -2612,21 +2642,38 @@ Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInsta
 			effective_template_args,
 			nullptr);
 		auto materialize_lookup =
-			[this](const TypeInfo& nested_type_info, std::span<const TemplateTypeArg> nested_concrete_args) {
-				StringHandle qualified_base_template_name =
+			[this, &effective_template_params, &effective_template_args](
+				const TypeInfo& nested_type_info,
+				std::span<const TemplateTypeArg> nested_concrete_args) {
+				StringHandle target_handle{};
+				TemplateDeclId target_published_primary{};
+				if (const std::optional<AliasTargetTemplateHeadBinding> head_binding =
+						tryResolveAliasTargetTemplateHeadBinding(
+							nested_type_info.baseTemplateName(),
+							effective_template_params,
+							effective_template_args);
+					head_binding.has_value()) {
+					target_handle = head_binding->spelling;
+					target_published_primary = head_binding->published_primary;
+				}
+				const StringHandle qualified_base_template_name =
 					gNamespaceRegistry.buildQualifiedIdentifier(
 						nested_type_info.sourceNamespace(),
 						nested_type_info.baseTemplateName());
-				std::string_view base_template_name =
-					StringTable::getStringView(qualified_base_template_name);
+				if (!target_handle.isValid()) {
+					target_handle = qualified_base_template_name;
+				}
+				std::string_view base_template_name = StringTable::getStringView(target_handle);
 				AliasTemplateMaterializationResult materialized_nested;
 				if (!base_template_name.empty()) {
-					materialized_nested =
-						materializeTemplateInstantiationForLookup(
-							base_template_name,
-							nested_concrete_args);
+					materialized_nested = target_published_primary
+						? materializePublishedTemplateInstantiationForLookup(
+							base_template_name, target_published_primary, nested_concrete_args)
+						: materializeTemplateInstantiationForLookup(
+							base_template_name, nested_concrete_args);
 				}
-				if ((materialized_nested.resolved_type_info == nullptr &&
+				if (!target_published_primary &&
+					(materialized_nested.resolved_type_info == nullptr &&
 					 materialized_nested.instantiated_name.empty()) &&
 					qualified_base_template_name != nested_type_info.baseTemplateName()) {
 					materialized_nested =
@@ -2864,25 +2911,37 @@ Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInsta
 				return true;
 			}
 		}
-		StringHandle qualified_target_template_name =
-			gNamespaceRegistry.buildQualifiedIdentifier(
-				target_type_info->sourceNamespace(),
-				target_type_info->baseTemplateName());
-		std::string_view target_template_name =
-			StringTable::getStringView(qualified_target_template_name);
-		if (target_template_name.empty()) {
-			target_template_name =
-				StringTable::getStringView(target_type_info->baseTemplateName());
+		StringHandle target_template_handle{};
+		TemplateDeclId target_published_primary{};
+		if (const std::optional<AliasTargetTemplateHeadBinding> head_binding =
+				tryResolveAliasTargetTemplateHeadBinding(
+					target_type_info->baseTemplateName(),
+					effective_template_params,
+					effective_template_args);
+			head_binding.has_value()) {
+			target_template_handle = head_binding->spelling;
+			target_published_primary = head_binding->published_primary;
 		}
+		const StringHandle qualified_target_template_name = gNamespaceRegistry.buildQualifiedIdentifier(
+			target_type_info->sourceNamespace(),
+			target_type_info->baseTemplateName());
+		if (!target_template_handle.isValid()) {
+			target_template_handle = qualified_target_template_name;
+		}
+		if (!target_template_handle.isValid()) {
+			target_template_handle = target_type_info->baseTemplateName();
+		}
+		std::string_view target_template_name = StringTable::getStringView(target_template_handle);
 		if (target_template_name.empty()) {
 			return false;
 		}
 
-		AliasTemplateMaterializationResult materialized_target =
-			materializeTemplateInstantiationForLookup(
-				target_template_name,
-				concrete_target_args);
-		if (materialized_target.resolved_type_info == nullptr &&
+		AliasTemplateMaterializationResult materialized_target = target_published_primary
+			? materializePublishedTemplateInstantiationForLookup(
+				target_template_name, target_published_primary, concrete_target_args)
+			: materializeTemplateInstantiationForLookup(target_template_name, concrete_target_args);
+		if (!target_published_primary &&
+			materialized_target.resolved_type_info == nullptr &&
 			qualified_target_template_name != target_type_info->baseTemplateName()) {
 			materialized_target = materializeTemplateInstantiationForLookup(
 				StringTable::getStringView(target_type_info->baseTemplateName()),
@@ -3034,22 +3093,36 @@ Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInsta
 			alias_target_info != nullptr && alias_target_info->isTemplateInstantiation()) {
 			std::vector<TemplateTypeArg> concrete_target_args =
 				materializeTemplateArgsForLookup(*alias_target_info);
-			StringHandle qualified_target_template_name =
+			StringHandle target_template_handle{};
+			TemplateDeclId target_published_primary{};
+			if (const std::optional<AliasTargetTemplateHeadBinding> head_binding =
+					tryResolveAliasTargetTemplateHeadBinding(
+						alias_target_info->baseTemplateName(),
+						effective_template_params,
+						effective_template_args);
+				head_binding.has_value()) {
+				target_template_handle = head_binding->spelling;
+				target_published_primary = head_binding->published_primary;
+			}
+			const StringHandle qualified_target_template_name =
 				gNamespaceRegistry.buildQualifiedIdentifier(
 					alias_target_info->sourceNamespace(),
 					alias_target_info->baseTemplateName());
-			std::string_view target_template_name =
-				StringTable::getStringView(qualified_target_template_name);
-			if (target_template_name.empty()) {
-				target_template_name =
-					StringTable::getStringView(alias_target_info->baseTemplateName());
+			if (!target_template_handle.isValid()) {
+				target_template_handle = qualified_target_template_name;
 			}
+			if (!target_template_handle.isValid()) {
+				target_template_handle = alias_target_info->baseTemplateName();
+			}
+			std::string_view target_template_name =
+				StringTable::getStringView(target_template_handle);
 			if (!target_template_name.empty()) {
-				AliasTemplateMaterializationResult materialized_target =
-					materializeTemplateInstantiationForLookup(
-						target_template_name,
-						concrete_target_args);
-				if (materialized_target.resolved_type_info == nullptr &&
+				AliasTemplateMaterializationResult materialized_target = target_published_primary
+					? materializePublishedTemplateInstantiationForLookup(
+						target_template_name, target_published_primary, concrete_target_args)
+					: materializeTemplateInstantiationForLookup(target_template_name, concrete_target_args);
+				if (!target_published_primary &&
+					materialized_target.resolved_type_info == nullptr &&
 					qualified_target_template_name != alias_target_info->baseTemplateName()) {
 					materialized_target = materializeTemplateInstantiationForLookup(
 						StringTable::getStringView(alias_target_info->baseTemplateName()),
@@ -3511,7 +3584,7 @@ Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInsta
 Parser::AliasTemplateMaterializationResult Parser::materializeTemplateInstantiationForLookup(
 	std::string_view template_name,
 	std::span<const TemplateTypeArg> template_args) {
-	if (gTemplateRegistry.lookup_alias_template(template_name).has_value()) {
+	if (const std::optional<ASTNode> alias_entry = findAliasTemplateBySpelling(template_name); alias_entry.has_value() && alias_entry->is<TemplateAliasNode>()) {
 		AliasTemplateMaterializationResult alias_result =
 			materializeAliasTemplateInstantiation(template_name, template_args);
 		if (!alias_result.instantiated_name.empty()) {
@@ -3554,6 +3627,19 @@ Parser::AliasTemplateMaterializationResult Parser::materializeTemplateInstantiat
 	return result;
 }
 
+Parser::AliasTemplateMaterializationResult Parser::materializePublishedTemplateInstantiationForLookup(
+	std::string_view template_name,
+	TemplateDeclId published_primary,
+	std::span<const TemplateTypeArg> template_args) {
+	if (!published_primary) {
+		return materializeTemplateInstantiationForLookup(template_name, template_args);
+	}
+	FlashCpp::ScopedStateCopy published_override_guard(published_template_lookup_override_);
+	published_template_lookup_override_ = PublishedTemplateLookupOverride{
+		StringTable::getOrInternStringHandle(template_name), published_primary};
+	return materializeTemplateInstantiationForLookup(template_name, template_args);
+}
+
 Parser::AliasTemplateMaterializationResult Parser::resolveCanonicalInstantiatedOwnerForLookup(
 	std::string_view owner_name) {
 	return resolveCanonicalInstantiatedOwnerForLookup(
@@ -3573,10 +3659,10 @@ Parser::AliasTemplateMaterializationResult Parser::materializeCanonicalOwnerType
 		if (candidate_name.empty()) {
 			return false;
 		}
-		if (gTemplateRegistry.lookup_alias_template(candidate_name).has_value()) {
+		if (findAliasTemplateBySpelling(candidate_name).has_value()) {
 			return true;
 		}
-		if (auto template_entry = gTemplateRegistry.lookupTemplate(candidate_name);
+		if (const std::optional<ASTNode> template_entry = findClassTemplatePatternBySpelling(candidate_name);
 			template_entry.has_value() &&
 			template_entry->is<TemplateClassDeclarationNode>()) {
 			return true;
@@ -3773,10 +3859,10 @@ Parser::AliasTemplateMaterializationResult Parser::resolveCanonicalInstantiatedO
 		if (candidate_name.empty()) {
 			return false;
 		}
-		if (gTemplateRegistry.lookup_alias_template(candidate_name).has_value()) {
+		if (findAliasTemplateBySpelling(candidate_name).has_value()) {
 			return true;
 		}
-		if (auto template_entry = gTemplateRegistry.lookupTemplate(candidate_name);
+		if (const std::optional<ASTNode> template_entry = findClassTemplatePatternBySpelling(candidate_name);
 			template_entry.has_value() &&
 			template_entry->is<TemplateClassDeclarationNode>()) {
 			return true;
@@ -4495,21 +4581,35 @@ const TypeInfo* Parser::tryMaterializeMemberAliasTemplateSpecialization(
 	// Deferred aliases like ConditionalT often rewrite the typedef token to the
 	// helper class name (Conditional). Materialize that class with the folded
 	// call-site arguments and then select the dependent member (usually ::type).
-	StringHandle class_template_name = args_source_info->baseTemplateName();
-	if (args_source_info->sourceNamespace().isValid() && class_template_name.isValid()) {
-		class_template_name = gNamespaceRegistry.buildQualifiedIdentifier(
-			args_source_info->sourceNamespace(),
-			class_template_name);
+	StringHandle class_template_name{};
+	TemplateDeclId class_template_published_primary{};
+	if (const std::optional<AliasTargetTemplateHeadBinding> head_binding =
+			tryResolveAliasTargetTemplateHeadBinding(
+				args_source_info->baseTemplateName(),
+				template_params,
+				template_args);
+		head_binding.has_value()) {
+		class_template_name = head_binding->spelling;
+		class_template_published_primary = head_binding->published_primary;
+	}
+	if (!class_template_name.isValid()) {
+		class_template_name = args_source_info->baseTemplateName();
+		if (args_source_info->sourceNamespace().isValid() && class_template_name.isValid()) {
+			class_template_name = gNamespaceRegistry.buildQualifiedIdentifier(
+				args_source_info->sourceNamespace(),
+				class_template_name);
+		}
 	}
 	std::string_view class_template_name_view =
 		StringTable::getStringView(class_template_name);
 	if (class_template_name_view.empty()) {
 		return nullptr;
 	}
-	AliasTemplateMaterializationResult materialized_class =
-		materializeTemplateInstantiationForLookup(
-			class_template_name_view,
-			concrete_alias_args);
+	AliasTemplateMaterializationResult materialized_class = class_template_published_primary
+		? materializePublishedTemplateInstantiationForLookup(
+			class_template_name_view, class_template_published_primary, concrete_alias_args)
+		: materializeTemplateInstantiationForLookup(
+			class_template_name_view, concrete_alias_args);
 	if (materialized_class.resolved_type_info == nullptr &&
 		!materialized_class.instantiated_name.empty()) {
 		materialized_class.resolved_type_info =
@@ -5317,8 +5417,8 @@ Parser::BaseClassTarget Parser::instantiateBaseTemplate(std::string_view base_cl
 	}
 
 	// First check if the base class is a template alias (like bool_constant)
-	auto alias_entry = gTemplateRegistry.lookup_alias_template(base_class_name);
-	if (alias_entry.has_value()) {
+	auto alias_entry = findAliasTemplateBySpelling(base_class_name);
+	if (alias_entry.has_value() && alias_entry->is<TemplateAliasNode>()) {
 		FLASH_LOG(Parser, Debug, "Base class '", base_class_name, "' is a template alias - resolving");
 
 		const TemplateAliasNode& alias_node = alias_entry->as<TemplateAliasNode>();
@@ -5422,20 +5522,62 @@ Parser::BaseClassTarget Parser::instantiateBaseTemplate(std::string_view base_cl
 								args,
 								owner_name);
 						});
-				StringHandle qualified_target_template_handle =
-					gNamespaceRegistry.buildQualifiedIdentifier(
+				StringHandle target_template_handle{};
+				TemplateDeclId target_published_primary{};
+				if (const std::optional<AliasTargetTemplateHeadBinding> head_binding =
+						tryResolveAliasTargetTemplateHeadBinding(
+							alias_target_info->baseTemplateName(),
+							alias_node.template_parameters(),
+							template_args);
+					head_binding.has_value()) {
+					target_template_handle = head_binding->spelling;
+					target_published_primary = head_binding->published_primary;
+				}
+				if (!target_template_handle.isValid()) {
+					const OuterTemplateBinding* outer =
+						gTemplateRegistry.getOuterTemplateBinding(base_class_name);
+					if (outer != nullptr) {
+						const size_t outer_count =
+							std::min(outer->param_names.size(), outer->param_args.size());
+						for (size_t outer_index = 0; outer_index < outer_count; ++outer_index) {
+							if (outer->param_names[outer_index] != alias_target_info->baseTemplateName()) {
+								continue;
+							}
+							const TemplateTypeArg& outer_arg = outer->param_args[outer_index];
+							if (outer_arg.is_template_template_arg) {
+								target_template_handle = outer_arg.template_name_handle.isValid()
+									? outer_arg.template_name_handle
+									: outer_arg.dependent_name;
+								target_published_primary = outer_arg.template_decl_id;
+							}
+							break;
+						}
+					}
+				}
+				if (!target_template_handle.isValid()) {
+					target_template_handle = gNamespaceRegistry.buildQualifiedIdentifier(
 						alias_target_info->sourceNamespace(),
 						alias_target_info->baseTemplateName());
-				std::string_view target_template_name =
-					StringTable::getStringView(qualified_target_template_handle);
-				if (target_template_name.empty()) {
-					target_template_name =
-						StringTable::getStringView(alias_target_info->baseTemplateName());
 				}
+				if (!target_template_handle.isValid()) {
+					target_template_handle = alias_target_info->baseTemplateName();
+				}
+				std::string_view target_template_name =
+					StringTable::getStringView(target_template_handle);
 				if (!target_template_name.empty()) {
-					const BaseClassTarget target = instantiateBaseTemplate(target_template_name, concrete_target_args);
-					if (!target.name.empty()) {
-						return target;
+					if (target_published_primary) {
+						FlashCpp::ScopedStateCopy published_override_guard(published_template_lookup_override_);
+						published_template_lookup_override_ = PublishedTemplateLookupOverride{
+							target_template_handle, target_published_primary};
+						const BaseClassTarget target = instantiateBaseTemplate(target_template_name, concrete_target_args);
+						if (!target.name.empty()) {
+							return target;
+						}
+					} else {
+						const BaseClassTarget target = instantiateBaseTemplate(target_template_name, concrete_target_args);
+						if (!target.name.empty()) {
+							return target;
+						}
 					}
 				}
 			}
@@ -5485,15 +5627,18 @@ Parser::BaseClassTarget Parser::instantiateBaseTemplate(std::string_view base_cl
 	// routes explicit function-template names through this helper, so non-class
 	// templates must report "not a class instantiation" instead of falling into
 	// the base-class-only internal error below.
-	TemplateNameLookupRequest base_template_lookup_request =
-		buildTemplateNameLookupRequest(
-			StringTable::getOrInternStringHandle(base_class_name),
-			TemplateNameLookupKind::Qualified,
-			false);
-	TemplateNameLookupResult base_template_lookup =
-		gTemplateRegistry.lookupTemplateName(base_template_lookup_request);
-	auto template_entry = base_template_lookup.firstDeclarationOfKind(
-		TemplateDeclarationKind::ClassTemplate);
+	std::optional<ASTNode> template_entry;
+	if (published_template_lookup_override_.has_value() && published_template_lookup_override_->name == StringTable::getOrInternStringHandle(base_class_name)) {
+		template_entry = findClassTemplatePatternBySpelling(base_class_name);
+	} else {
+		TemplateNameLookupRequest base_template_lookup_request =
+			buildTemplateNameLookupRequest(
+				StringTable::getOrInternStringHandle(base_class_name),
+				TemplateNameLookupKind::Qualified,
+				false);
+		TemplateNameLookupResult base_template_lookup = gTemplateRegistry.lookupTemplateName(base_template_lookup_request);
+		template_entry = base_template_lookup.firstDeclarationOfKind(TemplateDeclarationKind::ClassTemplate);
+	}
 	if (template_entry && template_entry->is<TemplateClassDeclarationNode>()) {
 		auto instance = try_instantiate_class_template(base_class_name, template_args, false);
 		if (instance.declaration && instance.declaration->is<StructDeclarationNode>()) {
@@ -7500,6 +7645,11 @@ std::optional<TemplateTypeArg> Parser::evaluateDependentNTTPExpression(
 			direct_substitution.is_type_param = true;
 			direct_substitution.substituted_type = arg;
 			template_param_substitutions_.push_back(direct_substitution);
+		} else if (param.kind() == TemplateParameterKind::Template && arg.is_template_template_arg) {
+			direct_substitution.is_template_template_param = true;
+			direct_substitution.concrete_template_name = arg.template_name_handle;
+			direct_substitution.concrete_template_decl_id = arg.template_decl_id;
+			template_param_substitutions_.push_back(direct_substitution);
 		} else if (param.kind() == TemplateParameterKind::NonType && arg.is_value) {
 			direct_substitution.is_value_param = true;
 			direct_substitution.value = arg.value;
@@ -7530,6 +7680,10 @@ std::optional<TemplateTypeArg> Parser::evaluateDependentNTTPExpression(
 				if (owner_arg.has_typed_value_identity) {
 					owner_substitution.typed_value_identity = *owner_arg.typedValueIdentity();
 				}
+			} else if (owner_arg.is_template_template_arg) {
+				owner_substitution.is_template_template_param = true;
+				owner_substitution.concrete_template_name = owner_arg.template_name_handle;
+				owner_substitution.concrete_template_decl_id = owner_arg.template_decl_id;
 			} else {
 				owner_substitution.is_type_param = true;
 				owner_substitution.substituted_type = owner_arg;

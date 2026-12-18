@@ -1356,6 +1356,8 @@ private:
 		// For template template parameters - maps param name to concrete template name
 		bool is_template_template_param = false;
 		StringHandle concrete_template_name;	 // e.g. "MyVec" when Container=MyVec
+		// Published primary identity for the bound template-template argument.
+		TemplateDeclId concrete_template_decl_id{};
 		// For pointer/reference NTTPs - full identity carrying entity_name (nullopt for plain integrals)
 		std::optional<FlashCpp::NonTypeValueIdentity> typed_value_identity;
 		// Keep pack elements out of the inline substitution record: recursive
@@ -1722,6 +1724,12 @@ private:
 
 	// Track last failed template argument parse handle to prevent infinite loops
 	SaveHandle last_failed_template_arg_parse_handle_ = SIZE_MAX;
+
+	struct PublishedTemplateLookupOverride {
+		StringHandle name;
+		TemplateDeclId primary;
+	};
+	std::optional<PublishedTemplateLookupOverride> published_template_lookup_override_;
 
 	std::span<const TemplateParameterNode> current_explicit_template_arg_target_params_{};
 
@@ -2355,6 +2363,61 @@ private:
 	std::optional<TemplateArgumentVector> parse_explicit_template_arguments(
 		const TemplateNameLookupResult& template_lookup,
 		TemplateAstNodeVector* out_type_nodes);
+	std::optional<StringHandle> tryConsumePublishedTemplateTemplateArgumentName(Token& resolved_token);
+	std::optional<StringHandle> tryResolvePublishedTemplateTemplateArgumentInScope(std::span<const StringHandle> components, bool global_qualified);
+	enum class PublishedTemplateTemplateArgumentParseResult : uint8_t { NotMatched, Continue, Done, Invalid };
+	PublishedTemplateTemplateArgumentParseResult tryParsePublishedTemplateTemplateArgument(
+		TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes);
+	enum class ExplicitSimpleTemplateArgKind : uint8_t { NotSimple, TypeLike, ValueLike, Unknown };
+	enum class ExplicitTemplateArgParseStep : uint8_t { NotMatched, Continue, Done, Failed, ParseAsType };
+	std::pair<ExplicitSimpleTemplateArgKind, std::optional<TemplateTypeArg>> classifyExplicitSimpleTemplateArgName(StringHandle name_handle);
+	ExplicitSimpleTemplateArgKind classifyExplicitSimpleTemplateArg(const ExpressionNode& expr);
+	std::optional<TypeCategory> dependentIdentifierValueCategory(StringHandle name_handle);
+	TypeCategory dependentExpressionValueCategory(const ExpressionNode& expr, std::optional<StringHandle> dependent_name);
+	bool qualifiedIdNamesVariableTemplate(const QualifiedIdentifierNode& qi);
+	bool hasConcreteSubstitutionForName(StringHandle name) const;
+	bool expressionHasUnsubstitutedDependency(const ASTNode& node);
+	bool explicitTemplateArgumentSourceSpellsTemplateId();
+	bool explicitTemplateArgumentSourceNamesVariableTemplate();
+	ExplicitTemplateArgParseStep parseExplicitTemplateArgumentIdentifier(TemplateArgumentVector& template_args,
+		TemplateAstNodeVector* out_type_nodes, SaveHandle saved_pos, SaveHandle arg_saved_pos, StringHandle dependent_member_probe);
+	ExplicitTemplateArgParseStep tryParseExplicitTemplateArgumentAliasTemplate(TemplateArgumentVector& template_args,
+		SaveHandle saved_pos, SaveHandle arg_saved_pos, SaveHandle identifier_saved_pos, StringHandle identifier_handle,
+		StringHandle dependent_member_probe);
+	ExplicitTemplateArgParseStep parseExplicitTemplateArgumentSimpleIdentifier(const Token& identifier_token,
+		StringHandle identifier_handle, SaveHandle identifier_saved_pos, TemplateArgumentVector& template_args,
+		TemplateAstNodeVector* out_type_nodes, SaveHandle arg_saved_pos);
+	ExplicitTemplateArgParseStep parseExplicitTemplateArgumentExpression(TemplateArgumentVector& template_args,
+		TemplateAstNodeVector* out_type_nodes, SaveHandle saved_pos, SaveHandle arg_saved_pos);
+	ExplicitTemplateArgParseStep finishExplicitTemplateArgumentExpression(const ParseResult& expr_result,
+		TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes, SaveHandle saved_pos,
+		SaveHandle arg_saved_pos);
+	ExplicitTemplateArgParseStep tryParseExplicitTemplateArgumentBoolLiteral(const ParseResult& expr_result,
+		TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes, SaveHandle saved_pos,
+		SaveHandle arg_saved_pos);
+	ExplicitTemplateArgParseStep tryParseExplicitTemplateArgumentNumericLiteral(const ParseResult& expr_result,
+		TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes, SaveHandle saved_pos,
+		SaveHandle arg_saved_pos);
+	ExplicitTemplateArgParseStep parseExplicitTemplateArgumentConstantExpression(const ParseResult& expr_result,
+		TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes, SaveHandle saved_pos,
+		SaveHandle arg_saved_pos);
+	ExplicitTemplateArgParseStep parseExplicitTemplateArgumentDependentExpression(const ParseResult& expr_result,
+		TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes, SaveHandle arg_saved_pos);
+	ExplicitTemplateArgParseStep tryParseExplicitTemplateArgumentVariableTemplateValue(TemplateArgumentVector& template_args,
+		TemplateAstNodeVector* out_type_nodes, SaveHandle arg_saved_pos);
+	ExplicitTemplateArgParseStep finishExplicitTemplateArgumentType(TypeSpecifierNode& type_node, ASTNode type_ast_node,
+		TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes, SaveHandle saved_pos,
+		StringHandle dependent_member_probe, bool source_spells_template_id);
+	ExplicitTemplateArgParseStep parseExplicitTemplateArgumentParenthesizedType(TypeSpecifierNode& type_node,
+		bool parsed_reference_to_array_type, CallingConvention direct_function_calling_convention);
+	void parseExplicitTemplateArgumentParenthesizedDeclarator(TypeSpecifierNode& type_node, bool parsed_reference_to_array_type);
+	ExplicitTemplateArgParseStep parseExplicitTemplateArgumentArraySuffixes(TypeSpecifierNode& type_node,
+		std::span<const ASTNode> type_id_array_bound_expressions,
+		TemplateParamNameVector& parsed_array_dimension_parameter_names, SaveHandle saved_pos);
+	ExplicitTemplateArgParseStep classifyExplicitTemplateArgumentType(TypeSpecifierNode& type_node, ASTNode type_ast_node,
+		TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes, SaveHandle saved_pos,
+		StringHandle dependent_member_probe, bool source_spells_template_id,
+		TemplateParamNameVector parsed_array_dimension_parameter_names, MemberPointerKind member_pointer_kind);
 	void classifyExplicitTemplateArgumentsAgainstParameters(
 		std::span<const TemplateParameterNode> target_template_params,
 		TemplateArgumentVector& template_args,
@@ -4069,6 +4132,10 @@ private:
 	AliasTemplateMaterializationResult materializeTemplateInstantiationForLookup(
 		std::string_view template_name,
 		std::span<const TemplateTypeArg> template_args);
+	AliasTemplateMaterializationResult materializePublishedTemplateInstantiationForLookup(
+		std::string_view template_name,
+		TemplateDeclId published_primary,
+		std::span<const TemplateTypeArg> template_args);
 	AliasTemplateMaterializationResult materializeCanonicalOwnerTypeForLookup(
 		const TypeInfo& owner_type_info,
 		std::span<const TemplateTypeArg> owner_template_args);
@@ -4145,6 +4212,10 @@ private:
 	AliasTemplateMaterializationResult materializeAliasTemplateInstantiation(
 		std::string_view alias_template_name,
 		std::span<const TemplateTypeArg> template_args);
+	AliasTemplateMaterializationResult materializeAliasTemplateInstantiation(
+		std::string_view alias_template_name,
+		std::span<const TemplateTypeArg> template_args,
+		const ASTNode* resolved_alias_pattern);
 	void normalizeDependentNonTypeTemplateArgs(
 		std::span<const TemplateParameterNode> template_parameters,
 		std::vector<TemplateTypeArg>& template_args);
@@ -5353,6 +5424,11 @@ private:	 // Resume private methods
 		return nullptr;
 	}
 
+	bool currentExplicitTemplateArgumentRejectsValueLike(size_t arg_count) const {
+		const TemplateParameterNode* target_param = currentExplicitTemplateArgumentTargetParam(arg_count);
+		return target_param != nullptr && target_param->kind() != TemplateParameterKind::NonType;
+	}
+
 	std::optional<TypeCategory> currentTemplateParamNonTypeCategory(StringHandle param_name) const {
 		return current_template_params_.nonTypeCategoryOf(param_name);
 	}
@@ -5835,6 +5911,7 @@ private:	 // Resume private methods
 	void restore_token_position(SaveHandle handle, const std::source_location location = std::source_location::current());
 	void restore_lexer_position_only(SaveHandle handle);	 // Restore lexer without erasing AST nodes
 	void discard_saved_token(SaveHandle handle);
+	void restoreAndDiscardTokenPosition(SaveHandle handle);
 
 		// Helper for delayed parsing
 	void skip_balanced_braces();	 // Skip over a balanced brace block

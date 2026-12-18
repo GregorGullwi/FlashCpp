@@ -218,11 +218,103 @@ def check_guards():
     resolver_body = shared_clean[resolver_start:shared_clean.index("\n}", resolver_start)]
     if "gTemplateRegistry" in resolver_body or "lookupTemplate(" in resolver_body:
         raise RuntimeError("template-template argument resolution must not use spelling-keyed registry lookup")
-    for required in ("findPrimaryClassTemplate(", "verifyPublishedPrimaryClassTemplateDecl(", "tryGetPublishedClassOwnerIdForTemplateArgument("):
+    for required in ("tryResolvePublishedOwnerPathFromGlobal(", "tryFindPublishedMemberTemplate(",
+                     "tryGetPublishedOwnerIdFromClassDeclaration("):
         if required not in resolver_body:
             raise RuntimeError("template-template argument resolution lost published owner resolution: " + required)
-    if "return published.has_value() ? verifyPublishedPrimaryClassTemplateDecl(*published) : std::nullopt;" not in resolver_body:
-        raise RuntimeError("template-template argument resolution must verify the anchored published pattern")
+    owner_path_start = shared_clean.index("inline std::optional<PublishedOwnerPathResolution> tryResolvePublishedOwnerPathFromGlobal(")
+    owner_path_body = shared_clean[owner_path_start:shared_clean.index("\n}", owner_path_start)]
+    for required in ("publishedNamespaceVisibleFrom(", "gNamespaceRegistry.isDeclared(", "findTypeByName("):
+        if required not in owner_path_body:
+            raise RuntimeError("global owner path resolution lost published namespace/class identity checks: " + required)
+    if "findTypeByName(component" in owner_path_body:
+        raise RuntimeError("global owner path resolution must not fall back to a simple-name type lookup")
+    hierarchy_start = shared_clean.index("inline std::optional<PublishedMemberTemplateMatch> tryFindPublishedMemberTemplateInClassHierarchy(")
+    hierarchy_body = shared_clean[hierarchy_start:shared_clean.index("\n}", hierarchy_start)]
+    for required in ("tryResolvePublishedBaseDeclaration(", "findPrimaryClassTemplate(", "findPrimaryAliasTemplate(",
+                     "verifyPublishedPrimaryClassTemplateDecl(", "verifyPublishedPrimaryAliasTemplateDecl("):
+        if required not in hierarchy_body:
+            raise RuntimeError("published member-template hierarchy lookup lost identity resolution: " + required)
+    if "findTypeByName(" in hierarchy_body or "base.name" in hierarchy_body:
+        raise RuntimeError("published member-template hierarchy lookup must keep base traversal identity-based")
+    base_start = shared_clean.index("inline const StructDeclarationNode* tryResolvePublishedBaseDeclaration(")
+    base_body = shared_clean[base_start:shared_clean.index("\n}", base_start)]
+    if "base.type_index" not in base_body or "findTypeByName(" in base_body or "base.name" in base_body:
+        raise RuntimeError("published base declaration resolution must use TypeIndex only")
+    alias_head_start = shared_clean.index("inline std::optional<AliasTargetTemplateHeadBinding> tryResolveAliasTargetTemplateHeadBinding(")
+    alias_head_body = shared_clean[alias_head_start:shared_clean.index("\n}", alias_head_start)]
+    for required in ("template_name_handle", "template_decl_id", "TemplateParameterKind::Template"):
+        if required not in alias_head_body:
+            raise RuntimeError("alias template-template head binding lost published hint propagation: " + required)
+    substitution_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/ExpressionSubstitutor.cpp"))
+    target_start = substitution_source.index("std::optional<ExpressionSubstitutor::SubstitutionTemplateTarget> "
+                                              "ExpressionSubstitutor::resolveSubstitutionTemplateTarget(")
+    target_body = substitution_source[target_start:substitution_source.index("\n}", target_start)]
+    if "template_decl_id" not in target_body or "template_name_handle" not in target_body:
+        raise RuntimeError("expression substitution target resolution lost published template-template hints")
+    materialize_start = substitution_source.index("Parser::AliasTemplateMaterializationResult "
+                                                   "ExpressionSubstitutor::materializeTemplateInstantiationForSubstitution(")
+    materialize_body = substitution_source[materialize_start:substitution_source.index("\n}", materialize_start)]
+    if "materializePublishedTemplateInstantiationForLookup(" not in materialize_body:
+        raise RuntimeError("expression substitution materialization must use published TTP hints")
+    alias_materialize_start = substitution_source.index("Parser::AliasTemplateMaterializationResult "
+                                                         "ExpressionSubstitutor::materializeAliasTemplateInstantiationForSubstitution(")
+    alias_materialize_body = substitution_source[alias_materialize_start:substitution_source.index("\n}", alias_materialize_start)]
+    if "materializePublishedTemplateInstantiationForLookup(" not in alias_materialize_body:
+        raise RuntimeError("alias expression substitution materialization must use published TTP hints")
+    if "subst.template_decl_id" not in substitution_source:
+        raise RuntimeError("type substitution lost template-template declaration hints")
+    inst_substitution_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_Templates_Inst_Substitution.cpp"))
+    alias_start = inst_substitution_source.index(
+        "Parser::AliasTemplateMaterializationResult Parser::materializeAliasTemplateInstantiation(")
+    alias_end = inst_substitution_source.index(
+        "Parser::AliasTemplateMaterializationResult Parser::materializeTemplateInstantiationForLookup(", alias_start)
+    alias_body = inst_substitution_source[alias_start:alias_end]
+    if ("tryResolveAliasTargetTemplateHeadBinding(" not in alias_body or
+            "materializePublishedTemplateInstantiationForLookup(" not in alias_body):
+        raise RuntimeError("alias materialization must resolve and use published template-template head hints")
+    qual_lookup_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_Expr_QualLookup.cpp"))
+    sub_param_signature = (
+        "TypeIndex Parser::substitute_template_parameter(const TypeSpecifierNode& original_type, "
+        "std::span<const TemplateParameterNode> template_params,\n"
+        "\tstd::span<const TemplateTypeArg> template_args, bool expand_direct_type_packs) {")
+    sub_param_start = qual_lookup_source.index(sub_param_signature)
+    sub_param_body = qual_lookup_source[sub_param_start:qual_lookup_source.index("\n}", sub_param_start)]
+    if "published_template_lookup_override_" not in sub_param_body or "template_arg.template_decl_id" not in sub_param_body:
+        raise RuntimeError("qualified member type substitution must use published template-template hints")
+    alias_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_TypeSpecifiers.cpp"))
+    alias_classification_start = alias_source.index("const TemplateAliasNode& alias_node = alias_opt->as<TemplateAliasNode>();")
+    alias_classification_body = alias_source[alias_classification_start:alias_source.index("const AliasTemplateArity arity", alias_classification_start)]
+    if ("needs_template_template_classification" not in alias_classification_body or
+            "classifyExplicitTemplateArgumentsAgainstParameters(" not in alias_classification_body):
+        raise RuntimeError("unqualified alias template-template arguments must be classified against alias parameters")
+    class_inst_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_Templates_Inst_ClassTemplate.cpp"))
+    dependency_start = class_inst_source.index("auto template_arg_is_unresolved = [](const TemplateTypeArg& arg) {")
+    dependency_body = class_inst_source[dependency_start:class_inst_source.index("\n\t};", dependency_start)]
+    if "tryResolveConcreteTemplateTemplateArgument(arg)" not in dependency_body or "lookup_alias_template(" not in dependency_body:
+        raise RuntimeError("template-template dependency checks must use published hints and alias templates")
+    params_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_Templates_Params.cpp"))
+    helper_signatures = (
+        "Parser::tryResolvePublishedTemplateTemplateArgumentInScope(",
+        "Parser::tryConsumePublishedTemplateTemplateArgumentName(",
+        "Parser::tryParsePublishedTemplateTemplateArgument(",
+    )
+    helper_bodies = {}
+    for signature in helper_signatures:
+        helper_start = params_source.index(signature)
+        helper_body = params_source[helper_start:params_source.index("\n}", helper_start)]
+        helper_bodies[signature] = helper_body
+        if re.search(r"gTemplateRegistry|lookupTemplate\(|isClassTemplate\(|lookup_alias_template\(", helper_body):
+            raise RuntimeError("template-template argument candidate selection must use published identity: " + signature)
+    scope_body = helper_bodies[helper_signatures[0]]
+    for required in ("member_function_context_stack_", "struct_parsing_context_stack_", "findPrimaryClassTemplate(",
+                     "findPrimaryAliasTemplate(", "tryResolvePublishedTemplateArgumentDecl(",
+                     "verifyPublishedPrimaryClassTemplateDecl(", "verifyPublishedPrimaryAliasTemplateDecl("):
+        if required not in scope_body:
+            raise RuntimeError("template-template argument candidate selection lost ordinary scope/published lookup: " + required)
+    consume_body = helper_bodies[helper_signatures[1]]
+    if consume_body.count("restoreAndDiscardTokenPosition(") < 5 or "restore_token_position(" in consume_body:
+        raise RuntimeError("template-template argument probe failure paths must restore and discard checkpoints")
     specifiers_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_TypeSpecifiers.cpp"))
     collect_body = function_body(specifiers_source, "std::optional<ClassTemplateArgSpecs> collectClassTemplateArgSpecs(")
     collect_normalized = re.sub(r"\s+", " ", collect_body)

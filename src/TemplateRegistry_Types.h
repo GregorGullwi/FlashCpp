@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AstNodeTypes.h"
+#include "FrontendIds.h"
 #include "ChunkedString.h"
 #include "TemplateInlineVectorAliases.h"
 #include "Lexer.h"  // For TokenPosition
@@ -199,6 +200,9 @@ struct TemplateTypeArg {
 	// For template template parameters (e.g., template<typename...> class Op)
 	bool is_template_template_arg;  // true if this is a template template argument
 	StringHandle template_name_handle;  // name of the template (e.g., "HasType")
+	// Published declaration hint for resolving a template-template argument
+	// without falling back to an ambiguous unqualified registry key.
+	TemplateDeclId template_decl_id{};
 
 	// For function pointer types: stores the full function signature
 	FlashCpp::TemplateFunctionSignatureHandle function_signature_handle;
@@ -611,9 +615,12 @@ struct TemplateTypeArg {
 			  // dependent_name only contributes when the arg is still dependent.
 			  (!is_dependent || dependent_name == other.dependent_name) &&
 			  (!is_value || valueIdentity() == other.valueIdentity()) &&
-			  is_template_template_arg == other.is_template_template_arg &&
-			  (!is_template_template_arg || template_name_handle == other.template_name_handle)))
+			  is_template_template_arg == other.is_template_template_arg))
 			return false;
+		if (is_template_template_arg && (template_name_handle != other.template_name_handle ||
+			(template_decl_id && other.template_decl_id && template_decl_id != other.template_decl_id))) {
+			return false;
+		}
 
 		// Compare function_signature to distinguish e.g. int(*)(int) from int(*)(double)
 		const FunctionSignature* signature = functionSignatureOrNull();

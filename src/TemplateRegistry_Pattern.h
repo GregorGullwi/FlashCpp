@@ -714,6 +714,9 @@ struct TemplatePattern {
 			deduced.assignFunctionSignature(c.function_signature());
 		}
 		deduced.injected_class_declaration = c.injected_class_declaration;
+		deduced.is_template_template_arg = c.is_template_template_arg;
+		deduced.template_name_handle = c.template_name;
+		deduced.template_decl_id = c.template_decl_id;
 		return deduced;
 	}
 

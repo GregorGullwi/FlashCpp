@@ -2543,36 +2543,62 @@ TypeIndex Parser::substitute_template_parameter(const TypeSpecifierNode& origina
 		if (base_template_name.empty() || !areTemplateArgsConcrete(concrete_args)) {
 			return nullptr;
 		}
-
-		AliasTemplateMaterializationResult materialized_base =
-			resolveCanonicalInstantiatedOwnerForLookup(base_template_name, concrete_args);
-		if (materialized_base.instantiated_name.empty()) {
-			if (materialized_base.resolved_type_info == nullptr) {
-				return nullptr;
+		const auto resolve_chain = [&]() -> const TypeInfo* {
+			AliasTemplateMaterializationResult materialized_base =
+				resolveCanonicalInstantiatedOwnerForLookup(base_template_name, concrete_args);
+			if (materialized_base.instantiated_name.empty()) {
+				if (materialized_base.resolved_type_info == nullptr) {
+					return nullptr;
+				}
+				materialized_base.instantiated_name =
+					StringTable::getStringView(materialized_base.resolved_type_info->name());
 			}
-			materialized_base.instantiated_name =
-				StringTable::getStringView(materialized_base.resolved_type_info->name());
-		}
-		if (member_chain.empty()) {
-			if (materialized_base.resolved_type_info != nullptr) {
-				return materialized_base.resolved_type_info;
+			if (member_chain.empty()) {
+				if (materialized_base.resolved_type_info != nullptr) {
+					return materialized_base.resolved_type_info;
+				}
+				return findTypeByName(
+					StringTable::getOrInternStringHandle(materialized_base.instantiated_name));
 			}
-			return findTypeByName(
-				StringTable::getOrInternStringHandle(materialized_base.instantiated_name));
-		}
-		if (const TypeInfo* qualified_member_type = lookupTypeInfoByName(
-				StringBuilder()
-					.append(materialized_base.instantiated_name)
-					.append("::")
-					.append(member_chain)
-					.commit());
-			qualified_member_type != nullptr) {
-			return qualified_member_type;
-		}
+			if (const TypeInfo* qualified_member_type = lookupTypeInfoByName(
+					StringBuilder()
+						.append(materialized_base.instantiated_name)
+						.append("::")
+						.append(member_chain)
+						.commit());
+				qualified_member_type != nullptr) {
+				return qualified_member_type;
+			}
 
-		return resolveBaseClassMemberTypeChain(
-			materialized_base.instantiated_name,
-			buildQualifiedTypeMemberChain(member_chain));
+			return resolveBaseClassMemberTypeChain(
+				materialized_base.instantiated_name,
+				buildQualifiedTypeMemberChain(member_chain));
+		};
+		bool has_published_override = false;
+		PublishedTemplateLookupOverride published_override{};
+		forEachNonPackTemplateParamArgBinding(
+			template_params,
+			template_args,
+			[&](const TemplateParameterNode& template_param, const TemplateTypeArg& template_arg, size_t) {
+				if (has_published_override ||
+					template_param.kind() != TemplateParameterKind::Template ||
+					template_param.name() != base_template_name ||
+					!template_arg.is_template_template_arg ||
+					!template_arg.template_decl_id ||
+					!template_arg.template_name_handle.isValid()) {
+					return;
+				}
+				has_published_override = true;
+				published_override = PublishedTemplateLookupOverride{
+					template_arg.template_name_handle,
+					template_arg.template_decl_id};
+			});
+		if (has_published_override) {
+			FlashCpp::ScopedStateCopy guard(published_template_lookup_override_);
+			published_template_lookup_override_ = published_override;
+			return resolve_chain();
+		}
+		return resolve_chain();
 	};
 	// Gray-set (DFS in-progress set) for cycle detection in the placeholder arg
 	// graph.  A TypeIndex is present while we are actively recursing into it.
@@ -2830,6 +2856,8 @@ TypeIndex Parser::substitute_template_parameter(const TypeSpecifierNode& origina
 			}
 			return materialized_args;
 		};
+		StringHandle resolved_owner_template_handle{};
+		TemplateDeclId resolved_owner_template_primary{};
 		auto resolveTemplateTemplateOwnerName =
 			[&](std::string_view dependent_owner_name) -> std::string_view {
 			std::string_view resolved_owner_name = dependent_owner_name;
@@ -2846,6 +2874,8 @@ TypeIndex Parser::substitute_template_parameter(const TypeSpecifierNode& origina
 					}
 					resolved_owner_name =
 						StringTable::getStringView(template_arg.template_name_handle);
+					resolved_owner_template_handle = template_arg.template_name_handle;
+					resolved_owner_template_primary = template_arg.template_decl_id;
 					owner_name_resolved = true;
 				});
 			return resolved_owner_name;
@@ -2883,8 +2913,20 @@ TypeIndex Parser::substitute_template_parameter(const TypeSpecifierNode& origina
 			if (areTemplateArgsConcrete(owner_args)) {
 				const std::string_view resolved_owner_name =
 					resolveTemplateTemplateOwnerName(owner_name);
-				if (const TypeInfo* owner_type =
-						resolveConcreteInstantiatedMemberChain(resolved_owner_name, owner_args, {})) {
+				const auto resolve_owner = [&]() -> const TypeInfo* {
+					return resolveConcreteInstantiatedMemberChain(resolved_owner_name, owner_args, {});
+				};
+				const TypeInfo* owner_type = nullptr;
+				if (resolved_owner_template_primary && resolved_owner_template_handle.isValid()) {
+					FlashCpp::ScopedStateCopy guard(published_template_lookup_override_);
+					published_template_lookup_override_ = PublishedTemplateLookupOverride{
+						resolved_owner_template_handle,
+						resolved_owner_template_primary};
+					owner_type = resolve_owner();
+				} else {
+					owner_type = resolve_owner();
+				}
+				if (owner_type != nullptr) {
 					materialized_owner_name = StringTable::getStringView(owner_type->name());
 				}
 			}
@@ -2969,12 +3011,23 @@ TypeIndex Parser::substitute_template_parameter(const TypeSpecifierNode& origina
 					if (placeholder_base_name == template_param.name()) {
 						std::vector<TemplateTypeArg> concrete_args =
 							materializeConcretePlaceholderArgs(*placeholder_info);
-						if (const TypeInfo* instantiated_type_info =
-								resolveConcreteInstantiatedMemberChain(
-									StringTable::getStringView(template_arg.template_name_handle),
-									concrete_args,
-									extractPlaceholderMemberChain(StringTable::getStringView(placeholder_info->name())));
-							instantiated_type_info != nullptr) {
+						const auto resolve_ttp_placeholder = [&]() -> const TypeInfo* {
+							return resolveConcreteInstantiatedMemberChain(
+								StringTable::getStringView(template_arg.template_name_handle),
+								concrete_args,
+								extractPlaceholderMemberChain(StringTable::getStringView(placeholder_info->name())));
+						};
+						const TypeInfo* instantiated_type_info = nullptr;
+						if (template_arg.template_decl_id && template_arg.template_name_handle.isValid()) {
+							FlashCpp::ScopedStateCopy guard(published_template_lookup_override_);
+							published_template_lookup_override_ = PublishedTemplateLookupOverride{
+								template_arg.template_name_handle,
+								template_arg.template_decl_id};
+							instantiated_type_info = resolve_ttp_placeholder();
+						} else {
+							instantiated_type_info = resolve_ttp_placeholder();
+						}
+						if (instantiated_type_info != nullptr) {
 							assignResolvedType(*instantiated_type_info);
 							substitution_applied = true;
 						}

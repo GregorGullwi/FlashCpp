@@ -331,39 +331,83 @@ instantiations, checking whether the template-template parameter binding or the
 second parameter's TypeIndex is lost or stale when both appear in one dependent
 type-id.
 
-## Member class template argument triggers a parser fatal error
+## Alias template targets resolve relative to the use site
 
-Using a member class template of a plain class as a template-template argument
-currently aborts with `Fatal error: Unregistered dependent placeholder type
-reached template argument classification` instead of parsing or failing closed.
+An alias template declared in a namespace whose target names a same-named
+template in an enclosing or sibling scope can materialize the wrong target.
 The minimized repro is:
 
 ```cpp
 namespace ns {
-struct Owner {
-	template<class T> struct Inner { T value; };
-};
-template <template <class> class TT> long long holder = 1;
-long long *address() { return &holder<Owner::Inner>; }
+template<class T> struct Wrap { T value; };
+namespace inner {
+template<class T> struct Wrap { T value; long long extra; };
+template<class T> using InnerAlias = Wrap<T>;
 }
-int main() { return 0; }
+}
+int main() { return sizeof(ns::inner::InnerAlias<int>) == 16 ? 0 : 1; }
 ```
 
-The fatal error occurs with both the default Itanium and `--fmangling=msvc`
-settings. Clang accepts the repro and emits the canonical template-template
-argument (`_ZN2ns6holderINS_5Owner5InnerEEE` on Itanium and
-`??$holder@UInner@Owner@ns@@@ns@@3_JA` on COFF). This parser abort also blocks the plain-class-owner
-template-template encoder branch from being reached from source; the native
-resolver/encoder tests cover that branch's published-owner lookup and naming
-logic only. This is pre-existing and unrelated to canonical variable-template
-data-symbol encoding; no source test is added because the current compiler
-exits fatally.
+The inner alias materializes `ns::Wrap<int>` (size 8) instead of
+`ns::inner::Wrap<int>` (size 16), and the same failure occurs through a
+template-template alias argument whose initializer uses `sizeof(TT<int>)`.
+Direct `sizeof(ns::inner::Wrap<int>)` is correct. This is a pre-existing target
+lookup-scope issue outside the canonical alias template-template argument
+identity; the alias template-template runtime regression uses distinct target
+spellings per scope and keeps record-typed variable templates to address checks.
 
-Next investigation: trace where `Owner::Inner` becomes an unregistered dependent
-placeholder during explicit template-argument parsing, resolve the qualified
-member template through its published owner and declaration identity before
-classifying the argument, and replace the fatal fallback with a fail-closed
-diagnostic for genuinely unresolved member templates.
+## Record variable-template aggregate initializers are emitted zero-filled
+
+A record-typed variable template with an aggregate initializer emits a
+zero-filled data symbol:
+
+```cpp
+struct Payload { long long wide; short narrow; };
+template<class T> Payload payload_holder = {19, 20};
+const Payload *address() { return &payload_holder<int>; }
+int main() { return address()->wide == 19 && address()->narrow == 20 ? 0 : 1; }
+```
+
+FlashCpp returns 1 while Clang runs the program successfully; scalar variable
+template initializers are unaffected. Pre-existing and unrelated to canonical
+data-symbol naming; no regression is added while the initializer bug is open.
+
+## Taking a variable-template address inside an inline member body fails code generation
+
+Taking the address of a variable template inside an inline member body can fail
+with `Base variable not found in scope for ComputeAddress`. This is a
+pre-existing codegen/address-of issue outside canonical data-symbol naming; no
+regression is added while the bug is open.
+
+## Constexpr class-member-template holders reference undefined symbols in member bodies
+
+Reading a constexpr class-member-template holder inside a member body can leave
+an undefined symbol reference. This is a pre-existing initializer/symbol issue
+outside canonical data-symbol naming; no regression is added while the bug is
+open.
+
+## Same-spelled member variable-template owners resolve to the first namespace
+
+An unqualified member variable template call in a namespace whose class owner
+has the same spelling as an earlier namespace's owner instantiates through the
+earlier owner:
+
+```cpp
+template<class T> struct Wrap {};
+namespace a {
+struct Owner { template<template<class> class> static constexpr int member = 11; };
+}
+namespace b {
+struct Owner { template<template<class> class> static constexpr int member = 22; };
+const int *p() { return &Owner::member<Wrap>; }
+}
+int main() { return *b::p() == 22 ? 0 : 1; }
+```
+
+`b::p` resolves to `a::Owner::member<Wrap>` and reads 11. This is pre-existing
+and independent of alias/template-template argument identity; the new runtime
+regression keeps reverse-scope member variable-template owners distinctly
+spelled.
 
 ## Partial-specialization constraint atoms must be proven before selection
 
@@ -1586,25 +1630,29 @@ Gate 1 remains open on these active gaps:
 
 - Namespace/global data symbols, static data members (including alias-owned
   and unmaterialized owner shapes), and variable templates with type,
-  template-template (published class-template primary), integral, null-pointer,
-  and encodable address arguments now use published declaration, owner,
-  declared-type, and converted-argument identity on COFF and Itanium.
-  Template-template arguments resolve to a published class-template primary
-  under their declared namespace or plain class owner, so same-named templates
-  in different scopes, same-named global versus namespace templates, and
-  reversed declaration/use orders encode distinctly. The plain-class-owner
-  branch has native resolver/encoder coverage only; source member class
-  template arguments still hit the parser fatal error below, so reachable
-  support is namespace/global primaries. Shapes that still keep
-  compatibility spellings or `$hash` recovery are non-type arguments whose
-  canonical value is floating, structural, or lacks an encodable address;
-  alias, template-owned (member of a class template, whose concrete outer
-  specialization arguments the argument link does not carry), or unpublished
-  template-template arguments; and owners or declared types that fail
-  canonical publication. Ordinary COFF namespace/global data
-  uses canonical symbols; anonymous-namespace data intentionally keeps its
-  compatibility spelling until COFF local-binding and anonymous-namespace
-  identity are migrated.
+  template-template (published class-template or alias-template primary),
+  integral, null-pointer, and encodable address arguments now use published
+  declaration, owner, declared-type, and converted-argument identity on COFF
+  and Itanium. Template-template arguments resolve to a published
+  class-template or alias-template primary under their declared namespace or
+  plain class owner, so same-named templates and aliases in different scopes,
+  same-named global versus namespace templates, plain-class member arguments,
+  and reversed declaration/use orders encode distinctly. Clang/MSVC mangle an
+  alias template-template argument with the alias template name (MSVC `$$Y`
+  prefix), not the aliased class-template primary; the canonical link stores
+  the published alias `TemplateDeclId` and both encoders consume that alias
+  declaration identity. Shapes that still keep compatibility spellings or
+  `$hash` recovery are non-type arguments whose canonical value is floating,
+  structural, or lacks an encodable address; template-owned (member of a class
+  template, whose concrete outer specialization arguments the argument link
+  does not carry) or unpublished template-template arguments; and owners or
+  declared types that fail canonical publication. Template-owned arguments
+  reached through the compatibility path keep compatibility spellings, while
+  currently unsupported instantiated member-template argument syntax fails
+  closed during parsing instead of publishing a synthetic or reversed name.
+  Ordinary COFF namespace/global data uses canonical symbols;
+  anonymous-namespace data intentionally keeps its compatibility spelling until
+  COFF local-binding and anonymous-namespace identity are migrated.
 - Itanium free-function templates still fall back to `$hash` spellings for
   constrained and template-template parameters, static and trailing-return
   shapes, dependent `Box<T>`-style parameter or return types, non-null object,
@@ -1741,8 +1789,10 @@ Gate 1 remains open on these active gaps:
 
 ## Some deferred alias targets still fail closed
 
-Unresolved, non-type, template-template, and dependent alias target shapes still
-need canonical publication before their owners can be encoded.
+Unresolved, non-type, template-owned, and dependent alias target shapes still
+need canonical publication before their owners can be encoded. Namespace/global
+and plain-class-owned alias template-template arguments resolve through their
+published alias declaration identity.
 
 ## Legacy semantic tables still use raw pointers
 

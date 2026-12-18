@@ -955,12 +955,6 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 		std::string_view var_name_view = sb.commit();
 			// Phase 3: Intern the string using StringTable
 			StringHandle var_name = StringTable::getOrInternStringHandle(var_name_view);
-		if (is_global && decl.has_mangled_name()) {
-			if (emitted_static_members_.contains(var_name)) {
-				return;
-			}
-			emitted_static_members_.insert(var_name);
-		}
 		auto record_static_local = [&]() {
 			StaticLocalInfo info;
 			info.mangled_name = var_name;
@@ -995,6 +989,25 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 		StringHandle simple_name_handle = decl.identifier_token().handle();
 		if (var_name_view != decl.identifier_token().value()) {
 			global_variable_names_[simple_name_handle] = var_name;
+		}
+		// C++20 [basic.link]: An extern declaration without an initializer is a
+		// declaration, not a definition — it must not allocate storage.
+		// __declspec(dllimport) always refers to an external symbol provided by a
+		// DLL at runtime — it must never allocate local storage, regardless of
+		// initializer presence (initializers on dllimport are semantically invalid).
+		const bool is_extern_only_declaration = node.linkage() == Linkage::DllImport ||
+			(node.storage_class() == StorageClass::Extern && !node.initializer()) ||
+			(node.is_linkage_specification_declaration() && !node.initializer());
+		// A declaration with an __asm__ rename and no initializer is purely an
+		// alias — it redirects references through the name mapping recorded above but
+		// must not emit a second GlobalVariableDeclOp that would clash with the real
+		// definition.  This covers both `extern int x __asm__("y");` (StorageClass::Extern)
+		// and `extern "C" int x __asm__("y");` (Linkage::C with StorageClass::None).
+		const bool is_asm_alias_only = decl.has_mangled_name() && !node.initializer();
+		// Repeated template materializations can reach lowering as distinct AST
+		// nodes with the same canonical emission name. Emit one definition.
+		if (is_global && !is_extern_only_declaration && !is_asm_alias_only && !claimGlobalStorageEmission(var_name)) {
+			return;
 		}
 
 			// Create GlobalVariableDeclOp
@@ -2231,14 +2244,6 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 			op.init_data.assign(element_size, 0);
 			writeRawValueAtOffset(op.init_data, 0, element_size, kNullMemberObjectPointerRepresentation);
 		}
-		// C++20 [basic.link]: An extern declaration without an initializer is a
-		// declaration, not a definition — it must not allocate storage.
-		// __declspec(dllimport) always refers to an external symbol provided by a
-		// DLL at runtime — it must never allocate local storage, regardless of
-		// initializer presence (initializers on dllimport are semantically invalid).
-		const bool is_extern_only_declaration = node.linkage() == Linkage::DllImport ||
-			(node.storage_class() == StorageClass::Extern && !node.initializer()) ||
-			(node.is_linkage_specification_declaration() && !node.initializer());
 		// A default-initialized static object is zero-initialized before any
 		// dynamic initialization. If its layout contains data-member-pointer
 		// subobjects, the all-zero .bss image is not that zero value: emit the
@@ -2257,13 +2262,6 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 			op.is_rodata = true;
 		}
 		op.selection = node.is_selectany() ? GlobalDataSelection::SelectAny : GlobalDataSelection::None;
-			// A declaration with an __asm__ rename and no initializer is purely an
-			// alias — it redirects references through the name mapping recorded above but
-			// must not emit a second GlobalVariableDeclOp that would clash with the real
-			// definition.  This covers both `extern int x __asm__("y");` (StorageClass::Extern)
-			// and `extern "C" int x __asm__("y");` (Linkage::C with StorageClass::None).
-		bool is_asm_alias_only = decl.has_mangled_name() &&
-								 !node.initializer();
 		if (is_extern_only_declaration) {
 			op.is_extern_only = true;
 		}

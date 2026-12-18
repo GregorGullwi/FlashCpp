@@ -1601,6 +1601,11 @@ void Parser::restore_lexer_position_only(Parser::SaveHandle handle) {
 #endif
 }
 
+void Parser::restoreAndDiscardTokenPosition(SaveHandle handle) {
+	restore_token_position(handle);
+	discard_saved_token(handle);
+}
+
 void Parser::discard_saved_token(SaveHandle handle) {
 #if WITH_PARSER_RUNTIME_STATS
 	std::chrono::high_resolution_clock::time_point start;

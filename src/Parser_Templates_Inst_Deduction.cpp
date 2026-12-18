@@ -533,8 +533,10 @@ const TypeInfo* Parser::resolveDependentMemberTypeSemantic(
 			bound_arg = substitution.substituted_type;
 		} else if (substitution.is_template_template_param &&
 				   substitution.concrete_template_name.isValid()) {
-			bound_arg =
+			TemplateTypeArg template_arg =
 				TemplateTypeArg::makeTemplate(substitution.concrete_template_name);
+			template_arg.template_decl_id = substitution.concrete_template_decl_id;
+			bound_arg = template_arg;
 		} else if (substitution.is_value_param) {
 			bound_arg = substitution.typed_value_identity.has_value()
 				? TemplateTypeArg::makeValueIdentity(
@@ -1021,7 +1023,12 @@ bool Parser::tryAppendDefaultTemplateArg(
 		if (const TypeInfo* type_info = tryGetTypeInfo(default_type.type_index())) {
 			tpl_name_handle = type_info->name();
 		}
-		template_args.push_back(TemplateTypeArg::makeTemplate(tpl_name_handle));
+		TemplateTypeArg default_template_arg = TemplateTypeArg::makeTemplate(tpl_name_handle);
+		if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(tpl_name_handle);
+			published.has_value()) {
+			default_template_arg.template_decl_id = *published;
+		}
+		template_args.push_back(default_template_arg);
 		return true;
 	}
 
@@ -1244,12 +1251,19 @@ void registerOuterBindingInScope(
 void Parser::populateTemplateParamSubstitutions(
 	TemplateVector<TemplateParamSubstitution, 4>& subs,
 	const TemplateEnvironment& environment) {
+	for (const TemplateBinding& binding : environment.bindings) {
+		for (const TemplateTypeArg& arg : binding.args) {
+			if (arg.is_template_template_arg) {
+			}
+		}
+	}
 	auto make_substitution = [](StringHandle param_name, const TemplateTypeArg& arg) {
 		TemplateParamSubstitution subst;
 		subst.param_name = param_name;
 		if (arg.is_template_template_arg) {
 			subst.is_template_template_param = true;
 			subst.concrete_template_name = arg.template_name_handle;
+			subst.concrete_template_decl_id = arg.template_decl_id;
 			return subst;
 		}
 		if (arg.is_value) {
@@ -4106,7 +4120,14 @@ std::optional<ASTNode> Parser::try_instantiate_template_explicit(std::string_vie
 					} else if (arg.is_dependent) {
 						tpl_name_handle = arg.dependent_name;
 					}
-					template_args.push_back(TemplateTypeArg::makeTemplate(tpl_name_handle));
+					TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(tpl_name_handle);
+					if (arg.is_template_template_arg && arg.template_decl_id) {
+						template_arg.template_decl_id = arg.template_decl_id;
+					} else if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(tpl_name_handle);
+						published.has_value()) {
+						template_arg.template_decl_id = *published;
+					}
+					template_args.push_back(template_arg);
 					++explicit_idx;
 				} else if (!tryAppendDefaultTemplateArg(param, template_params, template_args, func_decl.namespace_handle())) {
 					overload_mismatch = true;
@@ -5328,7 +5349,9 @@ std::optional<TemplateArgumentVector> Parser::deduceTemplateArgsFromCall(
 				return std::nullopt;
 			}
 
-			template_args.push_back(TemplateTypeArg::makeTemplate(inner_template_name));
+			TemplateTypeArg deduced_template_arg = TemplateTypeArg::makeTemplate(inner_template_name);
+			deduced_template_arg.template_decl_id = type_info->publishedClassTemplatePrimary();
+			template_args.push_back(deduced_template_arg);
 			const auto& stored_args = type_info->templateArgs();
 			for (const auto& stored_arg : stored_args) {
 				if (stored_arg.is_value) {
