@@ -266,6 +266,9 @@ struct FrontendPublicationJournalMark {
 	size_t lazy_member_registry_depth = 0;
 	size_t scope_count = 0;
 	TransactionalSemanticExpressionResults::Mark semantic_result_count = 0;
+	size_t codegen_ready_type_count = 0;
+	size_t pending_receiver_call_annotation_snapshot_depth = 0;
+	size_t pending_copy_init_annotation_snapshot_depth = 0;
 	size_t expression_slot_journal_count = 0;
 	size_t previous_expression_slot_journal_segment_start = 0;
 	size_t nrvo_fact_count = 0;
@@ -312,12 +315,17 @@ struct FrontendPublicationJournalMark {
 	Parser& parser_publication_journal;
 	size_t parser_publication_handle = SIZE_MAX;
 	ScopeId current_scope_id{};
+	size_t required_default_arg_replay_mark = 0;
+	size_t odr_used_special_member_count = 0;
+	size_t cast_info_count = 0;
+	size_t pointer_cache_write_journal_count = 0;
 };
 
 FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& context);
 Parser& validateFrontendPublicationJournal(const FrontendContext& context, const FrontendPublicationJournalMark& mark, bool rollback);
 void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark);
 void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark);
+void completeFrontendScratchTransaction(const FrontendPublicationJournalMark& mark, bool committed, bool allow_replay);
 
 // Cycle-detection key for a class-template request that cannot publish a
 // canonical specialization identity (unresolved primary, pack, dependent
@@ -666,7 +674,9 @@ class FrontendScratchTransaction {
 public:
 	~FrontendScratchTransaction() noexcept {
 		if (!completed_) {
-			rollback();
+			// Destructor rollback cannot throw; required default replays stay
+			// pending until the next controlled transaction or parser drain.
+			rollbackInternal(false);
 		}
 	}
 	FrontendScratchTransaction(const FrontendScratchTransaction&) = delete;
@@ -685,8 +695,15 @@ public:
 		parser_diagnostics_.commit();
 		diagnostics_.commit();
 		completed_ = true;
+		completeFrontendScratchTransaction(publication_journal_mark_, true, true);
 	}
 	void rollback() {
+		rollbackInternal(true);
+	}
+	MonotonicScratchArena& arena() { return scratch_.arena(); }
+	ScratchProbeRegistry& registry() { return scratch_.registry(); }
+private:
+	void rollbackInternal(bool allow_replay) {
 		if (completed_) {
 			return;
 		}
@@ -699,10 +716,9 @@ public:
 		parser_diagnostics_.rollback();
 		diagnostics_.rollback();
 		completed_ = true;
+		completeFrontendScratchTransaction(publication_journal_mark_, false, allow_replay);
 	}
-	MonotonicScratchArena& arena() { return scratch_.arena(); }
-	ScratchProbeRegistry& registry() { return scratch_.registry(); }
-private:
+
 	void validateCompletion(bool rollback) const {
 		diagnostics_.validateCompletion();
 		parser_diagnostics_.validateCompletion();

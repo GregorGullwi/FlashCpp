@@ -615,6 +615,16 @@ public:
 	// Frontend publication boundary for the cursor, append-only roots, and
 	// parse-context stacks.
 	std::size_t saveParserCursor();
+	void commitParserPublicationDeferredFrontRoots(std::size_t handle, bool outermost);
+	// Required hard-use default-argument publications escape enclosing
+	// speculative probe rollback by replaying outside the aborted transaction.
+	size_t requiredDefaultArgReplayMark() const;
+	uint64_t currentRequiredDefaultArgReplaySegment() const;
+	void recordRequiredDefaultArgPublication(const TemplateParameterNode& param, std::span<const TemplateParameterNode> template_params,
+		std::span<const TemplateTypeArg> template_args, NamespaceHandle source_namespace);
+	void completeRequiredDefaultArgTransaction(size_t mark, bool committed, bool allow_replay);
+	void discardRequiredDefaultArgReplaysForOwner(const void* owner);
+	void drainRequiredDefaultArgReplays();
 	void validateParserPublicationCheckpoint(std::size_t handle) const;
 	void validateParserPublicationContexts(std::size_t handle, bool rollback) const;
 	void restoreParserCursor(std::size_t handle);
@@ -672,6 +682,7 @@ public:
 		if (parseResult.is_error()) {
 			last_error_ = parseResult.error_message();
 		}
+		drainRequiredDefaultArgReplays();
 		return parseResult;
 	}
 
@@ -825,6 +836,20 @@ private:
 	TemplateEngine* templateEngine_ = nullptr;
 	std::vector<ASTNode> ast_discarded_nodes_;  // Keep discarded nodes alive to prevent memory corruption
 	std::string last_error_;
+	struct RequiredDefaultArgReplay {
+		size_t param_index = 0;
+		uint64_t replay_segment = 0;
+		std::vector<TemplateParameterNode> template_params;
+		std::vector<TemplateTypeArg> template_args;
+		NamespaceHandle source_namespace{};
+		const void* candidate_owner = nullptr;
+		bool needs_replay = false;
+	};
+	std::vector<RequiredDefaultArgReplay> pending_required_default_arg_replays_;
+	uint64_t next_required_default_arg_replay_segment_ = 1;
+	const void* active_required_default_candidate_ = nullptr;
+	bool force_reparse_required_default_arg_ = false;
+	bool draining_required_default_arg_replays_ = false;
 
 	// Track current function for __FUNCTION__, __func__, __PRETTY_FUNCTION__
 	// Store pointer to the FunctionDeclarationNode which contains all the info we need
@@ -1913,6 +1938,7 @@ private:
 
 	struct FrontendPublicationCheckpoint {
 		SaveHandle token_handle = SIZE_MAX;
+		uint64_t required_default_replay_segment = 0;
 		size_t member_function_context_count = 0;
 		size_t struct_parsing_context_count = 0;
 		const FunctionDeclarationNode* current_function = nullptr;
@@ -1938,6 +1964,11 @@ private:
 		// the vector stays empty on the common path; inline storage would inflate
 		// every checkpoint with no allocation saved.
 		std::vector<ASTNode> drained_pending_roots;
+		// Front insertions requested during the transaction. They are journaled
+		// here and only spliced into ast_nodes_ when the outermost checkpoint
+		// commits, so rollback keeps the pre-checkpoint prefix stable. On a
+		// provisional nested commit they transfer to the parent checkpoint.
+		std::vector<ASTNode> deferred_front_roots;
 	};
 
 	struct SavedToken {
@@ -1946,6 +1977,9 @@ private:
 		size_t ast_nodes_size_ = 0;
 		size_t pending_semantic_roots_size_ = 0;
 		size_t ast_discarded_nodes_size_ = 0;
+		// SIZE_MAX means no publication transaction was open at save time.
+		size_t deferred_front_root_count = SIZE_MAX;
+		size_t deferred_front_root_checkpoint_handle = SIZE_MAX;
 		TokenPosition lexer_position_;  // Store the lexer position with each save
 #if WITH_PARSER_RUNTIME_STATS
 		size_t tokens_advanced_at_save_ = 0;  // Snapshot of tokens_advanced for delta tracking
@@ -3914,9 +3948,35 @@ public:
 	/// Does NOT normalize immediately - use for dependencies that must be processed first.
 	/// Idempotent by raw_pointer() identity (see registerLateMaterializedTopLevelNode).
 	void registerLateMaterializedTopLevelNodeFront(const ASTNode& node) {
-		requireNoOpenFrontendPublicationTransaction("insert a top-level AST root at the front");
 		assertTopLevelNodeTrackingSynchronized();
 		validateLateMaterializedTopLevelNode(node);
+		if (frontendPublicationTransactionOpen()) {
+			bool inserted_key = false;
+			const void* key = node.raw_pointer();
+			if (key != nullptr) {
+				const auto [_, inserted] = instantiated_node_keys_.insert(key);
+				if (!inserted) {
+					enqueuePendingSemanticRoot(node);
+					return;
+				}
+				inserted_key = true;
+			}
+			FrontendPublicationCheckpoint& checkpoint = frontend_publication_checkpoints_.back();
+			const size_t deferred_count_before = checkpoint.deferred_front_roots.size();
+			try {
+				checkpoint.deferred_front_roots.push_back(node);
+				enqueuePendingSemanticRoot(node);
+			} catch (...) {
+				if (checkpoint.deferred_front_roots.size() > deferred_count_before) {
+					checkpoint.deferred_front_roots.pop_back();
+				}
+				if (inserted_key) {
+					instantiated_node_keys_.erase(key);
+				}
+				throw;
+			}
+			return;
+		}
 		if (const void* key = node.raw_pointer()) {
 			auto [_, inserted] = instantiated_node_keys_.insert(key);
 			if (!inserted) {

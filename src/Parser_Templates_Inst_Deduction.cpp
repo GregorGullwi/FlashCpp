@@ -718,6 +718,13 @@ bool Parser::tryAppendDefaultTemplateArg(
 
 	const ASTNode& default_node = param.default_value();
 	const TemplateSubstitutionFailurePolicy failure_policy = currentTemplateSubstitutionFailurePolicy();
+	auto publicationRootCount = [this]() -> size_t {
+		size_t count = ast_nodes_.size();
+		if (!frontend_publication_checkpoints_.empty()) {
+			count += frontend_publication_checkpoints_.back().deferred_front_roots.size();
+		}
+		return count;
+	};
 	TemplateEnvironment default_arg_environment = buildTemplateEnvironment(
 		template_params,
 		std::span<const TemplateTypeArg>(template_args.data(), template_args.size()),
@@ -782,10 +789,12 @@ bool Parser::tryAppendDefaultTemplateArg(
 		return false;
 	};
 
+	bool non_type_reparse_published_root = false;
 	auto tryReparseNonTypeDefaultArg = [&]() -> bool {
 		if (!param.has_default_value_position()) {
 			return false;
 		}
+		const size_t roots_before = publicationRootCount();
 
 		FlashCpp::ScopedState guard_ptb(parsing_template_depth_);
 		FlashCpp::ScopedState guard_param_names(currentTemplateParamState());
@@ -795,7 +804,8 @@ bool Parser::tryAppendDefaultTemplateArg(
 		// needs the owner specialization materialized during the reparse. Reuse the
 		// default-argument mode selection: required instantiations stay hard and
 		// commit before a later deduction failure discards the enclosing candidate.
-		ScopedParserInstantiationContext guard_instantiation_mode(*this, selectTemplateInstantiationMode(false), StringHandle{});
+		const TemplateInstantiationMode reparse_mode = selectTemplateInstantiationMode(false);
+		ScopedParserInstantiationContext guard_instantiation_mode(*this, reparse_mode, StringHandle{});
 		parsing_template_depth_ = 0;
 		clearCurrentTemplateParameters();
 		template_param_substitutions_.clear();
@@ -829,7 +839,11 @@ bool Parser::tryAppendDefaultTemplateArg(
 			return false;
 		}
 
-		return appendEvaluatedNonTypeArg(*reparse_result.node());
+		const bool appended = appendEvaluatedNonTypeArg(*reparse_result.node());
+		if (appended && reparse_mode == TemplateInstantiationMode::HardUse && publicationRootCount() != roots_before) {
+			non_type_reparse_published_root = true;
+		}
+		return appended;
 	};
 	auto resolveInjectedOwnerDefault = [&](const TypeSpecifierNode& type_spec) {
 		TemplateTypeArg default_arg(type_spec);
@@ -872,13 +886,11 @@ bool Parser::tryAppendDefaultTemplateArg(
 			return default_arg;
 		}
 		if (!owner_type_index.is_valid()) {
-			throw InternalError(
-				"Current-instantiation default argument lacks a concrete owner");
+			throw InternalError("Current-instantiation default argument lacks a concrete owner");
 		}
 		const TypeInfo* owner_info = tryGetTypeInfo(owner_type_index);
 		if (owner_info == nullptr) {
-			throw InternalError(
-				"Current-instantiation default argument owner is not registered");
+			throw InternalError("Current-instantiation default argument owner is not registered");
 		}
 		return resolveTypeInfoToTemplateArg(*owner_info, type_spec);
 	};
@@ -905,11 +917,16 @@ bool Parser::tryAppendDefaultTemplateArg(
 			sfinae_type_map_.clear();
 
 			// The hard-use branch materializes the nested-name owner that the
-			// default depends on, so its registrations stay observable even if a
-			// later deduction step rejects the candidate. The decltype branch is
-			// an immediate-context probe: its candidate-local publications are
-			// committed only when the reparse succeeds.
-			auto reparseDefaultArgType = [&](FrontendScratchTransaction* transaction, ScopedParserCheckpointSuppression* checkpoint_suppression) -> bool {
+			// default depends on, so its required publication effects stay
+			// observable even if a later deduction step rejects the candidate.
+			// Enclosing speculative transactions roll back all candidate-local
+			// state; required hard-use publications are replayed outside the
+			// rolled-back probe. The decltype branch is an immediate-context probe:
+			// its candidate-local publications are committed only when the reparse
+			// succeeds. Both reparses still open a scratch transaction so failed
+			// parses roll back candidate-local roots, declarations, types, and
+			// diagnostics instead of leaking them.
+			auto reparseDefaultArgType = [&]() -> bool {
 				SaveHandle sfinae_pos = save_token_position();
 				restore_lexer_position_only(param.default_value_position());
 
@@ -937,29 +954,36 @@ bool Parser::tryAppendDefaultTemplateArg(
 					default_arg = resolveInjectedOwnerDefault(reparsed_type);
 				}
 				template_args.push_back(default_arg);
-				if (transaction != nullptr) {
-					checkpoint_suppression->suppress();
-					transaction->commit();
-				}
 				return true;
 			};
+			auto runTypeDefaultReparse = [&](TemplateInstantiationMode mode, bool required) -> bool {
+				FrontendContext* context = frontendContext();
+				ScopedParserInstantiationContext guard_instantiation_mode(*this, mode, StringHandle{});
+				if (context == nullptr) {
+					return reparseDefaultArgType();
+				}
+				const bool enclosing_transaction = context->hasOpenPublicationTransaction();
+				std::vector<TemplateTypeArg> replay_args(template_args.begin(), template_args.end());
+				const size_t roots_before = publicationRootCount();
+				ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+				FrontendScratchTransaction transaction = context->beginScratchTransaction();
+				ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+				const bool reparsed = reparseDefaultArgType();
+				checkpoint_suppression.suppress();
+				if (reparsed) {
+					transaction.commit();
+				} else {
+					transaction.rollback();
+				}
+				if (reparsed && required && enclosing_transaction && publicationRootCount() != roots_before) {
+					recordRequiredDefaultArgPublication(param, template_params, replay_args, source_namespace);
+				}
+				return reparsed;
+			};
 			if (requires_hard_use) {
-				ScopedParserInstantiationContext guard_instantiation_mode(*this, TemplateInstantiationMode::HardUse, StringHandle{});
-				return reparseDefaultArgType(nullptr, nullptr);
+				return runTypeDefaultReparse(TemplateInstantiationMode::HardUse, true);
 			}
-			// A failed decltype reparse is an immediate-context SFINAE probe even when
-			// semantic analysis re-enters the parser from its pending-root pass. Open
-			// the scratch transaction on that path too: candidate-local expression
-			// results, syntax handles, and facts must roll back with the rejected
-			// candidate instead of surviving as unreferenced records. The checkpoint
-			// deferral keeps enclosing parser token saves live while the journal owns
-			// its cursor, and alias materialization may drain pending roots inside
-			// the probe because those roots are journaled with the checkpoint.
-			ScopedParserCheckpointDeferral checkpoint_deferral(*this);
-			FrontendScratchTransaction transaction = requireFrontendContext().beginScratchTransaction();
-			ScopedParserCheckpointSuppression checkpoint_suppression(*this);
-			ScopedParserInstantiationContext guard_instantiation_mode(*this, TemplateInstantiationMode::SoftProbe, StringHandle{});
-			return reparseDefaultArgType(&transaction, &checkpoint_suppression);
+			return runTypeDefaultReparse(TemplateInstantiationMode::SoftProbe, false);
 		}
 
 		if (!default_node.is<TypeSpecifierNode>()) {
@@ -978,41 +1002,61 @@ bool Parser::tryAppendDefaultTemplateArg(
 	}
 
 	if (param.kind() == TemplateParameterKind::NonType) {
-		if (!default_node.is<ExpressionNode>()) {
-			return tryReparseNonTypeDefaultArg();
-		}
-		TemplateParameterVector params_vec(template_params);
-		ASTNode substituted_default = substituteNonTypeDefaultExpression(
-			default_node, params_vec,
-			std::span<const TemplateTypeArg>(template_args.data(), template_args.size()));
-		if (appendEvaluatedNonTypeArg(substituted_default)) {
-			return true;
-		}
-
-		if (tryReparseNonTypeDefaultArg()) {
-			return true;
-		}
-
-		if (defaultExpressionReferencesTemplateParams(default_node, template_params)) {
-			if (failure_policy == TemplateSubstitutionFailurePolicy::ShapeOnly) {
-				if (!param.has_type()) {
-					throw InternalError("ShapeOnly non-type template parameter default requires declared type");
-				}
-				TemplateTypeArg dependent_default = TemplateTypeArg::makeDependentValue(
-					param.nameHandle(),
-					param.type_specifier_node().type());
-				dependent_default.dependent_expr = default_node;
-				template_args.push_back(std::move(dependent_default));
-				default_arg_environment = buildTemplateEnvironment(
-					template_params,
-					std::span<const TemplateTypeArg>(template_args.data(), template_args.size()),
-					nullptr);
+		auto evaluateNonTypeDefault = [&]() -> bool {
+			if (force_reparse_required_default_arg_) {
+				return param.has_default_value_position() && tryReparseNonTypeDefaultArg();
+			}
+			if (!default_node.is<ExpressionNode>()) {
+				return tryReparseNonTypeDefaultArg();
+			}
+			TemplateParameterVector params_vec(template_params);
+			ASTNode substituted_default = substituteNonTypeDefaultExpression(
+				default_node, params_vec,
+				std::span<const TemplateTypeArg>(template_args.data(), template_args.size()));
+			if (appendEvaluatedNonTypeArg(substituted_default)) {
 				return true;
 			}
-			return false;
-		}
 
-		return appendEvaluatedNonTypeArg(default_node);
+			if (tryReparseNonTypeDefaultArg()) {
+				return true;
+			}
+
+			if (defaultExpressionReferencesTemplateParams(default_node, template_params)) {
+				if (failure_policy == TemplateSubstitutionFailurePolicy::ShapeOnly) {
+					if (!param.has_type()) {
+						return false;
+					}
+					TemplateTypeArg dependent_default = TemplateTypeArg::makeDependentValue(param.nameHandle(), param.type_specifier_node().type());
+					dependent_default.dependent_expr = default_node;
+					template_args.push_back(std::move(dependent_default));
+					default_arg_environment = buildTemplateEnvironment(template_params, std::span<const TemplateTypeArg>(template_args.data(), template_args.size()), nullptr);
+					return true;
+				}
+				return false;
+			}
+
+			return appendEvaluatedNonTypeArg(default_node);
+		};
+		FrontendContext* context = frontendContext();
+		if (context == nullptr) {
+			return evaluateNonTypeDefault();
+		}
+		const bool enclosing_transaction = context->hasOpenPublicationTransaction();
+		std::vector<TemplateTypeArg> replay_args(template_args.begin(), template_args.end());
+		ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+		FrontendScratchTransaction transaction = context->beginScratchTransaction();
+		ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+		const bool appended = evaluateNonTypeDefault();
+		checkpoint_suppression.suppress();
+		if (appended) {
+			transaction.commit();
+		} else {
+			transaction.rollback();
+		}
+		if (appended && enclosing_transaction && non_type_reparse_published_root) {
+			recordRequiredDefaultArgPublication(param, template_params, replay_args, source_namespace);
+		}
+		return appended;
 	}
 
 	if (param.kind() == TemplateParameterKind::Template && default_node.is<TypeSpecifierNode>()) {
@@ -5529,41 +5573,62 @@ std::optional<Parser::TemplateDeductionCandidate> Parser::deduceTemplateCandidat
 		function_pack_arg_start = std::min(arg_types.size(), params_before_pack);
 	}
 
+	auto deduce_viable_args = [&]() -> std::optional<TemplateDeductionCandidate> {
 		auto deduction_info = buildDeductionMapFromCallArgs(
 			template_params,
 			func_params,
 			arg_types,
 			recursion_depth,
 			nullptr);
-	if (!deduction_info.has_value()) {
-		return std::nullopt;
+		if (!deduction_info.has_value()) {
+			return std::nullopt;
+		}
+
+		auto template_args = deduceTemplateArgsFromCall(template_params, arg_types, *deduction_info, function_pack_arg_start, recursion_depth, source_namespace);
+		if (!template_args.has_value()) {
+			return std::nullopt;
+		}
+
+		// This shape-only context is deliberately not used to materialize anything.
+		// It makes the candidate viability/deduction boundary explicit and gives
+		// later substitution checks a single TemplateInstantiationContext seed.
+		TemplateInstantiationContext deduction_context = buildTemplateInstantiationContext(
+			template_params,
+			std::span<const TemplateTypeArg>(template_args->data(), template_args->size()),
+			nullptr,
+			TemplateSubstitutionFailurePolicy::ShapeOnly);
+		(void)deduction_context;
+
+		TemplateDeductionCandidate candidate;
+		candidate.template_args = std::move(*template_args);
+		candidate.deduction_info = std::move(*deduction_info);
+		candidate.function_pack_arg_start = function_pack_arg_start;
+		return candidate;
+	};
+	FrontendContext* context = frontendContext();
+	const bool deduction_can_publish_state = std::any_of(template_params.begin(), template_params.end(),
+		[](const TemplateParameterNode& param) {
+			return param.has_default() || param.kind() != TemplateParameterKind::Type || param.is_variadic();
+		});
+	if (context == nullptr || !deduction_can_publish_state) {
+		return deduce_viable_args();
 	}
-
-	auto template_args = deduceTemplateArgsFromCall(
-		template_params,
-		arg_types,
-		*deduction_info,
-		function_pack_arg_start,
-		recursion_depth,
-		source_namespace);
-	if (!template_args.has_value()) {
-		return std::nullopt;
+	// Deduction can reparse default template arguments and evaluate dependent
+	// expressions. A failed deduction rolls back those candidate-local roots,
+	// declarations, types, canonical records, and diagnostics; a successful
+	// deduction commits the state referenced by its returned template arguments.
+	// Required hard-use default-argument publications are replayed outside a
+	// rolled-back transaction so only required effects survive candidate failure.
+	ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+	FrontendScratchTransaction transaction = context->beginScratchTransaction();
+	ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+	std::optional<TemplateDeductionCandidate> candidate = deduce_viable_args();
+	checkpoint_suppression.suppress();
+	if (candidate.has_value()) {
+		transaction.commit();
+	} else {
+		transaction.rollback();
 	}
-
-	// This shape-only context is deliberately not used to materialize anything.
-	// It makes the candidate viability/deduction boundary explicit and gives
-	// later substitution checks a single TemplateInstantiationContext seed.
-	TemplateInstantiationContext deduction_context = buildTemplateInstantiationContext(
-		template_params,
-		std::span<const TemplateTypeArg>(template_args->data(), template_args->size()),
-		nullptr,
-		TemplateSubstitutionFailurePolicy::ShapeOnly);
-	(void)deduction_context;
-
-	TemplateDeductionCandidate candidate;
-	candidate.template_args = std::move(*template_args);
-	candidate.deduction_info = std::move(*deduction_info);
-	candidate.function_pack_arg_start = function_pack_arg_start;
 	return candidate;
 }
 
