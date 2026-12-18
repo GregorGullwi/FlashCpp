@@ -14060,6 +14060,33 @@ TEST_CASE("Plain class-owned template-template argument encodes from published o
 		"??$holder@UInner@Owner@ttp_encoder_ns@@@ttp_encoder_ns@@3_JA");
 }
 
+TEST_CASE("Member variable templates keep template-template parameters dependent") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear();
+	gConceptRegistry.clear();
+	gSymbolTable.clear();
+	initialize_native_types();
+	FrontendContext context;
+	CompileContext compile_context;
+	compile_context.setInputFile("member_variable_template_ttp.cpp");
+	Lexer lexer(
+		"struct MemberVariableTtpOwner {\n"
+		"\ttemplate<template<class> class TT>\n"
+		"\tstatic constexpr long long member = sizeof(TT<long long>) + 1;\n"
+		"\ttemplate<template<class> class TT, class U>\n"
+		"\tstatic constexpr long long binder = sizeof(TT<U>) + sizeof(U) + 2;\n"
+		"};\n");
+	SemanticAnalysis sema(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, sema);
+	std::ostringstream compiler_log;
+	std::streambuf* previous_error_buffer = std::cerr.rdbuf(compiler_log.rdbuf());
+	const ParseResult parse_result = parser.parse();
+	std::cerr.rdbuf(previous_error_buffer);
+	REQUIRE_FALSE(parse_result.is_error());
+	CHECK(compiler_log.str().find("No primary class template found for 'TT'") == std::string::npos);
+	CHECK(compiler_log.str().find("[ERROR]") == std::string::npos);
+}
+
 TEST_CASE("Failed template-template argument probes release parser checkpoints") {
 	clearLegacyTypeTablesForTesting();
 	gTemplateRegistry.clear();
