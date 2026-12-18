@@ -1705,6 +1705,17 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 					}
 				}
 
+				if (!has_dependent_args) {
+					const StringHandle base_head_handle =
+						StringTable::getOrInternStringHandle(base_target.name);
+					if (const std::optional<TemplateParameterKind> base_head_kind =
+							currentTemplateParamKind(base_head_handle);
+						base_head_kind.has_value() &&
+						*base_head_kind == TemplateParameterKind::Template) {
+						has_dependent_args = true;
+					}
+				}
+
 				// If template arguments are dependent, we're inside a template declaration
 				// Don't try to instantiate or resolve the base class yet
 				if (has_dependent_args) {

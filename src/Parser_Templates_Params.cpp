@@ -1107,70 +1107,6 @@ std::optional<StringHandle> Parser::tryResolvePublishedTemplateTemplateArgumentI
 			StringBuilder().append(StringTable::getStringView(prefix)).append("::")
 				.append(StringTable::getStringView(member_name)).commit());
 	};
-	const auto tryOwnerOfDeclaration = [&](const StructDeclarationNode& declaration, StringHandle prefix,
-										   bool include_active_template) -> std::optional<StringHandle> {
-		const auto tryOwner = [&](OwnerId owner) -> std::optional<StringHandle> {
-			const std::optional<TemplateDeclId> published = findPublished(owner);
-			if (!published.has_value()) {
-				return std::nullopt;
-			}
-			return handleFor(*published, fallbackName(prefix));
-		};
-		if (declaration.has_entity_id()) {
-			if (const std::optional<StringHandle> found = tryOwner(ownerIdFromClassEntity(declaration.entity_id())); found.has_value()) {
-				return found;
-			}
-		}
-		if (declaration.has_template_decl_id()) {
-			if (const std::optional<StringHandle> found = tryOwner(ownerIdFromTemplateDecl(declaration.template_decl_id())); found.has_value()) {
-				return found;
-			}
-		}
-		if (include_active_template && active_template_decl_id_) {
-			if (const std::optional<StringHandle> found = tryOwner(ownerIdFromTemplateDecl(active_template_decl_id_));
-				found.has_value()) {
-				return found;
-			}
-		}
-		return std::nullopt;
-	};
-	const auto findInClassHierarchy = [&](const StructDeclarationNode& root, StringHandle root_prefix) -> std::optional<StringHandle> {
-		std::vector<const StructDeclarationNode*> pending;
-		std::vector<const StructDeclarationNode*> visited;
-		pending.push_back(&root);
-		while (!pending.empty()) {
-			const StructDeclarationNode* current = pending.back();
-			pending.pop_back();
-			if (current == nullptr || std::ranges::find(visited, current) != visited.end()) {
-				continue;
-			}
-			visited.push_back(current);
-			const StringHandle prefix = current == &root ? root_prefix : getStructQualifiedNameForRegistration(*current);
-			if (const std::optional<StringHandle> found = tryOwnerOfDeclaration(*current, prefix, current == &root); found.has_value()) {
-				return found;
-			}
-			const std::span<const BaseClassSpecifier> bases = current->base_classes();
-			for (auto it = bases.rbegin(); it != bases.rend(); ++it) {
-				const BaseClassSpecifier& base = *it;
-				const StructDeclarationNode* base_declaration = nullptr;
-				if (base.type_index.is_valid()) {
-					if (const StructTypeInfo* base_info = tryGetStructTypeInfo(base.type_index); base_info != nullptr && base_info->declaration_node != nullptr) {
-						base_declaration = base_info->declaration_node;
-					}
-				}
-				if (base_declaration == nullptr && !base.name.empty()) {
-					if (const TypeInfo* base_type = findTypeByName(StringTable::getOrInternStringHandle(base.name));
-						base_type != nullptr && base_type->getStructInfo() != nullptr) {
-						base_declaration = base_type->getStructInfo()->declaration_node;
-					}
-				}
-				if (base_declaration != nullptr) {
-					pending.push_back(base_declaration);
-				}
-			}
-		}
-		return std::nullopt;
-	};
 	const auto tryClassScope = [&](const StructDeclarationNode* node, std::string_view context_name, TypeIndex type_index) -> std::optional<StringHandle> {
 		const StructDeclarationNode* declaration = resolveContextDeclaration(node, type_index);
 		if (declaration == nullptr || components.size() != 1) {
@@ -1180,7 +1116,17 @@ std::optional<StringHandle> Parser::tryResolvePublishedTemplateTemplateArgumentI
 		if (!prefix.isValid()) {
 			return std::nullopt;
 		}
-		return findInClassHierarchy(*declaration, prefix);
+		const std::optional<OwnerId> root_owner_override =
+			active_template_decl_id_ ? std::optional<OwnerId>(ownerIdFromTemplateDecl(active_template_decl_id_)) : std::nullopt;
+		const std::optional<PublishedMemberTemplateMatch> match =
+			tryFindPublishedMemberTemplateInClassHierarchy(*declaration, member_name, root_owner_override);
+		if (!match.has_value()) {
+			return std::nullopt;
+		}
+		const StringHandle match_prefix = match->declaring_class == declaration
+			? prefix
+			: getStructQualifiedNameForRegistration(*match->declaring_class);
+		return handleFor(match->primary, fallbackName(match_prefix));
 	};
 	const auto tryQualifiedClassScope = [&](const StructDeclarationNode* node, std::string_view context_name,
 											TypeIndex type_index) -> std::optional<StringHandle> {
@@ -1943,6 +1889,10 @@ Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentSimple
 			 (currentTemplateParamKind(identifier_handle).has_value() &&
 			  *currentTemplateParamKind(identifier_handle) == TemplateParameterKind::Template))) {
 			TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(identifier_handle);
+			if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(identifier_handle);
+				published.has_value()) {
+				template_arg.template_decl_id = *published;
+			}
 			template_arg.is_pack = is_pack_expansion;
 			template_args.push_back(template_arg);
 			if (out_type_nodes) {
@@ -2324,7 +2274,12 @@ Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentConsta
 				dependent_arg = makeDependentCompileTimeArg(StringTable::getOrInternStringHandle(id.name()), std::nullopt);
 			} else if (std::holds_alternative<QualifiedIdentifierNode>(expr)) {
 				const auto& qual_id = std::get<QualifiedIdentifierNode>(expr);
-				dependent_arg = makeDependentCompileTimeArg(gNamespaceRegistry.buildQualifiedIdentifier(qual_id.namespace_handle(), qual_id.nameHandle()), std::nullopt);
+				StringHandle qualified_name = gNamespaceRegistry.buildQualifiedIdentifier(qual_id.namespace_handle(), qual_id.nameHandle());
+				if (qual_id.namespace_handle().isGlobal()) {
+					qualified_name = StringTable::getOrInternStringHandle(
+						StringBuilder().append("::").append(StringTable::getStringView(qualified_name)).commit());
+				}
+				dependent_arg = makeDependentCompileTimeArg(qualified_name, std::nullopt);
 			}
 
 			// Check for pack expansion (...)
@@ -3351,7 +3306,17 @@ Parser::ExplicitTemplateArgParseStep Parser::classifyExplicitTemplateArgumentTyp
 			(gTemplateRegistry.lookup_alias_template(template_name_handle).has_value() ||
 			 gTemplateRegistry.lookupTemplate(template_name_handle).has_value() ||
 			 gTemplateRegistry.isClassTemplate(template_name_handle))) {
-			arg = TemplateTypeArg::makeTemplate(template_name_handle);
+			StringHandle template_lookup_name = template_name_handle;
+			if (type_node.is_global_qualified() &&
+				!StringTable::getStringView(template_lookup_name).starts_with("::")) {
+				template_lookup_name = StringTable::getOrInternStringHandle(
+					StringBuilder().append("::").append(StringTable::getStringView(template_lookup_name)).commit());
+			}
+			arg = TemplateTypeArg::makeTemplate(template_lookup_name);
+			if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(template_lookup_name);
+				published.has_value()) {
+				arg.template_decl_id = *published;
+			}
 			arg.is_pack = is_pack_expansion;
 			FLASH_LOG(Templates, Trace, "Classified explicit template argument '",
 					  StringTable::getStringView(template_name_handle),
@@ -3982,177 +3947,6 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 		return std::nullopt;
 	};
 
-	auto hasConcreteSubstitutionForName = [&](StringHandle name) {
-		if (!name.isValid()) {
-			return false;
-		}
-		for (const auto& subst : template_param_substitutions_) {
-			if (subst.param_name == name) {
-				return true;
-			}
-		}
-		return false;
-	};
-
-	auto expressionHasUnsubstitutedDependency =
-		[&](const auto& self, const ASTNode& node) -> bool {
-			if (node.is<TypeSpecifierNode>()) {
-				const TypeSpecifierNode& type_spec = node.as<TypeSpecifierNode>();
-				return typeSpecStillUsesDependentPlaceholder(type_spec);
-			}
-			if (!node.is<ExpressionNode>()) {
-				return false;
-			}
-			const ExpressionNode& dep_expr = node.as<ExpressionNode>();
-			if (const auto* tparam_ref =
-					std::get_if<TemplateParameterReferenceNode>(&dep_expr)) {
-				return !hasConcreteSubstitutionForName(tparam_ref->param_name());
-			}
-			if (const auto* id = std::get_if<IdentifierNode>(&dep_expr)) {
-				StringHandle name = StringTable::getOrInternStringHandle(id->name());
-				return currentTemplateParamKind(name).has_value() &&
-					   !hasConcreteSubstitutionForName(name);
-			}
-			if (const auto* qual_id = std::get_if<QualifiedIdentifierNode>(&dep_expr)) {
-				auto storedArgsContainUnsubstitutedDependency =
-					[&](std::span<const TypeInfo::TemplateArgInfo> stored_args) {
-					for (const TypeInfo::TemplateArgInfo& stored_arg : stored_args) {
-						TemplateTypeArg arg = toTemplateTypeArg(stored_arg);
-						if (arg.dependent_name.isValid() &&
-							!hasConcreteSubstitutionForName(arg.dependent_name)) {
-							return true;
-						}
-						if (arg.dependent_expr.has_value() &&
-							self(self, *arg.dependent_expr)) {
-							return true;
-						}
-						if (arg.is_dependent && !arg.dependent_name.isValid()) {
-							return true;
-						}
-					}
-					return false;
-				};
-				if (const TypeInfo::DependentQualifiedNameRecord* record =
-						qual_id->dependentQualifiedName()) {
-					if (record->owner_name.isValid() &&
-						currentTemplateParamKind(record->owner_name).has_value() &&
-						!hasConcreteSubstitutionForName(record->owner_name)) {
-						return true;
-					}
-					if (storedArgsContainUnsubstitutedDependency(
-							record->owner_template_arguments)) {
-						return true;
-					}
-					for (const auto& member : record->member_chain) {
-						if (storedArgsContainUnsubstitutedDependency(
-								member.template_arguments)) {
-							return true;
-						}
-					}
-				}
-				std::string_view owner_name =
-					gNamespaceRegistry.getQualifiedName(qual_id->namespace_handle());
-				if (!owner_name.empty()) {
-					auto owner_it = getTypesByNameMap().find(
-						StringTable::getOrInternStringHandle(owner_name));
-					if (owner_it != getTypesByNameMap().end() &&
-						owner_it->second != nullptr) {
-						const TypeInfo* owner_info = owner_it->second;
-						if (owner_info->isDependentPlaceholder() ||
-							owner_info->is_incomplete_instantiation_ ||
-							owner_info->hasDependentQualifiedName()) {
-							if (storedArgsContainUnsubstitutedDependency(
-									owner_info->templateArgs())) {
-								return true;
-							}
-						}
-					}
-				}
-				return false;
-			}
-			if (std::holds_alternative<BinaryOperatorNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<UnaryOperatorNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<MemberAccessNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<PointerToMemberAccessNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<ArraySubscriptNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<CallExprNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (const auto* ctor_call = std::get_if<ConstructorCallNode>(&dep_expr)) {
-				if (typeSpecStillUsesDependentPlaceholder(ctor_call->type_specifier_node())) {
-					return true;
-				}
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<InitializerListConstructionNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<NoexceptExprNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<SizeofExprNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<AlignofExprNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (const auto* cast_expr = std::get_if<StaticCastNode>(&dep_expr)) {
-				return self(self, cast_expr->expr()) || typeSpecStillUsesDependentPlaceholder(cast_expr->target_type_node());
-			}
-			if (const auto* cast_expr = std::get_if<DynamicCastNode>(&dep_expr)) {
-				return self(self, cast_expr->expr()) || typeSpecStillUsesDependentPlaceholder(cast_expr->target_type_node());
-			}
-			if (const auto* cast_expr = std::get_if<ConstCastNode>(&dep_expr)) {
-				return self(self, cast_expr->expr()) || typeSpecStillUsesDependentPlaceholder(cast_expr->target_type_node());
-			}
-			if (const auto* cast_expr = std::get_if<ReinterpretCastNode>(&dep_expr)) {
-				return self(self, cast_expr->expr()) || typeSpecStillUsesDependentPlaceholder(cast_expr->target_type_node());
-			}
-			if (std::holds_alternative<TypeTraitExprNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			if (std::holds_alternative<TernaryOperatorNode>(dep_expr)) {
-				return hasDependentStructuralExpressionChild(
-					dep_expr,
-					[&](const ASTNode& child) { return self(self, child); });
-			}
-			return false;
-		};
-
 	auto validateReferenceToArrayArgument = [&](const ASTNode& syntax_node,
 													const TemplateParameterNode& param) {
 		if (!syntax_node.is<ExpressionNode>() || !param.has_type()) {
@@ -4161,9 +3955,7 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 		const TypeSpecifierNode& target_type = param.type_specifier_node();
 		if (!target_type.is_reference_to_array() ||
 			target_type.array_dimensions().empty() ||
-			expressionHasUnsubstitutedDependency(
-				expressionHasUnsubstitutedDependency,
-				syntax_node)) {
+			expressionHasUnsubstitutedDependency(syntax_node)) {
 			return;
 		}
 
@@ -4229,9 +4021,7 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 						substitution.value_type);
 				}
 			}
-			if (!expressionHasUnsubstitutedDependency(
-					expressionHasUnsubstitutedDependency,
-					expr_node)) {
+			if (!expressionHasUnsubstitutedDependency(expr_node)) {
 			if (auto const_value = tryEvaluateConstantExpression(expr_node, ConstantEvaluationMode::Speculative)) {
 				FlashCpp::NonTypeValueIdentity identity = const_value->identity;
 				if (!identity.member_class_name.isValid() &&
@@ -4346,9 +4136,41 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 		return std::nullopt;
 	};
 
+	auto templateArgSpelling = [&](const ASTNode* syntax_node, const TemplateTypeArg& arg, StringHandle arg_name) -> StringHandle {
+		bool global_qualified = false;
+		if (syntax_node != nullptr) {
+			if (syntax_node->is<ExpressionNode>()) {
+				const ExpressionNode& expr = syntax_node->as<ExpressionNode>();
+				if (const auto* qual_id = std::get_if<QualifiedIdentifierNode>(&expr);
+					qual_id != nullptr && qual_id->namespace_handle().isGlobal()) {
+					global_qualified = true;
+				}
+			} else if (syntax_node->is<TypeSpecifierNode>()) {
+				global_qualified = syntax_node->as<TypeSpecifierNode>().is_global_qualified();
+			}
+		}
+		if (global_qualified && arg_name.isValid() &&
+			!StringTable::getStringView(arg_name).starts_with("::")) {
+			return StringTable::getOrInternStringHandle(
+				StringBuilder().append("::").append(StringTable::getStringView(arg_name)).commit());
+		}
+		if (arg.is_template_template_arg && arg.template_name_handle.isValid()) {
+			return arg.template_name_handle;
+		}
+		return arg_name;
+	};
+
 	auto makeTemplateTemplateArgForName = [&](StringHandle name) -> std::optional<TemplateTypeArg> {
 		if (!name.isValid()) {
 			return std::nullopt;
+		}
+		for (const TemplateParamSubstitution& substitution : template_param_substitutions_) {
+			if (substitution.param_name == name && substitution.is_template_template_param &&
+				substitution.concrete_template_name.isValid()) {
+				TemplateTypeArg arg = TemplateTypeArg::makeTemplate(substitution.concrete_template_name);
+				arg.template_decl_id = substitution.concrete_template_decl_id;
+				return arg;
+			}
 		}
 		// Concrete templates (alias, class, or registered): not dependent.
 		const std::optional<TemplateDeclId> published_primary = tryResolvePublishedTemplateArgumentDecl(name);
@@ -4406,9 +4228,7 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 						 !param.type_specifier_node().array_dimensions().empty()))) {
 					reclassified = makeValueArgForSyntax(syntax_node, arg, param);
 				} else if (param.kind() == TemplateParameterKind::Template) {
-					const StringHandle template_name = arg.is_template_template_arg && arg.template_name_handle.isValid()
-						? arg.template_name_handle
-						: arg_name;
+					const StringHandle template_name = templateArgSpelling(syntax_node, arg, arg_name);
 					reclassified = makeTemplateTemplateArgForName(template_name);
 				}
 				if (reclassified.has_value()) {
@@ -4441,9 +4261,7 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 					 !param.type_specifier_node().array_dimensions().empty()))) {
 			reclassified = makeValueArgForSyntax(syntax_node, arg, param);
 		} else if (param.kind() == TemplateParameterKind::Template) {
-			const StringHandle template_name = arg.is_template_template_arg && arg.template_name_handle.isValid()
-				? arg.template_name_handle
-				: arg_name;
+			const StringHandle template_name = templateArgSpelling(syntax_node, arg, arg_name);
 			reclassified = makeTemplateTemplateArgForName(template_name);
 		}
 		if (reclassified.has_value()) {

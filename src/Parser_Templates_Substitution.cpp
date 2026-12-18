@@ -677,6 +677,12 @@ ASTNode Parser::substituteTemplateParametersWithState(
 			} else if (substitution.is_value_param) {
 				binding.kind = TemplateParameterKind::NonType;
 				binding.args.emplace_back(substitution.value, substitution.value_type);
+			} else if (substitution.is_template_template_param) {
+				binding.kind = TemplateParameterKind::Template;
+				TemplateTypeArg template_arg =
+					TemplateTypeArg::makeTemplate(substitution.concrete_template_name);
+				template_arg.template_decl_id = substitution.concrete_template_decl_id;
+				binding.args.push_back(std::move(template_arg));
 			} else {
 				binding.kind = TemplateParameterKind::Template;
 			}

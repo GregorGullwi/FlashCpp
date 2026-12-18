@@ -615,9 +615,12 @@ struct TemplateTypeArg {
 			  // dependent_name only contributes when the arg is still dependent.
 			  (!is_dependent || dependent_name == other.dependent_name) &&
 			  (!is_value || valueIdentity() == other.valueIdentity()) &&
-			  is_template_template_arg == other.is_template_template_arg &&
-			  (!is_template_template_arg || template_name_handle == other.template_name_handle)))
+			  is_template_template_arg == other.is_template_template_arg))
 			return false;
+		if (is_template_template_arg && (template_name_handle != other.template_name_handle ||
+			(template_decl_id && other.template_decl_id && template_decl_id != other.template_decl_id))) {
+			return false;
+		}
 
 		// Compare function_signature to distinguish e.g. int(*)(int) from int(*)(double)
 		const FunctionSignature* signature = functionSignatureOrNull();

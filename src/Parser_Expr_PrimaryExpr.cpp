@@ -4502,6 +4502,7 @@ Parser::AliasTemplateMaterializationResult Parser::materializePrimaryTemplateOwn
 									   substitution.concrete_template_name.isValid()) {
 								substitution_arg = TemplateTypeArg::makeTemplate(
 									substitution.concrete_template_name);
+								substitution_arg.template_decl_id = substitution.concrete_template_decl_id;
 							} else if (substitution.is_value_param) {
 								if (substitution.typed_value_identity.has_value()) {
 									substitution_arg = TemplateTypeArg::makeValueIdentity(
