@@ -401,15 +401,23 @@ FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& 
 	context.legacy_friend_declaration_rewrite_segment_start_ = context.legacy_friend_declaration_rewrites_.size();
 	context.legacy_variable_declaration_rewrite_segment_start_ = context.legacy_variable_declaration_rewrites_.size();
 	context.legacy_type_specifier_rewrite_segment_start_ = context.legacy_type_specifier_rewrites_.size();
+	size_t codegen_ready_type_count = 0;
+	size_t normalized_pointer_journal_count = 0;
+	size_t pending_receiver_call_annotation_count = 0;
 	size_t expression_slot_journal_count = 0;
 	size_t previous_expression_slot_journal_segment_start = 0;
 	if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
+		codegen_ready_type_count = sema->codegenReadyTypeCount();
+		normalized_pointer_journal_count = sema->normalizedPointerJournalMark();
+		pending_receiver_call_annotation_count = sema->pendingReceiverCallAnnotationCount();
 		expression_slot_journal_count = sema->expressionSlotJournalMark();
 		previous_expression_slot_journal_segment_start = sema->beginExpressionSlotJournalSegment();
 	}
 	return FrontendPublicationJournalMark{context_depth, namespace_depth, legacy_type_registry_depth, template_registry_depth,
 		lazy_member_registry_depth, context.scope_records_.size(),
-		context.semanticExpressionResults().mark(), expression_slot_journal_count, previous_expression_slot_journal_segment_start,
+		context.semanticExpressionResults().mark(),
+		codegen_ready_type_count, normalized_pointer_journal_count, pending_receiver_call_annotation_count,
+		expression_slot_journal_count, previous_expression_slot_journal_segment_start,
 		context.nrvoFacts().mark(), context.nrvoExitExprIds().size(),
 		context.newExpressionInitializerLeaves().size(),
 		context.newExpressionInitializerArguments().size(), gChunkedAnyStorage.size(), context.legacy_qualified_identifier_rewrites_.size(),
@@ -467,11 +475,13 @@ void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicat
 	commitLegacyTypeRegistryJournal(mark.legacy_type_registry_depth);
 	commitTemplateRegistryJournal(mark.template_registry_depth);
 	commitLazyMemberRegistryJournal(mark.lazy_member_registry_depth);
+	parser.commitParserPublicationDeferredFrontRoots(mark.parser_publication_handle, context.publication_transaction_depth_ == 1);
 	parser.discardParserCursor(mark.parser_publication_handle);
 	--context.publication_transaction_depth_;
 	if (context.publication_transaction_depth_ == 0) {
 		if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
 			sema->clearExpressionSlotJournal();
+			sema->clearNormalizedPointerJournal();
 		}
 		context.legacy_qualified_identifier_rewrites_.clear();
 		context.legacy_qualified_identifier_rewrite_segment_start_ = 0;
@@ -556,6 +566,8 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 	// before the arena reuses them for unrelated later publications.
 	if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
 		sema->invalidatePublishedResultsAfter(semantic_mark);
+		sema->rollbackCodegenReadyTypesTo(mark.codegen_ready_type_count);
+		sema->rollbackPendingReceiverCallAnnotationsTo(mark.pending_receiver_call_annotation_count);
 		// Restore each syntax handle to the ExprId it held before this journal
 		// segment. Handles minted by a discarded probe stop resolving to the
 		// records that rollback just truncated.
@@ -743,12 +755,16 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 	}
 	context.legacy_type_specifier_rewrites_.resize(mark.legacy_type_specifier_rewrite_count);
 	gChunkedAnyStorage.truncateTo(mark.legacy_ast_node_count);
+	if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
+		sema->rollbackNormalizedPointerJournal(mark.normalized_pointer_journal_count);
+	}
 	parser.restoreParserCursor(mark.parser_publication_handle);
 	parser.discardParserCursor(mark.parser_publication_handle);
 	--context.publication_transaction_depth_;
 	if (context.publication_transaction_depth_ == 0) {
 		if (SemanticAnalysis* sema = context.semanticAnalysis(); sema != nullptr) {
 			sema->restoreExpressionSlotJournalSegment(0);
+			sema->clearNormalizedPointerJournal();
 		}
 		context.legacy_qualified_identifier_rewrite_segment_start_ = 0;
 		context.legacy_outer_template_binding_rewrite_segment_start_ = 0;

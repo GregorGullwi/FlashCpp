@@ -838,6 +838,26 @@ void Parser::validateParserPublicationCheckpoint(std::size_t handle) const {
 	}
 }
 
+void Parser::commitParserPublicationDeferredFrontRoots(std::size_t handle, bool outermost) {
+	validateParserPublicationCheckpoint(handle);
+	FrontendPublicationCheckpoint& checkpoint = frontend_publication_checkpoints_.back();
+	if (checkpoint.deferred_front_roots.empty()) {
+		return;
+	}
+	if (!outermost) {
+		FrontendPublicationCheckpoint& parent = frontend_publication_checkpoints_[frontend_publication_checkpoints_.size() - 2];
+		parent.deferred_front_roots.insert(parent.deferred_front_roots.end(), checkpoint.deferred_front_roots.begin(), checkpoint.deferred_front_roots.end());
+		checkpoint.deferred_front_roots.clear();
+		return;
+	}
+	assertTopLevelNodeTrackingSynchronized();
+	for (const ASTNode& root : checkpoint.deferred_front_roots) {
+		ast_nodes_.insert(ast_nodes_.begin(), root);
+		ast_node_is_instantiated_.insert(ast_node_is_instantiated_.begin(), 1);
+	}
+	checkpoint.deferred_front_roots.clear();
+}
+
 void Parser::validateParserPublicationContexts(std::size_t handle, bool rollback) const {
 	validateParserPublicationCheckpoint(handle);
 	const FrontendPublicationCheckpoint& checkpoint = frontend_publication_checkpoints_.back();
@@ -952,6 +972,14 @@ void Parser::rollbackParserPublication(std::size_t handle) {
 	validateParserPublicationRollback(handle);
 	FrontendPublicationCheckpoint& checkpoint = frontend_publication_checkpoints_.back();
 	const SavedToken& saved = *saved_tokens_[handle];
+	for (const ASTNode& deferred_root : checkpoint.deferred_front_roots) {
+		if (const void* key = deferred_root.raw_pointer()) {
+			if (instantiated_node_keys_.erase(key) != 1) {
+				throw InternalError("Parser: deferred front root publication key disappeared before rollback");
+			}
+		}
+	}
+	checkpoint.deferred_front_roots.clear();
 	pending_semantic_roots_.insert(pending_semantic_roots_.begin(), checkpoint.drained_pending_roots.begin(), checkpoint.drained_pending_roots.end());
 	while (pending_semantic_roots_.size() > saved.pending_semantic_roots_size_) {
 		pending_semantic_roots_.pop_back();

@@ -3581,8 +3581,8 @@ void SemanticAnalysis::normalizeInstantiatedLambdaBody(LambdaInfo& lambda_info) 
 			if (!isPlaceholderAutoType(lambda_info.return_type_index.category())) {
 				return;
 			}
-		} else {
-			normalized_ast_nodes_.insert(non_generic_body_key);
+		} else if (normalized_ast_nodes_.insert(non_generic_body_key).second) {
+			recordNormalizedPointerInsert(0, non_generic_body_key);
 		}
 	}
 
@@ -3684,7 +3684,10 @@ void SemanticAnalysis::normalizeInstantiatedLambdaBody(LambdaInfo& lambda_info) 
 		lambda_owner_token.file_index(), lambda_owner_token.line(), lambda_owner_token.column(),
 		lambda_info.return_type_index.index()}, lambda_return_shape);
 	if (lambda_info.is_generic) {
-		normalized_ast_nodes_.insert(lambda_info.lambda_body.raw_pointer());
+		if (const void* lambda_body_key = lambda_info.lambda_body.raw_pointer();
+			normalized_ast_nodes_.insert(lambda_body_key).second) {
+			recordNormalizedPointerInsert(0, lambda_body_key);
+		}
 	}
 	lambda_info.normalized_deduced_auto_types_generation = lambda_info.deduced_auto_types_generation;
 }
@@ -4738,7 +4741,10 @@ void SemanticAnalysis::normalizeTopLevelNode(const ASTNode& node) {
 			phase == AstOwnershipPhase::ParserDeferredBody;
 	}
 	if (!parser_owned_root) {
-		normalized_root_nodes_.insert(node.raw_pointer());
+		const void* root_key = node.raw_pointer();
+		if (normalized_root_nodes_.insert(root_key).second) {
+			recordNormalizedPointerInsert(2, root_key);
+		}
 	}
 	// Template declarations, forward declarations, typedefs, using directives,
 	// enums, concepts - no semantic normalization needed in Phase 1
@@ -5301,9 +5307,11 @@ void SemanticAnalysis::normalizeFunctionDeclaration(const FunctionDeclarationNod
 	// Hidden friends can also be queued as top-level declarations. Normalize each
 	// concrete body at most once so the enclosing-struct walk can own it without
 	// later duplicating sema work from the queued top-level copy.
-	if (!normalized_bodies_.insert(static_cast<const void*>(&(*def))).second) {
+	const void* body_key = static_cast<const void*>(&(*def));
+	if (!normalized_bodies_.insert(body_key).second) {
 		return;
 	}
+	recordNormalizedPointerInsert(1, body_key);
 
 	SemanticContext ctx;
 	const NamespaceHandle saved_definition_namespace = current_definition_namespace_;
@@ -5391,9 +5399,11 @@ void SemanticAnalysis::normalizeConstructorDeclaration(const ConstructorDeclarat
 	if (ctor.struct_name().view().find(kTemplatePatternStructMarker) != std::string_view::npos)
 		return;
 
-	if (!normalized_bodies_.insert(static_cast<const void*>(&(*def))).second) {
+	const void* body_key = static_cast<const void*>(&(*def));
+	if (!normalized_bodies_.insert(body_key).second) {
 		return;
 	}
+	recordNormalizedPointerInsert(1, body_key);
 
 	SemanticContext ctx;
 
@@ -5567,9 +5577,11 @@ void SemanticAnalysis::normalizeDestructorDeclaration(const DestructorDeclaratio
 	if (!def.has_value())
 		return;
 
-	if (!normalized_bodies_.insert(static_cast<const void*>(&(*def))).second) {
+	const void* body_key = static_cast<const void*>(&(*def));
+	if (!normalized_bodies_.insert(body_key).second) {
 		return;
 	}
+	recordNormalizedPointerInsert(1, body_key);
 
 	SemanticContext ctx;
 
@@ -5749,7 +5761,10 @@ void SemanticAnalysis::normalizeStructDeclaration(const StructDeclarationNode& d
 	}
 
 	decl.markSemaNormalized();
-	normalized_root_nodes_.insert(static_cast<const void*>(&decl));
+	if (const void* decl_key = static_cast<const void*>(&decl);
+		normalized_root_nodes_.insert(decl_key).second) {
+		recordNormalizedPointerInsert(2, decl_key);
+	}
 	if (!struct_type_info || !struct_type_info->getStructInfo()) {
 		return;
 	}
@@ -7545,7 +7560,9 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 		}, expr);
 
 		const void* key = static_cast<const void*>(&expr);
-		normalized_ast_nodes_.insert(key);
+		if (normalized_ast_nodes_.insert(key).second) {
+			recordNormalizedPointerInsert(0, key);
+		}
 		auto existing_slot = getSlot(node);
 		if (!existing_slot.has_value() || !existing_slot->has_type()) {
 			if (const CanonicalTypeId inferred_type_id = inferExpressionType(node)) {
@@ -8135,6 +8152,55 @@ std::optional<SemanticSlot> SemanticAnalysis::getSlot(const ASTNode& node) const
 		return std::nullopt;
 	}
 	return getSlotBySyntaxHandle(static_cast<const void*>(&node.as<ExpressionNode>()));
+}
+
+void SemanticAnalysis::rollbackCodegenReadyTypesTo(size_t count) {
+	while (codegen_ready_types_.size() > count) {
+		const StructTypeInfo* removed = codegen_ready_types_.back();
+		codegen_ready_types_.pop_back();
+		codegen_ready_type_keys_.erase(removed);
+	}
+}
+
+void SemanticAnalysis::recordNormalizedPointerInsert(uint8_t set_kind, const void* key) {
+	FrontendContext* context = FrontendContext::active();
+	if (context == nullptr || !context->hasOpenPublicationTransaction()) {
+		return;
+	}
+	normalized_pointer_journal_.push_back({set_kind, key});
+}
+
+void SemanticAnalysis::rollbackNormalizedPointerJournal(size_t mark) {
+	while (normalized_pointer_journal_.size() > mark) {
+		const NormalizedPointerJournalEntry entry = normalized_pointer_journal_.back();
+		normalized_pointer_journal_.pop_back();
+		if (entry.key != nullptr && gChunkedAnyStorage.containsAddress(entry.key)) {
+			continue;
+		}
+		switch (entry.set_kind) {
+			case 0:
+				normalized_ast_nodes_.erase(entry.key);
+				break;
+			case 1:
+				normalized_bodies_.erase(entry.key);
+				break;
+			case 2:
+				normalized_root_nodes_.erase(entry.key);
+				break;
+			default:
+				throw InternalError("SemanticAnalysis: invalid normalized pointer journal set kind");
+		}
+	}
+}
+
+void SemanticAnalysis::clearNormalizedPointerJournal() {
+	normalized_pointer_journal_.clear();
+}
+
+void SemanticAnalysis::rollbackPendingReceiverCallAnnotationsTo(size_t count) {
+	if (pending_receiver_call_annotations_.size() > count) {
+		pending_receiver_call_annotations_.resize(count);
+	}
 }
 
 size_t SemanticAnalysis::expressionSlotJournalMark() const {
@@ -17883,10 +17949,12 @@ static const StructMemberFunction* registerInstantiatedOperatorTemplateOverload(
 	return &member;
 }
 
-struct InstantiatedBinaryOperatorTemplateMatch {
-	ASTNode instantiated;
+struct OperatorTemplateOwnerCandidate {
+	StringHandle struct_name;
+	StringHandle owner_name;
 	TypeIndex owner_type_index;
-	AccessSpecifier access;
+	AccessSpecifier access = AccessSpecifier::Public;
+	std::optional<ASTNode> direct_instantiation;
 };
 
 OperatorOverloadResult SemanticAnalysis::tryResolveBinaryOperatorTemplateOverload(
@@ -17902,69 +17970,102 @@ OperatorOverloadResult SemanticAnalysis::tryResolveBinaryOperatorTemplateOverloa
 	const std::optional<TypeSpecifierNode> receiver_arg_type = getOverloadResolutionArgType(bin_op.get_lhs());
 	const bool receiver_is_const = receiver_arg_type.has_value() && receiver_arg_type->is_const();
 	const std::optional<ValueCategory> receiver_category = inferExpressionValueCategory(bin_op.get_lhs());
-	std::vector<InstantiatedBinaryOperatorTemplateMatch> matches;
+	FrontendContext* const context = frontendContext();
+	// A const receiver can reject the selected non-const operator template after
+	// the parser has produced its instantiation. Only that path needs an outer
+	// rollback boundary; other receivers commit the selected instantiation through
+	// the parser's own candidate probe.
+	const bool use_scratch_probe = receiver_is_const && context != nullptr && isParserAttached();
+	std::vector<OperatorTemplateOwnerCandidate> matches;
 	bool template_ambiguous = false;
 	bool const_receiver_mismatch = false;
-	visitStructHierarchyDepthFirst(left_struct_info, [&](const StructTypeInfo& current) {
-		bool has_local_template = false;
-		AccessSpecifier local_access = AccessSpecifier::Public;
-		for (const StructMemberFunction& member : current.member_functions) {
-			if (member.operator_kind == op_kind && member.function_decl.is<TemplateFunctionDeclarationNode>()) {
-				has_local_template = true;
-				local_access = member.access;
-				break;
+	auto probe_candidates = [&]() {
+		visitStructHierarchyDepthFirst(left_struct_info, [&](const StructTypeInfo& current) {
+			bool has_local_template = false;
+			AccessSpecifier local_access = AccessSpecifier::Public;
+			for (const StructMemberFunction& member : current.member_functions) {
+				if (member.operator_kind == op_kind && member.function_decl.is<TemplateFunctionDeclarationNode>()) {
+					has_local_template = true;
+					local_access = member.access;
+					break;
+				}
 			}
-		}
-		if (!has_local_template)
-			return true;
-		bool owner_ambiguous = false;
-		const std::optional<ASTNode> instantiated = parser_->try_instantiate_member_function_template(
-			StringTable::getStringView(current.name), op_name, template_arg_types, receiver_category, &owner_ambiguous);
-		if (owner_ambiguous) {
-			template_ambiguous = true;
+			if (!has_local_template) {
+				return true;
+			}
+			bool owner_ambiguous = false;
+			const std::optional<ASTNode> instantiated = parser_->try_instantiate_member_function_template(
+				StringTable::getStringView(current.name), op_name, template_arg_types, receiver_category, &owner_ambiguous);
+			if (owner_ambiguous) {
+				template_ambiguous = true;
+				return false;
+			}
+			if (!instantiated.has_value() || !instantiated->is<FunctionDeclarationNode>()) {
+				return false;
+			}
+			const FunctionDeclarationNode& function = instantiated->as<FunctionDeclarationNode>();
+			if (receiver_is_const && !function.is_const_member_function()) {
+				const_receiver_mismatch = true;
+				return false;
+			}
+			StringHandle owner_name = StringTable::getOrInternStringHandle(function.parent_struct_name());
+			if (!owner_name.isValid()) {
+				owner_name = current.name;
+			}
+			TypeIndex owner_type_index = current.own_type_index_.value_or(TypeIndex{});
+			if (!owner_type_index.is_valid()) {
+				if (const TypeInfo* owner_info = findTypeByName(owner_name)) {
+					owner_type_index = owner_info->registeredTypeIndex().withCategory(TypeCategory::Struct);
+				}
+			}
+			if (owner_type_index.is_valid()) {
+				OperatorTemplateOwnerCandidate candidate{current.name, owner_name, owner_type_index, local_access, *instantiated};
+				matches.push_back(std::move(candidate));
+			}
 			return false;
+		});
+	};
+	if (use_scratch_probe) {
+		// Probe const-receiver operator templates under one outer boundary so a
+		// rejected non-const selection and its diagnostic-free instantiation roll
+		// back; a selected const operator commits together with this transaction.
+		Parser::ScopedParserCheckpointDeferral checkpoint_deferral(parser());
+		FrontendScratchTransaction transaction = context->beginScratchTransaction();
+		Parser::ScopedParserCheckpointSuppression checkpoint_suppression(parser());
+		probe_candidates();
+		const bool selected = !template_ambiguous && matches.size() == 1;
+		checkpoint_suppression.suppress();
+		if (selected) {
+			transaction.commit();
+		} else {
+			transaction.rollback();
 		}
-		if (!instantiated.has_value() || !instantiated->is<FunctionDeclarationNode>())
-			return false;
-		const FunctionDeclarationNode& function = instantiated->as<FunctionDeclarationNode>();
-		if (receiver_is_const && !function.is_const_member_function()) {
-			const_receiver_mismatch = true;
-			return false;
-		}
-		StringHandle owner_name = StringTable::getOrInternStringHandle(function.parent_struct_name());
-		if (!owner_name.isValid())
-			owner_name = current.name;
-		TypeIndex owner_type_index = current.own_type_index_.value_or(TypeIndex{});
-		if (!owner_type_index.is_valid()) {
-			if (const TypeInfo* owner_info = findTypeByName(owner_name))
-				owner_type_index = owner_info->registeredTypeIndex().withCategory(TypeCategory::Struct);
-		}
-		if (owner_type_index.is_valid())
-			matches.push_back({*instantiated, owner_type_index, local_access});
-		return false;
-	});
-
-	if (template_ambiguous || matches.size() > 1)
+	} else {
+		probe_candidates();
+	}
+	if (template_ambiguous || matches.size() > 1) {
 		return OperatorOverloadResult::ambiguous();
+	}
 	if (matches.empty() && const_receiver_mismatch) {
 		StringBuilder message_builder;
 		message_builder.append("member template operator").append(bin_op.op()).append(" cannot be called through a const receiver");
 		const std::string_view message = message_builder.commit();
 		throw makeStructuredCompileError(
-			context_.diagnostics(),
-			DiagnosticId::NonConstCallThroughConstReceiver,
-			DiagnosticSeverity::Error,
-			SourceLocation::fromToken(bin_op.get_token()),
-			message,
-			{});
+			context_.diagnostics(), DiagnosticId::NonConstCallThroughConstReceiver, DiagnosticSeverity::Error,
+			SourceLocation::fromToken(bin_op.get_token()), message, {});
 	}
-	if (matches.empty())
+	if (matches.empty()) {
 		return OperatorOverloadResult::no_overload();
-
-	const InstantiatedBinaryOperatorTemplateMatch& match = matches.front();
-	const StructMemberFunction* member = registerInstantiatedOperatorTemplateOverload(match.owner_type_index, op_kind, match.instantiated, match.access);
-	if (member == nullptr)
+	}
+	const OperatorTemplateOwnerCandidate& match = matches.front();
+	if (!match.direct_instantiation.has_value() || !match.direct_instantiation->is<FunctionDeclarationNode>()) {
 		return OperatorOverloadResult::no_overload();
+	}
+	const StructMemberFunction* member = registerInstantiatedOperatorTemplateOverload(
+		match.owner_type_index, op_kind, *match.direct_instantiation, match.access);
+	if (member == nullptr) {
+		return OperatorOverloadResult::no_overload();
+	}
 	return OperatorOverloadResult(member, TypeId{}, match.owner_type_index);
 }
 
@@ -18306,20 +18407,48 @@ void SemanticAnalysis::tryResolveSubscriptOperator(const ArraySubscriptNode& sub
 		std::string_view struct_name = StringTable::getStringView(struct_info->name);
 		bool template_ambiguous = false;
 		const std::optional<ValueCategory> receiver_category = inferExpressionValueCategory(subscript_node.array_expr());
-		const std::optional<ASTNode> instantiated = parser().try_instantiate_member_function_template(
-			struct_name, "operator[]"sv, template_arg_types, receiver_category, &template_ambiguous);
-		if (instantiated.has_value() && instantiated->is<FunctionDeclarationNode>()) {
-			const FunctionDeclarationNode& function = instantiated->as<FunctionDeclarationNode>();
-			if (receiver_is_const && !function.is_const_member_function()) {
-				throw makeStructuredCompileError(
-					context_.diagnostics(),
-					DiagnosticId::NonConstCallThroughConstReceiver,
-					DiagnosticSeverity::Error,
-					SourceLocation::fromToken(subscript_node.bracket_token()),
-					"member template operator[] cannot be called through a const receiver",
-					{});
+		std::optional<ASTNode> instantiated;
+		bool selected_const_mismatch = false;
+		FrontendContext* const context = frontendContext();
+		if (context != nullptr && isParserAttached()) {
+			// A selected operator[] template commits its body with the enclosing
+			// boundary; rejected candidates, ambiguous probes, and const-receiver
+			// errors roll back before the diagnostic is reported.
+			Parser::ScopedParserCheckpointDeferral checkpoint_deferral(parser());
+			FrontendScratchTransaction transaction = context->beginScratchTransaction();
+			Parser::ScopedParserCheckpointSuppression checkpoint_suppression(parser());
+			instantiated = parser().try_instantiate_member_function_template(
+				struct_name, "operator[]"sv, template_arg_types, receiver_category, &template_ambiguous);
+			const bool selected_valid = instantiated.has_value() && instantiated->is<FunctionDeclarationNode>();
+			if (selected_valid) {
+				const FunctionDeclarationNode& function = instantiated->as<FunctionDeclarationNode>();
+				selected_const_mismatch = receiver_is_const && !function.is_const_member_function();
 			}
-			best_match = &function;
+			checkpoint_suppression.suppress();
+			if (selected_valid && !selected_const_mismatch) {
+				transaction.commit();
+			} else {
+				transaction.rollback();
+			}
+		} else {
+			instantiated = parser().try_instantiate_member_function_template(
+				struct_name, "operator[]"sv, template_arg_types, receiver_category, &template_ambiguous);
+			if (instantiated.has_value() && instantiated->is<FunctionDeclarationNode>()) {
+				const FunctionDeclarationNode& function = instantiated->as<FunctionDeclarationNode>();
+				selected_const_mismatch = receiver_is_const && !function.is_const_member_function();
+			}
+		}
+		if (selected_const_mismatch) {
+			throw makeStructuredCompileError(
+				context_.diagnostics(),
+				DiagnosticId::NonConstCallThroughConstReceiver,
+				DiagnosticSeverity::Error,
+				SourceLocation::fromToken(subscript_node.bracket_token()),
+				"member template operator[] cannot be called through a const receiver",
+				{});
+		}
+		if (instantiated.has_value() && instantiated->is<FunctionDeclarationNode>()) {
+			best_match = &instantiated->as<FunctionDeclarationNode>();
 		} else if (template_ambiguous) {
 			explicitly_ambiguous = true;
 		}
