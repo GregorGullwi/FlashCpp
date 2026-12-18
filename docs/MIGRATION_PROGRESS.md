@@ -49,21 +49,28 @@ rewrites, in-place slot refreshes, binary-operation facts, and in-place
 `StructTypeInfo::member_functions` attachment snapshots. Speculative
 constant-expression probes issued by template substitution, the pending-root
 normalization they trigger, constructor-template candidate probes,
-member-template shape-selection probes, failed lazy member signature probes,
-committed lazy-member signature reuse, conversion-function candidate signature
-probes with selected-only materialization, and the explicit drains in
-function-call substitution are now enlisted in that transaction; the remaining
-speculative normalization paths are tracked in
+member-template candidate deduction and explicit-candidate probes,
+default-template-argument reparses, CTAD candidate attempts, semantic member
+operator selection, member-template shape-selection probes, failed lazy member
+signature probes, committed lazy-member signature reuse, conversion-function
+candidate signature probes with selected-only materialization, and the explicit
+drains in function-call substitution are now enlisted in that transaction; the
+remaining speculative normalization paths are tracked in
 [known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
+`test_member_template_candidate_probe_rollback_ret42.cpp`,
 `test_conversion_template_probe_rollback_ret42.cpp`,
 `test_lazy_member_materialization_rollback_ret42.cpp`, and
 `test_conversion_template_member_pointer_identity_ret42.cpp` guard the
-mixed-width, record, member-pointer, template and declaration-order behavior,
-while `test_conversion_template_unresolved_member_pointer_owner_e1704.cpp` pins
+mixed-width, record, template-owner, member-pointer, repeated-probe and
+declaration-order behavior, while
+`test_conversion_template_unresolved_member_pointer_owner_e1704.cpp` pins
 clean rejection of unresolved member-pointer owners. `FrontendContextTests` pin
-probe rollback counts, selected signature reuse, `Definition` body
-materialization, non-template preference and no-template paths, lazy-member
-signature-cache/registry rollback, and transaction-safe registry clearing.
+probe rollback counts for rejected deduced/explicit member-template candidates
+and failed non-type/`typename` default-argument reparses, selected signature
+reuse, `Definition` body materialization, non-template preference and
+no-template paths, lazy-member signature-cache/registry rollback, deferred front
+root insertion, semantic codegen-ready/normalization-marker rollback, and
+transaction-safe registry clearing.
 Throw operands publish their canonical type before lowering.
 
 IR lowering no longer resolves name-based global lvalue metadata for reference
@@ -745,18 +752,27 @@ These seed adjacent slices; the authoritative inventory is
   pointers without leaving popped virtual members referenced. The `decltype`
   default-argument reparse and template-substitution speculative constant-expression
   probes, including the pending-root normalization those probes trigger,
-  constructor-template candidate and member-template shape probes, failed lazy
-  member signature probes, and explicit drains in function-call substitution are
-  integrated with frontend scratch transactions. Conversion-function signature
-  probes run every candidate in a rolled-back scratch transaction and commit only
-  the selected signature or body. Committed
+  constructor-template candidate and member-template shape probes, member-template
+  deduced/explicit candidate deduction, default-template-argument reparses, CTAD
+  deduction-guide/constructor attempts, semantic member operator selection,
+  failed lazy member signature probes, and explicit drains in function-call
+  substitution are integrated with frontend scratch transactions. Conversion-function
+  signature probes run every candidate in a rolled-back scratch transaction and commit only
+  the selected signature or body; member-template and CTAD candidate probes replay
+  only the selected candidate's materialization, while hard-use `typename` and
+  non-type defaults keep their standard-required instantiation effects committed.
+  Committed
   `tryMaterializeLazyCallTarget`/`tryMaterializeLazyReceiverMemberTarget`
   materialization is covered when reached under an enclosing scratch transaction:
   rollback restores the lazy-member registry, ODR-use marks, cached signatures,
   the template-registry instantiation cache and outer-binding map, parsed bodies,
   pending roots, member attachments, vtable state, semantic results, and
-  diagnostics. Member-template candidate deduction/default-argument phases,
-  canonical-shape probes, and EH/throw-catch paths remain outside. The
+  diagnostics. Deferred front root insertions, semantic codegen-ready class
+  entities, discarded-node normalization markers, and pending receiver-call
+  annotations are journaled with the transaction. Canonical-shape probes,
+  substitution/partial-specialization and
+  overload-resolution/SFINAE probes outside the constexpr path, and EH/throw-catch
+  paths remain outside. The
   process-global `gLazyMemberResolver` cache; the remaining `gTemplateRegistry`
   maps (`templates_`, `template_parameters_`, `specializations_`,
   `specialization_patterns_`, `class_template_specialization_patterns_`,

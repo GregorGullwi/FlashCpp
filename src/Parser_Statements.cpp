@@ -3026,19 +3026,42 @@ bool Parser::try_apply_deduction_guides(TypeSpecifierNode& type_specifier, const
 		argument_types.push_back(*arg_type_opt);
 	}
 
+	auto attempt_ctad_candidate = [&](auto&& attempt) -> bool {
+		FrontendContext* context = frontendContext();
+		if (context == nullptr) {
+			return attempt();
+		}
+		ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+		FrontendScratchTransaction transaction = context->beginScratchTransaction();
+		ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+		const uint64_t required_before = required_default_arg_publication_count_;
+		const bool success = attempt();
+		const bool required_effects = required_default_arg_publication_count_ != required_before;
+		checkpoint_suppression.suppress();
+		if (success || required_effects) {
+			transaction.commit();
+		} else {
+			transaction.rollback();
+		}
+		return success;
+	};
+
 	// Try explicit deduction guides first
 	auto guide_nodes = gTemplateRegistry.lookup_deduction_guides(class_name);
 	if (!guide_nodes.empty()) {
-		std::vector<TemplateTypeArg> deduced_args;
 		for (const auto& guide_node : guide_nodes) {
 			if (!guide_node.is<DeductionGuideNode>()) {
 				continue;
 			}
 			const auto& guide = guide_node.as<DeductionGuideNode>();
-			if (deduce_template_arguments_from_guide(guide, argument_types, deduced_args)) {
-				if (instantiate_deduced_template(class_name, deduced_args, type_specifier)) {
-					return true;
+			if (attempt_ctad_candidate([&]() {
+				std::vector<TemplateTypeArg> deduced_args;
+				if (!deduce_template_arguments_from_guide(guide, argument_types, deduced_args)) {
+					return false;
 				}
+				return instantiate_deduced_template(class_name, deduced_args, type_specifier);
+			})) {
+				return true;
 			}
 		}
 	}
@@ -3078,66 +3101,63 @@ bool Parser::try_apply_deduction_guides(TypeSpecifierNode& type_specifier, const
 		if (params.size() != argument_types.size())
 			continue;
 
-		// Use the shared deduction service for implicit CTAD constructor
-		// candidates.  It computes viability and template arguments only; class
-		// materialization remains below in instantiate_deduced_template after a
-		// candidate succeeds.
-		if (auto deduction_candidate = deduceTemplateCandidateViability(
-				template_params,
-				params,
-				argument_types,
-				NamespaceHandle{},
-				0)) {
-			if (instantiate_deduced_template(class_name, deduction_candidate->template_args, type_specifier)) {
-				return true;
+		if (attempt_ctad_candidate([&]() -> bool {
+			// Use the shared deduction service for implicit CTAD constructor
+			// candidates.  It computes viability and template arguments only; class
+			// materialization remains below in instantiate_deduced_template after a
+			// candidate succeeds.
+			if (auto deduction_candidate = deduceTemplateCandidateViability(template_params, params, argument_types, NamespaceHandle{}, 0)) {
+				if (instantiate_deduced_template(class_name, deduction_candidate->template_args, type_specifier)) {
+					return true;
+				}
 			}
-		}
 
-		// Try to deduce template arguments from constructor parameter types
-		std::vector<TemplateTypeArg> deduced_args(template_params.size());
-		std::vector<bool> deduced(template_params.size(), false);
-		bool match = true;
+			// Try to deduce template arguments from constructor parameter types
+			std::vector<TemplateTypeArg> deduced_args(template_params.size());
+			std::vector<bool> deduced(template_params.size(), false);
+			bool match = true;
 
-		for (size_t i = 0; i < params.size() && match; ++i) {
-			if (!params[i].is<DeclarationNode>()) {
-				match = false;
-				break;
+			for (size_t i = 0; i < params.size() && match; ++i) {
+				if (!params[i].is<DeclarationNode>()) {
+					match = false;
+					break;
+				}
+				const auto& param_decl = params[i].as<DeclarationNode>();
+				ASTNode param_type_node = param_decl.type_node();
+				if (!param_type_node.is<TypeSpecifierNode>()) {
+					match = false;
+					break;
+				}
+				const auto& param_type = param_type_node.as<TypeSpecifierNode>();
+				std::string_view param_type_name = param_type.token().value();
+
+				auto tparam_it = tparam_name_to_index.find(param_type_name);
+				if (tparam_it != tparam_name_to_index.end()) {
+					size_t idx = tparam_it->second;
+					deduced_args[idx] = TemplateTypeArg(argument_types[i]);
+					deduced[idx] = true;
+				}
 			}
-			const auto& param_decl = params[i].as<DeclarationNode>();
-			ASTNode param_type_node = param_decl.type_node();
-			if (!param_type_node.is<TypeSpecifierNode>()) {
-				match = false;
-				break;
+
+			if (!match) {
+				return false;
 			}
-			const auto& param_type = param_type_node.as<TypeSpecifierNode>();
-			std::string_view param_type_name = param_type.token().value();
 
-			auto tparam_it = tparam_name_to_index.find(param_type_name);
-			if (tparam_it != tparam_name_to_index.end()) {
-				size_t idx = tparam_it->second;
-				deduced_args[idx] = TemplateTypeArg(argument_types[i]);
-				deduced[idx] = true;
+			// Check all template type params were deduced
+			bool all_deduced = true;
+			for (size_t i = 0; i < template_params.size(); ++i) {
+				const TemplateParameterNode* tparam = tryGetTemplateParameterNode(template_params[i]);
+				if (tparam != nullptr && tparam_name_to_index.count(tparam->name()) > 0 && !deduced[i]) {
+					all_deduced = false;
+					break;
+				}
 			}
-		}
-
-		if (!match)
-			continue;
-
-		// Check all template type params were deduced
-		bool all_deduced = true;
-		for (size_t i = 0; i < template_params.size(); ++i) {
-			const TemplateParameterNode* tparam = tryGetTemplateParameterNode(template_params[i]);
-			if (tparam != nullptr &&
-				tparam_name_to_index.count(tparam->name()) > 0 &&
-				!deduced[i]) {
-				all_deduced = false;
-				break;
+			if (!all_deduced) {
+				return false;
 			}
-		}
-		if (!all_deduced)
-			continue;
 
-		if (instantiate_deduced_template(class_name, deduced_args, type_specifier)) {
+			return instantiate_deduced_template(class_name, deduced_args, type_specifier);
+		})) {
 			return true;
 		}
 	}

@@ -1047,102 +1047,6 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 			computeFunctionTemplateSpecificity(template_func)};
 	};
 
-	// Collect all viable candidates in registry order, then pick the most specific one.
-	// When multiple candidates have the same specificity, the first viable one wins
-	// (preserves the pre-partial-ordering behavior and avoids spurious ambiguity errors).
-	size_t best_idx = std::numeric_limits<size_t>::max();
-	int best_specificity = -1;
-	OverloadVector<CandidateResult, 4> viable;
-	viable.reserve(template_candidates.size());
-	for (size_t i = 0; i < template_candidates.size(); ++i) {
-		auto candidate = tryDeduceCandidate(template_candidates[i]);
-		if (!candidate.has_value()) {
-			continue;
-		}
-		candidate->overload_index = i;
-		const ReferenceQualifier candidate_ref_qualifier =
-			candidate->template_node->as<TemplateFunctionDeclarationNode>()
-				.function_decl_node()
-				.function_reference_qualifier();
-		const ReferenceQualifier best_ref_qualifier = best_idx == std::numeric_limits<size_t>::max()
-			? ReferenceQualifier::None
-			: viable[best_idx].template_node->as<TemplateFunctionDeclarationNode>()
-					.function_decl_node()
-					.function_reference_qualifier();
-		auto receiver_rank = [&](ReferenceQualifier qualifier) {
-			if (!receiver_value_category.has_value()) {
-				return 0;
-			}
-			return (*receiver_value_category == ValueCategory::LValue &&
-					qualifier == ReferenceQualifier::LValueReference) ||
-				(*receiver_value_category != ValueCategory::LValue &&
-					qualifier == ReferenceQualifier::RValueReference)
-				? 1
-				: 0;
-		};
-		const int candidate_receiver_rank = receiver_rank(candidate_ref_qualifier);
-		const int best_receiver_rank = receiver_rank(best_ref_qualifier);
-		candidate->receiver_rank = candidate_receiver_rank;
-		if (candidate->specificity > best_specificity ||
-			(candidate->specificity == best_specificity && candidate_receiver_rank > best_receiver_rank)) {
-			best_specificity = candidate->specificity;
-			best_idx = viable.size();
-		}
-		viable.push_back(std::move(*candidate));
-	}
-
-	if (best_idx == std::numeric_limits<size_t>::max()) {
-		return std::nullopt;
-	}
-
-	// Only a proven-satisfied constraint makes a candidate viable. An Unknown
-	// outcome with structurally dependent arguments belongs to a dependent call
-	// and is kept so the enclosing requires-expression can still see the
-	// declaration; it is not proof of satisfaction and cannot choose a body. A
-	// concrete Unknown outcome is an unproven constraint and was already dropped.
-	OverloadVector<CandidateResult, 4> proven;
-	proven.reserve(viable.size());
-	for (CandidateResult& candidate : viable) {
-		if (candidate.constraint_state == ConstraintSatisfaction::Satisfied) {
-			proven.push_back(std::move(candidate));
-		}
-	}
-	if (!proven.empty()) {
-		viable = std::move(proven);
-	} else if (viable.size() > 1) {
-		// Several unproven dependent candidates give no basis to pick one body.
-		return std::nullopt;
-	}
-	if (viable.empty()) {
-		return std::nullopt;
-	}
-	best_idx = 0;
-	best_specificity = viable[0].specificity;
-	for (size_t i = 1; i < viable.size(); ++i) {
-		if (viable[i].specificity > best_specificity ||
-			(viable[i].specificity == best_specificity && viable[i].receiver_rank > viable[best_idx].receiver_rank)) {
-			best_idx = i;
-			best_specificity = viable[i].specificity;
-		}
-	}
-
-	// Shape-only overload resolution cannot see constraints, so its ambiguity
-	// signal is resolved here by constraint subsumption before a body is chosen.
-	auto rankConstrainedTie = [&](bool& ambiguous) -> std::optional<size_t> {
-		std::vector<size_t> top_indices;
-		std::vector<const TemplateFunctionDeclarationNode*> declarations;
-		for (size_t i = 0; i < viable.size(); ++i) {
-			if (viable[i].specificity != viable[best_idx].specificity ||
-				viable[i].receiver_rank != viable[best_idx].receiver_rank) {
-				continue;
-			}
-			top_indices.push_back(i);
-			declarations.push_back(&viable[i].template_node->as<TemplateFunctionDeclarationNode>());
-		}
-		const std::optional<size_t> ranked = rankConstrainedTemplateDeclarations(declarations, ambiguous);
-		return ranked.has_value() ? std::optional<size_t>(top_indices[*ranked]) : std::nullopt;
-	};
-
 	auto concretize_shape_params =
 		[&](
 			FunctionDeclarationNode& function_decl,
@@ -1234,126 +1138,261 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template(std::str
 		return infos;
 	};
 
-	if (viable.size() > 1) {
-		auto select_shape_overload = [&]() -> bool {
-			TemplateAstNodeVector shape_overloads;
-			TemplateVector<size_t, 4> shape_candidate_indices;
-			shape_overloads.reserve(viable.size());
-			shape_candidate_indices.reserve(viable.size());
-			for (size_t i = 0; i < viable.size(); ++i) {
-				const CandidateResult& candidate = viable[i];
-				StringHandle shape_key_qualified_name = candidate.lookup_name;
-				if (template_candidates.size() > 1) {
-					StringBuilder discriminated_sb;
-					discriminated_sb.append(candidate.lookup_name.view())
-						.append("$ol")
-						.append(static_cast<uint64_t>(candidate.overload_index));
-					shape_key_qualified_name = StringTable::getOrInternStringHandle(discriminated_sb);
+	bool shape_ambiguous = false;
+	auto select_best_candidate = [&]() -> std::optional<CandidateResult> {
+		// Collect all viable candidates in registry order, then pick the most specific one.
+		// When multiple candidates have the same specificity, the first viable one wins
+		// (preserves the pre-partial-ordering behavior and avoids spurious ambiguity errors).
+		size_t best_idx = std::numeric_limits<size_t>::max();
+		int best_specificity = -1;
+		OverloadVector<CandidateResult, 4> viable;
+		viable.reserve(template_candidates.size());
+		for (size_t i = 0; i < template_candidates.size(); ++i) {
+			auto candidate = tryDeduceCandidate(template_candidates[i]);
+			if (!candidate.has_value()) {
+				continue;
+			}
+			candidate->overload_index = i;
+			const ReferenceQualifier candidate_ref_qualifier =
+				candidate->template_node->as<TemplateFunctionDeclarationNode>()
+					.function_decl_node()
+					.function_reference_qualifier();
+			const ReferenceQualifier best_ref_qualifier = best_idx == std::numeric_limits<size_t>::max()
+				? ReferenceQualifier::None
+				: viable[best_idx].template_node->as<TemplateFunctionDeclarationNode>()
+						.function_decl_node()
+						.function_reference_qualifier();
+			auto receiver_rank = [&](ReferenceQualifier qualifier) {
+				if (!receiver_value_category.has_value()) {
+					return 0;
 				}
-				auto shape_key = FlashCpp::makeInstantiationKey(shape_key_qualified_name, candidate.template_args);
-				if (auto existing_inst = gTemplateRegistry.getInstantiation(shape_key);
-					existing_inst.has_value() && existing_inst->is<FunctionDeclarationNode>()) {
-					concretize_shape_params(
-						existing_inst->as<FunctionDeclarationNode>(),
-						*candidate.template_node,
-						candidate.lookup_name,
-						candidate.template_args);
-					shape_overloads.push_back(*existing_inst);
-					shape_candidate_indices.push_back(i);
+				return (*receiver_value_category == ValueCategory::LValue &&
+						qualifier == ReferenceQualifier::LValueReference) ||
+					(*receiver_value_category != ValueCategory::LValue &&
+						qualifier == ReferenceQualifier::RValueReference)
+					? 1
+					: 0;
+			};
+			const int candidate_receiver_rank = receiver_rank(candidate_ref_qualifier);
+			const int best_receiver_rank = receiver_rank(best_ref_qualifier);
+			candidate->receiver_rank = candidate_receiver_rank;
+			if (candidate->specificity > best_specificity ||
+				(candidate->specificity == best_specificity && candidate_receiver_rank > best_receiver_rank)) {
+				best_specificity = candidate->specificity;
+				best_idx = viable.size();
+			}
+			viable.push_back(std::move(*candidate));
+		}
+
+		if (best_idx == std::numeric_limits<size_t>::max()) {
+			return std::nullopt;
+		}
+
+		// Only a proven-satisfied constraint makes a candidate viable. An Unknown
+		// outcome with structurally dependent arguments belongs to a dependent call
+		// and is kept so the enclosing requires-expression can still see the
+		// declaration; it is not proof of satisfaction and cannot choose a body. A
+		// concrete Unknown outcome is an unproven constraint and was already dropped.
+		OverloadVector<CandidateResult, 4> proven;
+		proven.reserve(viable.size());
+		for (CandidateResult& candidate : viable) {
+			if (candidate.constraint_state == ConstraintSatisfaction::Satisfied) {
+				proven.push_back(std::move(candidate));
+			}
+		}
+		if (!proven.empty()) {
+			viable = std::move(proven);
+		} else if (viable.size() > 1) {
+			// Several unproven dependent candidates give no basis to pick one body.
+			return std::nullopt;
+		}
+		if (viable.empty()) {
+			return std::nullopt;
+		}
+		best_idx = 0;
+		best_specificity = viable[0].specificity;
+		for (size_t i = 1; i < viable.size(); ++i) {
+			if (viable[i].specificity > best_specificity ||
+				(viable[i].specificity == best_specificity && viable[i].receiver_rank > viable[best_idx].receiver_rank)) {
+				best_idx = i;
+				best_specificity = viable[i].specificity;
+			}
+		}
+
+		// Shape-only overload resolution cannot see constraints, so its ambiguity
+		// signal is resolved here by constraint subsumption before a body is chosen.
+		auto rankConstrainedTie = [&](bool& ambiguous) -> std::optional<size_t> {
+			std::vector<size_t> top_indices;
+			std::vector<const TemplateFunctionDeclarationNode*> declarations;
+			for (size_t i = 0; i < viable.size(); ++i) {
+				if (viable[i].specificity != viable[best_idx].specificity ||
+					viable[i].receiver_rank != viable[best_idx].receiver_rank) {
 					continue;
 				}
-				auto shape_node = instantiate_member_function_template_core(
-					StringTable::getStringView(
-						getMemberTemplateOwnerName(
-							candidate.lookup_name,
-							candidate.template_node)),
-					member_name,
-					candidate.lookup_name,
-					shape_key_qualified_name,
-					*candidate.template_node,
-					candidate.template_args,
-					shape_key,
-					arg_types,
-					false);
-				if (shape_node.has_value() && shape_node->is<FunctionDeclarationNode>()) {
-					concretize_shape_params(
-						shape_node->as<FunctionDeclarationNode>(),
-						*candidate.template_node,
-						candidate.lookup_name,
-						candidate.template_args);
-					shape_overloads.push_back(*shape_node);
-					shape_candidate_indices.push_back(i);
-				}
+				top_indices.push_back(i);
+				declarations.push_back(&viable[i].template_node->as<TemplateFunctionDeclarationNode>());
 			}
-			if (shape_overloads.size() > 1) {
-				auto resolution = resolve_overload_with_argument_nodes(
-					shape_overloads,
-					arg_types,
-					std::span<const ASTNode>{});
-				if (resolution.has_match &&
-					!resolution.is_ambiguous &&
-					resolution.selected_overload != nullptr) {
-					for (size_t i = 0; i < shape_overloads.size(); ++i) {
-						if (resolution.selected_overload != &shape_overloads[i]) {
-							continue;
-						}
-						const size_t selected_idx = shape_candidate_indices[i];
-						bool prefer_selected = true;
-						for (size_t j = 0; j < shape_overloads.size(); ++j) {
-							if (shape_candidate_indices[j] != best_idx) {
+			const std::optional<size_t> ranked = rankConstrainedTemplateDeclarations(declarations, ambiguous);
+			return ranked.has_value() ? std::optional<size_t>(top_indices[*ranked]) : std::nullopt;
+		};
+
+		if (viable.size() > 1) {
+			auto select_shape_overload = [&]() -> bool {
+				TemplateAstNodeVector shape_overloads;
+				TemplateVector<size_t, 4> shape_candidate_indices;
+				shape_overloads.reserve(viable.size());
+				shape_candidate_indices.reserve(viable.size());
+				for (size_t i = 0; i < viable.size(); ++i) {
+					const CandidateResult& candidate = viable[i];
+					StringHandle shape_key_qualified_name = candidate.lookup_name;
+					if (template_candidates.size() > 1) {
+						StringBuilder discriminated_sb;
+						discriminated_sb.append(candidate.lookup_name.view())
+							.append("$ol")
+							.append(static_cast<uint64_t>(candidate.overload_index));
+						shape_key_qualified_name = StringTable::getOrInternStringHandle(discriminated_sb);
+					}
+					auto shape_key = FlashCpp::makeInstantiationKey(shape_key_qualified_name, candidate.template_args);
+					if (auto existing_inst = gTemplateRegistry.getInstantiation(shape_key);
+						existing_inst.has_value() && existing_inst->is<FunctionDeclarationNode>()) {
+						concretize_shape_params(
+							existing_inst->as<FunctionDeclarationNode>(),
+							*candidate.template_node,
+							candidate.lookup_name,
+							candidate.template_args);
+						shape_overloads.push_back(*existing_inst);
+						shape_candidate_indices.push_back(i);
+						continue;
+					}
+					auto shape_node = instantiate_member_function_template_core(
+						StringTable::getStringView(
+							getMemberTemplateOwnerName(
+								candidate.lookup_name,
+								candidate.template_node)),
+						member_name,
+						candidate.lookup_name,
+						shape_key_qualified_name,
+						*candidate.template_node,
+						candidate.template_args,
+						shape_key,
+						arg_types,
+						false);
+					if (shape_node.has_value() && shape_node->is<FunctionDeclarationNode>()) {
+						concretize_shape_params(
+							shape_node->as<FunctionDeclarationNode>(),
+							*candidate.template_node,
+							candidate.lookup_name,
+							candidate.template_args);
+						shape_overloads.push_back(*shape_node);
+						shape_candidate_indices.push_back(i);
+					}
+				}
+				if (shape_overloads.size() > 1) {
+					auto resolution = resolve_overload_with_argument_nodes(
+						shape_overloads,
+						arg_types,
+						std::span<const ASTNode>{});
+					if (resolution.has_match &&
+						!resolution.is_ambiguous &&
+						resolution.selected_overload != nullptr) {
+						for (size_t i = 0; i < shape_overloads.size(); ++i) {
+							if (resolution.selected_overload != &shape_overloads[i]) {
 								continue;
 							}
-							const ArgumentConversionInfoVector selected_infos = buildShapeConversionInfos(shape_overloads[i]);
-							const ArgumentConversionInfoVector best_infos = buildShapeConversionInfos(shape_overloads[j]);
-							const ConversionInfoComparison comparison = compareConversionInfoLists(arg_types, selected_infos, best_infos);
-							const bool conversion_tie = !comparison.lhs_is_better && !comparison.lhs_is_worse;
-							prefer_selected =
-								(comparison.lhs_is_better && !comparison.lhs_is_worse) ||
-								(conversion_tie && viable[selected_idx].specificity >= best_specificity);
+							const size_t selected_idx = shape_candidate_indices[i];
+							bool prefer_selected = true;
+							for (size_t j = 0; j < shape_overloads.size(); ++j) {
+								if (shape_candidate_indices[j] != best_idx) {
+									continue;
+								}
+								const ArgumentConversionInfoVector selected_infos = buildShapeConversionInfos(shape_overloads[i]);
+								const ArgumentConversionInfoVector best_infos = buildShapeConversionInfos(shape_overloads[j]);
+								const ConversionInfoComparison comparison = compareConversionInfoLists(arg_types, selected_infos, best_infos);
+								const bool conversion_tie = !comparison.lhs_is_better && !comparison.lhs_is_worse;
+								prefer_selected =
+									(comparison.lhs_is_better && !comparison.lhs_is_worse) ||
+									(conversion_tie && viable[selected_idx].specificity >= best_specificity);
+								break;
+							}
+							if (prefer_selected) {
+								best_idx = selected_idx;
+							}
 							break;
 						}
-						if (prefer_selected) {
-							best_idx = selected_idx;
+					} else if (resolution.is_ambiguous) {
+						bool constrained_ambiguous = false;
+						const std::optional<size_t> ranked = rankConstrainedTie(constrained_ambiguous);
+						if (constrained_ambiguous) {
+							shape_ambiguous = true;
+							return false;
 						}
-						break;
-					}
-				} else if (resolution.is_ambiguous) {
-					bool constrained_ambiguous = false;
-					const std::optional<size_t> ranked = rankConstrainedTie(constrained_ambiguous);
-					if (constrained_ambiguous) {
-						if (is_ambiguous != nullptr) {
-							*is_ambiguous = true;
+						if (ranked.has_value()) {
+							best_idx = *ranked;
 						}
-						return false;
-					}
-					if (ranked.has_value()) {
-						best_idx = *ranked;
 					}
 				}
+				return true;
+			};
+			FrontendContext* context = frontendContext();
+			if (context == nullptr) {
+				if (!select_shape_overload()) {
+					return std::nullopt;
+				}
+			} else {
+				// Shape-only candidates exist only to rank the viable overloads.
+				// Their instantiated parameter shells must not survive selection as
+				// roots, declarations, or type state after the probe commits.
+				ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+				FrontendScratchTransaction transaction = context->beginScratchTransaction();
+				ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+				const bool keep_selection = select_shape_overload();
+				checkpoint_suppression.suppress();
+				transaction.rollback();
+				if (!keep_selection) {
+					return std::nullopt;
+				}
 			}
-			return true;
-		};
-		FrontendContext* context = frontendContext();
-		if (context == nullptr) {
-			if (!select_shape_overload()) {
-				return std::nullopt;
-			}
+		}
+		return std::move(viable[best_idx]);
+	};
+	FrontendContext* context = frontendContext();
+	std::optional<CandidateResult> selected_candidate;
+	if (context == nullptr) {
+		selected_candidate = select_best_candidate();
+	} else {
+		// Deduction, constraints, default template arguments, and shape ranking
+		// are speculative until one overload is selected. Probe every candidate
+		// in a rolled-back scratch transaction (nested commits stay provisional),
+		// then re-deduce only the winner outside the probe so its default-argument
+		// and constraint state commit with its materialization. Required hard-use
+		// default-argument instantiations keep their committed effects.
+		ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+		FrontendScratchTransaction transaction = context->beginScratchTransaction();
+		ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+		const uint64_t required_before = required_default_arg_publication_count_;
+		std::optional<CandidateResult> probe = select_best_candidate();
+		const bool required_effects = required_default_arg_publication_count_ != required_before;
+		checkpoint_suppression.suppress();
+		if (required_effects) {
+			transaction.commit();
+			selected_candidate = std::move(probe);
 		} else {
-			// Shape-only candidates exist only to rank the viable overloads.
-			// Their instantiated parameter shells must not survive selection as
-			// roots, declarations, or type state after the probe commits.
-			ScopedParserCheckpointDeferral checkpoint_deferral(*this);
-			FrontendScratchTransaction transaction = context->beginScratchTransaction();
-			ScopedParserCheckpointSuppression checkpoint_suppression(*this);
-			const bool keep_selection = select_shape_overload();
-			checkpoint_suppression.suppress();
 			transaction.rollback();
-			if (!keep_selection) {
-				return std::nullopt;
+			if (probe.has_value()) {
+				selected_candidate = tryDeduceCandidate(template_candidates[probe->overload_index]);
+				if (selected_candidate.has_value()) {
+					selected_candidate->overload_index = probe->overload_index;
+				}
 			}
 		}
 	}
-	const CandidateResult& best = viable[best_idx];
+	if (!selected_candidate.has_value()) {
+		if (shape_ambiguous && is_ambiguous != nullptr) {
+			*is_ambiguous = true;
+		}
+		return std::nullopt;
+	}
+	const CandidateResult& best = *selected_candidate;
 	const StringHandle best_owner_name =
 		getMemberTemplateOwnerName(best.lookup_name, best.template_node);
 
@@ -2120,9 +2159,12 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		ConstraintSatisfaction constraint_state = ConstraintSatisfaction::Satisfied;
 	};
 	std::vector<ExplicitCandidateResult> explicit_candidates;
-
-	// Loop over all overloads for SFINAE support
-	for (const TemplateNameLookupCandidate& lookup_candidate : template_candidates) {
+	const TemplateFunctionDeclarationNode* replay_only_template = nullptr;
+	bool pass_materialize_body = materialize_body;
+	auto populate_explicit_candidates = [&]() {
+		explicit_candidates.clear();
+		// Loop over all overloads for SFINAE support
+		for (const TemplateNameLookupCandidate& lookup_candidate : template_candidates) {
 		const ASTNode& template_node = lookup_candidate.declaration;
 		if (!template_node.is<TemplateFunctionDeclarationNode>()) {
 			continue;  // Not a function template
@@ -2130,6 +2172,9 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 
 		const TemplateFunctionDeclarationNode& template_func = template_node.as<TemplateFunctionDeclarationNode>();
 		if (selected_template != nullptr && &template_func != selected_template) {
+			continue;
+		}
+		if (replay_only_template != nullptr && &template_func != replay_only_template) {
 			continue;
 		}
 		const auto& template_params = template_func.template_parameters();
@@ -2288,7 +2333,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		auto existing_inst = gTemplateRegistry.getInstantiation(key);
 		if (existing_inst.has_value()) {
 			const bool existing_materialized = existing_inst->is<FunctionDeclarationNode>() && existing_inst->as<FunctionDeclarationNode>().is_materialized();
-			if (!materialize_body || existing_materialized) {
+			if (!pass_materialize_body || existing_materialized) {
 				explicit_candidates.push_back({&template_func, *existing_inst, constraint_state});
 				continue;
 			}
@@ -2357,7 +2402,7 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 			template_args,
 			key,
 			call_arg_types,
-			materialize_body);
+			pass_materialize_body);
 		if (result.has_value()) {
 			FLASH_LOG_FORMAT(
 				Templates,
@@ -2368,66 +2413,122 @@ std::optional<ASTNode> Parser::try_instantiate_member_function_template_explicit
 		}
 	}
 
-	// Only proven constraints make an explicit candidate viable. A dependent
-	// Unknown outcome is kept so an enclosing requires-expression can observe the
-	// declaration, but it cannot outrank a proven candidate or pick a body when
-	// several of them remain. A concrete Unknown outcome was already dropped.
-	std::vector<ExplicitCandidateResult> proven;
-	proven.reserve(explicit_candidates.size());
-	for (ExplicitCandidateResult& candidate : explicit_candidates) {
-		if (candidate.constraint_state == ConstraintSatisfaction::Satisfied) {
-			proven.push_back(std::move(candidate));
+	};
+	bool selection_ambiguous_error = false;
+	auto select_explicit_winner = [&]() -> std::optional<size_t> {
+		selection_ambiguous_error = false;
+		// Only proven constraints make an explicit candidate viable. A dependent
+		// Unknown outcome is kept so an enclosing requires-expression can observe the
+		// declaration, but it cannot outrank a proven candidate or pick a body when
+		// several of them remain. A concrete Unknown outcome was already dropped.
+		std::vector<ExplicitCandidateResult> proven;
+		proven.reserve(explicit_candidates.size());
+		for (ExplicitCandidateResult& candidate : explicit_candidates) {
+			if (candidate.constraint_state == ConstraintSatisfaction::Satisfied) {
+				proven.push_back(std::move(candidate));
+			}
+		}
+		if (!proven.empty()) {
+			explicit_candidates = std::move(proven);
+		} else if (explicit_candidates.size() > 1 && selected_template == nullptr) {
+			return std::nullopt;
+		}
+		if (explicit_candidates.empty()) {
+			return std::nullopt;
+		}
+		if (explicit_candidates.size() == 1 || selected_template != nullptr || !materialize_body) {
+			return size_t{0};
+		}
+		// Multiple explicit candidates can materialize to different effective
+		// parameter types (U vs U* with U=int*). Ordinary overload resolution on the
+		// materialized signatures removes the ones the call cannot convert to.
+		const std::span<const TypeSpecifierNode> resolution_arg_types =
+			current_explicit_call_arg_types_ != nullptr
+				? *current_explicit_call_arg_types_
+				: std::span<const TypeSpecifierNode>();
+		std::vector<ASTNode> resolved_shapes;
+		resolved_shapes.reserve(explicit_candidates.size());
+		for (const ExplicitCandidateResult& candidate : explicit_candidates) {
+			resolved_shapes.push_back(candidate.instantiation);
+		}
+		const OverloadResolutionResult resolution = resolve_overload_with_argument_nodes(resolved_shapes, resolution_arg_types, std::span<const ASTNode>{});
+		if (resolution.has_match && !resolution.is_ambiguous && resolution.selected_overload != nullptr) {
+			for (size_t i = 0; i < resolved_shapes.size(); ++i) {
+				if (resolution.selected_overload == &resolved_shapes[i]) {
+					return i;
+				}
+			}
+		}
+		std::vector<const TemplateFunctionDeclarationNode*> declarations;
+		declarations.reserve(explicit_candidates.size());
+		for (const ExplicitCandidateResult& candidate : explicit_candidates) {
+			declarations.push_back(candidate.declaration);
+		}
+		bool ambiguous = false;
+		const std::optional<size_t> ranked = rankConstrainedTemplateDeclarations(declarations, ambiguous);
+		if (ambiguous) {
+			selection_ambiguous_error = true;
+			return std::nullopt;
+		}
+		return ranked.value_or(size_t{0});
+	};
+	auto report_explicit_ambiguity = [&]() {
+		if (!selection_ambiguous_error || !isHardUseLikeInstantiationMode()) {
+			return;
+		}
+		const std::string message = "Ambiguous member function overload for '" + std::string(member_name) + "'";
+		const Token& diagnostic_token = current_explicit_member_token_ != nullptr ? *current_explicit_member_token_ : current_token_;
+		throw makeStructuredCompileError(
+			context_.diagnostics(), DiagnosticId::AmbiguousMemberFunctionCall, DiagnosticSeverity::Error, lexer_.getSourceLocation(diagnostic_token), message, {});
+	};
+	FrontendContext* context = frontendContext();
+	if (context == nullptr) {
+		pass_materialize_body = materialize_body;
+		populate_explicit_candidates();
+		std::optional<size_t> winner = select_explicit_winner();
+		if (!winner.has_value()) {
+			report_explicit_ambiguity();
+			return std::nullopt;
+		}
+		return explicit_candidates[*winner].instantiation;
+	}
+	// Candidate signatures are speculative until overload resolution and
+	// constraint ranking select a winner. Materialize only signatures in the
+	// rolled-back probe, then replay the selected candidate with the requested
+	// materialization outside the probe; nested commits stay provisional until
+	// the enclosing publication boundary commits. Required hard-use default
+	// template argument instantiations keep their committed effects.
+	const TemplateFunctionDeclarationNode* selected_declaration = nullptr;
+	{
+		ScopedParserCheckpointDeferral checkpoint_deferral(*this);
+		FrontendScratchTransaction transaction = context->beginScratchTransaction();
+		ScopedParserCheckpointSuppression checkpoint_suppression(*this);
+		const uint64_t required_before = required_default_arg_publication_count_;
+		pass_materialize_body = false;
+		populate_explicit_candidates();
+		std::optional<size_t> winner = select_explicit_winner();
+		const bool required_effects = required_default_arg_publication_count_ != required_before;
+		if (winner.has_value()) {
+			selected_declaration = explicit_candidates[*winner].declaration;
+		}
+		checkpoint_suppression.suppress();
+		if (required_effects) {
+			transaction.commit();
+		} else {
+			transaction.rollback();
 		}
 	}
-	if (!proven.empty()) {
-		explicit_candidates = std::move(proven);
-	} else if (explicit_candidates.size() > 1 && selected_template == nullptr) {
+	if (selected_declaration == nullptr) {
+		report_explicit_ambiguity();
 		return std::nullopt;
 	}
+	replay_only_template = selected_declaration;
+	pass_materialize_body = materialize_body;
+	populate_explicit_candidates();
 	if (explicit_candidates.empty()) {
 		return std::nullopt;
 	}
-	if (explicit_candidates.size() == 1 || selected_template != nullptr || !materialize_body) {
-		return explicit_candidates.front().instantiation;
-	}
-	// Multiple explicit candidates can materialize to different effective
-	// parameter types (U vs U* with U=int*). Ordinary overload resolution on the
-	// materialized signatures removes the ones the call cannot convert to.
-	const std::span<const TypeSpecifierNode> resolution_arg_types =
-		current_explicit_call_arg_types_ != nullptr
-			? *current_explicit_call_arg_types_
-			: std::span<const TypeSpecifierNode>();
-	std::vector<ASTNode> resolved_shapes;
-	resolved_shapes.reserve(explicit_candidates.size());
-	for (const ExplicitCandidateResult& candidate : explicit_candidates) {
-		resolved_shapes.push_back(candidate.instantiation);
-	}
-	const OverloadResolutionResult resolution = resolve_overload_with_argument_nodes(resolved_shapes, resolution_arg_types, std::span<const ASTNode>{});
-	if (resolution.has_match && !resolution.is_ambiguous && resolution.selected_overload != nullptr) {
-		for (size_t i = 0; i < resolved_shapes.size(); ++i) {
-			if (resolution.selected_overload == &resolved_shapes[i]) {
-				return explicit_candidates[i].instantiation;
-			}
-		}
-	}
-	std::vector<const TemplateFunctionDeclarationNode*> declarations;
-	declarations.reserve(explicit_candidates.size());
-	for (const ExplicitCandidateResult& candidate : explicit_candidates) {
-		declarations.push_back(candidate.declaration);
-	}
-	bool ambiguous = false;
-	const std::optional<size_t> ranked = rankConstrainedTemplateDeclarations(declarations, ambiguous);
-	if (ambiguous) {
-		if (isHardUseLikeInstantiationMode()) {
-			const std::string message = "Ambiguous member function overload for '" + std::string(member_name) + "'";
-			const Token& diagnostic_token = current_explicit_member_token_ != nullptr ? *current_explicit_member_token_ : current_token_;
-			throw makeStructuredCompileError(
-				context_.diagnostics(), DiagnosticId::AmbiguousMemberFunctionCall, DiagnosticSeverity::Error, lexer_.getSourceLocation(diagnostic_token), message, {});
-		}
-		return std::nullopt;
-	}
-	const size_t winner = ranked.value_or(0);
-	return explicit_candidates[winner].instantiation;
+	return explicit_candidates.front().instantiation;
 }
 
 static TemplateParameterNode cloneNonVariadicTemplateParam(const TemplateParameterNode& param) {
