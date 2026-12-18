@@ -376,15 +376,17 @@ public:
 	std::optional<SemanticSlot> getSlotByExprId(ExprId id) const;
 	// Codegen-ready class entities are appended during normalization; a
 	// speculative transaction truncates the collection on rollback.
-	size_t codegenReadyTypeCount() const { return codegen_ready_types_.size(); }
+	size_t codegenReadyTypeCount() const {
+		return codegen_ready_types_.size();
+	}
 	void rollbackCodegenReadyTypesTo(size_t count);
-	// Pointer-keyed normalization markers inserted during a speculative
-	// transaction are retained only for AST nodes that survive rollback.
-	size_t normalizedPointerJournalMark() const { return normalized_pointer_journal_.size(); }
-	void rollbackNormalizedPointerJournal(size_t mark);
-	void clearNormalizedPointerJournal();
-	size_t pendingReceiverCallAnnotationCount() const { return pending_receiver_call_annotations_.size(); }
-	void rollbackPendingReceiverCallAnnotationsTo(size_t count);
+	size_t beginPendingReceiverCallAnnotationSnapshot();
+	void commitPendingReceiverCallAnnotationsFrom(size_t mark);
+	void rollbackPendingReceiverCallAnnotationsTo(size_t mark);
+	size_t beginPendingCopyInitAnnotationSnapshot();
+	void commitPendingCopyInitAnnotationsFrom(size_t mark);
+	void rollbackPendingCopyInitAnnotationsTo(size_t mark);
+	void rollbackDiscardedAstState();
 	// Slot journal access used by the frontend publication transaction.
 	size_t expressionSlotJournalMark() const;
 	// Start a new deduplication segment for record snapshots, returning the
@@ -1261,11 +1263,13 @@ private:
 		CanonicalTypeId target_type_id;
 	};
 	std::vector<PendingCopyInitAnnotation> pending_copy_init_annotations_;
+	std::vector<std::vector<PendingCopyInitAnnotation>> pending_copy_init_annotation_snapshots_;
 	struct PendingReceiverCallAnnotation {
 		const CallExprNode* call = nullptr;
 		const FunctionDeclarationNode* owning_function = nullptr;
 	};
 	std::vector<PendingReceiverCallAnnotation> pending_receiver_call_annotations_;
+	std::vector<std::vector<PendingReceiverCallAnnotation>> pending_receiver_call_annotation_snapshots_;
 	std::vector<const FunctionDeclarationNode*> current_function_stack_;
 	// Index of the scope holding the innermost function's parameters. A returned
 	// name bound there is a parameter, and parameters are never NRVO candidates
@@ -1279,12 +1283,6 @@ private:
 	std::unordered_set<const void*> normalized_bodies_;
 	std::unordered_set<const void*> normalized_ast_nodes_;
 	std::unordered_set<const void*> normalized_root_nodes_;
-	struct NormalizedPointerJournalEntry {
-		uint8_t set_kind = 0;
-		const void* key = nullptr;
-	};
-	std::vector<NormalizedPointerJournalEntry> normalized_pointer_journal_;
-	void recordNormalizedPointerInsert(uint8_t set_kind, const void* key);
 	std::vector<const StructTypeInfo*> codegen_ready_types_;
 	std::unordered_set<const StructTypeInfo*> codegen_ready_type_keys_;
 	std::unordered_set<const FunctionDeclarationNode*> resolving_auto_return_functions_;

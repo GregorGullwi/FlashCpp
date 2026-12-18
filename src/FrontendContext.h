@@ -267,8 +267,8 @@ struct FrontendPublicationJournalMark {
 	size_t scope_count = 0;
 	TransactionalSemanticExpressionResults::Mark semantic_result_count = 0;
 	size_t codegen_ready_type_count = 0;
-	size_t normalized_pointer_journal_count = 0;
-	size_t pending_receiver_call_annotation_count = 0;
+	size_t pending_receiver_call_annotation_snapshot_depth = 0;
+	size_t pending_copy_init_annotation_snapshot_depth = 0;
 	size_t expression_slot_journal_count = 0;
 	size_t previous_expression_slot_journal_segment_start = 0;
 	size_t nrvo_fact_count = 0;
@@ -315,12 +315,14 @@ struct FrontendPublicationJournalMark {
 	Parser& parser_publication_journal;
 	size_t parser_publication_handle = SIZE_MAX;
 	ScopeId current_scope_id{};
+	size_t required_default_arg_replay_mark = 0;
 };
 
 FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& context);
 Parser& validateFrontendPublicationJournal(const FrontendContext& context, const FrontendPublicationJournalMark& mark, bool rollback);
 void commitFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark);
 void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublicationJournalMark mark);
+void completeFrontendScratchTransaction(const FrontendPublicationJournalMark& mark, bool committed);
 
 // Cycle-detection key for a class-template request that cannot publish a
 // canonical specialization identity (unresolved primary, pack, dependent
@@ -688,6 +690,7 @@ public:
 		parser_diagnostics_.commit();
 		diagnostics_.commit();
 		completed_ = true;
+		completeFrontendScratchTransaction(publication_journal_mark_, true);
 	}
 	void rollback() {
 		if (completed_) {
@@ -702,6 +705,7 @@ public:
 		parser_diagnostics_.rollback();
 		diagnostics_.rollback();
 		completed_ = true;
+		completeFrontendScratchTransaction(publication_journal_mark_, false);
 	}
 	MonotonicScratchArena& arena() { return scratch_.arena(); }
 	ScratchProbeRegistry& registry() { return scratch_.registry(); }

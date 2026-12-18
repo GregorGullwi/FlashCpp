@@ -1174,17 +1174,20 @@ an outer rollback still restores them. Explicit pending-root drains reached thro
 the drain, with the same context-less fallback as the constexpr probe helper.
 
 Remaining speculative paths outside `FrontendScratchTransaction` need explicit retirement:
-canonical-shape probes using `CanonicalTypeTransaction`, substitution/partial-specialization and
-overload-resolution/SFINAE probes outside the constexpr path, and EH/throw-catch paths.
+canonical-shape probes using `CanonicalTypeTransaction`, other substitution/partial-specialization and
+overload-resolution/SFINAE probes outside the covered constexpr paths, and EH/throw-catch paths.
 Member-template deduced and explicit candidate deduction, constraint evaluation, trailing-return
 SFINAE reparses, default-template-argument processing, CTAD deduction-guide/constructor attempts, and
 semantic member operator[]/binary-operator selection probe candidates inside rolled-back scratch
-transactions and replay only the selected candidate's materialization; nested commits remain
-provisional until the enclosing boundary commits. Failed and losing candidates leave no AST roots,
-declarations, types, canonical records, semantic results, or diagnostics. Default-template-argument
-reparses open scratch transactions so failed parses roll back candidate-local state, while hard-use
-`typename` and non-type defaults still commit their standard-required class-instantiation effects even
-when a later deduction step rejects the enclosing candidate. Conversion-function
+transactions and replay only the selected candidate's materialization, plus the selected lazy receiver
+target for operator[]; nested commits remain provisional until the enclosing boundary commits. Failed,
+ambiguous, and losing candidates leave no candidate-local AST roots, declarations, types, canonical
+records, semantic results, or diagnostics. Default-template-argument reparses open scratch transactions so failed parses
+roll back candidate-local state. Hard-use `typename` and non-type defaults whose reparse materializes a
+new publication root record a Parser-owned replay request instead of committing the enclosing probe;
+the probe transaction still rolls back, and the standard-required class-instantiation publication is
+replayed once after the outermost transaction closes. Reparses that only resolve existing declarations
+or create no new root leave no replay request behind. Conversion-function
 signature probes instantiate every candidate in a rolled-back scratch transaction and commit only the
 selected signature or definition. Lazy-member materialization reached inside an enclosing scratch
 transaction now rolls back its lazy-member registry entries, ODR-use marks and cached signatures,
@@ -1213,10 +1216,14 @@ discarded-root handles before global AST storage truncates. Front insertions req
 transaction are journaled on the open checkpoint and spliced into the top-level roots only when the
 outermost transaction commits, transferring to the parent checkpoint on a provisional nested commit;
 pre-checkpoint root erasure still fails closed, and pending-root drains journal the consumed roots on
-the open checkpoint instead of failing. Semantic-analysis codegen-ready class entities and pointer-keyed
-normalization markers for AST nodes discarded by rollback are also truncated, and pending receiver-call
-annotations queued by the probe are removed; markers for AST nodes that survive rollback stay in place.
-The checkpoint restores the member-function and struct parse-context stack tails, the
+the open checkpoint instead of failing. Token saves record the open checkpoint's deferred-front-root
+count, so restoring a token position removes deferred roots, instantiation keys, and pending-root entries
+introduced after the save. Semantic-analysis codegen-ready class entities, `StructTypeInfo`
+participation/readiness snapshots, and pointer-keyed normalization/query caches for AST nodes discarded
+by rollback are rolled back or swept after arena truncation; pending receiver-call and copy-init
+annotation lists restore their pre-transaction snapshots and drop entries whose AST nodes were
+truncated. Markers for AST nodes that survive rollback stay in place. The checkpoint restores the
+member-function and struct parse-context stack tails, the
 class-template pack and lambda-capture stack tails, pending explicit template arguments, the current
 function/linkage and the last calling convention; commit requires them to return to the checkpoint, and
 the guards pop only frames they pushed after rollback truncation. Qualified-identifier dependent-name and

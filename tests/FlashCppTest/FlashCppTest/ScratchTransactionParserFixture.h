@@ -36,6 +36,133 @@ public:
 		return parser.member_function_context_stack_.size();
 	}
 
+	template <typename Function>
+	void runScratchTransaction(FrontendContext& context, bool commit, Function&& function) {
+		Parser::ScopedParserCheckpointDeferral checkpoint_deferral(parser);
+		FrontendScratchTransaction transaction = context.beginScratchTransaction();
+		Parser::ScopedParserCheckpointSuppression checkpoint_suppression(parser);
+		function();
+		checkpoint_suppression.suppress();
+		if (commit) {
+			transaction.commit();
+		} else {
+			transaction.rollback();
+		}
+	}
+
+	size_t saveTokenForTest() {
+		return parser.save_token_position();
+	}
+
+	void restoreTokenForTest(size_t handle) {
+		parser.restore_token_position(handle);
+	}
+
+	void discardTokenForTest(size_t handle) {
+		parser.discard_saved_token(handle);
+	}
+
+	size_t deferredFrontRootCountForTest() const {
+		return parser.frontend_publication_checkpoints_.empty()
+			? 0
+			: parser.frontend_publication_checkpoints_.back().deferred_front_roots.size();
+	}
+
+	bool hasInstantiatedNodeKeyForTest(const ASTNode& node) const {
+		return parser.instantiated_node_keys_.count(node.raw_pointer()) != 0;
+	}
+
+	size_t pendingSemanticRootCountForTest() const {
+		return parser.pending_semantic_roots_.size();
+	}
+
+	bool hasPendingSemanticRootKeyForTest(const ASTNode& node) const {
+		return parser.pending_semantic_root_keys_.count(node.raw_pointer()) != 0;
+	}
+
+	bool isAstNodeNormalizedForTest(const ASTNode& node) const {
+		return semantic_analysis.normalized_ast_nodes_.count(node.raw_pointer()) > 0;
+	}
+
+	bool isNormalizedAstKeyForTest(const void* key) const {
+		return semantic_analysis.normalized_ast_nodes_.count(key) > 0;
+	}
+
+	void normalizeExpressionForTest(const ASTNode& node) {
+		SemanticContext context;
+		semantic_analysis.normalizeExpression(node, context);
+	}
+
+	void normalizeTopLevelNodeForTest(const ASTNode& node) {
+		semantic_analysis.normalizeTopLevelNode(node);
+	}
+
+	size_t codegenReadyTypeCountForTest() const {
+		return semantic_analysis.codegen_ready_types_.size();
+	}
+
+	bool isCodegenReadyTypeForTest(const StructTypeInfo& info) const {
+		return semantic_analysis.codegen_ready_type_keys_.count(&info) != 0;
+	}
+
+	void pushSemaScopeForTest() {
+		semantic_analysis.pushScope();
+	}
+
+	void popSemaScopeForTest() {
+		semantic_analysis.popScope();
+	}
+
+	void addSemaLocalTypeForTest(StringHandle name, const TypeSpecifierNode& type) {
+		semantic_analysis.addLocalType(name, semantic_analysis.canonicalizeType(type));
+	}
+
+	OperatorOverloadResult resolveBinaryOperatorTemplateForTest(
+		BinaryOperatorNode& bin_op, OverloadableOperator op_kind, const TypeSpecifierNode& lhs_type, const TypeSpecifierNode& rhs_type) {
+		const CanonicalTypeId lhs_id = semantic_analysis.canonicalizeType(lhs_type);
+		return semantic_analysis.tryResolveBinaryOperatorTemplateOverload(bin_op, op_kind, semantic_analysis.type_context_.get(lhs_id), rhs_type);
+	}
+
+	void resolveSubscriptOperatorForTest(const ArraySubscriptNode& subscript_node) {
+		semantic_analysis.tryResolveSubscriptOperator(subscript_node);
+	}
+
+	ResolvedFunctionQueryResult resolvedSubscriptQueryForTest(const ArraySubscriptNode* subscript_node) const {
+		return semantic_analysis.getResolvedOpSubscriptQuery(subscript_node);
+	}
+
+	size_t pendingReceiverCallAnnotationCountForTest() const {
+		return semantic_analysis.pending_receiver_call_annotations_.size();
+	}
+
+	void queuePendingReceiverCallAnnotationForTest(const CallExprNode& call) {
+		semantic_analysis.queuePendingReceiverCallAnnotation(call);
+	}
+
+	size_t resolvePendingReceiverCallAnnotationsForTest() {
+		return semantic_analysis.resolvePendingReceiverCallAnnotations();
+	}
+
+	void clearPendingReceiverCallAnnotationsForTest() {
+		semantic_analysis.pending_receiver_call_annotations_.clear();
+	}
+
+	size_t pendingCopyInitAnnotationCountForTest() const {
+		return semantic_analysis.pending_copy_init_annotations_.size();
+	}
+
+	void queuePendingCopyInitAnnotationForTest(const ASTNode& init_expr) {
+		semantic_analysis.pending_copy_init_annotations_.push_back({init_expr, CanonicalTypeId{}});
+	}
+
+	void resolvePendingCopyInitAnnotationsForTest() {
+		semantic_analysis.resolvePendingCopyInitAnnotations();
+	}
+
+	void clearPendingCopyInitAnnotationsForTest() {
+		semantic_analysis.pending_copy_init_annotations_.clear();
+	}
+
 	void setExpressionSlotForTest(const ASTNode& node, const SemanticSlot& slot) {
 		semantic_analysis.setSlot(node, slot);
 	}

@@ -50,12 +50,14 @@ rewrites, in-place slot refreshes, binary-operation facts, and in-place
 constant-expression probes issued by template substitution, the pending-root
 normalization they trigger, constructor-template candidate probes,
 member-template candidate deduction and explicit-candidate probes,
-default-template-argument reparses, CTAD candidate attempts, semantic member
-operator selection, member-template shape-selection probes, failed lazy member
-signature probes, committed lazy-member signature reuse, conversion-function
-candidate signature probes with selected-only materialization, and the explicit
-drains in function-call substitution are now enlisted in that transaction; the
-remaining speculative normalization paths are tracked in
+default-template-argument reparses with Parser-owned replay of root-materializing
+hard-use defaults, CTAD candidate attempts, semantic member operator[]/binary
+operator selection with selected-only replay and lazy receiver materialization,
+member-template shape-selection probes, failed lazy member signature probes,
+committed lazy-member signature reuse, conversion-function candidate signature
+probes with selected-only materialization, and the explicit drains in
+function-call substitution are now enlisted in that transaction; the remaining
+speculative normalization paths are tracked in
 [known issues](KNOWN_ISSUES.md#production-speculative-parsing-is-not-yet-integrated-with-frontend-scratch-transactions).
 `test_member_template_candidate_probe_rollback_ret42.cpp`,
 `test_conversion_template_probe_rollback_ret42.cpp`,
@@ -65,12 +67,15 @@ mixed-width, record, template-owner, member-pointer, repeated-probe and
 declaration-order behavior, while
 `test_conversion_template_unresolved_member_pointer_owner_e1704.cpp` pins
 clean rejection of unresolved member-pointer owners. `FrontendContextTests` pin
-probe rollback counts for rejected deduced/explicit member-template candidates
-and failed non-type/`typename` default-argument reparses, selected signature
-reuse, `Definition` body materialization, non-template preference and
-no-template paths, lazy-member signature-cache/registry rollback, deferred front
-root insertion, semantic codegen-ready/normalization-marker rollback, and
-transaction-safe registry clearing.
+probe rollback counts for rejected deduced/explicit member-template candidates,
+ambiguous and rejected hard-use defaults, failed non-type/`typename`
+default-argument reparses, selected signature reuse, `Definition` body
+materialization, non-template preference and no-template paths, lazy-member
+signature-cache/registry rollback, deferred front root publication and token
+restoration, pointer-keyed query-cache address reuse, nested normalization-marker
+rollback, struct participation/readiness/codegen-ready rollback, pending
+receiver-call and copy-init annotation restoration, and transaction-safe registry
+clearing.
 Throw operands publish their canonical type before lowering.
 
 IR lowering no longer resolves name-based global lvalue metadata for reference
@@ -760,16 +765,19 @@ These seed adjacent slices; the authoritative inventory is
   signature probes run every candidate in a rolled-back scratch transaction and commit only
   the selected signature or body; member-template and CTAD candidate probes replay
   only the selected candidate's materialization, while hard-use `typename` and
-  non-type defaults keep their standard-required instantiation effects committed.
+  non-type defaults whose reparse materialized a root are replayed outside the
+  rolled-back probe at the outermost transaction boundary.
   Committed
   `tryMaterializeLazyCallTarget`/`tryMaterializeLazyReceiverMemberTarget`
   materialization is covered when reached under an enclosing scratch transaction:
   rollback restores the lazy-member registry, ODR-use marks, cached signatures,
   the template-registry instantiation cache and outer-binding map, parsed bodies,
   pending roots, member attachments, vtable state, semantic results, and
-  diagnostics. Deferred front root insertions, semantic codegen-ready class
-  entities, discarded-node normalization markers, and pending receiver-call
-  annotations are journaled with the transaction. Canonical-shape probes,
+  diagnostics. Deferred front root insertions and token-save removal, semantic
+  codegen-ready class entities, `StructTypeInfo` participation/readiness
+  snapshots, pointer-keyed query caches and normalization markers for discarded
+  AST nodes, and pending receiver-call/copy-init annotations are journaled or
+  swept with the transaction. Canonical-shape probes,
   substitution/partial-specialization and
   overload-resolution/SFINAE probes outside the constexpr path, and EH/throw-catch
   paths remain outside. The

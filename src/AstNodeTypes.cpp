@@ -1146,6 +1146,8 @@ struct LegacyTypeRegistryJournalFrame {
 		std::string finalization_error;
 		StructFinalizationErrorKind finalization_error_kind = StructFinalizationErrorKind::None;
 		SourceLocation finalization_error_location;
+		StructEntityParticipation entity_participation = StructEntityParticipation::Unclassified;
+		StructSemanticReadiness semantic_readiness = StructSemanticReadiness::AwaitingSema;
 
 		StructMemberFunctionsSnapshot(StructTypeInfo* owner_info, const StructTypeInfo& info)
 			: owner(owner_info)
@@ -1156,7 +1158,9 @@ struct LegacyTypeRegistryJournalFrame {
 			, vtable_symbol(info.vtable_symbol)
 			, finalization_error(info.finalization_error_)
 			, finalization_error_kind(info.finalization_error_kind_)
-			, finalization_error_location(info.finalization_error_location_) {
+			, finalization_error_location(info.finalization_error_location_)
+			, entity_participation(info.entity_participation)
+			, semantic_readiness(info.semantic_readiness) {
 			entry_addresses.reserve(info.member_functions.size());
 			for (const StructMemberFunction& entry : info.member_functions) {
 				entry_addresses.push_back(&entry);
@@ -1418,6 +1422,8 @@ void rollbackLegacyTypeRegistryJournal(LegacyTypeRegistryJournalMark mark) {
 		it->owner->finalization_error_ = std::move(it->finalization_error);
 		it->owner->finalization_error_kind_ = it->finalization_error_kind;
 		it->owner->finalization_error_location_ = it->finalization_error_location;
+		it->owner->entity_participation = it->entity_participation;
+		it->owner->semantic_readiness = it->semantic_readiness;
 	}
 	frame.struct_member_function_rewrites.clear();
 	// Cold records created by the discarded rows are unreachable once those
@@ -2562,6 +2568,7 @@ void StructTypeInfo::classifyParticipation(StructEntityParticipation participati
 	if ((can_promote_probe && promotes_to_program) ||
 		(entity_participation == StructEntityParticipation::Unclassified) ||
 		refines_program_nesting || materializes_shape_as_probe) {
+		journalLegacyStructTypeInfoMemberFunctionsMutation(*this);
 		entity_participation = participation;
 		return;
 	}
@@ -2572,6 +2579,9 @@ void StructTypeInfo::classifyParticipation(StructEntityParticipation participati
 void StructTypeInfo::markSemaReady() {
 	if (!isProgramEntity()) {
 		throw InternalError("Only program class entities can become sema-ready for codegen");
+	}
+	if (semantic_readiness != StructSemanticReadiness::SemaReady) {
+		journalLegacyStructTypeInfoMemberFunctionsMutation(*this);
 	}
 	semantic_readiness = StructSemanticReadiness::SemaReady;
 }
