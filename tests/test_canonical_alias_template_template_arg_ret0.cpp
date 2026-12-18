@@ -50,6 +50,8 @@ Payload payload_holder = {19, 20};
 struct MemberOwner {
 	template <template <class> class TT>
 	static constexpr long long member = sizeof(TT<long long>) + 11;
+	template <template <class> class TT, class U>
+	static constexpr long long binder_member = sizeof(TT<U>) + sizeof(U) + 13;
 };
 
 const long long *wide_alias_address() { return &wide_holder<WrapAlias>; }
@@ -83,6 +85,8 @@ Payload payload_holder = {21, 22};
 struct ReverseMemberOwner {
 	template <template <class> class TT>
 	static constexpr long long member = sizeof(TT<long long>) + 12;
+	template <template <class> class TT, class U>
+	static constexpr long long binder_member = sizeof(TT<U>) + sizeof(U) + 14;
 };
 
 namespace inner {
@@ -251,6 +255,14 @@ int main() {
 	if (forward_scope::wide_alias_address() == reverse_scope::wide_holder_alias_address() ||
 		forward_scope::class_holder_address() == reverse_scope::class_holder_address()) {
 		return 27;
+	}
+	runtime_value = forward_scope::MemberOwner::binder_member<forward_scope::WrapAlias, forward_scope::Payload>;
+	if (runtime_value != 45) {
+		return 28;
+	}
+	runtime_value = reverse_scope::ReverseMemberOwner::binder_member<reverse_scope::WrapAlias, reverse_scope::Payload>;
+	if (runtime_value != 46) {
+		return 29;
 	}
 	return 0;
 }
