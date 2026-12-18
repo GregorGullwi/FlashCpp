@@ -581,6 +581,23 @@ ParseResult Parser::parse_member_variable_template(StructDeclarationNode& struct
 	}
 	advance(); // consume '>'
 
+	// Make the member's own template parameters visible while parsing its type
+	// and initializer, preserving any enclosing template parameters. Without
+	// this, a template-template parameter such as TT in `sizeof(TT<long long>)`
+	// is looked up as a class template instead of staying a dependent placeholder.
+	FlashCpp::ScopedStateCopy guard_param_names(currentTemplateParamState());
+	for (size_t i = 0; i < template_param_metadata.names.size(); ++i) {
+		pushCurrentTemplateParameter(
+			template_param_metadata.names[i],
+			i < template_param_metadata.kinds.size()
+				? template_param_metadata.kinds[i]
+				: TemplateParameterKind::Type,
+			i < template_param_metadata.non_type_categories.size()
+				? template_param_metadata.non_type_categories[i]
+				: TypeCategory::Invalid);
+	}
+	FlashCpp::TemplateDepthGuard guard_template_depth(parsing_template_depth_);
+
 	// Parse storage class specifiers (static, constexpr, inline, etc.)
 	bool is_constexpr = false;
 	bool is_thread_local = false;

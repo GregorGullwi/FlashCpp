@@ -358,7 +358,11 @@ and publish through the same owner/declaration identity path. Template-template
 argument candidate selection consults enclosing class/template scopes and
 published declarations through `TemplateDeclTable` before any legacy registry
 fallback in the existing parser path; the parser probe restores and discards
-its token checkpoint on every failure path. MSVC data
+its token checkpoint on every failure path. Member variable-template
+definitions activate their own template parameters, preserving enclosing
+parameters, while parsing the type and initializer, so a template-template
+parameter such as `TT` in `sizeof(TT<U>)` remains a dependent placeholder
+instead of probing primary class-template lookup. MSVC data
 encoding uses the storage/access kind, then applies the data-object trailing
 qualifier and pointer/reference/member-pointer and array rules with
 qualification carried on canonical array elements. Both encoders consume
