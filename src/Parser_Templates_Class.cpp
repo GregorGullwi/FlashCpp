@@ -4598,11 +4598,19 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 									}
 
 									// Classify by published canonical identity of the owner and the parameter
-									// referent; the instantiated name is only used by the trace below.
+									// referent. Only when that identity is genuinely unpublished fall back to
+									// the bounded pattern rule; a published "not special" decision stands.
 									CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
 									const TypeId owner_type_id = canonicalOwnerTypeIdForStruct(canonical_types, *struct_info);
-									const DeletedConstructorFlags deleted_kind = classifyDeletedSpecialConstructor(
+									const DeletedSpecialClassification classification = classifyDeletedSpecialConstructor(
 										canonical_types, ctor_ref.parameter_nodes(), owner_type_id);
+									DeletedConstructorFlags deleted_kind = classification.flags;
+									if (!classification.canonical_decision) {
+										const TypeInfo* owner_info = struct_info->own_type_index_.has_value()
+											? tryGetTypeInfo(*struct_info->own_type_index_) : nullptr;
+										deleted_kind = legacyPatternDeletedSpecialKind(ctor_ref.parameter_nodes(), owner_info,
+											template_name, StringTable::getStringView(instantiated_name));
+									}
 
 									if (deleted_kind == DeletedConstructorFlags::Copy) {
 										struct_ref.mark_deleted_copy_constructor();
@@ -7151,21 +7159,14 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 						}
 						CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
 						const TypeId owner_type_id = canonicalOwnerTypeIdForStruct(canonical_types, *member_pattern_struct_info);
-						DeletedConstructorFlags deleted_kind = classifyDeletedSpecialConstructor(
+						const DeletedSpecialClassification classification = classifyDeletedSpecialConstructor(
 							canonical_types, constructor_ref.parameter_nodes(), owner_type_id);
-						if (deleted_kind == DeletedConstructorFlags::None && !constructor_ref.parameter_nodes().empty() &&
-							constructor_ref.parameter_nodes()[0].is<DeclarationNode>()) {
-							// Member partial patterns have no published canonical parameter shape yet.
-							// Keep the old lookup spelling as an explicitly local fallback so the
-							// compact mask still suppresses implicit special members for patterns.
-							const TypeSpecifierNode& type_spec = constructor_ref.parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
-							const std::string_view spelling = type_spec.token().value();
-							if (computeMinRequiredArgs(constructor_ref.parameter_nodes()) <= 1 &&
-								type_spec.pointer_depth() == 0 && !type_spec.is_array() &&
-								(spelling == struct_name || spelling == qualified_pattern_name)) {
-								deleted_kind = type_spec.is_rvalue_reference() ? DeletedConstructorFlags::Move
-									: type_spec.is_lvalue_reference() ? DeletedConstructorFlags::Copy : DeletedConstructorFlags::None;
-							}
+						DeletedConstructorFlags deleted_kind = classification.flags;
+						if (!classification.canonical_decision) {
+							const TypeInfo* owner_info = member_pattern_struct_info->own_type_index_.has_value()
+								? tryGetTypeInfo(*member_pattern_struct_info->own_type_index_) : nullptr;
+							deleted_kind = legacyPatternDeletedSpecialKind(constructor_ref.parameter_nodes(), owner_info,
+								struct_name, StringTable::getStringView(qualified_pattern_name));
 						}
 						if (deleted_kind == DeletedConstructorFlags::Copy) {
 							member_struct_ref.mark_deleted_copy_constructor();

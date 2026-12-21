@@ -42,6 +42,16 @@ inline TypeId canonicalOwnerTypeIdForStruct(CanonicalTypeTable& table, const Str
 	return TypeId{};
 }
 
+// A canonical decision is conclusive: either the grammar settled the arity, or
+// the published owner and parameter identities reached the shape check. When
+// canonical_decision is false the owner or the parameter has no published
+// identity yet, so a caller may use a bounded legacy fallback but must not
+// invent identity from spelling inside the canonical path.
+struct DeletedSpecialClassification {
+	DeletedConstructorFlags flags;
+	bool canonical_decision;
+};
+
 // [class.copy.ctor] classifies a non-template constructor as a copy or move
 // constructor only when its first parameter is a reference to the class itself;
 // pointer and array declarators are ordinary constructors. Other deleted
@@ -50,27 +60,60 @@ inline TypeId canonicalOwnerTypeIdForStruct(CanonicalTypeTable& table, const Str
 // The decision reads published canonical type identities only: an alias or
 // qualified spelling of the owner imports to the same TypeId as the owner, and
 // an alias to a different type stays an ordinary constructor. Names/tokens are
-// never part of the decision.
+// never part of the decision. The extra-parameter rule lives in the shared
+// canonical helper so no caller can forget it.
 template <typename ParamContainer>
-inline DeletedConstructorFlags classifyDeletedSpecialConstructor(
+inline DeletedSpecialClassification classifyDeletedSpecialConstructor(
 	CanonicalTypeTable& table, const ParamContainer& parameters, TypeId owner_type_id) {
 	if (parameters.size() == 0) {
-		return DeletedConstructorFlags::Default;
+		return {DeletedConstructorFlags::Default, true};
 	}
-	if (!owner_type_id || computeMinRequiredArgs(parameters) > 1) {
-		return DeletedConstructorFlags::None;
+	const size_t minimum_parameter_count = computeMinRequiredArgs(parameters);
+	if (minimum_parameter_count > 1) {
+		return {DeletedConstructorFlags::None, true};
+	}
+	if (!owner_type_id) {
+		return {DeletedConstructorFlags::None, false};
 	}
 	const ASTNode& parameter = parameters[0];
 	if (!parameter.is<DeclarationNode>()) {
-		return DeletedConstructorFlags::None;
+		return {DeletedConstructorFlags::None, true};
 	}
 	const TypeSpecifierNode& type_spec = parameter.as<DeclarationNode>().type_specifier_node();
 	const std::optional<TypeId> imported =
 		tryImportSupportedCanonicalWithClassFallback(table, type_spec, CanonicalTypeImportContext::FunctionParameter);
 	if (!imported.has_value()) {
+		return {DeletedConstructorFlags::None, false};
+	}
+	return {deletedSpecialKindFromCanonicalParameter(table, *imported, owner_type_id, minimum_parameter_count), true};
+}
+
+// Bounded fallback for template-pattern bodies whose canonical parameter shape is
+// not published yet. Called only when classifyDeletedSpecialConstructor reported
+// no canonical decision. The owner is recognized by its TypeInfo identity after
+// alias resolution; spelling is only a legacy lookup key for patterns whose type
+// index has not been registered. Never treat an alias to a different owner as a
+// special constructor.
+template <typename ParamContainer>
+inline DeletedConstructorFlags legacyPatternDeletedSpecialKind(const ParamContainer& parameters,
+	const TypeInfo* owner_info, std::string_view simple_name, std::string_view qualified_name) {
+	if (parameters.empty() || !parameters[0].is<DeclarationNode>() || computeMinRequiredArgs(parameters) != 1) {
 		return DeletedConstructorFlags::None;
 	}
-	return deletedSpecialKindFromCanonicalParameter(table, *imported, owner_type_id);
+	const TypeSpecifierNode& type_spec = parameters[0].as<DeclarationNode>().type_specifier_node();
+	if (type_spec.pointer_depth() != 0 || type_spec.is_array()) {
+		return DeletedConstructorFlags::None;
+	}
+	const ResolvedAliasTypeInfo alias = resolveAliasTypeInfo(type_spec.type_index());
+	const bool self_by_entity = owner_info != nullptr && alias.terminal_type_info == owner_info;
+	const std::string_view spelling = type_spec.token().value();
+	const bool self_by_lookup = !spelling.empty() && (spelling == simple_name || spelling == qualified_name);
+	if (!self_by_entity && !self_by_lookup) {
+		return DeletedConstructorFlags::None;
+	}
+	const bool is_rvalue = type_spec.is_rvalue_reference() || alias.reference_qualifier == ReferenceQualifier::RValueReference;
+	const bool is_lvalue = type_spec.is_lvalue_reference() || alias.reference_qualifier == ReferenceQualifier::LValueReference;
+	return is_rvalue ? DeletedConstructorFlags::Move : is_lvalue ? DeletedConstructorFlags::Copy : DeletedConstructorFlags::None;
 }
 
 struct SourceMemberStructInfoIndexMaps;

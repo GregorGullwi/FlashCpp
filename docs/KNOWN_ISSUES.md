@@ -872,9 +872,12 @@ Remaining gaps:
 
 - Template class patterns and explicit-specialization patterns do not publish a canonical owner or
   alias-parameter identity while their bodies are parsed, so `classifyDeletedSpecialConstructor`
-  fails closed there and the legacy spelling fallback at the regular-class constructor site still
-  governs their compact deleted-special-member mask. Sema's implicit-twin filter and the canonical
-  schema use the real referent shape independently.
+  reports no canonical decision there. The three constructor-parsing sites (regular class,
+  non-member partial specialization and member partial specialization) then apply the bounded
+  `legacyPatternDeletedSpecialKind` rule, which recognizes the owner by resolved TypeInfo identity
+  and keeps source spelling only as a lookup key. A published canonical "not a special member"
+  decision is never overridden. Sema's implicit-twin filter and the canonical schema use the real
+  referent shape independently.
 - Canonical constructibility defers to the compatibility resolver when an argument is a reference to a
   class-template specialization because strict canonical import does not recover its published entity.
   `__is_constructible(D, const D&)` with a deleted noexcept copy and a viable template still reports

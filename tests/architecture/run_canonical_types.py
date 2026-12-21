@@ -909,6 +909,22 @@ def main():
         return
     if options.mutations:
         jobs = [
+            # The compact deleted-special mask must compare the canonical referent
+            # with the owner, keep the reference-kind gate, and enforce the
+            # all-remaining-parameters-defaulted rule in the shared helper.
+            run_adapter_order_mutation(
+                "deleted_special_owner_inverted",
+                "table.withoutTopLevelQualifiers(node.child) != owner",
+                "table.withoutTopLevelQualifiers(node.child) == owner"),
+            run_adapter_order_mutation(
+                "deleted_special_reference_kind_dropped",
+                "if ((node.kind != CanonicalTypeKind::LValueReference && node.kind != CanonicalTypeKind::RValueReference) ||\n"
+                "\t\t!node.child || table.withoutTopLevelQualifiers(node.child) != owner) {",
+                "if (!node.child || table.withoutTopLevelQualifiers(node.child) != owner) {"),
+            run_adapter_order_mutation(
+                "deleted_special_extra_parameter_allowed",
+                "!owner || !parameter || minimum_parameter_count != 1",
+                "!owner || !parameter || minimum_parameter_count != 2"),
             run_adapter_order_mutation(
                 "reversed_declarator_import",
                 "for (size_t index = components.size(); index-- > 0;) {",
