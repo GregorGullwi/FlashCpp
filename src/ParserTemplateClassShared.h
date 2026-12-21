@@ -826,6 +826,32 @@ inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(Str
 	return identity->primary;
 }
 
+// Derive the concrete enclosing specialization of a template-owned member
+// primary from the class-template instantiation it was deduced from. Spelling
+// alone would collapse the same member of two different specializations.
+inline TypeId tryGetDeducedTemplateArgumentOwner(const TypeInfo& type_info, TemplateDeclId primary) {
+	if (!primary) {
+		return TypeId{};
+	}
+	const std::optional<OwnerId> owner = requireFrontendContext().templateDecls().primaryClassTemplateOwner(primary);
+	if (!owner.has_value() || !isTemplateOwnedOwnerId(*owner)) {
+		return TypeId{};
+	}
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, type_info);
+	if (imported.status != CanonicalTypeImportStatus::Supported ||
+		table.node(imported.type).kind != CanonicalTypeKind::TemplateSpecialization) {
+		return TypeId{};
+	}
+	const TypeId enclosing = table.templateSpecializationOwner(imported.type);
+	if (!enclosing) {
+		return TypeId{};
+	}
+	transaction.commit();
+	return enclosing;
+}
+
 // Stamp a concrete template-template argument with both its published primary
 // and, for a template-owned primary, the canonical enclosing specialization.
 inline void stampPublishedTemplateArgumentIdentity(TemplateTypeArg& argument, StringHandle name) {

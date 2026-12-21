@@ -5394,6 +5394,11 @@ std::optional<TemplateArgumentVector> Parser::deduceTemplateArgsFromCall(
 
 			TemplateTypeArg deduced_template_arg = TemplateTypeArg::makeTemplate(inner_template_name);
 			deduced_template_arg.template_decl_id = type_info->publishedClassTemplatePrimary();
+			deduced_template_arg.template_owner_specialization =
+				tryGetDeducedTemplateArgumentOwner(*type_info, deduced_template_arg.template_decl_id);
+			FLASH_LOG_FORMAT(Templates, Trace, "deduced TT '{}' primary={} owner={}",
+				StringTable::getStringView(inner_template_name), deduced_template_arg.template_decl_id.value,
+				deduced_template_arg.template_owner_specialization.value);
 			template_args.push_back(deduced_template_arg);
 			const auto& stored_args = type_info->templateArgs();
 			for (const auto& stored_arg : stored_args) {

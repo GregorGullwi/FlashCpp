@@ -1844,11 +1844,10 @@ storage row and expose the wrong definition or value. Explicitly qualified
 without balancing angle brackets, so a spelling such as
 `Outer<ns::kValue>::Alias` is split inside the template argument. No existing
 string-level splitter balances angle brackets; the balanced helpers work on
-lexer tokens and are not available to this spelling-only resolver. Balancing
-the split alone would still fail closed: owner components are matched against
-published `TypeInfo` names such as `Outer$hash`, and a literal `Outer<ns::kValue>`
-is not a registered name. Resolving that shape needs canonical import of the
-owner template-id rather than a spelling match, so it remains unsupported.
+lexer tokens and are not available to this spelling-only resolver. Owner
+components are matched against published `TypeInfo` names such as `Outer$hash`,
+and a literal `Outer<ns::kValue>` is not a registered name, so the shape fails
+closed even when the split is balanced.
 
 ## Legacy semantic tables still use raw pointers
 
