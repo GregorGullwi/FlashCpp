@@ -54,9 +54,17 @@ TYPE_SPEC_RECEIVERS = re.compile(
 	r"\s*\.\s*array_dimensions\s*\(",
 )
 
-# Named spelling / diagnostic sites (function-local allowlists).
-FUNCTION_ALLOWLIST_SPANS: dict[str, list[tuple[int, int]]] = {
-	"src/Parser_Expr_QualLookup.cpp": [(5389, 5600)],  # Parser::type_to_string
+# Named spelling / diagnostic sites (function-local allowlists). Function spans
+# are resolved from their signature so an edit above the function cannot move
+# its reads out of the allowlist.
+FUNCTION_ALLOWLIST_SIGNATURES: dict[str, tuple[str, ...]] = {
+	"src/Parser_Expr_QualLookup.cpp": (
+		"bool Parser::are_types_compatible(const TypeSpecifierNode& type1, const TypeSpecifierNode& type2) const {",
+		"std::string Parser::type_to_string(const TypeSpecifierNode& type) const {",
+	),
+}
+# Sites that are not whole functions keep their reviewed line spans.
+LITERAL_ALLOWLIST_SPANS: dict[str, list[tuple[int, int]]] = {
 	"src/IrGenerator_Visitors_Decl.cpp": [(411, 412)],  # debug FLASH_LOG loop
 }
 
@@ -97,11 +105,33 @@ def is_struct_field_declaration(line: str) -> bool:
 	return bool(re.search(r"\b(?:pointer_levels|array_dimensions)\s*;", stripped))
 
 
-def line_in_allowlist_span(rel_path: str, line_no: int) -> bool:
-	for start, end in FUNCTION_ALLOWLIST_SPANS.get(rel_path, ()):
-		if start <= line_no <= end:
-			return True
-	return False
+def function_allowlist_span(stripped_content: str, signature: str) -> tuple[int, int]:
+	"""Line span of a signature through its matching closing brace."""
+	start = stripped_content.find(signature)
+	if start < 0:
+		raise SystemExit(f"Missing allowlisted function signature: {signature}")
+	brace = stripped_content.find("{", start)
+	depth = 0
+	quote = None
+	index = brace
+	while index < len(stripped_content):
+		char = stripped_content[index]
+		if quote is not None:
+			if char == "\\":
+				index += 2
+				continue
+			if char == quote:
+				quote = None
+		elif char in ('"', "'"):
+			quote = char
+		elif char == "{":
+			depth += 1
+		elif char == "}":
+			depth -= 1
+			if depth == 0:
+				return (stripped_content.count("\n", 0, start) + 1, stripped_content.count("\n", 0, index) + 1)
+		index += 1
+	raise SystemExit(f"Unterminated allowlisted function: {signature}")
 
 
 def collect_projection_reads(rel_path: str, content: str) -> list[tuple[int, str, str]]:
@@ -109,6 +139,9 @@ def collect_projection_reads(rel_path: str, content: str) -> list[tuple[int, str
 	if rel_path in ALLOWLIST_FILES:
 		return []
 	stripped_content = strip_c_comments(content)
+	allowlist_spans = list(LITERAL_ALLOWLIST_SPANS.get(rel_path, ()))
+	for signature in FUNCTION_ALLOWLIST_SIGNATURES.get(rel_path, ()):
+		allowlist_spans.append(function_allowlist_span(stripped_content, signature))
 	# Match the spelling helper itself so edits above it cannot hide adjacent reads.
 	excluded = range(0)
 	if rel_path == "src/AstNodeTypes.cpp":
@@ -119,7 +152,7 @@ def collect_projection_reads(rel_path: str, content: str) -> list[tuple[int, str
 	lines = stripped_content.splitlines()
 	reads: list[tuple[int, str, str]] = []
 	for line_no, line in enumerate(lines, start=1):
-		if line_no in excluded or line_in_allowlist_span(rel_path, line_no):
+		if line_no in excluded or any(start <= line_no <= end for start, end in allowlist_spans):
 			continue
 		if is_template_type_arg_field_init(line) or is_struct_field_declaration(line):
 			continue
