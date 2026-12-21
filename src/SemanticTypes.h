@@ -452,9 +452,14 @@ struct SemanticExprInfo {
 	// constructor choice cannot change the expression's conversion semantics.
 	CastInfoIndex initializer_constructor_cast_info_index{};
 	SemanticAddressability addressability;
-	// Canonical identity of a throw operand's own type. It survives an
-	// enumerator lowering as its underlying integer; the flag is the authority.
+	// Canonical identity of a throw operand's own type, when the descriptor is
+	// migrated. It survives an enumerator lowering as its underlying integer.
 	TypeId throw_operand_type_id{};
+	// The operand's cv at the throw site. The canonical identity above drops
+	// top-level cv, so lowering reads this when it selects the same-type copy or
+	// move constructor sema diagnosed. IsThrowOperandPublished is the authority
+	// for both payloads; the type id is empty when import is still unmigrated.
+	CVQualifier throw_operand_cv = CVQualifier::None;
 };
 
 // Grammar facts for a binary expression, distinct from its result type. Each

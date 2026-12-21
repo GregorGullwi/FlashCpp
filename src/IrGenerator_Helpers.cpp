@@ -925,17 +925,19 @@ void AstToIr::requestOdrUsedDestructorBodies() {
 	destructor_use_scan_processed_ = instruction_count;
 }
 
-void AstToIr::requestSameTypeConstructorBodies(const StructTypeInfo& struct_info) {
+void AstToIr::requestSameTypeConstructorBodies(const StructTypeInfo& struct_info, CVQualifier source_cv) {
 	// The backend selects through sema's class-level view for both the throw
 	// operand and catch-by-value copies, so request the same choice for each
 	// preference. Duplicate requests collapse on the queue's node identity.
 	// Semantic analysis already diagnosed a deleted or inaccessible winner at
 	// the throw or handler, so a deleted selection has no body to emit here.
+	// The caller passes the throw operand's published cv (or None where the
+	// source is a non-const lvalue) so this view matches sema's selection.
 	for (const bool prefer_move : {false, true}) {
 		SemanticConstructorSelectionDetails selection_details;
 		const ConstructorDeclarationNode* selected = sema_.selectSameTypeConstructorForClass(struct_info,
 			prefer_move ? ValueCategory::XValue : ValueCategory::LValue,
-			CVQualifier::None, Token{}, selection_details);
+			source_cv, Token{}, selection_details);
 		if (selected == nullptr || hasFlag(selection_details.flags, ConstructorSelectionWinnerFlags::WinnerIsDeleted)) {
 			continue;
 		}

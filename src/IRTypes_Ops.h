@@ -1,6 +1,7 @@
 #pragma once
 #include "IRTypes_Registers.h"
 #include "InlineVector.h"
+#include "TypeQualifiers.h"
 
 class ConstructorDeclarationNode;
 
@@ -1265,6 +1266,7 @@ struct ThrowOp {
 	TypeCategory exceptionType() const { return type_index.category(); }
 	size_t size_in_bytes;		  // Size of exception object in bytes
 	IrValue exception_value;		 // Value to throw (TempVar, unsigned long long, double, or StringHandle)
+	CVQualifier source_cv = CVQualifier::None; // Published cv of the operand, gating same-type constructor selection
 	bool is_rvalue;				// True if throwing an rvalue (can be moved)
 	bool value_is_materialized = false; // True if exception_value already names/carries a fully materialized object state
 };

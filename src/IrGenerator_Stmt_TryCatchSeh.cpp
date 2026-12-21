@@ -223,7 +223,7 @@ void AstToIr::visitTryStatementNode(const TryStatementNode& node) {
 					if (decl_op.use_copy_constructor) {
 						if (const TypeInfo* exception_type_info = tryGetTypeInfo(type_index);
 							exception_type_info != nullptr && exception_type_info->getStructInfo() != nullptr) {
-							requestSameTypeConstructorBodies(*exception_type_info->getStructInfo());
+							requestSameTypeConstructorBodies(*exception_type_info->getStructInfo(), CVQualifier::None);
 						}
 					}
 
@@ -309,6 +309,13 @@ void AstToIr::visitThrowStatementNode(const ThrowStatementNode& node) {
 			// throw expression;
 		const auto& expr = *node.expression();
 
+			// The operand's canonical type and cv are published by sema before
+			// lowering; reading the result arena does not add an AST-to-IR semantic
+			// query. The cv is the sole authority for same-type constructor selection.
+		const SemanticExprInfo operand_semantics = sema_.parserSemanticServices().getExpressionSemantics(expr);
+		const bool throw_operand_published = hasFlag(operand_semantics.flags, SemanticExprFlags::IsThrowOperandPublished);
+		const CVQualifier throw_cv = throw_operand_published ? operand_semantics.throw_operand_cv : CVQualifier::None;
+
 			// Generate code for the expression to throw
 		ExprResult expr_result = visitExpressionNode(expr.as<ExpressionNode>());
 
@@ -322,7 +329,7 @@ void AstToIr::visitThrowStatementNode(const ThrowStatementNode& node) {
 			// preferred same-type constructor, which is an inline ODR-use here.
 			if (const TypeInfo* exception_type_info = tryGetTypeInfo(exception_type_index);
 				exception_type_info != nullptr && exception_type_info->getStructInfo() != nullptr) {
-				requestSameTypeConstructorBodies(*exception_type_info->getStructInfo());
+				requestSameTypeConstructorBodies(*exception_type_info->getStructInfo(), throw_cv);
 			}
 		}
 
@@ -378,18 +385,16 @@ void AstToIr::visitThrowStatementNode(const ThrowStatementNode& node) {
 		throw_op.type_index = exception_type_index.withCategory(expr_type);
 		if (NameMangling::g_mangling_style == NameMangling::ManglingStyle::MSVC &&
 			(expr_type == TypeCategory::Enum || is_integer_type(expr_type))) {
-			// The operand's canonical type is published by sema before lowering;
-			// reading the result arena does not add an AST-to-IR semantic query.
-			const SemanticExprInfo operand_semantics = sema_.parserSemanticServices().getExpressionSemantics(expr);
 			const TypeId published_type = operand_semantics.throw_operand_type_id;
 			const CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
-			if (hasFlag(operand_semantics.flags, SemanticExprFlags::IsThrowOperandPublished) && published_type &&
+			if (throw_operand_published && published_type &&
 				published_type.value <= table.size() && table.node(published_type).kind == CanonicalTypeKind::Enum &&
 				isNamespaceScopeEnumEntity(table.enumEntity(published_type))) {
 				throw_op.canonical_type = published_type;
 			}
 		}
 		throw_op.size_in_bytes = type_size / 8;	// Convert bits to bytes
+		throw_op.source_cv = throw_cv;
 		throw_op.is_rvalue = is_rvalue;
 		throw_op.value_is_materialized = value_is_materialized;
 		throw_op.exception_value = exception_value;

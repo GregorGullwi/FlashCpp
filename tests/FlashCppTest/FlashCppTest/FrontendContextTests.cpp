@@ -2820,6 +2820,7 @@ TEST_SUITE("FrontendContext") {
 		original.addressability.kind = SemanticAddressability::Kind::StaticDataMember;
 		original.addressability.storage_name = StringTable::getOrInternStringHandle("journal_refresh_original");
 		original.throw_operand_type_id = TypeId{5};
+		original.throw_operand_cv = CVQualifier::Const;
 
 		const ExprId committed_id = results.publish(original);
 		SemanticSlot committed_slot;
@@ -2841,6 +2842,7 @@ TEST_SUITE("FrontendContext") {
 			CHECK(actual.addressability.kind == expected.addressability.kind);
 			CHECK(actual.addressability.storage_name.handle == expected.addressability.storage_name.handle);
 			CHECK(actual.throw_operand_type_id == expected.throw_operand_type_id);
+			CHECK(actual.throw_operand_cv == expected.throw_operand_cv);
 		};
 		check_exact(results.get(committed_id), original);
 
@@ -2974,6 +2976,7 @@ TEST_SUITE("FrontendContext") {
 		original.addressability.kind = SemanticAddressability::Kind::StaticDataMember;
 		original.addressability.storage_name = StringTable::getOrInternStringHandle("journal_dedup_original");
 		original.throw_operand_type_id = TypeId{4};
+		original.throw_operand_cv = CVQualifier::Const;
 
 		const ExprId committed_id = results.publish(original);
 		SemanticSlot committed_slot;
@@ -2993,6 +2996,7 @@ TEST_SUITE("FrontendContext") {
 			CHECK(actual.addressability.kind == expected.addressability.kind);
 			CHECK(actual.addressability.storage_name.handle == expected.addressability.storage_name.handle);
 			CHECK(actual.throw_operand_type_id == expected.throw_operand_type_id);
+			CHECK(actual.throw_operand_cv == expected.throw_operand_cv);
 		};
 		check_exact(results.get(committed_id), original);
 
@@ -3473,6 +3477,7 @@ TEST_SUITE("FrontendContext") {
 		original.flags = SemanticExprFlags::IsResultPublished | SemanticExprFlags::IsThrowOperandPublished |
 			SemanticExprFlags::IsInitializerConstructorPublished;
 		original.throw_operand_type_id = TypeId{5};
+		original.throw_operand_cv = CVQualifier::Const;
 		original.initializer_constructor_cast_info_index = CastInfoIndex{7};
 		const ExprId published_id = results.publish(original);
 		SemanticSlot slot;
@@ -3488,6 +3493,7 @@ TEST_SUITE("FrontendContext") {
 		CHECK(hasFlag(refreshed.flags, SemanticExprFlags::IsThrowOperandPublished));
 		CHECK(hasFlag(refreshed.flags, SemanticExprFlags::IsInitializerConstructorPublished));
 		CHECK(refreshed.throw_operand_type_id == TypeId{5});
+		CHECK(refreshed.throw_operand_cv == CVQualifier::Const);
 		CHECK(refreshed.initializer_constructor_cast_info_index.value == 7);
 
 		// A genuinely different record without those authority flags must not
@@ -3512,6 +3518,7 @@ TEST_SUITE("FrontendContext") {
 		CHECK_FALSE(hasFlag(refreshed_plain.flags, SemanticExprFlags::IsThrowOperandPublished));
 		CHECK_FALSE(hasFlag(refreshed_plain.flags, SemanticExprFlags::IsInitializerConstructorPublished));
 		CHECK(refreshed_plain.throw_operand_type_id == TypeId{});
+		CHECK(refreshed_plain.throw_operand_cv == CVQualifier::None);
 		CHECK(refreshed_plain.initializer_constructor_cast_info_index.value == 0);
 	}
 

@@ -163,7 +163,7 @@ public:
 	// The backend copies a class object for a throw operand and for a catch-by-value
 	// parameter outside any ConstructorCallOp. Those same-type constructors are
 	// inline and ODR-used here nevertheless, so request their bodies explicitly.
-	void requestSameTypeConstructorBodies(const StructTypeInfo& struct_info);
+	void requestSameTypeConstructorBodies(const StructTypeInfo& struct_info, CVQualifier source_cv);
 	void generateDeferredInlineFunctions();
 	size_t deferredMemberFunctionsPending() const {
 		return deferred_member_functions_.size() - deferred_member_functions_processed_;
