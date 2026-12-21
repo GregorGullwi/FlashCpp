@@ -84,6 +84,44 @@ struct TtpWrap {
 	T value;
 };
 
+template <class T>
+using TtpWrapAlias = TtpWrap<T>;
+template <class T, class U>
+using TtpPairAlias = TtpPair<T, U>;
+namespace ttp_alias_alt {
+template <class T>
+using TtpWrapAlias = TtpWrap<T>;
+}
+namespace ttp_alias_scope {
+template <class T>
+struct Wrap {
+	T value;
+};
+template <class T>
+using Alias = Wrap<T>;
+namespace inner {
+template <class T>
+struct Wrap {
+	T value;
+	long long extra;
+};
+template <class T>
+using Alias = Wrap<T>;
+}
+}
+template <class T>
+using TtpFixedAlias = TtpWrap<long long>;
+struct TtpAliasOwner {
+	template <class T>
+	using Alias = TtpWrap<T>;
+};
+struct TtpClassOwner {
+	template <class T>
+	struct Inner {
+		T value;
+	};
+};
+
 template <template <class> class TT>
 long long global_ttp_holder = 28;
 struct TtpOwner {
@@ -185,38 +223,6 @@ long long *plain_wide_address() { return &data_abi::plain_wide; }
 
 int *plain_int_address() { return &data_abi::plain_int; }
 
-template <class T>
-using TtpWrapAlias = TtpWrap<T>;
-template <class T, class U>
-using TtpPairAlias = TtpPair<T, U>;
-namespace ttp_alias_alt {
-template <class T>
-using TtpWrapAlias = TtpWrap<T>;
-}
-namespace ttp_alias_scope {
-template <class T>
-struct Wrap {
-	T value;
-};
-template <class T>
-using Alias = Wrap<T>;
-namespace inner {
-template <class T>
-struct Wrap {
-	T value;
-	long long extra;
-};
-template <class T>
-using Alias = Wrap<T>;
-}
-}
-template <class T>
-using TtpFixedAlias = TtpWrap<long long>;
-struct TtpAliasOwner {
-	template <class T>
-	using Alias = TtpWrap<T>;
-};
-
 long long *global_ttp_var_address() { return &global_ttp_var<TtpWrap>; }
 
 long long *global_ttp_var_alias_address() { return &global_ttp_var<TtpWrapAlias>; }
@@ -246,6 +252,7 @@ long long *ttp_holder_inner_alias_address() { return &data_abi::ttp_holder<data_
 const int *ttp_binder_fixed_alias_address() { return &data_abi::ttp_binder<TtpFixedAlias, Payload>; }
 
 long long *ttp_holder_member_alias_address() { return &data_abi::ttp_holder<data_abi::TtpAliasOwner::Alias>; }
+long long *ttp_holder_class_member_address() { return &data_abi::ttp_holder<data_abi::TtpClassOwner::Inner>; }
 
 long long *global_ttp_holder_address() { return &data_abi::global_ttp_holder<TtpWrap>; }
 

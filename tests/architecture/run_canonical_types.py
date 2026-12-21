@@ -225,6 +225,28 @@ def check_guards():
     if (resolver_body.count("verifyPublishedPrimaryClassTemplateDecl(*published)") < 2 or
             resolver_body.count("verifyPublishedPrimaryAliasTemplateDecl(*published)") < 2):
         raise RuntimeError("template-template argument resolution must verify the anchored published class and alias patterns")
+    params_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_Templates_Params.cpp"))
+    helper_signatures = (
+        "Parser::tryResolvePublishedTemplateTemplateArgumentInScope(",
+        "Parser::tryConsumePublishedTemplateTemplateArgumentName(",
+        "Parser::tryParsePublishedTemplateTemplateArgument(",
+    )
+    helper_bodies = {}
+    for signature in helper_signatures:
+        helper_start = params_source.index(signature)
+        helper_body = params_source[helper_start:params_source.index("\n}", helper_start)]
+        helper_bodies[signature] = helper_body
+        if re.search(r"gTemplateRegistry|lookupTemplate\(|isClassTemplate\(|lookup_alias_template\(", helper_body):
+            raise RuntimeError("template-template argument candidate selection must use published identity: " + signature)
+    scope_body = helper_bodies[helper_signatures[0]]
+    for required in ("member_function_context_stack_", "struct_parsing_context_stack_", "findPrimaryClassTemplate(",
+                     "findPrimaryAliasTemplate(", "tryResolvePublishedTemplateArgumentDecl(",
+                     "verifyPublishedPrimaryClassTemplateDecl(", "verifyPublishedPrimaryAliasTemplateDecl("):
+        if required not in scope_body:
+            raise RuntimeError("template-template argument candidate selection lost ordinary scope/published lookup: " + required)
+    consume_body = helper_bodies[helper_signatures[1]]
+    if consume_body.count("restoreAndDiscardTokenPosition(") < 5 or "restore_token_position(" in consume_body:
+        raise RuntimeError("template-template argument probe failure paths must restore and discard checkpoints")
     specifiers_source = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/Parser_TypeSpecifiers.cpp"))
     collect_body = function_body(specifiers_source, "std::optional<ClassTemplateArgSpecs> collectClassTemplateArgSpecs(")
     collect_normalized = re.sub(r"\s+", " ", collect_body)

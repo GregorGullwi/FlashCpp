@@ -2390,6 +2390,11 @@ private:
 		const TemplateNameLookupResult& template_lookup,
 		TemplateAstNodeVector* out_type_nodes);
 	std::optional<StringHandle> tryConsumePublishedTemplateTemplateArgumentName(Token& resolved_token);
+	std::optional<StringHandle> tryResolvePublishedTemplateTemplateArgumentInScope(
+		std::span<const StringHandle> components, bool global_qualified);
+	enum class PublishedTemplateTemplateArgumentParseResult : uint8_t { NotMatched, Continue, Done, Invalid };
+	PublishedTemplateTemplateArgumentParseResult tryParsePublishedTemplateTemplateArgument(
+		TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes);
 	void classifyExplicitTemplateArgumentsAgainstParameters(
 		std::span<const TemplateParameterNode> target_template_params,
 		TemplateArgumentVector& template_args,
@@ -5896,6 +5901,7 @@ private:	 // Resume private methods
 	void restore_token_position(SaveHandle handle, const std::source_location location = std::source_location::current());
 	void restore_lexer_position_only(SaveHandle handle);	 // Restore lexer without erasing AST nodes
 	void discard_saved_token(SaveHandle handle);
+	void restoreAndDiscardTokenPosition(SaveHandle handle);
 
 		// Helper for delayed parsing
 	void skip_balanced_braces();	 // Skip over a balanced brace block

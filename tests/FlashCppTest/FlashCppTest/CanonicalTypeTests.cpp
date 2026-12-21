@@ -14060,6 +14060,21 @@ TEST_CASE("Plain class-owned template-template argument encodes from published o
 		"??$holder@UInner@Owner@ttp_encoder_ns@@@ttp_encoder_ns@@3_JA");
 }
 
+TEST_CASE("Failed template-template argument probes release parser checkpoints") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear();
+	gConceptRegistry.clear();
+	gSymbolTable.clear();
+	initialize_native_types();
+	FrontendContext context;
+	FlashCpp::Tests::ScratchTransactionParserFixture fixture(context, "Unknown::Inner");
+	for (size_t probe = 0; probe < 64; ++probe) {
+		CHECK_FALSE(fixture.probeFailedTemplateTemplateArgumentForTest().has_value());
+	}
+	CHECK(fixture.activeParserLocalCheckpointCountForTest() == 0);
+	CHECK(fixture.activeSavedTokenCountForTest() == 0);
+}
+
 TEST_CASE("Alias template-template arguments publish alias declaration identity and encode as aliases") {
 	clearLegacyTypeTablesForTesting();
 	gTemplateRegistry.clear();
