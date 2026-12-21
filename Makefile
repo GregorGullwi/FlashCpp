@@ -128,15 +128,12 @@ $(RELEASE_TARGET): $(MAIN_SOURCES) $(UNITY_SOURCES)
 
 # Build test executable
 # Mirrors tests/FlashCppTest/FlashCppTest.vcxproj: the native doctest binary
-# compiles the unity shard wrappers, the canonical native regression, and the
+# compiles one unity blob wrapper, the canonical native regression, and the
 # frontend-context suite as separate translation units.
 FLASHCPPTEST_DIR := $(TESTDIR)/FlashCppTest/FlashCppTest
 FLASHCPPTEST_SOURCES := \
 	$(FLASHCPPTEST_DIR)/FlashCppTest/FlashCppTest.cpp \
 	$(FLASHCPPTEST_DIR)/FlashCppTest/FlashCppTestUnitySupport.cpp \
-	$(FLASHCPPTEST_DIR)/FlashCppTest/FlashCppTestUnityParserCore.cpp \
-	$(FLASHCPPTEST_DIR)/FlashCppTest/FlashCppTestUnityParserTemplates.cpp \
-	$(FLASHCPPTEST_DIR)/FlashCppTest/FlashCppTestUnityBackend.cpp \
 	$(FLASHCPPTEST_DIR)/CanonicalTypeTests.cpp \
 	$(FLASHCPPTEST_DIR)/FrontendContextTests.cpp
 
