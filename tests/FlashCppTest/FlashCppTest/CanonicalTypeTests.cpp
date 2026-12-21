@@ -14237,6 +14237,61 @@ TEST_CASE("Failed template-template argument probes release parser checkpoints")
 	CHECK(fixture.activeSavedTokenCountForTest() == 0);
 }
 
+TEST_CASE("Deduction-derived template-owned arguments keep distinct enclosing specializations") {
+	clearLegacyTypeTablesForTesting();
+	gTemplateRegistry.clear();
+	gConceptRegistry.clear();
+	gSymbolTable.clear();
+	initialize_native_types();
+	FrontendContext context;
+	CompileContext compile_context;
+	compile_context.setInputFile("template_owned_deduction.cpp");
+	Lexer lexer(
+		"namespace deduce_owned_ns {\n"
+		"struct Wide { long long a; long long b; long long c; };\n"
+		"template <class T> struct Outer { template <class U> struct Inner { T value; U other; }; };\n"
+		"template <template <class> class TT> long long deduce(TT<long long>* p) { return 1; }\n"
+		"long long a() { return deduce((Outer<int>::Inner<long long>*)nullptr); }\n"
+		"long long b() { return deduce((Outer<Wide>::Inner<long long>*)nullptr); }\n"
+		"}\n");
+	SemanticAnalysis sema(compile_context, gSymbolTable);
+	Parser parser(lexer, compile_context, sema);
+	REQUIRE(!parser.parse().is_error());
+	std::vector<TypeId> owners;
+	for (size_t index = 1; index < getTypeInfoCount(); ++index) {
+		const TypeInfo* info = tryGetTypeInfo(TypeIndex{index, TypeCategory::Struct});
+		if (info == nullptr || !info->isTemplateInstantiation()) {
+			continue;
+		}
+		const TemplateDeclId primary = info->publishedClassTemplatePrimary();
+		if (!primary) {
+			continue;
+		}
+		const std::optional<OwnerId> owner = context.templateDecls().primaryClassTemplateOwner(primary);
+		if (!owner.has_value() || !isTemplateOwnedOwnerId(*owner)) {
+			continue;
+		}
+		const TypeId enclosing = tryGetDeducedTemplateArgumentOwner(*info, primary);
+		REQUIRE(enclosing);
+		bool seen = false;
+		for (const TypeId published : owners) {
+			seen = seen || published == enclosing;
+		}
+		if (!seen) {
+			owners.push_back(enclosing);
+		}
+	}
+	REQUIRE(owners.size() >= 2);
+	const StringHandle inner_name = StringTable::getOrInternStringHandle("Inner");
+	TemplateTypeArg first = TemplateTypeArg::makeTemplate(inner_name);
+	first.template_decl_id = TemplateDeclId{1};
+	TemplateTypeArg second = first;
+	first.template_owner_specialization = owners[0];
+	second.template_owner_specialization = owners[1];
+	CHECK(first != second);
+	CHECK(first.hash() != second.hash());
+}
+
 TEST_CASE("TemplateArgInfo preserves an owner-only cold payload through copies") {
 	TypeInfo::TemplateArgInfo original;
 	original.is_template_template_arg = true;
