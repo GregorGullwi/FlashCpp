@@ -926,7 +926,13 @@ These seed adjacent slices; the authoritative inventory is
   deletion diagnosis. Sema suppresses an implicit twin only when a deleted
   declaration has the same referent shape, and constructor-call, initializer-list,
   and codegen selections consume the selected declaration's published facts with
-  the initializer's real cv-qualification. See the
+  the initializer's real cv-qualification. Throw operands publish their source
+  cv on the same `ExprId`-keyed semantic result, and throw codegen consumes that
+  published cv both when it requests deferred same-type constructor bodies and
+  in the late-IR copy/move selection, so it chooses the declaration sema
+  diagnosed instead of a cv-less class-level winner. Where no throw result is
+  published, lowering passes `CVQualifier::None` explicitly to the sema-owned
+  class-level view. See the
   [rearchitecture plan](2026-08-24-front-end-rearchitecture-plan.md#same-type-constructor-selection-within-boundary-4).
   Remaining behavior gaps are in
   [known issues](KNOWN_ISSUES.md#assignmentinit-still-has-unresolved-ownership-paths).

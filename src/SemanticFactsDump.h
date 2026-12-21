@@ -172,7 +172,9 @@ void dumpPublishedFacts(const FrontendContext& context, const SemanticAnalysis& 
 			" source_cat=", valueCategoryName(info.source_value_category),
 			" result_published=", hasFlag(info.flags, SemanticExprFlags::IsResultPublished),
 			" operator_published=", hasFlag(info.flags, SemanticExprFlags::IsOperatorResultPublished),
-			" ctor_published=", hasFlag(info.flags, SemanticExprFlags::IsInitializerConstructorPublished));
+			" ctor_published=", hasFlag(info.flags, SemanticExprFlags::IsInitializerConstructorPublished),
+			" throw_published=", hasFlag(info.flags, SemanticExprFlags::IsThrowOperandPublished),
+			" throw_cv=", static_cast<int>(info.throw_operand_cv));
 		if (info.cast_info_index && info.cast_info_index != info.initializer_constructor_cast_info_index) {
 			printCast(sema, info.cast_info_index, "cast");
 		}

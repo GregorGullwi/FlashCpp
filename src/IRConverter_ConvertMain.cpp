@@ -12,14 +12,14 @@ namespace {
 // declaration or a type lookup fallback. Its COFF symbol is object-local.
 constexpr std::string_view kWindowsStackProbeSymbol = "$flashcpp_stack_probe";
 
-const ConstructorDeclarationNode* selectSameTypeConstructorForLateIr(const StructTypeInfo& struct_info, bool prefer_move) {
+const ConstructorDeclarationNode* selectSameTypeConstructorForLateIr(const StructTypeInfo& struct_info, bool prefer_move, CVQualifier source_cv) {
 	SemanticAnalysis* sema = requireFrontendContext().semanticAnalysis();
 	if (sema == nullptr) {
 		return nullptr;
 	}
 	SemanticConstructorSelectionDetails selection_details;
 	return sema->selectSameTypeConstructorForClass(struct_info, prefer_move ? ValueCategory::XValue : ValueCategory::LValue,
-		CVQualifier::None, Token{}, selection_details);
+		source_cv, Token{}, selection_details);
 }
 
 const TypeInfo* constructorTargetTypeInfo(const ConstructorCallOp& call) {
@@ -5650,7 +5650,7 @@ void IrToObjConverter<TWriterClass>::handleFunctionCall(const IrInstruction& ins
 }
 
 template <class TWriterClass>
-bool IrToObjConverter<TWriterClass>::emitSameTypeCopyOrMoveConstructorCall(TypeIndex type_index, int object_offset, bool object_is_pointer, const TypedValue& source_arg, bool prefer_move) {
+bool IrToObjConverter<TWriterClass>::emitSameTypeCopyOrMoveConstructorCall(TypeIndex type_index, int object_offset, bool object_is_pointer, const TypedValue& source_arg, bool prefer_move, CVQualifier source_cv) {
 	const TypeInfo* type_info_ptr = tryGetTypeInfo(type_index);
 	if (!type_info_ptr) {
 		return false;
@@ -5661,7 +5661,7 @@ bool IrToObjConverter<TWriterClass>::emitSameTypeCopyOrMoveConstructorCall(TypeI
 		return false;
 	}
 
-	const ConstructorDeclarationNode* ctor_node = selectSameTypeConstructorForLateIr(*struct_info, prefer_move);
+	const ConstructorDeclarationNode* ctor_node = selectSameTypeConstructorForLateIr(*struct_info, prefer_move, source_cv);
 
 	if (ctor_node == nullptr) {
 		return false;
@@ -7844,7 +7844,7 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 						emit_copy_ctor = false;
 					}
 				}
-				if (emit_copy_ctor && emitSameTypeCopyOrMoveConstructorCall(init.type_index, dst_offset, false, init)) {
+				if (emit_copy_ctor && emitSameTypeCopyOrMoveConstructorCall(init.type_index, dst_offset, false, init, false, CVQualifier::None)) {
 					return;
 				}
 			}
@@ -16993,7 +16993,8 @@ void IrToObjConverter<TWriterClass>::handleThrow(const IrInstruction& instructio
 			emitMovToFrame(X64Register::R15, exception_ptr_slot, 64);
 
 			TypedValue source_value = makeTypedValue(throw_op.type_index, SizeInBits{static_cast<int>(exception_size * 8)}, throw_op.exception_value);
-			exception_constructed = emitSameTypeCopyOrMoveConstructorCall(throw_op.type_index, exception_ptr_slot, true, source_value, throw_op.is_rvalue);
+			exception_constructed = emitSameTypeCopyOrMoveConstructorCall(throw_op.type_index, exception_ptr_slot, true, source_value, throw_op.is_rvalue,
+				throw_op.source_cv);
 		}
 
 				// Step 2: Copy/construct exception object in allocated memory
@@ -17152,7 +17153,8 @@ void IrToObjConverter<TWriterClass>::handleThrow(const IrInstruction& instructio
 		bool exception_constructed = false;
 		if (throw_op.type_index.category() == TypeCategory::Struct && throw_op.type_index.is_valid() && !throw_op.value_is_materialized) {
 			TypedValue source_value = makeTypedValue(throw_op.type_index, SizeInBits{static_cast<int>(exception_size * 8)}, throw_op.exception_value);
-			exception_constructed = emitSameTypeCopyOrMoveConstructorCall(throw_op.type_index, throw_slot_offset, false, source_value, throw_op.is_rvalue);
+			exception_constructed = emitSameTypeCopyOrMoveConstructorCall(throw_op.type_index, throw_slot_offset, false, source_value, throw_op.is_rvalue,
+				throw_op.source_cv);
 		}
 
 				// Copy/construct exception object to frame slot at [RBP+throw_slot_offset]

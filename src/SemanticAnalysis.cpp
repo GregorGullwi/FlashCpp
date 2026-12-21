@@ -7592,6 +7592,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 				// authority flag is set so stale payloads cannot be resurrected.
 				if (hasFlag(existing->flags, SemanticExprFlags::IsThrowOperandPublished)) {
 					result.throw_operand_type_id = existing->throw_operand_type_id;
+					result.throw_operand_cv = existing->throw_operand_cv;
 					result.flags = result.flags | SemanticExprFlags::IsThrowOperandPublished;
 				}
 				if (hasFlag(existing->flags, SemanticExprFlags::IsInitializerConstructorPublished)) {
@@ -11934,9 +11935,15 @@ void SemanticAnalysis::publishThrowOperandType(const ASTNode& operand) {
 		return;
 	}
 	const TypeId canonical_operand_type = tryGetPublishedThrowOperandType(*operand_type);
-	if (!canonical_operand_type) {
+	// The canonical descriptor can still be unmigrated for a class operand, but
+	// its cv is sema's same-type-selection authority and must be published either
+	// way. Consumers gate each payload separately under the published flag.
+	if (!canonical_operand_type && operand_type->category() != TypeCategory::Struct) {
 		return;
 	}
+	// The canonical identity drops top-level cv, so publish the operand's cv
+	// alongside it. This is the same view the deleted-copy diagnosis ranks with.
+	const CVQualifier operand_cv = operand_type->cv_qualifier();
 	SemanticSlot slot = getSlot(operand).value_or(SemanticSlot{});
 	if (!slot.has_type()) {
 		if (const CanonicalTypeId inferred_type_id = inferExpressionType(operand)) {
@@ -11959,6 +11966,7 @@ void SemanticAnalysis::publishThrowOperandType(const ASTNode& operand) {
 		existing->source_value_category = source_category;
 		existing->cast_info_index = slot.cast_info_index;
 		existing->throw_operand_type_id = canonical_operand_type;
+		existing->throw_operand_cv = operand_cv;
 		existing->flags = existing->flags | SemanticExprFlags::IsResultPublished | SemanticExprFlags::IsThrowOperandPublished;
 		return;
 	}
@@ -11968,6 +11976,7 @@ void SemanticAnalysis::publishThrowOperandType(const ASTNode& operand) {
 	result.source_value_category = source_category;
 	result.cast_info_index = slot.cast_info_index;
 	result.throw_operand_type_id = canonical_operand_type;
+	result.throw_operand_cv = operand_cv;
 	result.flags = SemanticExprFlags::IsResultPublished | SemanticExprFlags::IsThrowOperandPublished;
 	SemanticSlot published = slot;
 	published.expression_result_id = results.publish(result);
@@ -12179,6 +12188,7 @@ void SemanticAnalysis::publishInitializerConstructor(const ASTNode& init_expr, c
 		result.addressability = existing->addressability;
 		result.initializer_constructor_cast_info_index = existing->initializer_constructor_cast_info_index;
 		result.throw_operand_type_id = existing->throw_operand_type_id;
+		result.throw_operand_cv = existing->throw_operand_cv;
 		result.flags = existing->flags | SemanticExprFlags::IsInitializerConstructorPublished;
 		*existing = result;
 	}
@@ -12427,6 +12437,7 @@ void SemanticAnalysis::retirePublishedResult(ExprId id) {
 		published->cast_info_index = {};
 		published->initializer_constructor_cast_info_index = {};
 		published->throw_operand_type_id = {};
+		published->throw_operand_cv = CVQualifier::None;
 		published->addressability = {};
 	} else {
 		return;
@@ -12507,6 +12518,7 @@ void SemanticAnalysis::setSlotBySyntaxHandle(const void* handle, const SemanticS
 		published->flags = clearFlag(published->flags, SemanticExprFlags::IsThrowOperandPublished);
 		published->initializer_constructor_cast_info_index = {};
 		published->throw_operand_type_id = {};
+		published->throw_operand_cv = CVQualifier::None;
 		requireFrontendContext().constructorSelectionFacts().erase(stored.expression_result_id);
 		// Allocation facts describe the new-expression's own allocated object,
 		// not its converted result: a later cast or value-category refresh must
