@@ -3629,8 +3629,6 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 	bool has_user_defined_copy_assignment = false;
 	bool has_user_defined_move_assignment = false;
 	bool has_user_defined_destructor = false;
-	bool has_user_defined_spaceship = false; // Track if operator<=> is defined
-	const FunctionDeclarationNode* concrete_spaceship_func = nullptr;
 
 	for (const auto& func_decl : struct_ref.member_functions()) {
 		if (func_decl.is_constructor) {
@@ -3707,14 +3705,6 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 				func_decl.is_pure_virtual,
 				func_decl.is_override,
 				func_decl.is_final);
-
-			// Only a concrete three-way comparison can back the synthesized comparison
-			// members below. A member operator<=> template has no concrete signature to
-			// call from those members; C++20 finds it as a rewritten candidate instead.
-			if (refined_kind == OverloadableOperator::Spaceship && func_decl.function_declaration.is<FunctionDeclarationNode>()) {
-				has_user_defined_spaceship = true;
-				concrete_spaceship_func = func_decl.function_declaration.get_if<FunctionDeclarationNode>();
-			}
 
 			// Check if this is a copy or move assignment operator
 			if (refined_kind == OverloadableOperator::CopyAssign) {
@@ -4135,135 +4125,6 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 
 		// Add the move assignment operator to the struct node
 		struct_ref.add_operator_overload(OverloadableOperator::MoveAssign, move_func_node, AccessSpecifier::Public);
-	}
-
-	// Generate comparison operators from operator<=> if defined
-	// According to C++20, when operator<=> is defined, the compiler automatically synthesizes
-	// the six comparison operators: ==, !=, <, >, <=, >=
-	// Skip implicit function generation for template classes (they'll be generated during instantiation)
-	if (has_user_defined_spaceship && !parsing_template_class_) {
-		TypeIndex struct_type_index = struct_type_info.type_index_;
-
-		// Array of comparison operators to synthesize
-		static const std::array<std::pair<OverloadableOperator, std::string_view>, 6> comparison_ops = {{{OverloadableOperator::Equal, "operator=="},
-																										 {OverloadableOperator::NotEqual, "operator!="},
-																										 {OverloadableOperator::Less, "operator<"},
-																										 {OverloadableOperator::Greater, "operator>"},
-																										 {OverloadableOperator::LessEqual, "operator<="},
-																										 {OverloadableOperator::GreaterEqual, "operator>="}}};
-
-		for (const auto& [op_kind, op_name] : comparison_ops) {
-			// Create return type: bool
-			auto return_type_node = emplace_node<TypeSpecifierNode>(
-				TypeIndex{}.withCategory(TypeCategory::Bool),
-				8, // size in bits
-				name_token,
-				CVQualifier::None,
-				ReferenceQualifier::None);
-
-			// Create declaration node for the operator
-			Token operator_name_token(Token::Type::Identifier, op_name,
-									  name_token.line(), name_token.column(),
-									  name_token.file_index());
-
-			auto operator_decl_node = emplace_node<DeclarationNode>(return_type_node, operator_name_token);
-
-			// Create function declaration node
-			// Use qualified_struct_name for nested classes so the member function references the correct type
-			auto [func_node, func_ref] = emplace_node_ref<FunctionDeclarationNode>(
-				operator_decl_node.as<DeclarationNode>(), qualified_struct_name);
-
-			// Create parameter: const Type& other
-			auto param_type_node = emplace_node<TypeSpecifierNode>(
-				struct_type_index.withCategory(TypeCategory::Struct),
-				struct_info->sizeInBits().value, // size in bits
-				name_token,
-				CVQualifier::Const, // const qualifier
-				ReferenceQualifier::None);
-			param_type_node.as<TypeSpecifierNode>().set_reference_qualifier(ReferenceQualifier::LValueReference); // lvalue reference
-
-			// Create parameter declaration
-			Token param_token(Token::Type::Identifier, "other"sv, 0, 0, 0);
-			auto param_decl_node = emplace_node<DeclarationNode>(param_type_node, param_token);
-
-			// Add parameter to function
-			func_ref.add_parameter_node(param_decl_node);
-
-			// Generate function body that calls operator<=> and compares result
-			// The body should be equivalent to:
-			//   return (this->operator<=>(other)) <op> 0;
-			// where <op> is the appropriate comparison operator
-
-			// First, find the spaceship operator function in the struct
-			// Use the exact concrete declaration recorded above. Looking the member up
-			// again could pick a template pattern declared before the concrete overload.
-			const FunctionDeclarationNode* spaceship_func = concrete_spaceship_func;
-
-			if (!spaceship_func) {
-				// This shouldn't happen since we only get here if has_user_defined_spaceship is true
-				return ParseResult::error("Internal error: spaceship operator not found", name_token);
-			}
-
-			// Create the function body
-			auto [op_block_node, op_block_ref] = create_node_ref(BlockNode());
-
-			// Create "this" identifier
-			Token this_token(Token::Type::Keyword, "this"sv,
-							 name_token.line(), name_token.column(),
-							 name_token.file_index());
-			auto this_node = emplace_node<ExpressionNode>(IdentifierNode(this_token));
-
-			// Create "other" identifier reference
-			Token other_token(Token::Type::Identifier, "other"sv,
-							  name_token.line(), name_token.column(),
-							  name_token.file_index());
-			auto other_node = emplace_node<ExpressionNode>(IdentifierNode(other_token));
-
-			// Create arguments vector for the spaceship operator call
-			ChunkedVector<ASTNode> spaceship_args;
-			spaceship_args.push_back(other_node);
-
-			// Create member function call: this->operator<=>(other)
-			auto spaceship_call = emplace_node<ExpressionNode>(
-				makeResolvedMemberCallExpr(this_node, *spaceship_func, std::move(spaceship_args), operator_name_token));
-
-			// Create numeric literal for 0
-			Token zero_token(Token::Type::Literal, "0"sv,
-							 name_token.line(), name_token.column(),
-							 name_token.file_index());
-			auto zero_node = emplace_node<ExpressionNode>(
-				NumericLiteralNode(zero_token, 0ULL, TypeCategory::Int, TypeQualifier::None, 32));
-
-			// Create comparison operator token for comparing result with 0
-			Token comparison_token(Token::Type::Operator, overloadableOperatorToString(op_kind),
-								   name_token.line(), name_token.column(),
-								   name_token.file_index());
-
-			// Create binary operator node: (spaceship_call) <op> 0
-			auto comparison_expr = emplace_node<ExpressionNode>(
-				BinaryOperatorNode(comparison_token, spaceship_call, zero_node));
-
-			// Create return statement
-			auto return_stmt = emplace_node<ReturnStatementNode>(
-				std::optional<ASTNode>(comparison_expr), operator_name_token);
-
-			// Add return statement to block
-			op_block_ref.add_statement_node(return_stmt);
-
-			func_ref.set_definition(op_block_node);
-			finalize_function_after_definition(func_ref);
-			// Mark as implicit to allow codegen to handle synthesized comparisons safely
-			func_ref.set_is_implicit(true);
-
-			// Add the operator to the struct type info
-			struct_info->addOperatorOverload(
-				op_kind,
-				func_node,
-				AccessSpecifier::Public);
-
-			// Add the operator to the struct node
-			struct_ref.add_operator_overload(op_kind, func_node, AccessSpecifier::Public);
-		}
 	}
 
 	// Apply custom alignment if specified

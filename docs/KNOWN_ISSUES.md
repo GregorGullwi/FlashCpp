@@ -1905,17 +1905,9 @@ unpublished owner facts, including incomplete owners, remain unsupported.
 Non-null pointer and structural values stay fail-closed until their ABI encoders
 consume the published identities.
 
-A member `operator<=>` template can be called directly, but FlashCpp does not
-use it as a rewritten candidate for `<`, `<=`, `>`, `>=`, `==`, or `!=`: rewritten
-comparisons are synthesized only when a concrete `operator<=>` exists. If a class
-also declares a same-named `operator<=>` template before the concrete overload,
-the synthesized comparison bodies can lose the concrete call target; the direct
-`<=>` call remains correct. This is
-a legacy approximation of `[over.match.oper]`, not C++20 rewriting. The long-term
-fix belongs in architecture boundary 5's shared overload engine; boundary 4 must
-publish the selected `<=>` and its rewrite form on the expression result so IR
-lowering can emit `(a <=> b) < 0` and the synthesized comparison members can be
-deleted.
+Rewritten candidates that need a member `operator<=>` template or a
+template-owned comparison operator still stay unsupported and fail closed;
+ranking those belongs to architecture boundary 5's shared overload engine.
 
 ## COFF RTTI and EH still have legacy symbol spellings
 

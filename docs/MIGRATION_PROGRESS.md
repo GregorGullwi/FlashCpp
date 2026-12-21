@@ -893,7 +893,15 @@ These seed adjacent slices; the authoritative inventory is
   declaration identity for block-scope locals. Lambda closure identity and the
   captureless conversion to function pointer are published as sema facts and
   consumed by lowering; generic lambdas and their target-dependent conversion
-  remain Boundaries 6 and 8A. See the
+  remain Boundaries 6 and 8A. Rewritten comparisons follow the same rule: sema
+  selects the concrete `<=>` candidate (including reversed synthesized operand
+  order), publishes the `<=>` call and the comparison-category call against
+  literal `0` on the binary expression's `ExprId`, and lowering emits that pair
+  instead of scanning `StructTypeInfo`. The parser-synthesized six comparison
+  members and their dedicated `<=>`-lookup lowering are deleted; a defaulted
+  `<=>` body and a defaulted `==` memberwise body keep their own generation.
+  Member `<=>` templates and other template-owned candidates stay fail-closed
+  until Boundary 5's shared overload engine ranks them. See the
   [lowering plan](2026-08-24-front-end-rearchitecture-plan.md#architecture-boundary-9-semantic-ast-to-ir-lowering).
 - **Raw-pointer-keyed semantic tables:** no migration-era table remains; the
   `const void*` inventory ratchets legacy sema, parser, and codegen sites and

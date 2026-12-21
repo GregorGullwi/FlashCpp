@@ -274,6 +274,8 @@ public:
 	ValueCategory expressionSourceValueCategory(const ASTNode& node);
 	ValueCategory expressionValueCategory(const ASTNode& node) { return expressionSourceValueCategory(node); }
 	std::optional<SemanticBinaryOperationFacts> getPublishedBinaryOperationFacts(const ExpressionNode& node);
+	// Rewritten comparison fact, keyed by the binary expression's ExprId.
+	const SemanticComparisonRewriteFact* getPublishedComparisonRewrite(const ExpressionNode& node) const;
 	// Allocation facts for a sema-normalized new-expression, keyed by the
 	// expression slot's ExprId. Fails closed (nullptr) when sema published none.
 	const SemanticNewExpressionFact* getPublishedNewExpressionFacts(const ExpressionNode& node) const;
@@ -951,6 +953,10 @@ private:
 	std::optional<SemanticBinaryOperationFacts> resolveBinaryOperationFacts(
 		const BinaryOperatorNode& bin_op, CanonicalTypeId lhs_id, const CanonicalTypeDesc& lhs_desc, const CanonicalTypeDesc& rhs_desc);
 	void publishResolvedBinaryOperatorResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
+	// [over.match.oper]/3.4 and /8: sema selects the `<=>` rewrite for a
+	// comparison and publishes both calls on the expression's ExprId. Lowering
+	// consumes the fact and fails closed when a rewritten comparison has none.
+	void publishComparisonRewriteResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op);
 	// A slot can carry an ExprId minted by a different semantic arena (template
 	// replay or speculative parsing). Validate both the arena record and its
 	// CanonicalTypeId before a query materializes it through TypeContext::get().

@@ -7599,6 +7599,9 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 					result.initializer_constructor_cast_info_index = existing->initializer_constructor_cast_info_index;
 					result.flags = result.flags | SemanticExprFlags::IsInitializerConstructorPublished;
 				}
+				if (hasFlag(existing->flags, SemanticExprFlags::IsComparisonRewritePublished)) {
+					result.flags = result.flags | SemanticExprFlags::IsComparisonRewritePublished;
+				}
 				const SemanticConstructorSelectionFact* prior_selection =
 					requireFrontendContext().constructorSelectionFacts().find(slot->expression_result_id);
 				// Re-normalization (template substitution, generic replay) can
@@ -7625,6 +7628,7 @@ SemanticExprInfo SemanticAnalysis::normalizeExpression(ASTNode node, const Seman
 		if (const auto* binary_expression = std::get_if<BinaryOperatorNode>(&expr)) {
 			publishBinaryOperationFacts(expr, *binary_expression);
 			publishResolvedBinaryOperatorResult(expr, *binary_expression);
+			publishComparisonRewriteResult(expr, *binary_expression);
 		}
 		if (const auto* new_expression = std::get_if<NewExpressionNode>(&expr)) {
 			publishNewExpressionFacts(expr, *new_expression);
@@ -12414,6 +12418,7 @@ void SemanticAnalysis::invalidatePublishedResultsAfter(ExprId mark) {
 		clear_stale(entry.second.addressability_result_id);
 	}
 	requireFrontendContext().constructorSelectionFacts().eraseAfter(mark);
+	requireFrontendContext().comparisonRewriteFacts().eraseAfter(mark);
 	requireFrontendContext().staticMemberQueryFacts().eraseAfter(mark);
 	requireFrontendContext().newExpressionFacts().eraseAfter(mark);
 	requireFrontendContext().newExpressionInitializerFacts().eraseAfter(mark);
@@ -12433,6 +12438,7 @@ void SemanticAnalysis::retirePublishedResult(ExprId id) {
 		published->flags = clearFlag(published->flags, SemanticExprFlags::IsAddressabilityPublished);
 		published->flags = clearFlag(published->flags, SemanticExprFlags::IsThrowOperandPublished);
 		published->flags = clearFlag(published->flags, SemanticExprFlags::IsLambdaConversionPublished);
+		published->flags = clearFlag(published->flags, SemanticExprFlags::IsComparisonRewritePublished);
 		published->type_id = {};
 		published->cast_info_index = {};
 		published->initializer_constructor_cast_info_index = {};
@@ -12443,6 +12449,7 @@ void SemanticAnalysis::retirePublishedResult(ExprId id) {
 		return;
 	}
 	requireFrontendContext().binaryOperationFacts().erase(id);
+	requireFrontendContext().comparisonRewriteFacts().erase(id);
 	requireFrontendContext().constructorSelectionFacts().erase(id);
 	requireFrontendContext().lambdaConversionFacts().erase(id);
 	requireFrontendContext().staticMemberQueryFacts().erase(id);
@@ -12516,10 +12523,12 @@ void SemanticAnalysis::setSlotBySyntaxHandle(const void* handle, const SemanticS
 		published->flags = clearFlag(published->flags, SemanticExprFlags::IsOperatorResultPublished);
 		published->flags = clearFlag(published->flags, SemanticExprFlags::IsInitializerConstructorPublished);
 		published->flags = clearFlag(published->flags, SemanticExprFlags::IsThrowOperandPublished);
+		published->flags = clearFlag(published->flags, SemanticExprFlags::IsComparisonRewritePublished);
 		published->initializer_constructor_cast_info_index = {};
 		published->throw_operand_type_id = {};
 		published->throw_operand_cv = CVQualifier::None;
 		requireFrontendContext().constructorSelectionFacts().erase(stored.expression_result_id);
+		requireFrontendContext().comparisonRewriteFacts().erase(stored.expression_result_id);
 		// Allocation facts describe the new-expression's own allocated object,
 		// not its converted result: a later cast or value-category refresh must
 		// not drop them. Rollback and re-normalization are the invalidation
@@ -17159,6 +17168,191 @@ void SemanticAnalysis::publishResolvedBinaryOperatorResult(const ExpressionNode&
 	// conversion annotation after normalization owns that cast, so clearing it
 	// here would leave a reachable but stale result for the operator expression.
 	published.flags = published.flags | SemanticExprFlags::IsOperatorResultPublished;
+}
+
+namespace {
+bool isSpaceshipRewritableComparison(OverloadableOperator op) {
+	return op == OverloadableOperator::Equal || op == OverloadableOperator::NotEqual ||
+		op == OverloadableOperator::Less || op == OverloadableOperator::Greater ||
+		op == OverloadableOperator::LessEqual || op == OverloadableOperator::GreaterEqual;
+}
+
+}
+
+void SemanticAnalysis::publishComparisonRewriteResult(const ExpressionNode& node, const BinaryOperatorNode& bin_op) {
+	FrontendContext& frontend = requireFrontendContext();
+	const auto slot = getSlotBySyntaxHandle(&node);
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return;
+	}
+	const ExprId id = slot->expression_result_id;
+	auto invalidate = [&]() {
+		frontend.comparisonRewriteFacts().erase(id);
+		if (SemanticExprInfo* published = beginExpressionRecordMutation(id); published != nullptr) {
+			published->flags = clearFlag(published->flags, SemanticExprFlags::IsComparisonRewritePublished);
+		}
+	};
+	// TODO(C++20): [class.compare.default]/5 implicitly declares == only for a
+	// defaulted <=>. The six-op rewrite stays here for the existing corpus with
+	// a user-provided <=> until boundary 5 ranks one combined candidate set;
+	// that engine will also handle a reversed candidate with a better ICS than
+	// the non-synthesized candidate we prefer here.
+	const OverloadableOperator op_kind = bin_op.operator_kind();
+	if (!isSpaceshipRewritableComparison(op_kind) || bin_op.has_resolved_operator_overload() ||
+		!bin_op.get_lhs().is<ExpressionNode>() || !bin_op.get_rhs().is<ExpressionNode>()) {
+		invalidate();
+		return;
+	}
+	const CanonicalTypeId lhs_id = inferExpressionType(bin_op.get_lhs());
+	const CanonicalTypeId rhs_id = inferExpressionType(bin_op.get_rhs());
+	if (!lhs_id || !rhs_id) {
+		invalidate();
+		return;
+	}
+	const CanonicalTypeDesc& lhs_desc = type_context_.get(lhs_id);
+	const CanonicalTypeDesc& rhs_desc = type_context_.get(rhs_id);
+	if (!is_struct_type(lhs_desc.category()) && !is_struct_type(rhs_desc.category())) {
+		invalidate();
+		return;
+	}
+	const TypeSpecifierNode lhs_spec = materializeTypeSpecifier(lhs_desc);
+	const TypeSpecifierNode rhs_spec = materializeTypeSpecifier(rhs_desc);
+	auto find_candidate = [&](const TypeSpecifierNode& left, const TypeSpecifierNode& right, const ASTNode& left_node, const ASTNode& right_node) {
+		return findBinaryOperatorOverloadWithFreeFunction(left, right, OverloadableOperator::Spaceship, gSymbolTable, &left_node, &right_node);
+	};
+	OperatorOverloadResult selection = find_candidate(lhs_spec, rhs_spec, bin_op.get_lhs(), bin_op.get_rhs());
+	bool reversed = false;
+	if (!selection.has_match && !selection.is_ambiguous) {
+		selection = find_candidate(rhs_spec, lhs_spec, bin_op.get_rhs(), bin_op.get_lhs());
+		reversed = selection.has_match;
+	}
+	if (selection.is_ambiguous) {
+		throw makeStructuredCompileError(context_.diagnostics(), DiagnosticId::AmbiguousOperatorOverload, DiagnosticSeverity::Error,
+			SourceLocation::fromToken(bin_op.get_token()), "Ambiguous overload for rewritten comparison", {});
+	}
+	if (!selection.has_match) {
+		invalidate();
+		return;
+	}
+	const FunctionDeclarationNode* function = selection.is_free_function
+		? selection.free_function_overload
+		: (selection.member_overload != nullptr && selection.member_overload->function_decl.is<FunctionDeclarationNode>()
+			? &selection.member_overload->function_decl.as<FunctionDeclarationNode>() : nullptr);
+	if (function == nullptr || function->is_template_pattern() || isTemplateDerivedFreeFunctionTarget(function)) {
+		// Member `<=>`, rewritten candidates that need a template, and other
+		// boundary-5 shapes stay unsupported instead of being guessed here.
+		invalidate();
+		return;
+	}
+	if (function->is_deleted()) {
+		throw makeStructuredCompileError(context_.diagnostics(), DiagnosticId::DeletedOperatorFunction, DiagnosticSeverity::Error,
+			SourceLocation::fromToken(bin_op.get_token()), "Call to deleted function 'operator<=>'", {});
+	}
+	if (!selection.is_free_function) {
+		TypeIndex owner_index = selection.compatibility_declaring_type_index;
+		if (!owner_index.is_valid() && selection.declaring_type) {
+			const TypeInfo* owner_info = tryFindCanonicalOverloadClassTypeInfo(frontend.canonicalTypes(), selection.declaring_type);
+			if (owner_info != nullptr) {
+				owner_index = owner_info->registeredTypeIndex();
+			}
+		}
+		const TypeInfo* owner_info = tryGetTypeInfo(owner_index);
+		const StructTypeInfo* owner_struct = owner_info != nullptr ? owner_info->getStructInfo() : nullptr;
+		if (owner_struct == nullptr) {
+			throw InternalError("comparison rewrite: member spaceship owner is unpublished");
+		}
+		checkMemberAccess(selection.member_overload->access, *owner_struct, bin_op.get_token(),
+			StringTable::getOrInternStringHandle("operator<=>"), false, TypeIndex{}, TypeIndex{});
+	}
+
+	const ASTNode& spaceship_lhs = reversed ? bin_op.get_rhs() : bin_op.get_lhs();
+	const ASTNode& spaceship_rhs = reversed ? bin_op.get_lhs() : bin_op.get_rhs();
+	const Token& source_token = bin_op.get_token();
+	Token spaceship_token(Token::Type::Operator, "<=>"sv, source_token.line(), source_token.column(), source_token.file_index());
+	ASTNode spaceship_expr = ASTNode::emplace_node<ExpressionNode>(
+		BinaryOperatorNode(spaceship_token, spaceship_lhs, spaceship_rhs));
+	BinaryOperatorNode& spaceship_binary = std::get<BinaryOperatorNode>(spaceship_expr.as<ExpressionNode>());
+	if (selection.is_free_function) {
+		spaceship_binary.set_resolved_free_function_operator_overload(function);
+	} else {
+		spaceship_binary.set_resolved_member_operator_overload(selection.member_overload, selection.declaring_type);
+	}
+	(void)ensureBinaryOperatorCallTarget(spaceship_binary);
+	const BinaryOperatorCallTargetId spaceship_target = spaceship_binary.resolved_operator_call_target();
+	if (!spaceship_target) {
+		throw InternalError("comparison rewrite: selected spaceship has no call target");
+	}
+	const BinaryOperatorCallTarget& target = frontend.binaryOperatorCallTarget(spaceship_target);
+	const CanonicalTypeId category_id = target.return_type;
+	if (!category_id || category_id.value > type_context_.size()) {
+		throw InternalError("comparison rewrite: unpublished category type");
+	}
+	const CanonicalTypeDesc& category_desc = type_context_.get(category_id);
+
+	SemanticComparisonRewriteFact fact;
+	fact.spaceship_target = spaceship_target;
+	fact.comparison_op = op_kind;
+	fact.category_type = category_id;
+	fact.flags = reversed
+		? static_cast<uint8_t>(SemanticComparisonRewriteFact::Reversed | SemanticComparisonRewriteFact::Synthesized)
+		: SemanticComparisonRewriteFact::None;
+	if (!is_struct_type(category_desc.category())) {
+		fact.flags = static_cast<uint8_t>(fact.flags | SemanticComparisonRewriteFact::CategoryBuiltin);
+	} else {
+		const TypeSpecifierNode category_spec = materializeTypeSpecifier(category_desc);
+		const TypeSpecifierNode zero_spec(TypeCategory::Int, TypeQualifier::None, SizeInBits{32}, source_token, CVQualifier::None);
+		const bool category_first = !reversed;
+		const TypeSpecifierNode& comparison_left = category_first ? category_spec : zero_spec;
+		const TypeSpecifierNode& comparison_right = category_first ? zero_spec : category_spec;
+		const ASTNode& comparison_left_node = category_first ? spaceship_expr : bin_op.get_lhs();
+		const ASTNode& comparison_right_node = category_first ? bin_op.get_rhs() : spaceship_expr;
+		OperatorOverloadResult comparison = findBinaryOperatorOverloadWithFreeFunction(
+			comparison_left, comparison_right, op_kind, gSymbolTable, &comparison_left_node, &comparison_right_node);
+		if (comparison.is_ambiguous || !comparison.has_match) {
+			throw makeStructuredCompileError(context_.diagnostics(), DiagnosticId::OperatorOverloadNotFound, DiagnosticSeverity::Error,
+				SourceLocation::fromToken(bin_op.get_token()), "Comparison category has no operator for literal 0", {});
+		}
+		const FunctionDeclarationNode* comparison_function = comparison.is_free_function
+			? comparison.free_function_overload
+			: (comparison.member_overload != nullptr && comparison.member_overload->function_decl.is<FunctionDeclarationNode>()
+				? &comparison.member_overload->function_decl.as<FunctionDeclarationNode>() : nullptr);
+		if (comparison_function == nullptr || isTemplateDerivedFreeFunctionTarget(comparison_function)) {
+			throw InternalError("comparison rewrite: unsupported category comparison template");
+		}
+		ASTNode comparison_expr = ASTNode::emplace_node<ExpressionNode>(
+			BinaryOperatorNode(bin_op.get_token(), comparison_left_node, comparison_right_node));
+		BinaryOperatorNode& comparison_binary = std::get<BinaryOperatorNode>(comparison_expr.as<ExpressionNode>());
+		if (comparison.is_free_function) {
+			comparison_binary.set_resolved_free_function_operator_overload(comparison_function);
+		} else {
+			comparison_binary.set_resolved_member_operator_overload(comparison.member_overload, comparison.declaring_type);
+		}
+		(void)ensureBinaryOperatorCallTarget(comparison_binary);
+		fact.comparison_target = comparison_binary.resolved_operator_call_target();
+		if (!fact.comparison_target) {
+			throw InternalError("comparison rewrite: category comparison has no call target");
+		}
+	}
+
+	CanonicalTypeDesc bool_desc;
+	bool_desc.type_index = nativeTypeIndex(TypeCategory::Bool);
+	fact.result_type = type_context_.intern(bool_desc);
+	frontend.comparisonRewriteFacts().publish(id, fact);
+	if (SemanticExprInfo* published = beginExpressionRecordMutation(id); published != nullptr) {
+		published->flags = published->flags | SemanticExprFlags::IsComparisonRewritePublished;
+	}
+}
+
+const SemanticComparisonRewriteFact* SemanticAnalysis::getPublishedComparisonRewrite(const ExpressionNode& node) const {
+	const auto slot = getSlotBySyntaxHandle(&node);
+	if (!slot.has_value() || !slot->expression_result_id) {
+		return nullptr;
+	}
+	const SemanticComparisonRewriteFact* fact = requireFrontendContext().comparisonRewriteFacts().find(slot->expression_result_id);
+	if (fact == nullptr) {
+		return nullptr;
+	}
+	return findUsablePublishedResult(slot->expression_result_id, SemanticExprFlags::IsComparisonRewritePublished) != nullptr ? fact : nullptr;
 }
 
 std::optional<TypeSpecifierNode> SemanticAnalysis::resolveBuiltinAssignmentOrCommaResultType(

@@ -597,6 +597,7 @@ void rollbackFrontendPublicationJournal(FrontendContext& context, FrontendPublic
 		sema->rollbackExpressionSlotJournal(mark.expression_slot_journal_count);
 	}
 	context.binaryOperationFacts().eraseAfter(semantic_mark);
+	context.comparisonRewriteFacts().eraseAfter(semantic_mark);
 	context.constructorSelectionFacts().eraseAfter(semantic_mark);
 	context.lambdaConversionFacts().eraseAfter(semantic_mark);
 	context.staticMemberQueryFacts().eraseAfter(semantic_mark);
