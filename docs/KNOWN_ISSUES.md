@@ -1908,6 +1908,28 @@ consume the published identities.
 Rewritten candidates that need a member `operator<=>` template or a
 template-owned comparison operator still stay unsupported and fail closed;
 ranking those belongs to architecture boundary 5's shared overload engine.
+Legacy behavior-preserving over-permission remains: all six operators are
+rewritten from any concrete `<=>`, including a user-provided one. In conforming
+C++20, [over.match.oper]/3.4.1 offers rewritten `<=>` candidates only for
+relational operators, equality rewrites come from `==`
+([over.match.oper]/3.4.3-3.4.4), and [class.compare.default]/5 implicitly
+declares `==` only for a *defaulted* `<=>`; the corpus relies on the over-permission.
+Candidate ranking is also approximate: non-rewritten candidates always win via
+`has_resolved_operator_overload()`, and the reversed `<=>` candidate is only
+tried when the normal one has no match. [over.match.oper]/6 forms one combined
+candidate set, and [over.match.best]/2.1 ranks implicit conversion sequences
+before the /2.8-/2.9 rewritten/synthesized tie-breakers, so a rewritten or
+reversed candidate with a strictly better conversion sequence should win.
+Both deviations stay unchanged here; the real fix belongs to boundary 5's
+shared overload engine.
+
+## Standard-header comparison-category statics are uninitialized
+
+`tests/std/test_std_compare_ret42.cpp` returns 52 instead of 42 both before and
+after the boundary-4 rewrite work: `std::strong_ordering::less/greater` are
+uninitialized static members, so the `less`, `greater`, and `!=` bits are
+missing. Replacing those statics with direct constructors makes it return 42.
+This is pre-existing and is not fixed here.
 
 ## COFF RTTI and EH still have legacy symbol spellings
 

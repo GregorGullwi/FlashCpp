@@ -3158,6 +3158,11 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 		if (!fact.has(SemanticComparisonRewriteFact::CategoryBuiltin)) {
 			throw InternalError("comparison rewrite: category result has no comparison call");
 		}
+		// A builtin category keeps its own width and signedness. Truncating a
+		// wide category to int would silently change the comparison result.
+		if (!isIntegralType(category_desc.category())) {
+			throw InternalError("comparison rewrite: non-integral builtin category is unsupported");
+		}
 		IrOpcode cmp_opcode = IrOpcode::Equal;
 		switch (fact.comparison_op) {
 		case OverloadableOperator::NotEqual: cmp_opcode = IrOpcode::NotEqual; break;
@@ -3167,8 +3172,17 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 		case OverloadableOperator::GreaterEqual: cmp_opcode = IrOpcode::GreaterEqual; break;
 		default: break;
 		}
-		const TypedValue zero_typed = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{0ULL});
-		const TypedValue category_typed = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{category_var});
+		if (!isSignedType(category_desc.category())) {
+			switch (fact.comparison_op) {
+			case OverloadableOperator::Less: cmp_opcode = IrOpcode::UnsignedLessThan; break;
+			case OverloadableOperator::Greater: cmp_opcode = IrOpcode::UnsignedGreaterThan; break;
+			case OverloadableOperator::LessEqual: cmp_opcode = IrOpcode::UnsignedLessEqual; break;
+			case OverloadableOperator::GreaterEqual: cmp_opcode = IrOpcode::UnsignedGreaterEqual; break;
+			default: break;
+			}
+		}
+		const TypedValue zero_typed = makeTypedValue(category_index, SizeInBits{category_bits}, IrValue{0ULL});
+		const TypedValue category_typed = makeTypedValue(category_index, SizeInBits{category_bits}, IrValue{category_var});
 		TempVar cmp_result = var_counter.next();
 		BinaryOp cmp_op{
 			.lhs = reversed ? zero_typed : category_typed,

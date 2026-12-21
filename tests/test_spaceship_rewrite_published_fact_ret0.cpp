@@ -79,8 +79,10 @@ int main() {
 
 	bool ok = true;
 	ok = ok && (a < b) && (b > a) && (a <= equal) && (a >= equal);
+	// Legacy over-permission: user-provided <=> does not implicitly declare == in C++20.
 	ok = ok && (a == equal) && (a != b);
 	ok = ok && (fa < fb) && (fb > fa) && (fa <= fequal) && (fa >= fequal);
+	// Same legacy deviation for the free operator<=> case.
 	ok = ok && (fa == fequal) && (fa != fb);
 
 	auto category = a <=> b;
@@ -90,6 +92,7 @@ int main() {
 
 	const ExactWins x{1};
 	const ExactWins y{2};
+	// != from user-provided <=> is also legacy, not conformant C++20 equality rewriting.
 	ok = ok && !(x < y) && (x != y);
 
 	const MixedMember m{5};
