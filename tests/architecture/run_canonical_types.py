@@ -1295,11 +1295,11 @@ def main():
                 "if (placeholder_decl == env && placeholder_index < args.size() &&\n"
                 "\t\t\t\t\t\t\targs[placeholder_index].kind == CanonicalTemplateArgKind::Template) {\n"
                 "\t\t\t\t\t\t\trebuilt_mixed.push_back(CanonicalTemplateArgument::makeTemplate(\n"
-                "\t\t\t\t\t\t\t\targs[placeholder_index].template_decl));\n"
+                "\t\t\t\t\t\t\t\targs[placeholder_index].template_decl, args[placeholder_index].type));\n"
                 "\t\t\t\t\t\t\tunchanged = false;",
                 "if (false) {\n"
                 "\t\t\t\t\t\t\trebuilt_mixed.push_back(CanonicalTemplateArgument::makeTemplate(\n"
-                "\t\t\t\t\t\t\t\targs[placeholder_index].template_decl));\n"
+                "\t\t\t\t\t\t\t\targs[placeholder_index].template_decl, args[placeholder_index].type));\n"
                 "\t\t\t\t\t\t\tunchanged = false;"),
             "lost_substitute_function_return": (
                 "const TypeId substituted_return = memo.at(node.child.value);",
@@ -1369,12 +1369,26 @@ def main():
                 "\t\t\t\t\t.builtin = CanonicalBuiltinKind::Void,\n"
                 "\t\t\t\t\t.qualifiers = CVQualifier::None,\n"
                 "\t\t\t\t\t.flags = CanonicalTypeNodeFlags::None,\n"
-                "\t\t\t\t\t.array_extent = argument.template_decl.value,",
+                "\t\t\t\t\t.array_extent = static_cast<uint64_t>(argument.template_decl.value) |\n"
+                "\t\t\t\t\t\t(static_cast<uint64_t>(argument.type.value) << 32),",
                 ".kind = CanonicalTypeKind::TemplateTemplateArg,\n"
                 "\t\t\t\t\t.builtin = CanonicalBuiltinKind::Void,\n"
                 "\t\t\t\t\t.qualifiers = CVQualifier::None,\n"
                 "\t\t\t\t\t.flags = CanonicalTypeNodeFlags::None,\n"
-                "\t\t\t\t\t.array_extent = 1,"),
+                "\t\t\t\t\t.array_extent = static_cast<uint64_t>(1) |\n"
+                "\t\t\t\t\t\t(static_cast<uint64_t>(argument.type.value) << 32),"),
+            "lost_template_template_owner_payload": (
+                ".kind = CanonicalTypeKind::TemplateTemplateArg,\n"
+                "\t\t\t\t\t.builtin = CanonicalBuiltinKind::Void,\n"
+                "\t\t\t\t\t.qualifiers = CVQualifier::None,\n"
+                "\t\t\t\t\t.flags = CanonicalTypeNodeFlags::None,\n"
+                "\t\t\t\t\t.array_extent = static_cast<uint64_t>(argument.template_decl.value) |\n"
+                "\t\t\t\t\t\t(static_cast<uint64_t>(argument.type.value) << 32),",
+                ".kind = CanonicalTypeKind::TemplateTemplateArg,\n"
+                "\t\t\t\t\t.builtin = CanonicalBuiltinKind::Void,\n"
+                "\t\t\t\t\t.qualifiers = CVQualifier::None,\n"
+                "\t\t\t\t\t.flags = CanonicalTypeNodeFlags::None,\n"
+                "\t\t\t\t\t.array_extent = static_cast<uint64_t>(argument.template_decl.value),"),
             "lost_dependent_template_template_spec_arg": (
                 ".kind = CanonicalTypeKind::DependentTemplateTemplateArg,\n"
                 "\t\t\t\t\t.builtin = CanonicalBuiltinKind::Void,\n"

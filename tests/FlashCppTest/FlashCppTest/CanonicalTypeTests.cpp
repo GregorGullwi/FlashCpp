@@ -14237,6 +14237,46 @@ TEST_CASE("Failed template-template argument probes release parser checkpoints")
 	CHECK(fixture.activeSavedTokenCountForTest() == 0);
 }
 
+TEST_CASE("TemplateArgInfo preserves an owner-only cold payload through copies") {
+	TypeInfo::TemplateArgInfo original;
+	original.is_template_template_arg = true;
+	original.template_decl_id = TemplateDeclId{73001};
+	const TypeId owner = TypeId{73002};
+	original.set_template_owner_specialization(owner);
+	REQUIRE(original.template_owner_specialization() == owner);
+	CHECK_FALSE(original.function_signature().has_value());
+	CHECK_FALSE(original.dependent_expr().has_value());
+
+	TypeInfo::TemplateArgInfo copied(original);
+	CHECK(copied.template_owner_specialization() == owner);
+	CHECK_FALSE(copied.function_signature().has_value());
+
+	TypeInfo::TemplateArgInfo assigned;
+	assigned = original;
+	CHECK(assigned.template_owner_specialization() == owner);
+
+	TypeInfo::TemplateArgInfo moved(std::move(copied));
+	CHECK(moved.template_owner_specialization() == owner);
+	TypeInfo::TemplateArgInfo move_assigned;
+	move_assigned = std::move(assigned);
+	CHECK(move_assigned.template_owner_specialization() == owner);
+}
+
+TEST_CASE("TemplateTypeArg owner participates in identity and hash") {
+	const StringHandle name = StringTable::getOrInternStringHandle("Alias");
+	TemplateTypeArg unowned = TemplateTypeArg::makeTemplate(name);
+	TemplateTypeArg int_owner = unowned;
+	int_owner.template_owner_specialization = TypeId{74001};
+	TemplateTypeArg wide_owner = unowned;
+	wide_owner.template_owner_specialization = TypeId{74002};
+	CHECK(unowned != int_owner);
+	CHECK(int_owner != wide_owner);
+	CHECK(unowned.hash() != int_owner.hash());
+	CHECK(int_owner.hash() != wide_owner.hash());
+	CHECK(int_owner == int_owner);
+	CHECK(int_owner.hash() == int_owner.hash());
+}
+
 TEST_CASE("Alias template-template arguments publish alias declaration identity and encode as aliases") {
 	clearLegacyTypeTablesForTesting();
 	gTemplateRegistry.clear();

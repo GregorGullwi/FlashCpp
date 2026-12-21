@@ -576,9 +576,9 @@ struct TemplateTypeArg {
 		h ^= std::hash<bool>{}(is_template_template_arg) + 0x9e3779b9 + (h << 6) + (h >> 2);
 		if (is_template_template_arg) {
 			h ^= std::hash<StringHandle>{}(template_name_handle) + 0x9e3779b9 + (h << 6) + (h >> 2);
-			if (template_owner_specialization) {
-				h ^= std::hash<uint32_t>{}(template_owner_specialization.value) + 0x9e3779b9 + (h << 6) + (h >> 2);
-			}
+			// Owner is part of identity, not a hint: an unowned generic argument
+			// and a concrete enclosing specialization are different arguments.
+			h ^= std::hash<uint32_t>{}(template_owner_specialization.value) + 0x9e3779b9 + (h << 6) + (h >> 2);
 		}
 		if (const FunctionSignature* signature = functionSignatureOrNull()) {
 			h ^= FlashCpp::hashFunctionSignatureIdentity(*signature) + 0x9e3779b9 + (h << 6) + (h >> 2);
@@ -626,8 +626,7 @@ struct TemplateTypeArg {
 			return false;
 		if (is_template_template_arg && (template_name_handle != other.template_name_handle ||
 			(template_decl_id && other.template_decl_id && template_decl_id != other.template_decl_id) ||
-			(template_owner_specialization && other.template_owner_specialization &&
-				template_owner_specialization != other.template_owner_specialization))) {
+			template_owner_specialization != other.template_owner_specialization)) {
 			return false;
 		}
 

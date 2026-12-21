@@ -398,7 +398,8 @@ size_t getTypeInfoTemplateArgsCount() {
 }
 
 uint32_t storeTemplateArgInfoColdPayload(TypeInfo::TemplateArgInfoColdPayload payload) {
-	if (!payload.function_signature.has_value() && !payload.dependent_expr.has_value()) {
+	if (!payload.function_signature.has_value() && !payload.dependent_expr.has_value() &&
+		!payload.template_owner_specialization) {
 		return TypeInfo::TemplateArgInfo::kNoColdPayload;
 	}
 	const uint32_t index = static_cast<uint32_t>(gTemplateArgInfoColdPayloads.size());

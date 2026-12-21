@@ -80,6 +80,7 @@ struct Outer {
 }
 
 const long long *forward_wide_alias_address() { return &forward_scope::wide_holder<forward_scope::Outer<int>::Alias>; }
+const long long *forward_wide_alias_wide_owner_address() { return &forward_scope::wide_holder<forward_scope::Outer<long long>::Alias>; }
 const long long *forward_wide_inner_address() { return &forward_scope::wide_holder<forward_scope::Outer<long long>::Inner>; }
 const int *forward_binder_address() { return &forward_scope::binder<forward_scope::Outer<int>::Alias, long long>; }
 const forward_scope::Payload *forward_payload_address() { return &forward_scope::payload_holder<forward_scope::Outer<int>::Alias>; }
@@ -137,6 +138,13 @@ int main() {
 	}
 	if (forward_pair_address() == forward_wide_alias_address()) {
 		return 13;
+	}
+	runtime_value = forward_scope::wide_holder<forward_scope::Outer<long long>::Alias>;
+	if (runtime_value != 9) {
+		return 14;
+	}
+	if (forward_wide_alias_address() == forward_wide_alias_wide_owner_address()) {
+		return 15;
 	}
 	return 0;
 }

@@ -140,10 +140,19 @@ inline bool sameStructure(const CanonicalTypeTable& left, TypeId left_id,
 					left.templateArgumentExpr(left_arg) !=
 					right.templateArgumentExpr(right_arg)) {
 					return false;
-				} else if (left_kind == CanonicalTemplateArgKind::Template &&
-					left.templateArgumentTemplate(left_arg) !=
-					right.templateArgumentTemplate(right_arg)) {
-					return false;
+				} else if (left_kind == CanonicalTemplateArgKind::Template) {
+					if (left.templateArgumentTemplate(left_arg) !=
+						right.templateArgumentTemplate(right_arg)) {
+						return false;
+					}
+					const TypeId left_owner = left.templateArgumentTemplateOwner(left_arg);
+					const TypeId right_owner = right.templateArgumentTemplateOwner(right_arg);
+					if (static_cast<bool>(left_owner) != static_cast<bool>(right_owner)) {
+						return false;
+					}
+					if (left_owner && !sameStructure(left, left_owner, right, right_owner)) {
+						return false;
+					}
 				} else if (left_kind == CanonicalTemplateArgKind::DependentTemplate &&
 					(left.templateArgumentDependentTemplateDecl(left_arg) !=
 						right.templateArgumentDependentTemplateDecl(right_arg) ||
@@ -695,6 +704,37 @@ inline void checkMemberOwnedGeneratedNameAuthority() {
 	second_context.publish(member_two, second_declaration);
 	require(second_context.find(member_two) && !second_context.find(member_one));
 	require(first_context.find(member_one)->raw_pointer() == first_declaration.raw_pointer());
+}
+
+// A template-owned template-template argument carries the concrete enclosing
+// specialization on its canonical link. The same member primary under two
+// different enclosing specializations must produce distinct specialization keys,
+// and each link must report its own owner. A link that drops the owner aliases
+// both spellings and must be rejected.
+inline void checkTemplateTemplateArgumentOwnerIdentity() {
+	CanonicalTypeTable table;
+	const TemplateDeclId holder_primary{47001};
+	const TemplateDeclId member_primary{47002};
+	const TemplateDeclId outer_primary{47003};
+	const TypeId integer = table.builtin(CanonicalBuiltinKind::Int);
+	const CanonicalTemplateArgument outer_one[] = {CanonicalTemplateArgument::makeValue(table.integralValue(integer, 1))};
+	const CanonicalTemplateArgument outer_two[] = {CanonicalTemplateArgument::makeValue(table.integralValue(integer, 2))};
+	const TypeId owner_one = table.templateSpecialization(outer_primary, outer_one);
+	const TypeId owner_two = table.templateSpecialization(outer_primary, outer_two);
+	require(owner_one != owner_two);
+	const CanonicalTemplateArgument member_one[] = {CanonicalTemplateArgument::makeTemplate(member_primary, owner_one)};
+	const CanonicalTemplateArgument member_two[] = {CanonicalTemplateArgument::makeTemplate(member_primary, owner_two)};
+	const TypeId holder_one = table.templateSpecialization(holder_primary, member_one);
+	const TypeId holder_two = table.templateSpecialization(holder_primary, member_two);
+	require(holder_one != holder_two);
+	require(holder_one == table.templateSpecialization(holder_primary, member_one));
+	require(holder_two == table.templateSpecialization(holder_primary, member_two));
+	const TypeId link_one = table.templateSpecializationArguments(holder_one);
+	const TypeId link_two = table.templateSpecializationArguments(holder_two);
+	require(table.templateArgumentKind(link_one) == CanonicalTemplateArgKind::Template);
+	require(table.templateArgumentTemplate(link_one) == member_primary);
+	require(table.templateArgumentTemplateOwner(link_one) == owner_one);
+	require(table.templateArgumentTemplateOwner(link_two) == owner_two);
 }
 
 // A dependent or in-flight class-template owner has no declaration node, so it
@@ -5683,6 +5723,7 @@ inline int run() {
 	checkSpecializationDeclarationPublication();
 	checkSameSpellDistinctOwnerSpecialization();
 	checkMemberOwnedGeneratedNameAuthority();
+	checkTemplateTemplateArgumentOwnerIdentity();
 	checkDependentOwnerPublishedPrimaryIdentity();
 	checkInheritedMemberClassTemplateIdentity();
 	checkPublishedPrimaryJournalRollback();

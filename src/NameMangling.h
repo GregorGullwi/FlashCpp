@@ -2800,6 +2800,11 @@ inline std::optional<CanonicalTemplateTemplateArgumentName> tryGetPublishedTempl
 
 inline std::optional<StringHandle> tryGetPublishedTemplateTemplateArgumentQualifiedName(
 	TemplateDeclId primary, TypeId owner_specialization) {
+	// An owned primary has no spelling-only identity: dropping the concrete
+	// outer arguments would collapse distinct specializations into one name.
+	if (owner_specialization) {
+		return std::nullopt;
+	}
 	const std::optional<CanonicalTemplateTemplateArgumentName> resolved =
 		tryGetPublishedTemplateTemplateArgumentName(primary, owner_specialization);
 	if (!resolved.has_value()) {
@@ -2812,6 +2817,8 @@ inline std::optional<StringHandle> tryGetPublishedTemplateTemplateArgumentQualif
 	builder.append(resolved->template_name);
 	return StringTable::getOrInternStringHandle(builder.commit());
 }
+
+inline bool tryBuildCanonicalItaniumOwnerChain(CanonicalTypeTable& table, TypeId owner, std::vector<TypeId>& chain);
 
 // Namespace-scope and directly member-owned canonical class-template
 // specializations are migrated here. Enclosing owners may be canonical
@@ -2886,9 +2893,21 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 	return true;
 }
 
-// Shallow gate for encoding one specialization node. Nested arguments are
-// validated when the argument encoder reaches them, so this never walks an
-// argument chain; the full chain validator remains for special-member owners.
+// A template-owned argument can only be encoded when its concrete enclosing
+// specialization has a fully published Itanium name chain. Validate it here so
+// the encoder never has to fall back to an exception for an unpublishable owner.
+inline bool canEncodeItaniumTemplateTemplateArgumentOwner(CanonicalTypeTable& table, TypeId arg_link) {
+	const TypeId owner = table.templateArgumentTemplateOwner(arg_link);
+	if (!owner) {
+		return true;
+	}
+	std::vector<TypeId> chain;
+	return tryBuildCanonicalItaniumOwnerChain(table, owner, chain);
+}
+
+// Gate for encoding one specialization node. Nested arguments are validated
+// when the argument encoder reaches them, except template-owned arguments whose
+// enclosing owner chain must already be known to be encodable.
 inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, TypeId type) {
 	if (table.node(type).kind != CanonicalTypeKind::TemplateSpecialization) {
 		return false;
@@ -2908,8 +2927,9 @@ inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, Type
 			continue;
 		}
 		if (kind == CanonicalTemplateArgKind::Template) {
-			if (!tryGetPublishedTemplateTemplateArgumentName(table.templateArgumentTemplate(link),
-				table.templateArgumentTemplateOwner(link)).has_value()) {
+			if (!canEncodeItaniumTemplateTemplateArgumentOwner(table, link) ||
+				!tryGetPublishedTemplateTemplateArgumentName(table.templateArgumentTemplate(link),
+					table.templateArgumentTemplateOwner(link)).has_value()) {
 				return false;
 			}
 			continue;
@@ -6754,8 +6774,9 @@ inline bool isEncodableItaniumVariableTemplateSpecialization(CanonicalTypeTable&
 			continue;
 		}
 		if (kind == CanonicalTemplateArgKind::Template) {
-			if (!tryGetPublishedTemplateTemplateArgumentName(table.templateArgumentTemplate(arg),
-				table.templateArgumentTemplateOwner(arg)).has_value()) {
+			if (!canEncodeItaniumTemplateTemplateArgumentOwner(table, arg) ||
+				!tryGetPublishedTemplateTemplateArgumentName(table.templateArgumentTemplate(arg),
+					table.templateArgumentTemplateOwner(arg)).has_value()) {
 				return false;
 			}
 			continue;
