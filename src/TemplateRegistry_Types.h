@@ -203,6 +203,10 @@ struct TemplateTypeArg {
 	// Published declaration hint for resolving a template-template argument
 	// without falling back to an ambiguous unqualified registry key.
 	TemplateDeclId template_decl_id{};
+	// Concrete enclosing class-template specialization for a template-owned
+	// member template (e.g. Holder<int>::Alias). The primary declaration id
+	// alone identifies only the member; this carries the outer arguments.
+	TypeId template_owner_specialization{};
 
 	// For function pointer types: stores the full function signature
 	FlashCpp::TemplateFunctionSignatureHandle function_signature_handle;
@@ -572,6 +576,9 @@ struct TemplateTypeArg {
 		h ^= std::hash<bool>{}(is_template_template_arg) + 0x9e3779b9 + (h << 6) + (h >> 2);
 		if (is_template_template_arg) {
 			h ^= std::hash<StringHandle>{}(template_name_handle) + 0x9e3779b9 + (h << 6) + (h >> 2);
+			if (template_owner_specialization) {
+				h ^= std::hash<uint32_t>{}(template_owner_specialization.value) + 0x9e3779b9 + (h << 6) + (h >> 2);
+			}
 		}
 		if (const FunctionSignature* signature = functionSignatureOrNull()) {
 			h ^= FlashCpp::hashFunctionSignatureIdentity(*signature) + 0x9e3779b9 + (h << 6) + (h >> 2);
@@ -618,7 +625,9 @@ struct TemplateTypeArg {
 			  is_template_template_arg == other.is_template_template_arg))
 			return false;
 		if (is_template_template_arg && (template_name_handle != other.template_name_handle ||
-			(template_decl_id && other.template_decl_id && template_decl_id != other.template_decl_id))) {
+			(template_decl_id && other.template_decl_id && template_decl_id != other.template_decl_id) ||
+			(template_owner_specialization && other.template_owner_specialization &&
+				template_owner_specialization != other.template_owner_specialization))) {
 			return false;
 		}
 

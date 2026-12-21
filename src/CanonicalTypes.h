@@ -118,8 +118,11 @@ struct CanonicalTemplateArgument {
 		return CanonicalTemplateArgument{CanonicalTemplateArgKind::Value, value_id, ExprId{}, TemplateDeclId{}, 0};
 	}
 	static CanonicalTemplateArgument makeTemplate(TemplateDeclId template_decl_id) {
+		return makeTemplate(template_decl_id, TypeId{});
+	}
+	static CanonicalTemplateArgument makeTemplate(TemplateDeclId template_decl_id, TypeId owner_specialization) {
 		return CanonicalTemplateArgument{
-			CanonicalTemplateArgKind::Template, TypeId{}, ExprId{}, template_decl_id, 0};
+			CanonicalTemplateArgKind::Template, owner_specialization, ExprId{}, template_decl_id, 0};
 	}
 	static CanonicalTemplateArgument makeDependentTemplate(
 		TemplateDeclId template_decl_id,
@@ -331,8 +334,10 @@ inline TypeId unpackDependentMemberAliasArgs(uint64_t array_extent) {
 // NonTypeTemplateArg / TemplateTemplateArg / DependentTemplateTemplateArg link
 // in child.
 // TemplateArg links store a type TypeId in array_extent; NonTypeTemplateArg links
-// store an opaque NTTP ExprId; TemplateTemplateArg links store a published primary
-// class TemplateDeclId; DependentTemplateTemplateArg links pack an owning class
+// store an opaque NTTP ExprId; TemplateTemplateArg links pack a published primary
+// class or alias TemplateDeclId (low 32) with an optional canonical enclosing
+// class-template specialization TypeId (high 32); DependentTemplateTemplateArg
+// links pack an owning class
 // TemplateDeclId plus its template-parameter index. DependentName stores its qualifier in child and a NameBytes link
 // in array_extent. DependentTemplateMember stores its qualifier in child and
 // packs a NameBytes link (low 32) with a type-only TemplateArg chain head
@@ -1083,6 +1088,8 @@ public:
 	TypeId templateArgumentValue(TypeId arg_link) const;
 
 	TemplateDeclId templateArgumentTemplate(TypeId arg_link) const;
+
+	TypeId templateArgumentTemplateOwner(TypeId arg_link) const;
 
 	TemplateDeclId templateArgumentDependentTemplateDecl(TypeId arg_link) const;
 

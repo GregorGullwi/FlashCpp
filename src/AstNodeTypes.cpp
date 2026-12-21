@@ -604,6 +604,17 @@ std::optional<ASTNode>& TypeInfo::TemplateArgInfo::dependent_expr() {
 	return ensureTemplateArgInfoColdPayload(cold_payload_index_).dependent_expr;
 }
 
+TypeId TypeInfo::TemplateArgInfo::template_owner_specialization() const {
+	if (const TypeInfo::TemplateArgInfoColdPayload* payload = getTemplateArgInfoColdPayload(cold_payload_index_)) {
+		return payload->template_owner_specialization;
+	}
+	return TypeId{};
+}
+
+void TypeInfo::TemplateArgInfo::set_template_owner_specialization(TypeId type) {
+	ensureTemplateArgInfoColdPayload(cold_payload_index_).template_owner_specialization = type;
+}
+
 void TypeInfo::TemplateArgInfo::resetColdPayload() {
 	cold_payload_index_ = kNoColdPayload;
 }

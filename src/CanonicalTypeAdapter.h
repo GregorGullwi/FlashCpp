@@ -1396,7 +1396,8 @@ inline CanonicalTypeImport importCanonicalTemplateSpecialization(CanonicalTypeTa
 			if (!template_decl) {
 				return {{}, CanonicalTypeImportStatus::Unresolved};
 			}
-			argument_ids.push_back(CanonicalTemplateArgument::makeTemplate(template_decl));
+			argument_ids.push_back(CanonicalTemplateArgument::makeTemplate(template_decl,
+				syntax.specialization_arg_template_owner(index)));
 			continue;
 		}
 		if (syntax.specialization_arg_is_dependent_template(index)) {
@@ -2142,7 +2143,8 @@ inline bool tryPublishCanonicalMemberFunctionSignatures(CanonicalTypeTable& tabl
 				arguments.push_back(CanonicalTemplateArgument::makeValue(table.templateArgumentValue(link)));
 				break;
 			case CanonicalTemplateArgKind::Template:
-				arguments.push_back(CanonicalTemplateArgument::makeTemplate(table.templateArgumentTemplate(link)));
+				arguments.push_back(CanonicalTemplateArgument::makeTemplate(table.templateArgumentTemplate(link),
+					table.templateArgumentTemplateOwner(link)));
 				break;
 			case CanonicalTemplateArgKind::DependentTemplate:
 				return false;

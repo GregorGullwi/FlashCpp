@@ -6700,6 +6700,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 							substitution_arg = TemplateTypeArg::makeTemplate(
 								substitution.concrete_template_name);
 							substitution_arg.template_decl_id = substitution.concrete_template_decl_id;
+							substitution_arg.template_owner_specialization = substitution.concrete_template_owner;
 						} else if (substitution.is_value_param) {
 							if (substitution.typed_value_identity.has_value()) {
 								substitution_arg = TemplateTypeArg::makeValueIdentity(
@@ -7145,10 +7146,7 @@ std::optional<ASTNode> Parser::try_instantiate_class_template_body(std::string_v
 					tpl_name_handle = type_info->name();
 				}
 				TemplateTypeArg default_template_arg = TemplateTypeArg::makeTemplate(tpl_name_handle);
-				if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(tpl_name_handle);
-					published.has_value()) {
-					default_template_arg.template_decl_id = *published;
-				}
+				stampPublishedTemplateArgumentIdentity(default_template_arg, tpl_name_handle);
 				filled_template_args.push_back(default_template_arg);
 			}
 		}

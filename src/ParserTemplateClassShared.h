@@ -493,6 +493,10 @@ inline std::optional<OwnerId> tryGetPublishedClassOwnerIdForTemplateArgument(con
 struct PublishedOwnerPathResolution {
 	NamespaceHandle namespace_handle{};
 	const StructDeclarationNode* class_declaration = nullptr;
+	// Canonical enclosing specialization when the resolved owner is a class
+	// template instantiation. It carries the concrete outer arguments that a
+	// member template's published TemplateDeclId alone does not encode.
+	TypeId owner_specialization{};
 };
 
 inline bool publishedNamespaceVisibleFrom(NamespaceHandle visible_namespace, NamespaceHandle declared_namespace) {
@@ -512,6 +516,7 @@ inline std::optional<PublishedOwnerPathResolution> tryResolvePublishedOwnerPathF
 	NamespaceHandle current_namespace = NamespaceRegistry::GLOBAL_NAMESPACE;
 	const StructDeclarationNode* current_class_declaration = nullptr;
 	const StructTypeInfo* current_class_info = nullptr;
+	TypeId current_owner_specialization{};
 	for (size_t component_index = 0; component_index < owner_components.size(); ++component_index) {
 		const std::string_view component = owner_components[component_index];
 		if (component.empty()) {
@@ -527,15 +532,39 @@ inline std::optional<PublishedOwnerPathResolution> tryResolvePublishedOwnerPathF
 		const StringHandle expected_name = StringTable::getOrInternStringHandle(qualified_builder.commit());
 		const TypeInfo* type_info = findTypeByName(expected_name);
 		const StructTypeInfo* struct_info = nullptr;
-		if (type_info != nullptr && type_info->name() == expected_name && !type_info->isTemplateInstantiation() &&
+		// A concrete class-template instantiation found by its published spelling
+		// is itself an identity anchor: its own namespace becomes the lookup scope
+		// for the rest of the path. Namespace components still require an exact
+		// visible namespace identity, so a same-spelled namespace alias cannot
+		// substitute for a published class.
+		const bool instantiation_anchor = type_info != nullptr && current_namespace.isGlobal() &&
+			type_info->isTemplateInstantiation() && type_info->name() == expected_name;
+		const bool namespace_visible = type_info != nullptr &&
+			publishedNamespaceVisibleFrom(current_namespace, type_info->namespaceHandle());
+		if (type_info != nullptr && type_info->name() == expected_name &&
 			!type_info->isDependentPlaceholder() && !type_info->is_incomplete_instantiation_ &&
-			publishedNamespaceVisibleFrom(current_namespace, type_info->namespaceHandle())) {
+			(namespace_visible || instantiation_anchor)) {
 			struct_info = type_info->getStructInfo();
 			if (struct_info != nullptr &&
 				((current_class_info == nullptr && struct_info->getEnclosingClass() == nullptr) ||
 				(current_class_info != nullptr && struct_info->getEnclosingClass() == current_class_info))) {
+				TypeId owner_specialization{};
+				if (type_info->isTemplateInstantiation()) {
+					CanonicalTypeTransaction transaction(requireFrontendContext().canonicalTypes());
+					const CanonicalTypeImport imported =
+						importCanonicalClassTypeInfo(requireFrontendContext().canonicalTypes(), *type_info);
+					if (imported.status != CanonicalTypeImportStatus::Supported) {
+						return std::nullopt;
+					}
+					owner_specialization = imported.type;
+					transaction.commit();
+				}
 				current_class_declaration = struct_info->declaration_node;
 				current_class_info = struct_info;
+				current_owner_specialization = owner_specialization;
+				if (instantiation_anchor && type_info->namespaceHandle().isValid()) {
+					current_namespace = type_info->namespaceHandle();
+				}
 				continue;
 			}
 			struct_info = nullptr;
@@ -554,7 +583,7 @@ inline std::optional<PublishedOwnerPathResolution> tryResolvePublishedOwnerPathF
 		current_namespace = next_namespace;
 	}
 	if (current_class_declaration != nullptr) {
-		return PublishedOwnerPathResolution{current_namespace, current_class_declaration};
+		return PublishedOwnerPathResolution{current_namespace, current_class_declaration, current_owner_specialization};
 	}
 	if (!current_namespace.isValid()) {
 		return std::nullopt;
@@ -727,7 +756,12 @@ inline std::optional<TemplateDeclId> tryFindPublishedMemberTemplate(
 // leading `::` is accepted and stripped. Namespace and class/owner components
 // are resolved strictly from global identities, and qualified class members
 // search the class base hierarchy. All unresolved shapes fail closed.
-inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(StringHandle name) {
+struct PublishedTemplateArgumentIdentity {
+	TemplateDeclId primary{};
+	TypeId owner_specialization{};
+};
+
+inline std::optional<PublishedTemplateArgumentIdentity> tryResolvePublishedTemplateArgumentIdentity(StringHandle name) {
 	if (!name.isValid()) {
 		return std::nullopt;
 	}
@@ -762,10 +796,45 @@ inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(Str
 		return std::nullopt;
 	}
 	const StringHandle member_name = StringTable::getOrInternStringHandle(components.back());
-	const OwnerId owner = owner_path->class_declaration != nullptr
+	OwnerId owner = owner_path->class_declaration != nullptr
 		? tryGetPublishedOwnerIdFromClassDeclaration(*owner_path->class_declaration).value_or(OwnerId{})
 		: ownerIdFromNamespaceHandle(owner_path->namespace_handle);
-	return tryFindPublishedMemberTemplate(owner, member_name, owner_path->class_declaration);
+	const StructDeclarationNode* member_root = owner_path->class_declaration;
+	if (owner_path->owner_specialization) {
+		CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+		const CanonicalTypeNode node = table.node(owner_path->owner_specialization);
+		if (node.kind == CanonicalTypeKind::TemplateSpecialization) {
+			const TemplateDeclId owner_primary = table.templateSpecializationDecl(owner_path->owner_specialization);
+			if (owner_primary) {
+				owner = ownerIdFromTemplateDecl(owner_primary);
+				member_root = nullptr;
+			}
+		}
+	}
+	const std::optional<TemplateDeclId> primary = tryFindPublishedMemberTemplate(owner, member_name, member_root);
+	if (!primary.has_value()) {
+		return std::nullopt;
+	}
+	return PublishedTemplateArgumentIdentity{*primary, owner_path->owner_specialization};
+}
+
+inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(StringHandle name) {
+	const std::optional<PublishedTemplateArgumentIdentity> identity = tryResolvePublishedTemplateArgumentIdentity(name);
+	if (!identity.has_value()) {
+		return std::nullopt;
+	}
+	return identity->primary;
+}
+
+// Stamp a concrete template-template argument with both its published primary
+// and, for a template-owned primary, the canonical enclosing specialization.
+inline void stampPublishedTemplateArgumentIdentity(TemplateTypeArg& argument, StringHandle name) {
+	const std::optional<PublishedTemplateArgumentIdentity> identity = tryResolvePublishedTemplateArgumentIdentity(name);
+	if (!identity.has_value()) {
+		return;
+	}
+	argument.template_decl_id = identity->primary;
+	argument.template_owner_specialization = identity->owner_specialization;
 }
 
 // Fail-closed concrete template-template argument resolution shared by class
@@ -829,7 +898,8 @@ inline std::optional<TypeId> tryBuildCanonicalClassSpecializationKey(CanonicalTy
 			if (!template_decl.has_value()) {
 				return std::nullopt;
 			}
-			canonical_arguments.push_back(CanonicalTemplateArgument::makeTemplate(*template_decl));
+			canonical_arguments.push_back(CanonicalTemplateArgument::makeTemplate(*template_decl,
+				argument.template_owner_specialization));
 			continue;
 		}
 		if (argument.is_dependent) {

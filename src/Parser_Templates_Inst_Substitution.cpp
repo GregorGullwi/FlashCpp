@@ -439,10 +439,7 @@ namespace {
 				target_template_param->type_specifier_node().type());
 		case TemplateParameterKind::Template: {
 			TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(qualified_name);
-			if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(qualified_name);
-				published.has_value()) {
-				template_arg.template_decl_id = *published;
-			}
+			stampPublishedTemplateArgumentIdentity(template_arg, qualified_name);
 			return template_arg;
 		}
 		case TemplateParameterKind::Type:
@@ -7649,6 +7646,7 @@ std::optional<TemplateTypeArg> Parser::evaluateDependentNTTPExpression(
 			direct_substitution.is_template_template_param = true;
 			direct_substitution.concrete_template_name = arg.template_name_handle;
 			direct_substitution.concrete_template_decl_id = arg.template_decl_id;
+			direct_substitution.concrete_template_owner = arg.template_owner_specialization;
 			template_param_substitutions_.push_back(direct_substitution);
 		} else if (param.kind() == TemplateParameterKind::NonType && arg.is_value) {
 			direct_substitution.is_value_param = true;
@@ -7684,6 +7682,7 @@ std::optional<TemplateTypeArg> Parser::evaluateDependentNTTPExpression(
 				owner_substitution.is_template_template_param = true;
 				owner_substitution.concrete_template_name = owner_arg.template_name_handle;
 				owner_substitution.concrete_template_decl_id = owner_arg.template_decl_id;
+				owner_substitution.concrete_template_owner = owner_arg.template_owner_specialization;
 			} else {
 				owner_substitution.is_type_param = true;
 				owner_substitution.substituted_type = owner_arg;

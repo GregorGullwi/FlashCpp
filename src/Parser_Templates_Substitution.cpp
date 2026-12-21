@@ -682,6 +682,7 @@ ASTNode Parser::substituteTemplateParametersWithState(
 				TemplateTypeArg template_arg =
 					TemplateTypeArg::makeTemplate(substitution.concrete_template_name);
 				template_arg.template_decl_id = substitution.concrete_template_decl_id;
+				template_arg.template_owner_specialization = substitution.concrete_template_owner;
 				binding.args.push_back(std::move(template_arg));
 			} else {
 				binding.kind = TemplateParameterKind::Template;

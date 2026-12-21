@@ -536,6 +536,7 @@ const TypeInfo* Parser::resolveDependentMemberTypeSemantic(
 			TemplateTypeArg template_arg =
 				TemplateTypeArg::makeTemplate(substitution.concrete_template_name);
 			template_arg.template_decl_id = substitution.concrete_template_decl_id;
+			template_arg.template_owner_specialization = substitution.concrete_template_owner;
 			bound_arg = template_arg;
 		} else if (substitution.is_value_param) {
 			bound_arg = substitution.typed_value_identity.has_value()
@@ -1068,10 +1069,7 @@ bool Parser::tryAppendDefaultTemplateArg(
 			tpl_name_handle = type_info->name();
 		}
 		TemplateTypeArg default_template_arg = TemplateTypeArg::makeTemplate(tpl_name_handle);
-		if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(tpl_name_handle);
-			published.has_value()) {
-			default_template_arg.template_decl_id = *published;
-		}
+		stampPublishedTemplateArgumentIdentity(default_template_arg, tpl_name_handle);
 		template_args.push_back(default_template_arg);
 		return true;
 	}
@@ -1308,6 +1306,7 @@ void Parser::populateTemplateParamSubstitutions(
 			subst.is_template_template_param = true;
 			subst.concrete_template_name = arg.template_name_handle;
 			subst.concrete_template_decl_id = arg.template_decl_id;
+			subst.concrete_template_owner = arg.template_owner_specialization;
 			return subst;
 		}
 		if (arg.is_value) {
@@ -4167,9 +4166,9 @@ std::optional<ASTNode> Parser::try_instantiate_template_explicit(std::string_vie
 					TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(tpl_name_handle);
 					if (arg.is_template_template_arg && arg.template_decl_id) {
 						template_arg.template_decl_id = arg.template_decl_id;
-					} else if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(tpl_name_handle);
-						published.has_value()) {
-						template_arg.template_decl_id = *published;
+						template_arg.template_owner_specialization = arg.template_owner_specialization;
+					} else {
+						stampPublishedTemplateArgumentIdentity(template_arg, tpl_name_handle);
 					}
 					template_args.push_back(template_arg);
 					++explicit_idx;

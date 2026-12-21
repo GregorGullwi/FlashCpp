@@ -1743,11 +1743,13 @@ std::optional<ExpressionSubstitutor::SubstitutionTemplateTarget> ExpressionSubst
 	if (const auto binding_it = param_map_.find(template_name);
 		binding_it != param_map_.end() && binding_it->second.is_template_template_arg &&
 		binding_it->second.template_name_handle.isValid()) {
-		return SubstitutionTemplateTarget{binding_it->second.template_name_handle, binding_it->second.template_decl_id};
+		return SubstitutionTemplateTarget{binding_it->second.template_name_handle, binding_it->second.template_decl_id,
+			binding_it->second.template_owner_specialization};
 	}
 	bool found_binding = false;
 	bool conflicting_hints = false;
 	TemplateDeclId unique_primary{};
+	TypeId unique_owner{};
 	const auto consider = [&](const TemplateTypeArg& arg) {
 		if (!arg.is_template_template_arg || arg.template_name_handle != name_handle) {
 			return;
@@ -1755,9 +1757,10 @@ std::optional<ExpressionSubstitutor::SubstitutionTemplateTarget> ExpressionSubst
 		if (!found_binding) {
 			found_binding = true;
 			unique_primary = arg.template_decl_id;
+			unique_owner = arg.template_owner_specialization;
 			return;
 		}
-		if (unique_primary != arg.template_decl_id) {
+		if (unique_primary != arg.template_decl_id || unique_owner != arg.template_owner_specialization) {
 			conflicting_hints = true;
 		}
 	};
@@ -1775,13 +1778,14 @@ std::optional<ExpressionSubstitutor::SubstitutionTemplateTarget> ExpressionSubst
 		return std::nullopt;
 	}
 	TemplateDeclId published_primary = conflicting_hints ? TemplateDeclId{} : unique_primary;
+	TypeId owner_specialization = conflicting_hints ? TypeId{} : unique_owner;
 	if (!published_primary && StringTable::getStringView(name_handle).starts_with("::")) {
 		if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(name_handle);
 			published.has_value()) {
 			published_primary = *published;
 		}
 	}
-	return SubstitutionTemplateTarget{name_handle, published_primary};
+	return SubstitutionTemplateTarget{name_handle, published_primary, owner_specialization};
 }
 
 Parser::AliasTemplateMaterializationResult ExpressionSubstitutor::materializeTemplateInstantiationForSubstitution(
@@ -3253,6 +3257,7 @@ ASTNode ExpressionSubstitutor::substituteFunctionCallImpl(const CallExprNode& ca
 									target.has_value() && target->published_primary) {
 									template_arg.template_name_handle = target->name;
 									template_arg.template_decl_id = target->published_primary;
+									template_arg.template_owner_specialization = target->owner_specialization;
 								}
 								substituted_template_args.push_back(template_arg);
 								continue;

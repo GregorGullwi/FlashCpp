@@ -256,6 +256,15 @@ struct TtpClassOwner {
 		T value;
 	};
 };
+template <class T>
+struct TtpTemplateOwner {
+	template <class U>
+	using Alias = TtpPair<T, U>;
+	template <class U>
+	struct Inner {
+		U value;
+	};
+};
 
 long long *global_ttp_var_address() { return &global_ttp_var<TtpWrap>; }
 
@@ -289,4 +298,7 @@ long long *ttp_holder_member_alias_address() { return &data_abi::ttp_holder<data
 long long *ttp_holder_class_member_address() { return &data_abi::ttp_holder<data_abi::TtpClassOwner::Inner>; }
 long long *shadow_holder_global_address() { return &data_abi::shadow_holder<::ShadowAlias>; }
 
+
+long long *ttp_holder_template_owned_alias_address() { return &data_abi::ttp_holder<data_abi::TtpTemplateOwner<int>::Alias>; }
+long long *ttp_holder_template_owned_class_address() { return &data_abi::ttp_holder<data_abi::TtpTemplateOwner<long long>::Inner>; }
 }
