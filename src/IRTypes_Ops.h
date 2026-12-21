@@ -1044,6 +1044,10 @@ struct VariableDeclOp {
 	LocalVarId local_id;
 	unsigned long long custom_alignment = 0;
 	CVReferenceQualifier ref_qualifier = CVReferenceQualifier::None;
+	// Cv of a same-type copy source. Only the synthetic throw materialization
+	// publishes a non-None value; genuine catch-by-value parameters keep None
+	// because their source is the non-const exception lvalue.
+	CVQualifier source_cv = CVQualifier::None;
 	PointerDepth pointer_depth = PointerDepth{};
 	bool is_array = false;
 	bool use_copy_constructor = false;

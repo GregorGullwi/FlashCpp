@@ -5650,7 +5650,8 @@ void IrToObjConverter<TWriterClass>::handleFunctionCall(const IrInstruction& ins
 }
 
 template <class TWriterClass>
-bool IrToObjConverter<TWriterClass>::emitSameTypeCopyOrMoveConstructorCall(TypeIndex type_index, int object_offset, bool object_is_pointer, const TypedValue& source_arg, bool prefer_move, CVQualifier source_cv) {
+bool IrToObjConverter<TWriterClass>::emitSameTypeCopyOrMoveConstructorCall(TypeIndex type_index, int object_offset, bool object_is_pointer,
+	const TypedValue& source_arg, bool prefer_move, CVQualifier source_cv) {
 	const TypeInfo* type_info_ptr = tryGetTypeInfo(type_index);
 	if (!type_info_ptr) {
 		return false;
@@ -7844,7 +7845,7 @@ void IrToObjConverter<TWriterClass>::handleVariableDecl(const IrInstruction& ins
 						emit_copy_ctor = false;
 					}
 				}
-				if (emit_copy_ctor && emitSameTypeCopyOrMoveConstructorCall(init.type_index, dst_offset, false, init, false, CVQualifier::None)) {
+				if (emit_copy_ctor && emitSameTypeCopyOrMoveConstructorCall(init.type_index, dst_offset, false, init, false, op.source_cv)) {
 					return;
 				}
 			}
