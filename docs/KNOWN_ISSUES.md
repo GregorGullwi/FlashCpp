@@ -870,10 +870,11 @@ the qualified member declaration.
 
 Remaining gaps:
 
-- Deleted special-member classification for the compact class-level flags is spelling-based in
-  `classifyDeletedSpecialConstructor`; alias or qualified spellings can leave that mask unset. Sema's
-  implicit-twin filter compares the deleted declaration's real referent shape with the implicit
-  candidate, and the canonical schema follows declarations and canonical parameter shapes.
+- Template class patterns and explicit-specialization patterns do not publish a canonical owner or
+  alias-parameter identity while their bodies are parsed, so `classifyDeletedSpecialConstructor`
+  fails closed there and the legacy spelling fallback at the regular-class constructor site still
+  governs their compact deleted-special-member mask. Sema's implicit-twin filter and the canonical
+  schema use the real referent shape independently.
 - Canonical constructibility defers to the compatibility resolver when an argument is a reference to a
   class-template specialization because strict canonical import does not recover its published entity.
   `__is_constructible(D, const D&)` with a deleted noexcept copy and a viable template still reports

@@ -15,18 +15,49 @@
 
 class Parser;
 
+// The compact class-level deleted-special-member mask needs the owner's published
+// canonical identity, not a source spelling. Fail closed (empty TypeId) when the
+// struct has no own TypeInfo; callers must not guess identity from names.
+inline TypeId canonicalOwnerTypeIdForStruct(CanonicalTypeTable& table, const StructTypeInfo& struct_info) {
+	if (!struct_info.own_type_index_.has_value()) {
+		return TypeId{};
+	}
+	const TypeInfo* owner_info = tryGetTypeInfo(*struct_info.own_type_index_);
+	if (owner_info == nullptr) {
+		return TypeId{};
+	}
+	const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, *owner_info);
+	if (imported.status == CanonicalTypeImportStatus::Supported) {
+		return imported.type;
+	}
+	// A template specialization's TypeInfo can still lack published arguments
+	// while its pattern is parsed; the declaration carries the spelling-independent
+	// template arguments, so use it as a second root before failing closed.
+	if (struct_info.declaration_node != nullptr) {
+		const CanonicalTypeImport from_declaration = importCanonicalClassSource(table, nullptr, struct_info.declaration_node);
+		if (from_declaration.status == CanonicalTypeImportStatus::Supported) {
+			return from_declaration.type;
+		}
+	}
+	return TypeId{};
+}
+
 // [class.copy.ctor] classifies a non-template constructor as a copy or move
 // constructor only when its first parameter is a reference to the class itself;
 // pointer and array declarators are ordinary constructors. Other deleted
 // reference constructors stay in deleted_constructors so their parameter types
 // participate in ranking instead of changing implicit special-member rules.
+// The decision reads published canonical type identities only: an alias or
+// qualified spelling of the owner imports to the same TypeId as the owner, and
+// an alias to a different type stays an ordinary constructor. Names/tokens are
+// never part of the decision.
 template <typename ParamContainer>
 inline DeletedConstructorFlags classifyDeletedSpecialConstructor(
-	const ParamContainer& parameters, std::string_view self_name, std::string_view alternate_self_name) {
+	CanonicalTypeTable& table, const ParamContainer& parameters, TypeId owner_type_id) {
 	if (parameters.size() == 0) {
 		return DeletedConstructorFlags::Default;
 	}
-	if (computeMinRequiredArgs(parameters) > 1) {
+	if (!owner_type_id || computeMinRequiredArgs(parameters) > 1) {
 		return DeletedConstructorFlags::None;
 	}
 	const ASTNode& parameter = parameters[0];
@@ -34,20 +65,12 @@ inline DeletedConstructorFlags classifyDeletedSpecialConstructor(
 		return DeletedConstructorFlags::None;
 	}
 	const TypeSpecifierNode& type_spec = parameter.as<DeclarationNode>().type_specifier_node();
-	const std::string_view parameter_type_name = type_spec.token().value();
-	if (parameter_type_name != self_name && parameter_type_name != alternate_self_name) {
+	const std::optional<TypeId> imported =
+		tryImportSupportedCanonicalWithClassFallback(table, type_spec, CanonicalTypeImportContext::FunctionParameter);
+	if (!imported.has_value()) {
 		return DeletedConstructorFlags::None;
 	}
-	if (type_spec.pointer_depth() != 0 || type_spec.is_array()) {
-		return DeletedConstructorFlags::None;
-	}
-	if (type_spec.is_rvalue_reference()) {
-		return DeletedConstructorFlags::Move;
-	}
-	if (type_spec.is_lvalue_reference()) {
-		return DeletedConstructorFlags::Copy;
-	}
-	return DeletedConstructorFlags::None;
+	return deletedSpecialKindFromCanonicalParameter(table, *imported, owner_type_id);
 }
 
 struct SourceMemberStructInfoIndexMaps;

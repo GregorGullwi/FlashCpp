@@ -4597,9 +4597,12 @@ ParseResult Parser::parse_template_declaration_impl(ExternTemplateDeclarationKin
 										return ParseResult::error("Expected ';' after '= delete'", peek_info());
 									}
 
-									// For template specializations, match against the base template name
+									// Classify by published canonical identity of the owner and the parameter
+									// referent; the instantiated name is only used by the trace below.
+									CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
+									const TypeId owner_type_id = canonicalOwnerTypeIdForStruct(canonical_types, *struct_info);
 									const DeletedConstructorFlags deleted_kind = classifyDeletedSpecialConstructor(
-										ctor_ref.parameter_nodes(), template_name, StringTable::getStringView(instantiated_name));
+										canonical_types, ctor_ref.parameter_nodes(), owner_type_id);
 
 									if (deleted_kind == DeletedConstructorFlags::Copy) {
 										struct_ref.mark_deleted_copy_constructor();
@@ -7146,8 +7149,24 @@ ParseResult Parser::parse_member_struct_template(StructDeclarationNode& struct_n
 						if (!consume(";"_tok)) {
 							return ParseResult::error("Expected ';' after '= delete'", peek_info());
 						}
-						const DeletedConstructorFlags deleted_kind = classifyDeletedSpecialConstructor(
-							constructor_ref.parameter_nodes(), struct_name, StringTable::getStringView(qualified_pattern_name));
+						CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
+						const TypeId owner_type_id = canonicalOwnerTypeIdForStruct(canonical_types, *member_pattern_struct_info);
+						DeletedConstructorFlags deleted_kind = classifyDeletedSpecialConstructor(
+							canonical_types, constructor_ref.parameter_nodes(), owner_type_id);
+						if (deleted_kind == DeletedConstructorFlags::None && !constructor_ref.parameter_nodes().empty() &&
+							constructor_ref.parameter_nodes()[0].is<DeclarationNode>()) {
+							// Member partial patterns have no published canonical parameter shape yet.
+							// Keep the old lookup spelling as an explicitly local fallback so the
+							// compact mask still suppresses implicit special members for patterns.
+							const TypeSpecifierNode& type_spec = constructor_ref.parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
+							const std::string_view spelling = type_spec.token().value();
+							if (computeMinRequiredArgs(constructor_ref.parameter_nodes()) <= 1 &&
+								type_spec.pointer_depth() == 0 && !type_spec.is_array() &&
+								(spelling == struct_name || spelling == qualified_pattern_name)) {
+								deleted_kind = type_spec.is_rvalue_reference() ? DeletedConstructorFlags::Move
+									: type_spec.is_lvalue_reference() ? DeletedConstructorFlags::Copy : DeletedConstructorFlags::None;
+							}
+						}
 						if (deleted_kind == DeletedConstructorFlags::Copy) {
 							member_struct_ref.mark_deleted_copy_constructor();
 						} else if (deleted_kind == DeletedConstructorFlags::Move) {

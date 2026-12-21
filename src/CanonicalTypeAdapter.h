@@ -3353,6 +3353,25 @@ inline bool tryPublishCanonicalRecordSubobjectTypes(CanonicalTypeTable& table, T
 	return true;
 }
 
+// [class.copy.ctor]/[class.copy.assign]: a constructor is a copy/move constructor
+// only when its first parameter is a reference to the class itself. The single
+// authoritative shape check compares published canonical type identities: alias,
+// qualified and renamed spellings resolve to the same EntityId/TypeId, while
+// StringHandle values and source spelling stay lookup/diagnostics-only. top-level
+// cv on the referent is ignored (const/volatile/const volatile are all allowed);
+// pointer and array shapes are not references to the owner and are rejected.
+inline DeletedConstructorFlags deletedSpecialKindFromCanonicalParameter(CanonicalTypeTable& table, TypeId parameter, TypeId owner) {
+	if (!owner || !parameter) {
+		return DeletedConstructorFlags::None;
+	}
+	const CanonicalTypeNode node = table.node(parameter);
+	if ((node.kind != CanonicalTypeKind::LValueReference && node.kind != CanonicalTypeKind::RValueReference) ||
+		!node.child || table.withoutTopLevelQualifiers(node.child) != owner) {
+		return DeletedConstructorFlags::None;
+	}
+	return node.kind == CanonicalTypeKind::RValueReference ? DeletedConstructorFlags::Move : DeletedConstructorFlags::Copy;
+}
+
 // Publish a completed class's constructor schema keyed by its canonical TypeId
 // (Record or TemplateSpecialization), read from the declaration node so no
 // StructTypeInfo is needed; implicit special members are added to it as well.
@@ -3518,12 +3537,7 @@ inline bool tryPublishCanonicalRecordConstructors(CanonicalTypeTable& table, Typ
 		if (entry.status != CanonicalRecordConstructorStatus::Complete || entry.parameter_types.empty() || entry.minimum_parameter_count != 1) {
 			return DeletedConstructorFlags::None;
 		}
-		const CanonicalTypeNode parameter = table.node(entry.parameter_types[0]);
-		if ((parameter.kind != CanonicalTypeKind::LValueReference && parameter.kind != CanonicalTypeKind::RValueReference) ||
-			!parameter.child || table.withoutTopLevelQualifiers(parameter.child) != type) {
-			return DeletedConstructorFlags::None;
-		}
-		return parameter.kind == CanonicalTypeKind::RValueReference ? DeletedConstructorFlags::Move : DeletedConstructorFlags::Copy;
+		return deletedSpecialKindFromCanonicalParameter(table, entry.parameter_types[0], type);
 	};
 	DeletedConstructorFlags deleted_self_kinds = DeletedConstructorFlags::None;
 	for (const PendingConstructor& entry : pending) {

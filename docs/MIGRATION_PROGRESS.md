@@ -931,8 +931,12 @@ These seed adjacent slices; the authoritative inventory is
   their real signatures, carrying reference kind, cv, and the canonical referent
   as parameter TypeIds; the class-level deleted-special-member mask still governs
   implicit constructor synthesis but no longer gates same-type selection or
-  deletion diagnosis. Sema suppresses an implicit twin only when a deleted
-  declaration has the same referent shape, and constructor-call, initializer-list,
+  deletion diagnosis. `classifyDeletedSpecialConstructor` now sets that mask by
+  comparing the parameter's published canonical referent TypeId with the owner's
+  canonical TypeId, so alias and qualified spellings no longer leave it unset;
+  owners without a published canonical identity fail closed. Sema suppresses an
+  implicit twin only when a deleted declaration has the same referent shape, and
+  constructor-call, initializer-list,
   and codegen selections consume the selected declaration's published facts with
   the initializer's real cv-qualification. Throw operands publish their source
   cv on the same `ExprId`-keyed semantic result, and throw codegen consumes that
