@@ -3360,8 +3360,12 @@ inline bool tryPublishCanonicalRecordSubobjectTypes(CanonicalTypeTable& table, T
 // StringHandle values and source spelling stay lookup/diagnostics-only. top-level
 // cv on the referent is ignored (const/volatile/const volatile are all allowed);
 // pointer and array shapes are not references to the owner and are rejected.
-inline DeletedConstructorFlags deletedSpecialKindFromCanonicalParameter(CanonicalTypeTable& table, TypeId parameter, TypeId owner) {
-	if (!owner || !parameter) {
+// Every parameter after the first must have a default argument ([class.copy.ctor]/1),
+// so the caller passes the minimum required argument count explicitly; there is
+// no default value that could hide a forgotten propagation.
+inline DeletedConstructorFlags deletedSpecialKindFromCanonicalParameter(CanonicalTypeTable& table, TypeId parameter, TypeId owner,
+	size_t minimum_parameter_count) {
+	if (!owner || !parameter || minimum_parameter_count != 1) {
 		return DeletedConstructorFlags::None;
 	}
 	const CanonicalTypeNode node = table.node(parameter);
@@ -3534,10 +3538,10 @@ inline bool tryPublishCanonicalRecordConstructors(CanonicalTypeTable& table, Typ
 	// defaulted declaration is a real overload and must stay visible even when
 	// a deleted twin is present.
 	const auto selfReferenceKind = [&](const PendingConstructor& entry) -> DeletedConstructorFlags {
-		if (entry.status != CanonicalRecordConstructorStatus::Complete || entry.parameter_types.empty() || entry.minimum_parameter_count != 1) {
+		if (entry.status != CanonicalRecordConstructorStatus::Complete || entry.parameter_types.empty()) {
 			return DeletedConstructorFlags::None;
 		}
-		return deletedSpecialKindFromCanonicalParameter(table, entry.parameter_types[0], type);
+		return deletedSpecialKindFromCanonicalParameter(table, entry.parameter_types[0], type, entry.minimum_parameter_count);
 	};
 	DeletedConstructorFlags deleted_self_kinds = DeletedConstructorFlags::None;
 	for (const PendingConstructor& entry : pending) {

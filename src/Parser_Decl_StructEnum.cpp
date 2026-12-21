@@ -6066,23 +6066,14 @@ ParseResult Parser::parseConstructorMemberDeclaration(
 				// Track deleted constructors to prevent their use. Identity comes from the
 				// owner's published canonical type, never from the constructor spelling.
 				CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
-				DeletedConstructorFlags deleted_kind = classifyDeletedSpecialConstructor(
+				const DeletedSpecialClassification classification = classifyDeletedSpecialConstructor(
 					canonical_types, params.parameters, canonicalOwnerTypeIdForStruct(canonical_types, struct_info));
-				if (deleted_kind == DeletedConstructorFlags::None && parsing_template_class_ &&
-					!params.parameters.empty() && params.parameters[0].is<DeclarationNode>()) {
-					// Legacy template-pattern path: a pattern's parameter referent has no
-					// published canonical identity yet, so the canonical classifier must
-					// fail closed. Keep the old lookup spelling as an explicitly local
-					// fallback to avoid regressing pattern-driven implicit synthesis.
-					// This spelling is never treated as identity for non-pattern owners.
-					const TypeSpecifierNode& type_spec = params.parameters[0].as<DeclarationNode>().type_specifier_node();
-					const std::string_view spelling = type_spec.token().value();
-					if (computeMinRequiredArgs(params.parameters) <= 1 && type_spec.pointer_depth() == 0 && !type_spec.is_array() &&
-						(spelling == StringTable::getStringView(struct_name) ||
-							spelling == StringTable::getStringView(qualified_struct_name))) {
-						deleted_kind = type_spec.is_rvalue_reference() ? DeletedConstructorFlags::Move
-							: type_spec.is_lvalue_reference() ? DeletedConstructorFlags::Copy : DeletedConstructorFlags::None;
-					}
+				DeletedConstructorFlags deleted_kind = classification.flags;
+				if (!classification.canonical_decision && parsing_template_class_) {
+					const TypeInfo* owner_info = struct_info.own_type_index_.has_value()
+						? tryGetTypeInfo(*struct_info.own_type_index_) : nullptr;
+					deleted_kind = legacyPatternDeletedSpecialKind(params.parameters, owner_info,
+						StringTable::getStringView(struct_name), StringTable::getStringView(qualified_struct_name));
 				}
 				struct_info.markConstructorDeleted(deleted_kind);
 				struct_info.deleted_constructors.push_back({&ctor_ref, current_access, deleted_kind});

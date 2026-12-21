@@ -5671,11 +5671,38 @@ inline void checkTypeSpecifierSimilarityQuery() {
 }
 #endif
 
+// The compact deleted-special-member mask is set from one canonical shape check.
+// It must distinguish reference kind, cv, pointer/array shapes, template
+// specialization arguments and the explicit extra-parameter rule.
+inline void checkDeletedSpecialCanonicalShape() {
+	CanonicalTypeTable table;
+	const TypeId short_type = table.builtin(CanonicalBuiltinKind::Short);
+	const TypeId wide_type = table.builtin(CanonicalBuiltinKind::LongLong);
+	const CanonicalTemplateArgument short_arg[] = {CanonicalTemplateArgument::makeType(short_type)};
+	const CanonicalTemplateArgument wide_arg[] = {CanonicalTemplateArgument::makeType(wide_type)};
+	const TypeId owner_short = table.templateSpecialization(TemplateDeclId{41001}, short_arg);
+	const TypeId owner_wide = table.templateSpecialization(TemplateDeclId{41001}, wide_arg);
+	require(owner_short != owner_wide);
+	const TypeId const_owner = table.qualify(owner_wide, CVQualifier::Const);
+	const TypeId lvalue = table.reference(const_owner, ReferenceQualifier::LValueReference);
+	const TypeId rvalue = table.reference(owner_wide, ReferenceQualifier::RValueReference);
+	const TypeId other_lvalue = table.reference(owner_short, ReferenceQualifier::LValueReference);
+	const TypeId pointer = table.pointer(owner_wide);
+	require(deletedSpecialKindFromCanonicalParameter(table, lvalue, owner_wide, 1) == DeletedConstructorFlags::Copy);
+	require(deletedSpecialKindFromCanonicalParameter(table, rvalue, owner_wide, 1) == DeletedConstructorFlags::Move);
+	require(deletedSpecialKindFromCanonicalParameter(table, other_lvalue, owner_wide, 1) == DeletedConstructorFlags::None);
+	require(deletedSpecialKindFromCanonicalParameter(table, pointer, owner_wide, 1) == DeletedConstructorFlags::None);
+	require(deletedSpecialKindFromCanonicalParameter(table, lvalue, owner_wide, 2) == DeletedConstructorFlags::None);
+	require(deletedSpecialKindFromCanonicalParameter(table, lvalue, TypeId{}, 1) == DeletedConstructorFlags::None);
+	require(deletedSpecialKindFromCanonicalParameter(table, TypeId{}, owner_wide, 1) == DeletedConstructorFlags::None);
+}
+
 inline int run() {
 #if defined(FLASHCPP_CANONICAL_IDENTITY_HARNESS)
 	checkCanonicalTypeIdentityHash();
 	checkTypeSpecifierSimilarityQuery();
 #endif
+	checkDeletedSpecialCanonicalShape();
 	checkSpecializationKeyIdentity();
 	checkSpecializationSelectionGate();
 	checkSpecializationCycleState();
