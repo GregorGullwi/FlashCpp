@@ -55,3 +55,4 @@ explicit_asm_data_symbol
 ??$ttp_payload_binder@$$YTtpWrapAlias@ttp_alias_alt@data_abi@@UPayload@3@@data_abi@@3UPayload@1@B
 ??$ttp_payload_holder@$$YTtpWrapAlias@ttp_alias_alt@data_abi@@@data_abi@@3UPayload@1@A
 ??$ttp_two_holder@$$YTtpPairAlias@data_abi@@U?$TtpPair@F_J@2@UPayload@2@@data_abi@@3UPayload@1@B
+??$ttp_holder@UInner@TtpClassOwner@data_abi@@@data_abi@@3_JA
