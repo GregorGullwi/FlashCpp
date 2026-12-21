@@ -3829,6 +3829,19 @@ inline bool hasAnonymousNamespaceComponent(NamespaceHandle namespace_handle) {
 	return false;
 }
 
+// COFF spells an unnamed namespace as a translation-unit-specific source name,
+// `?A0x<hash>`. Like MSVC and Clang, the hash is implementation-defined: local
+// binding keeps two translation units apart, not the hash bytes. The component
+// is published once from the primary source path on FrontendContext; it is not
+// interned, so no ABI key derived from a StringHandle value can shift.
+inline std::string_view tryGetMsvcAnonymousNamespaceComponent(NamespaceHandle namespace_handle) {
+	if (!hasAnonymousNamespaceComponent(namespace_handle)) {
+		return {};
+	}
+	const FrontendContext* frontend = FrontendContext::active();
+	return frontend == nullptr ? std::string_view{} : frontend->msvcAnonymousNamespaceComponent();
+}
+
 // Legacy encoders receive the declaration namespace separately from the owner
 // spelling. A published owner name may already contain that namespace, so strip
 // exactly the matching prefix and keep every enclosing class component. The
@@ -5075,6 +5088,24 @@ struct MsvcDataSymbolTestAccess;
 
 class MsvcManglingCtx {
 	friend struct MsvcDataSymbolTestAccess;
+
+	// Data-symbol types and template arguments spell the unnamed-namespace
+	// source name published on FrontendContext; other symbols keep their pinned
+	// spellings. Save and restore so a re-entrant emission cannot clear an outer scope.
+	class ScopedAnonymousTypeComponents {
+	public:
+		explicit ScopedAnonymousTypeComponents(MsvcManglingCtx& ctx)
+			: ctx_(ctx), previous_(ctx.append_anonymous_namespace_type_components_) {
+			ctx_.append_anonymous_namespace_type_components_ = true;
+		}
+		~ScopedAnonymousTypeComponents() {
+			ctx_.append_anonymous_namespace_type_components_ = previous_;
+		}
+	private:
+		MsvcManglingCtx& ctx_;
+		bool previous_;
+	};
+
 public:
 	MsvcManglingCtx(StringBuilder& output, CanonicalTypeTable& table, bool use_canonical_signature)
 		: output_(output), table_(table), use_canonical_signature_(use_canonical_signature) {}
@@ -5289,7 +5320,8 @@ private:
 			if (!canEncode(owner_type)) {
 				return false;
 			}
-		} else if (!owner_namespace.isValid() || hasAnonymousNamespaceComponent(owner_namespace)) {
+		} else if (!owner_namespace.isValid() ||
+			(hasAnonymousNamespaceComponent(owner_namespace) && tryGetMsvcAnonymousNamespaceComponent(owner_namespace).empty())) {
 			return false;
 		}
 		if (template_arguments_owner && !canEncodeTemplateArgumentRefs(template_arguments_owner)) {
@@ -5299,6 +5331,7 @@ private:
 			return false;
 		}
 		try {
+			const ScopedAnonymousTypeComponents anonymous_type_components(*this);
 			if (template_arguments_owner) {
 				if (!tryAppendDataTemplateId(primary_name, template_arguments_owner, after_template_scope_push)) {
 					return false;
@@ -5313,8 +5346,13 @@ private:
 				emitWorklist(pending);
 			} else {
 				const std::vector<std::string_view> namespace_path = buildNamespacePathFromHandle(owner_namespace);
+				const std::string_view anonymous_component = tryGetMsvcAnonymousNamespaceComponent(owner_namespace);
 				for (auto it = namespace_path.rbegin(); it != namespace_path.rend(); ++it) {
-					appendName(*it);
+					if (it->empty()) {
+						appendSpecialSourceName(anonymous_component);
+					} else {
+						appendName(*it);
+					}
 				}
 				output_ += '@';
 			}
@@ -5890,6 +5928,13 @@ private:
 		out().append(name).append('@');
 	}
 
+	// A compiler-generated source name (the `?A0x` unnamed-namespace component)
+	// is spelled out at every occurrence, as in the native COFF ABI. It never
+	// enters the name back-reference table that ordinary identifiers use.
+	void appendSpecialSourceName(std::string_view name) {
+		out().append(name).append('@');
+	}
+
 	void appendQualifiedName(std::string_view name) {
 		for (size_t separator = name.rfind("::"); separator != std::string_view::npos; separator = name.rfind("::")) {
 			appendName(name.substr(separator + 2));
@@ -6080,7 +6125,30 @@ private:
 				appendName(name.substr(separator == std::string_view::npos ? 0 : separator + 2));
 				pending.push_back({table_.nestedRecordOwner(type), Action::NameComponent, MsvcTypeUse::Type});
 			} else {
-				appendQualifiedName(getQualifiedTypeInfoName(info));
+				NamespaceHandle type_namespace;
+				if (append_anonymous_namespace_type_components_) {
+					type_namespace = info.namespaceHandle();
+					if (!hasAnonymousNamespaceComponent(type_namespace) && hasAnonymousNamespaceComponent(info.sourceNamespace())) {
+						type_namespace = info.sourceNamespace();
+					}
+				}
+				if (append_anonymous_namespace_type_components_ && hasAnonymousNamespaceComponent(type_namespace)) {
+					const std::string_view component = tryGetMsvcAnonymousNamespaceComponent(type_namespace);
+					if (component.empty()) {
+						throw InternalError("MSVC name mangling: missing translation-unit anonymous-namespace component");
+					}
+					appendName(info.name().view());
+					const std::vector<std::string_view> namespace_path = buildNamespacePathFromHandle(type_namespace);
+					for (auto it = namespace_path.rbegin(); it != namespace_path.rend(); ++it) {
+						if (it->empty()) {
+							appendSpecialSourceName(component);
+						} else {
+							appendName(*it);
+						}
+					}
+				} else {
+					appendQualifiedName(getQualifiedTypeInfoName(info));
+				}
 			}
 			return;
 		}
@@ -6316,6 +6384,7 @@ private:
 	// Repairs belong to one syntax import; a rolled-back TypeId can be reused.
 	std::unordered_map<TypeId, TypeId> plain_owner_types_;
 	bool use_canonical_signature_;
+	bool append_anonymous_namespace_type_components_ = false;
 };
 
 // Resolve a data symbol's owning canonical class from published declaration and
@@ -6449,6 +6518,18 @@ inline NamespaceHandle tryGetDeclarationNamespaceHandle(const DeclarationNode& d
 		return metadata.namespace_handle;
 	}
 	return NamespaceHandle{};
+}
+
+// A variable-template instantiation reaches lowering after its enclosing scope
+// was left, so its declaration node may no longer carry a namespace scope. The
+// primary's published owner is the stable namespace identity for both mangling
+// and storage binding.
+inline NamespaceHandle tryGetVariableTemplateNamespaceHandle(TemplateDeclId primary) {
+	if (!primary) {
+		return NamespaceHandle{};
+	}
+	const std::optional<OwnerId> owner = requireFrontendContext().templateDecls().primaryVariableTemplateOwner(primary);
+	return owner.has_value() ? namespaceHandleFromOwnerId(*owner) : NamespaceHandle{};
 }
 
 inline std::optional<TypeId> tryImportCanonicalDataObjectType(CanonicalTypeTable& table, TypeId published_type, const TypeSpecifierNode* syntax) {
@@ -6715,12 +6796,8 @@ inline MangledName tryGenerateCanonicalMsvcVariableTemplateSymbolName(CanonicalT
 		}
 		storage_kind = msvcDataSymbolKindForAccess(access);
 	} else {
-		const std::optional<OwnerId> primary_owner = requireFrontendContext().templateDecls().primaryVariableTemplateOwner(primary);
-		if (!primary_owner.has_value() || !namespaceHandleFromOwnerId(*primary_owner).isValid()) {
-			return {};
-		}
-		namespace_handle = namespaceHandleFromOwnerId(*primary_owner);
-		if (hasAnonymousNamespaceComponent(namespace_handle)) {
+		namespace_handle = tryGetVariableTemplateNamespaceHandle(primary);
+		if (!namespace_handle.isValid()) {
 			return {};
 		}
 	}
@@ -6736,7 +6813,7 @@ inline MangledName tryGenerateCanonicalMsvcVariableTemplateSymbolName(CanonicalT
 inline MangledName tryGenerateCanonicalMsvcNamespaceDataSymbolName(CanonicalTypeTable& table, NamespaceHandle namespace_handle, StringHandle name_handle,
 	const TypeSpecifierNode* type_syntax) {
 	const std::string_view name = name_handle.isValid() ? name_handle.view() : std::string_view{};
-	if (!namespace_handle.isValid() || hasAnonymousNamespaceComponent(namespace_handle) || !isOrdinaryAbiFunctionName(name)) {
+	if (!namespace_handle.isValid() || !isOrdinaryAbiFunctionName(name)) {
 		return {};
 	}
 	const std::optional<TypeId> data_type = tryImportCanonicalDataObjectType(table, {}, type_syntax);

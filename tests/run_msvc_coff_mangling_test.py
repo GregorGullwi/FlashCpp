@@ -234,38 +234,88 @@ def check_secondary_vtable_compatibility(command, nm, tmp):
     return compare(['$flash$vtable$6Widget$8$5Right'], symbols, 'secondary vtable (FlashCpp COFF control)')
 
 
-def check_anonymous_data_compatibility(command, nm, tmp):
-    # Ordinary namespace/global data uses canonical COFF names. Anonymous-namespace
-    # data still keeps the documented compatibility spelling until COFF anonymous
-    # owner identity and local binding are migrated.
-    fixture = tmp / 'anonymous-data-compatibility.cpp'
+ANONYMOUS_NAMESPACE_COMPONENT = re.compile(r'\?A0x[0-9A-Fa-f]+@')
+ANONYMOUS_NAMESPACE_HASH = re.compile(r'\?A0x([0-9A-Fa-f]+)@')
+
+
+def anonymous_data_fixture(tmp, name):
+    fixture = tmp / name
     fixture.write_text(
-        'namespace { int anon_value = 1; namespace { int nested_value = 2; } }\n'
-        'namespace named { namespace { int named_value = 3; } }\n'
-        'int ordinary = 4;\n'
-        'int ordinary_GLOBAL__N_1 = 5;\n',
+        'namespace { int anon_value = 1; long long wide_value = 2; namespace { long long nested_value = 3; } }\n'
+        'namespace named { namespace { short named_value = 4; short* named_address() { return &named_value; } } }\n'
+        'namespace { struct Record { long long wide; short narrow; }; Record record = { 5, 6 }; Record* record_pointer = &record; }\n'
+        'namespace { template <class T> T payload = T{}; long long* payload_address() { return &payload<long long>; } Record* payload_record_address() { return &payload<Record>; } }\n'
+        'int ordinary = 7;\n'
+        'int ordinary_GLOBAL__N_1 = 8;\n'
+        'int* use() { return &anon_value; }\n'
+        'long long* use_nested() { return &nested_value; }\n'
+        'short* use_named() { return named::named_address(); }\n'
+        'Record* use_record() { return &record; }\n'
+        'long long* use_payload() { return payload_address(); }\n'
+        'long long use_all() { return anon_value + wide_value + record.wide + record_pointer->wide + *payload_address() + payload_record_address()->wide + nested_value + *named::named_address() + ordinary + ordinary_GLOBAL__N_1; }\n',
         encoding='ascii',
     )
-    obj = tmp / 'anonymous-data-compatibility.obj'
-    result = subprocess.run([*command, '-std=c++20', '-c', fixture, '-o', obj], capture_output=True, text=True)
+    return fixture
+
+
+def anonymous_data_symbols(nm, obj):
+    listing = subprocess.check_output([nm, '--defined-only', obj], text=True)
+    symbols = {}
+    for line in listing.splitlines():
+        parts = line.split(maxsplit=2)
+        if len(parts) == 3 and parts[1] in {'b', 'B', 'd', 'D', 'r', 'R'}:
+            symbols[parts[2]] = parts[1]
+    return symbols
+
+
+def check_anonymous_data_canonical(compiler_command, clang_command, nm, tmp):
+    # Anonymous-namespace data now uses the MSVC `?A0x<tu-hash>` owner component
+    # instead of the old `::name` spelling. The hash is implementation-defined in
+    # both MSVC and Clang, so compare the decorated names modulo that component,
+    # and check locality plus per-translation-unit uniqueness separately.
+    fixture = anonymous_data_fixture(tmp, 'anonymous-data-canonical.cpp')
+    normalized = {}
+    flash_hashes = set()
+    passed = True
+    for label, command in (('FlashCpp', compiler_command), ('Clang', clang_command)):
+        obj = tmp / f'anonymous-data-canonical-{label}.obj'
+        result = subprocess.run([*command, '-std=c++20', '-c', fixture, '-o', obj], capture_output=True, text=True)
+        if result.returncode:
+            print(result.stdout + result.stderr)
+            return False
+        symbols = anonymous_data_symbols(nm, obj)
+        normalized[label] = sorted(ANONYMOUS_NAMESPACE_COMPONENT.sub('?A0xTU@', name) for name in symbols)
+        local_count = 0
+        for name, kind in symbols.items():
+            if '?A0x' not in name:
+                continue
+            local_count += 1
+            if not kind.islower():
+                print(f'{label}: anonymous-namespace data is not local: {kind} {name}')
+                passed = False
+            if label == 'FlashCpp':
+                flash_hashes.update(ANONYMOUS_NAMESPACE_HASH.findall(name))
+        if local_count < 3:
+            print(f'{label}: expected at least three anonymous-namespace data symbols, got {local_count}')
+            passed = False
+    passed &= compare(normalized['Clang'], normalized['FlashCpp'], 'anonymous namespace data (canonical COFF)')
+    if len(flash_hashes) != 1:
+        print(f'FlashCpp: expected one translation-unit hash, got {sorted(flash_hashes)}')
+        passed = False
+
+    other_fixture = anonymous_data_fixture(tmp, 'anonymous-data-canonical-other.cpp')
+    other_obj = tmp / 'anonymous-data-canonical-other.obj'
+    result = subprocess.run([*compiler_command, '-std=c++20', '-c', other_fixture, '-o', other_obj], capture_output=True, text=True)
     if result.returncode:
         print(result.stdout + result.stderr)
         return False
-
-    listing = subprocess.check_output([nm, '--defined-only', obj], text=True)
-    symbols = []
-    for line in listing.splitlines():
-        parts = line.split(maxsplit=2)
-        if len(parts) == 3 and parts[1] in {'b', 'B', 'd', 'D'}:
-            symbols.append(parts[2])
-    expected = [
-        '::::nested_value',
-        '::anon_value',
-        'named::::named_value',
-        '?ordinary@@3HA',
-        '?ordinary_GLOBAL__N_1@@3HA',
-    ]
-    return compare(sorted(expected), sorted(symbols), 'anonymous namespace data (FlashCpp COFF control)')
+    other_hashes = set()
+    for name in anonymous_data_symbols(nm, other_obj):
+        other_hashes.update(ANONYMOUS_NAMESPACE_HASH.findall(name))
+    if len(other_hashes) != 1 or flash_hashes & other_hashes:
+        print(f'FlashCpp: translation-unit hashes must differ: {sorted(flash_hashes)} vs {sorted(other_hashes)}')
+        passed = False
+    return passed
 
 
 def check_template_template_data_canonical(command, nm, tmp):
@@ -388,7 +438,12 @@ def main():
             print(f'{stem}: checked {len(expected)} decorated COFF functions against Clang')
         if 'callable' in stems:
             passed &= check_anonymous_nested_owner_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
-        passed &= check_anonymous_data_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
+        passed &= check_anonymous_data_canonical(
+            [args.compiler.resolve(), '--log-level=1'],
+            [args.clang, '--target=x86_64-pc-windows-msvc'],
+            args.nm,
+            Path(tmp),
+        )
         passed &= check_secondary_vtable_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_nested_destructor_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_nested_constructor_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))

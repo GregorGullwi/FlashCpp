@@ -1638,8 +1638,10 @@ FlashCpp reports `AmbiguousQualifiedLookup` for valid same-spelled namespace-sco
 definitions in nested anonymous namespace paths even when the fixture performs no
 lookup of that name; Clang accepts the reduced case. Separate declaration handling
 from ambiguity checks that traverse implicit anonymous-namespace using-directives.
-The ABI fixture uses distinct names within a translation unit until this lookup
-bug is fixed.
+A global-qualified `::name` is rejected the same way when an unnamed namespace
+contributes a same-spelled name, so regressions put the same spelling in a named
+namespace instead. The ABI fixture uses distinct names within a translation unit
+until this lookup bug is fixed.
 
 ## Namespace data lowering edge cases
 
@@ -1682,9 +1684,14 @@ Gate 1 remains open on these active gaps:
   reached through the compatibility path keep compatibility spellings, while
   currently unsupported instantiated member-template argument syntax fails
   closed during parsing instead of publishing a synthetic or reversed name.
-  Ordinary COFF namespace/global data uses canonical symbols;
-  anonymous-namespace data intentionally keeps its compatibility spelling until
-  COFF local-binding and anonymous-namespace identity are migrated.
+  Static data members of classes in unnamed namespaces and other class-owned
+  anonymous shapes still keep compatibility spellings, so their data symbols are
+  not yet canonical.
+- Legacy compatibility names for template instantiations hash numeric
+  `StringHandle` values through `OrderedTemplateInstantiationIdentity::hash`,
+  so interning an unrelated string changes the published `$hash` spelling.
+  Migrating the compatibility hash to published declaration identity remains a
+  Boundary 3B follow-up.
 - Itanium free-function templates still fall back to `$hash` spellings for
   constrained and template-template parameters, static and trailing-return
   shapes, dependent `Box<T>`-style parameter or return types, non-null object,
@@ -1721,9 +1728,11 @@ Gate 1 remains open on these active gaps:
   class's or base's primary vtable name. Internal linkage outside anonymous namespaces remains
   incomplete: `static` functions and namespace-scope `static` data definitions
   (including block-scope statics in those functions) are emitted with global or
-  weak binding and can collide across translation units. COFF has no
-  local-binding path at all, so the two-translation-unit anonymous-namespace
-  regression is Linux-only (`run_all_tests.ps1` excludes it). A class with
+  weak binding and can collide across translation units. COFF callable, vtable
+  and RTTI symbols in anonymous namespaces still use external binding and
+  compatibility spellings, so the anonymous-namespace type/member/vtable
+  two-translation-unit regressions remain Linux-only (`run_all_tests.ps1`
+  excludes them). A class with
   virtual bases in an anonymous namespace keeps the existing complete/base
   constructor split, so it also publishes the base-object `C2` symbol clang
   omits.

@@ -349,6 +349,7 @@ int main_impl(int argc, char* argv[]) {
 	std::filesystem::path inputFilePath(inputFileArgs.front());
 	inputFilePath = std::filesystem::absolute(inputFilePath);
 	context.setInputFile(inputFilePath.string());
+	frontend_context.setTranslationUnitSourcePath(context.getInputFile().value());
 	{
 		std::error_code input_status_error;
 		const bool input_is_regular_file = std::filesystem::is_regular_file(inputFilePath, input_status_error);

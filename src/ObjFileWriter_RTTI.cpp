@@ -330,7 +330,7 @@ std::string_view ObjectFileWriter::add_string_literal(std::string_view str_conte
 void ObjectFileWriter::add_global_variable_data(std::string_view var_name, size_t size_in_bytes,
 	bool is_initialized, std::span<const char> init_data, bool is_rodata, GlobalDataSelection selection, bool has_absolute_relocation, GlobalDataBinding binding) {
 	(void)has_absolute_relocation; // COFF permits absolute pointer relocations in .rdata.
-	(void)binding;
+	const bool is_translation_unit_local = binding == GlobalDataBinding::TranslationUnitLocal;
 	if (selection == GlobalDataSelection::SelectAny) {
 		// MSVC __declspec(selectany): each definition lives in its own COMDAT section
 		// (e.g. .data$_Avx2WmemEnabledWeakValue) with IMAGE_COMDAT_SELECT_ANY so the
@@ -374,7 +374,7 @@ void ObjectFileWriter::add_global_variable_data(std::string_view var_name, size_
 		section_sym->get_auxiliary_symbols().push_back(aux_record);
 		section_sym->set_aux_symbols_number(1);
 
-		defineComdatExternalSymbol(section, var_name, 0, false, true);
+		defineComdatExternalSymbol(section, var_name, 0, false, !is_translation_unit_local);
 
 		if (g_enable_debug_output)
 			std::cerr << "Added selectany COMDAT global '" << var_name << "' in section '"
@@ -410,7 +410,10 @@ void ObjectFileWriter::add_global_variable_data(std::string_view var_name, size_
 		symbol = addCoffSymbol(var_name);
 	}
 	symbol->set_type(IMAGE_SYM_TYPE_NOT_FUNCTION);
-	symbol->set_storage_class(IMAGE_SYM_CLASS_EXTERNAL);	 // Global variables are external
+	// Translation-unit-local data is a section-relative static symbol. Relocations
+	// still bind by symbol index, so references created before the definition
+	// resolve through the same entry.
+	symbol->set_storage_class(is_translation_unit_local ? IMAGE_SYM_CLASS_STATIC : IMAGE_SYM_CLASS_EXTERNAL);
 	symbol->set_section_number(section->get_index() + 1);
 	symbol->set_value(offset);
 	symbol_index_cache_[std::string(var_name)] = symbol->get_index();
