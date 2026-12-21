@@ -379,12 +379,22 @@ qualification carried on canonical array elements. Both encoders consume
 canonical template-template links: Itanium writes the template name with the
 same substitution candidates as a template-id prefix, and MSVC writes the
 template name with the declaration tag (`$$Y` for alias templates).
-Unpublishable shapes fail closed to the compatibility path; both the MSVC and
-Itanium data entry points convert encoder `InternalError` failures into an
-empty compatibility result. IR lowering claims the canonical emission name
-across template static members, inherited static definitions, and global
-variable-template definitions, so repeated materializations emit one storage
-definition instead of duplicate global symbols.
+Unnamed-namespace namespace data and namespace-owned variable templates also
+encode canonically on COFF: the owner publishes a translation-unit-specific
+`?A0x<hash>` source-name component derived from the primary source path, and
+the data symbol uses the translation-unit-local binding carried on
+`GlobalDataBinding`, including on the `SelectAny` COMDAT path. The same component
+is spelled for an unnamed-namespace class owner when that class appears in an
+encoded data type or a variable-template argument, matching the native ABI. The
+hash follows the source path spelling and is implementation-defined in MSVC,
+Clang and FlashCpp alike; local binding, not the hash, is what prevents
+cross-translation-unit collisions.
+Unpublishable shapes fail closed to the compatibility path;
+both the MSVC and Itanium data entry points convert encoder `InternalError`
+failures into an empty compatibility result. IR lowering claims the canonical
+emission name across template static members, inherited static definitions, and
+global variable-template definitions, so repeated materializations emit one
+storage definition instead of duplicate global symbols.
 
 The COFF corpus pins forward and dependency-preserving reversed declaration
 groups in `tests/abi_coff/data_symbols*`, including namespace/global/member
@@ -400,6 +410,17 @@ byte-for-byte against clang, including `extern "C"` and explicit asm data.
 records, aliases, static members, and variable templates at runtime across two
 scopes with reversed declaration groups and verifies writes through alias-owned
 addresses and cross-scope isolation.
+`tests/test_coff_anonymous_namespace_data_ret0.cpp` checks runtime storage
+identity and values for unnamed-namespace scalars of several widths, a record,
+nested unnamed namespaces, an unnamed namespace inside a named one and variable
+templates, and checks that a same-spelled variable in a named namespace keeps a
+distinct address. `tests/multi_tu/anonymous_namespace_data_ret0` links two translation
+units with identically named unnamed-namespace data and different values; both
+units must read their own storage. `tests/run_msvc_coff_mangling_test.py`
+compares decorated data names with Clang modulo the implementation-defined TU
+hash for each of those shapes, including a record and a pointer to a record in
+an unnamed namespace and a variable template instantiated with that record, and
+asserts local COFF binding and distinct hashes across translation units.
 `tests/test_canonical_variable_template_template_arg_ret0.cpp` covers
 same-spelled wrapper templates in reversed declaration and use orders,
 global-versus-namespace unqualified selection, member variable templates and
@@ -486,7 +507,8 @@ canonical arguments for specializations. Each anonymous namespace contributes
 `12_GLOBAL__N_1`, including inside named or anonymous namespaces. Functions,
 vtables, RTTI and data use local binding according to owner identity. Static
 data members take locality from their class and retain compatibility names.
-COFF ignores ELF locality metadata.
+COFF now honors `GlobalDataBinding` for data symbols, including unnamed-namespace
+data; callable, vtable and RTTI locality metadata is still ignored.
 
 The ELF writer prefixes non-unique RTTI name bytes with libstdc++'s `*` marker
 while preserving symbol names and public `type_info::name()`. Private secondary

@@ -814,7 +814,13 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 	if (is_global || is_static_local) {
 			// Handle global variable or static local variable
 		const NamespaceHandle declaration_namespace = buildNamespaceHandleFromStrings(current_namespace_stack_);
-		const bool is_anonymous_namespace = NameMangling::hasAnonymousNamespaceComponent(declaration_namespace);
+		const NamespaceHandle published_namespace = NameMangling::tryGetDeclarationNamespaceHandle(decl);
+		const NamespaceHandle variable_template_namespace = node.has_variable_template_identity()
+			? NameMangling::tryGetVariableTemplateNamespaceHandle(node.variable_template_primary())
+			: NamespaceHandle{};
+		const bool is_anonymous_namespace = NameMangling::hasAnonymousNamespaceComponent(declaration_namespace) ||
+			(published_namespace.isValid() && NameMangling::hasAnonymousNamespaceComponent(published_namespace)) ||
+			(variable_template_namespace.isValid() && NameMangling::hasAnonymousNamespaceComponent(variable_template_namespace));
 		if (is_static_local) {
 			if (!symbol_table.insert(decl.identifier_token().value(), ast_node)) {
 				throw InternalError("Expected identifier to be unique");

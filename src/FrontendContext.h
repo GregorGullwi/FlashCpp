@@ -24,6 +24,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -792,6 +793,30 @@ public:
 		semantic_analysis_ = semantic_analysis;
 	}
 
+	// The primary source path is published identity for translation-unit-local
+	// ABI components. Only its hash is needed, and the derived component has a
+	// fixed 12-byte spelling, so neither value is stored in a std::string or
+	// interned: inserting a string into the global table would shift StringHandle
+	// values that legacy instantiations still use as compatibility keys.
+	void setTranslationUnitSourcePath(std::string_view path) {
+		const uint32_t hash = static_cast<uint32_t>(StringTable::hashString(path));
+		constexpr char prefix[] = "?A0x";
+		constexpr char digits[] = "0123456789ABCDEF";
+		for (size_t i = 0; i < 4; ++i) {
+			msvc_anonymous_namespace_component_[i] = prefix[i];
+		}
+		for (size_t i = 0; i < 8; ++i) {
+			msvc_anonymous_namespace_component_[4 + i] = digits[(hash >> ((7 - i) * 4)) & 0xF];
+		}
+		msvc_anonymous_namespace_component_ready_ = true;
+	}
+
+	std::string_view msvcAnonymousNamespaceComponent() const {
+		return msvc_anonymous_namespace_component_ready_
+			? std::string_view(msvc_anonymous_namespace_component_.data(), msvc_anonymous_namespace_component_.size())
+			: std::string_view{};
+	}
+
 	ValueCategory expressionValueCategory(const ASTNode& node) const;
 
 	DiagnosticEngine& diagnostics() {
@@ -1435,6 +1460,8 @@ private:
 	size_t legacy_type_specifier_rewrite_segment_start_ = 0;
 	Parser* parser_publication_journal_ = nullptr;
 	SemanticAnalysis* semantic_analysis_ = nullptr;
+	std::array<char, 12> msvc_anonymous_namespace_component_{};
+	bool msvc_anonymous_namespace_component_ready_ = false;
 	size_t publication_transaction_depth_ = 0;
 
 	friend FrontendPublicationJournalMark beginFrontendPublicationJournal(FrontendContext& context);
