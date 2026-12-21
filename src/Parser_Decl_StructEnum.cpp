@@ -3908,7 +3908,12 @@ ParseResult Parser::parse_struct_declaration_with_specs(bool pre_is_constexpr, b
 	// - User declared a move constructor or move assignment operator
 	// - User declared a copy constructor
 	// Skip implicit function generation for template classes (they'll be generated during instantiation)
-	if (!has_user_defined_copy_constructor && !has_user_defined_move_constructor && !parsing_template_class_) {
+	// A user-deleted copy/move special member suppresses the implicit copy even
+	// when its declaration is retained only in deleted_constructors. The mask is
+	// now set from canonical identity, so alias and qualified spellings suppress
+	// the implicit copy here as they already do in synthesizeImplicitCopyConstructor.
+	if (!has_user_defined_copy_constructor && !has_user_defined_move_constructor && !parsing_template_class_ &&
+		!struct_info->isCopyConstructorDeleted() && !struct_info->isMoveConstructorDeleted()) {
 		// [class.copy.ctor]/8 derives the referent cv from the subobject copy
 		// constructors instead of assuming a const lvalue reference.
 		// Use qualified_struct_name to include namespace for proper mangling
@@ -6058,9 +6063,27 @@ ParseResult Parser::parseConstructorMemberDeclaration(
 					return ParseResult::error("Expected ';' after '= delete'", peek_info());
 				}
 
-				// Track deleted constructors to prevent their use
-				const DeletedConstructorFlags deleted_kind = classifyDeletedSpecialConstructor(
-					params.parameters, StringTable::getStringView(struct_name), StringTable::getStringView(qualified_struct_name));
+				// Track deleted constructors to prevent their use. Identity comes from the
+				// owner's published canonical type, never from the constructor spelling.
+				CanonicalTypeTable& canonical_types = requireFrontendContext().canonicalTypes();
+				DeletedConstructorFlags deleted_kind = classifyDeletedSpecialConstructor(
+					canonical_types, params.parameters, canonicalOwnerTypeIdForStruct(canonical_types, struct_info));
+				if (deleted_kind == DeletedConstructorFlags::None && parsing_template_class_ &&
+					!params.parameters.empty() && params.parameters[0].is<DeclarationNode>()) {
+					// Legacy template-pattern path: a pattern's parameter referent has no
+					// published canonical identity yet, so the canonical classifier must
+					// fail closed. Keep the old lookup spelling as an explicitly local
+					// fallback to avoid regressing pattern-driven implicit synthesis.
+					// This spelling is never treated as identity for non-pattern owners.
+					const TypeSpecifierNode& type_spec = params.parameters[0].as<DeclarationNode>().type_specifier_node();
+					const std::string_view spelling = type_spec.token().value();
+					if (computeMinRequiredArgs(params.parameters) <= 1 && type_spec.pointer_depth() == 0 && !type_spec.is_array() &&
+						(spelling == StringTable::getStringView(struct_name) ||
+							spelling == StringTable::getStringView(qualified_struct_name))) {
+						deleted_kind = type_spec.is_rvalue_reference() ? DeletedConstructorFlags::Move
+							: type_spec.is_lvalue_reference() ? DeletedConstructorFlags::Copy : DeletedConstructorFlags::None;
+					}
+				}
 				struct_info.markConstructorDeleted(deleted_kind);
 				struct_info.deleted_constructors.push_back({&ctor_ref, current_access, deleted_kind});
 
@@ -6164,7 +6187,12 @@ void Parser::synthesize_implicit_special_members_for_aggregate(
 	// classifier can decide each explicitly defaulted copy from its own referent cv.
 	markDefaultedCopyConstructorsDeleted(struct_info);
 
-	if (!struct_info.findCopyConstructor() && !struct_info.findMoveConstructor()) {
+	// A user-deleted copy/move special member already suppresses the implicit
+	// copy ([class.copy.ctor]/7). The compact mask is set by canonical identity,
+	// so an alias- or namespace-qualified spelling suppresses it here too, just
+	// as it does in synthesizeImplicitCopyConstructor and the class-level view.
+	if (!struct_info.findCopyConstructor() && !struct_info.findMoveConstructor() &&
+		!struct_info.isCopyConstructorDeleted() && !struct_info.isMoveConstructorDeleted()) {
 		auto [copy_ctor_node, copy_ctor_ref] = emplace_node_ref<ConstructorDeclarationNode>(
 			qualified_struct_name,
 			qualified_struct_name);
