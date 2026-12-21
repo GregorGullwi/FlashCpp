@@ -6248,7 +6248,7 @@ void SemanticAnalysis::normalizeStatement(const ASTNode& node, const SemanticCon
 								*thrown_type_info->getStructInfo(), thrown_category, thrown_type->cv_qualifier(), throw_stmt.throw_token());
 						}
 						if (thrown_publishes_object_type) {
-							markOdrUsedSameTypeConstructor(*thrown_type_info->getStructInfo(), thrown_category != ValueCategory::LValue);
+							markOdrUsedSameTypeConstructor(*thrown_type_info->getStructInfo(), thrown_category != ValueCategory::LValue, thrown_type->cv_qualifier());
 						}
 					}
 				}
@@ -6376,7 +6376,7 @@ void SemanticAnalysis::normalizeStatement(const ASTNode& node, const SemanticCon
 							// The exception object is an lvalue, so a by-value
 							// handler parameter is copy-initialized from it.
 							diagnoseDeletedExceptionCopySameTypeConstructor(*catch_type_info->getStructInfo(), ValueCategory::LValue, CVQualifier::None, catch_type.token());
-							markOdrUsedSameTypeConstructor(*catch_type_info->getStructInfo(), false);
+							markOdrUsedSameTypeConstructor(*catch_type_info->getStructInfo(), false, CVQualifier::None);
 						}
 					}
 				}
@@ -16212,11 +16212,11 @@ void SemanticAnalysis::markOdrUsedImplicitAssignment(TypeId owner_type_id, const
 	recordOdrUsedSpecialMember(owner_type_id, *owner_info->getStructInfo(), kind, ASTNode(&function));
 }
 
-void SemanticAnalysis::markOdrUsedSameTypeConstructor(const StructTypeInfo& struct_info, bool prefer_move) {
+void SemanticAnalysis::markOdrUsedSameTypeConstructor(const StructTypeInfo& struct_info, bool prefer_move, CVQualifier source_cv) {
 	SemanticConstructorSelectionDetails selection_details;
 	const ConstructorDeclarationNode* selected = selectSameTypeConstructorForClass(struct_info,
 		prefer_move ? ValueCategory::XValue : ValueCategory::LValue,
-		CVQualifier::None, Token{}, selection_details);
+		source_cv, Token{}, selection_details);
 	if (selected == nullptr) {
 		return;
 	}
@@ -16607,7 +16607,7 @@ bool SemanticAnalysis::tryAnnotateCopyInitConvertingConstructor(const ASTNode& e
 			// copy/move constructor.
 			const ValueCategory source_category = inferExpressionValueCategory(expr_node);
 			if (source_category != ValueCategory::PRValue) {
-				markOdrUsedSameTypeConstructor(*same_type_info->getStructInfo(), source_category != ValueCategory::LValue);
+				markOdrUsedSameTypeConstructor(*same_type_info->getStructInfo(), source_category != ValueCategory::LValue, CVQualifier::None);
 			}
 			return false;
 		}
@@ -20654,7 +20654,7 @@ void SemanticAnalysis::tryAnnotateConstructorCallArgConversions(const Constructo
 				inferExpressionValueCategory(first_argument) != ValueCategory::PRValue &&
 				(argument_type->type_index() == *struct_info->own_type_index_ ||
 				 isLogicallySameStructType(argument_type->type_index(), *struct_info->own_type_index_))) {
-				markOdrUsedSameTypeConstructor(*struct_info, inferExpressionValueCategory(first_argument) != ValueCategory::LValue);
+				markOdrUsedSameTypeConstructor(*struct_info, inferExpressionValueCategory(first_argument) != ValueCategory::LValue, CVQualifier::None);
 			}
 		}
 	}
@@ -20876,7 +20876,7 @@ const ConstructorDeclarationNode* SemanticAnalysis::tryAnnotateConstructorArgRef
 			inferExpressionValueCategory(arguments.front()) != ValueCategory::PRValue &&
 			(argument_type->type_index() == *struct_info.own_type_index_ ||
 			 isLogicallySameStructType(argument_type->type_index(), *struct_info.own_type_index_))) {
-			markOdrUsedSameTypeConstructor(struct_info, inferExpressionValueCategory(arguments.front()) != ValueCategory::LValue);
+			markOdrUsedSameTypeConstructor(struct_info, inferExpressionValueCategory(arguments.front()) != ValueCategory::LValue, CVQualifier::None);
 		}
 	}
 	std::vector<TypeSpecifierNode> arg_types;

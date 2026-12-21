@@ -19,9 +19,19 @@ struct ConstXvalueThrow {
 template <typename T>
 struct TmplConstThrow {
     T value;
-    TmplConstThrow() : value(12) {}
+    TmplConstThrow() : value(4) {}
     TmplConstThrow(TmplConstThrow&) = delete;
     TmplConstThrow(const TmplConstThrow& other) : value(other.value) {}
+};
+
+// A class lvalue thrown from inside an active catch is first materialized into
+// a synthetic local. That local's copy initializes the exception object, so it
+// must consume the published operand cv as well.
+struct ConstLvalueInCatchThrow {
+    unsigned long long value;
+    ConstLvalueInCatchThrow() : value(8) {}
+    ConstLvalueInCatchThrow(ConstLvalueInCatchThrow&) = delete;
+    ConstLvalueInCatchThrow(const ConstLvalueInCatchThrow& other) : value(other.value) {}
 };
 
 int main() {
@@ -45,6 +55,17 @@ int main() {
         throw operand;
     } catch (const TmplConstThrow<unsigned short>& caught) {
         result += caught.value;
+    }
+    try {
+        try {
+            throw 3;
+        } catch (int) {
+            ConstLvalueInCatchThrow source;
+            const ConstLvalueInCatchThrow& operand = source;
+            throw operand;
+        }
+    } catch (const ConstLvalueInCatchThrow& caught) {
+        result += static_cast<int>(caught.value);
     }
     return result;
 }

@@ -511,7 +511,8 @@ private:
 	void handleMarkConstructed(const IrInstruction& instruction);
 	void handleFunctionCall(const IrInstruction& instruction);
 
-	bool emitSameTypeCopyOrMoveConstructorCall(TypeIndex type_index, int object_offset, bool object_is_pointer, const TypedValue& source_arg, bool prefer_move, CVQualifier source_cv);
+	bool emitSameTypeCopyOrMoveConstructorCall(TypeIndex type_index, int object_offset, bool object_is_pointer, const TypedValue& source_arg, bool prefer_move,
+		CVQualifier source_cv);
 
 	void handleConstructorCall(const IrInstruction& instruction);
 

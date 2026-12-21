@@ -898,7 +898,7 @@ private:
 	void markOdrUsedObjectDestructor(const TypeSpecifierNode& type);
 	void markOdrUsedClassDestructor(const TypeInfo* info);
 	void markOdrUsedImplicitAssignment(TypeId owner_type_id, const StructMemberFunction& assignment);
-	void markOdrUsedSameTypeConstructor(const StructTypeInfo& struct_info, bool prefer_move);
+	void markOdrUsedSameTypeConstructor(const StructTypeInfo& struct_info, bool prefer_move, CVQualifier source_cv);
 	bool tryAnnotateCopyInitConvertingConstructor(const ASTNode& expr_node,
 												  CanonicalTypeId target_type_id,
 												  const char* context_description,

@@ -363,6 +363,7 @@ void AstToIr::visitThrowStatementNode(const ThrowStatementNode& node) {
 				materialized_throw_decl.size_in_bits = SizeInBits{static_cast<int>(type_size)};
 				materialized_throw_decl.var_name = throw_storage_name;
 				materialized_throw_decl.use_copy_constructor = (exception_type_index.is_valid());
+				materialized_throw_decl.source_cv = throw_cv;
 
 				TypedValue materialized_init;
 				materialized_init.setType(expr_type);
