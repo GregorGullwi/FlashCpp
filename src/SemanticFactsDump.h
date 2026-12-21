@@ -174,9 +174,18 @@ void dumpPublishedFacts(const FrontendContext& context, const SemanticAnalysis& 
 			" operator_published=", hasFlag(info.flags, SemanticExprFlags::IsOperatorResultPublished),
 			" ctor_published=", hasFlag(info.flags, SemanticExprFlags::IsInitializerConstructorPublished),
 			" throw_published=", hasFlag(info.flags, SemanticExprFlags::IsThrowOperandPublished),
+			" rewrite_published=", hasFlag(info.flags, SemanticExprFlags::IsComparisonRewritePublished),
 			" throw_cv=", static_cast<int>(info.throw_operand_cv));
 		if (info.cast_info_index && info.cast_info_index != info.initializer_constructor_cast_info_index) {
 			printCast(sema, info.cast_info_index, "cast");
+		}
+		if (const SemanticComparisonRewriteFact* fact = context.comparisonRewriteFacts().find(ExprId{raw})) {
+			FLASH_LOG_FORMAT(General, Info, "  comparison-rewrite op={} spaceship={} zero_cmp={} result_type={} category_type={}",
+				static_cast<int>(fact->comparison_op), fact->spaceship_target.value, fact->comparison_target.value,
+				fact->result_type.value, fact->category_type.value);
+			FLASH_LOG_FORMAT(General, Info, "  comparison-rewrite flags reversed={} synthesized={} builtin_category={}",
+				fact->has(SemanticComparisonRewriteFact::Reversed), fact->has(SemanticComparisonRewriteFact::Synthesized),
+				fact->has(SemanticComparisonRewriteFact::CategoryBuiltin));
 		}
 		if (const SemanticConstructorSelectionFact* fact = context.constructorSelectionFacts().find(ExprId{raw})) {
 			printConstructorSelectionFact(sema, *fact);

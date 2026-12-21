@@ -932,29 +932,10 @@ void AstToIr::visitFunctionDeclarationNode(const FunctionDeclarationNode& node) 
 		return;
 	}
 
-		// Synthesized comparison operators from operator<=> - generate memberwise comparison directly
-		// Determine comparison opcode once from the operator name
-	std::optional<IrOpcode> synthesized_cmp_opcode;
-	if (node.is_implicit()) {
-		if (function_operator_kind == OverloadableOperator::Equal) {
-			synthesized_cmp_opcode = IrOpcode::Equal;
-		} else if (function_operator_kind == OverloadableOperator::NotEqual) {
-			synthesized_cmp_opcode = IrOpcode::NotEqual;
-		} else if (function_operator_kind == OverloadableOperator::Less) {
-			synthesized_cmp_opcode = IrOpcode::LessThan;
-		} else if (function_operator_kind == OverloadableOperator::Greater) {
-			synthesized_cmp_opcode = IrOpcode::GreaterThan;
-		} else if (function_operator_kind == OverloadableOperator::LessEqual) {
-			synthesized_cmp_opcode = IrOpcode::LessEqual;
-		} else if (function_operator_kind == OverloadableOperator::GreaterEqual) {
-			synthesized_cmp_opcode = IrOpcode::GreaterEqual;
-		}
-	}
-	if (synthesized_cmp_opcode) {
-		// Instead of processing the parser-generated body (which has auto return type issues),
-		// generate direct memberwise comparison. For synthesized operators from operator<=> this
-		// calls operator<=> and compares the result with 0. For explicit defaulted operator== with
-		// no operator<=> available, synthesize direct memberwise equality.
+	if (node.is_implicit() && function_operator_kind == OverloadableOperator::Equal) {
+		// A defaulted operator== without a defaulted <=> still needs its
+		// memberwise body. Synthesized comparison members are gone: sema publishes
+		// the selected <=> rewrite on the expression result instead.
 		symbol_table.enter_scope(ScopeType::Function);
 		const StructTypeInfo* compare_struct_info = nullptr;
 		StringHandle lhs_object_handle;
@@ -1008,78 +989,7 @@ void AstToIr::visitFunctionDeclarationNode(const FunctionDeclarationNode& node) 
 			}
 		}
 
-		// Find the operator<=> to call it - generate mangled name from the function signature
-		// (AST mangled name may not be set for user-defined operator<=>)
-		StringHandle spaceship_mangled;
-		uint8_t spaceship_flow_flags = static_cast<uint8_t>(IrCallFlowFlags::None);
-		auto type_it = getTypesByNameMap().find(StringTable::getOrInternStringHandle(node.parent_struct_name()));
-		if (type_it != getTypesByNameMap().end()) {
-			const StructTypeInfo* struct_info = type_it->second->getStructInfo();
-			if (struct_info) {
-				for (const auto& mf : struct_info->member_functions) {
-					if (mf.operator_kind == OverloadableOperator::Spaceship) {
-						if (mf.function_decl.is<FunctionDeclarationNode>()) {
-							const auto& spaceship_func = mf.function_decl.as<FunctionDeclarationNode>();
-							requestInlineFunctionEmission(spaceship_func);
-							spaceship_flow_flags = functionCallFlowFlags(spaceship_func);
-							// Use generateMangledNameForCall for consistent mangling across platforms
-							spaceship_mangled = StringTable::getOrInternStringHandle(
-								generateMangledNameForCall(spaceship_func, StringTable::getOrInternStringHandle(node.parent_struct_name()), {}));
-						}
-						break;
-					}
-				}
-			}
-		}
-
-		if (spaceship_mangled.isValid()) {
-			// Generate: call operator<=>(this, other) -> int result
-			TempVar call_result = var_counter.next();
-			CallOp call_op = createCallOp(
-				call_result,
-				spaceship_mangled,
-				nativeTypeIndex(TypeCategory::Int).withCategory(TypeCategory::Int),
-				SizeInBits{32},
-				true,
-				false);
-			call_op.control_flow_flags = spaceship_flow_flags;
-
-			TypeIndex owner_type_index = type_it->second->type_index_.withCategory(TypeCategory::Struct);
-			call_op.args.push_back(makeMemberThisCallArgument(
-				owner_type_index,
-				IrValue(StringTable::getOrInternStringHandle("this"))));
-
-			// Pass 'other' as second arg (reference = pointer)
-			StringHandle other_handle;
-			if (!node.parameter_nodes().empty()) {
-				std::string_view param_name = node.parameter_nodes()[0].as<DeclarationNode>().identifier_token().value();
-				if (!param_name.empty()) {
-					other_handle = StringTable::getOrInternStringHandle(param_name);
-				}
-			}
-			if (!other_handle.isValid()) {
-				other_handle = StringTable::getOrInternStringHandle("other");
-			}
-			call_op.args.push_back(makeTypedValue(
-				owner_type_index,
-				SizeInBits{POINTER_SIZE_BITS},
-				IrValue(other_handle),
-				ReferenceQualifier::LValueReference));
-
-			ir_.addInstruction(IrInstruction(IrOpcode::FunctionCall, std::move(call_op), func_decl.identifier_token()));
-
-			// Compare result with 0 using the pre-determined comparison opcode
-			TempVar cmp_result = var_counter.next();
-			BinaryOp cmp_op{
-				.lhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{call_result}),
-				.rhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{0ULL}),
-				.result = IrValue{cmp_result}};
-			ir_.addInstruction(IrInstruction(*synthesized_cmp_opcode, std::move(cmp_op), func_decl.identifier_token()));
-
-			// Return the boolean result
-			emitReturn(IrValue{cmp_result}, nativeTypeIndex(TypeCategory::Bool), 8,
-				func_decl.identifier_token(), ValueStorage::ContainsData);
-		} else if (function_operator_kind == OverloadableOperator::Equal && compare_struct_info && !compare_struct_info->members.empty()) {
+		if (compare_struct_info && !compare_struct_info->members.empty()) {
 			static size_t equal_counter = 0;
 			size_t current_equal = equal_counter++;
 			auto equal_false_label = StringTable::createStringHandle(
@@ -1224,7 +1134,8 @@ void AstToIr::visitFunctionDeclarationNode(const FunctionDeclarationNode& node) 
 			emitReturn(IrValue{0ULL}, nativeTypeIndex(TypeCategory::Bool), 8,
 				func_decl.identifier_token(), ValueStorage::ContainsData);
 		} else {
-			// Fallback: operator<=> not found, return false for synthesized comparison operators
+			// A defaulted == on a class with no comparable members has no
+			// memberwise body to emit; keep the legacy inert return.
 			emitReturn(IrValue{0ULL}, nativeTypeIndex(TypeCategory::Bool), 8,
 				func_decl.identifier_token(), ValueStorage::ContainsData);
 		}

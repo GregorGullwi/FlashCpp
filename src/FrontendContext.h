@@ -1013,6 +1013,14 @@ public:
 		return binary_operation_facts_;
 	}
 
+	SemanticComparisonRewriteFactsTable& comparisonRewriteFacts() {
+		return comparison_rewrite_facts_;
+	}
+
+	const SemanticComparisonRewriteFactsTable& comparisonRewriteFacts() const {
+		return comparison_rewrite_facts_;
+	}
+
 	SemanticConstructorSelectionFactsTable& constructorSelectionFacts() {
 		return constructor_selection_facts_;
 	}
@@ -1407,6 +1415,7 @@ private:
 	DependentExpressionTable dependent_expressions_;
 	TransactionalSemanticExpressionResults semantic_expression_results_;
 	SemanticBinaryOperationFactsTable binary_operation_facts_;
+	SemanticComparisonRewriteFactsTable comparison_rewrite_facts_;
 	SemanticConstructorSelectionFactsTable constructor_selection_facts_;
 	SemanticLambdaConversionFactsTable lambda_conversion_facts_;
 	SemanticStaticMemberQueryFactsTable static_member_query_facts_;

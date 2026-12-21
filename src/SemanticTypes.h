@@ -408,6 +408,7 @@ enum class SemanticExprFlags : uint8_t {
 	IsAddressabilityPublished = 1 << 3,
 	IsThrowOperandPublished = 1 << 4,
 	IsLambdaConversionPublished = 1 << 5,
+	IsComparisonRewritePublished = 1 << 6,
 };
 
 inline SemanticExprFlags operator|(SemanticExprFlags a, SemanticExprFlags b) {
@@ -477,6 +478,32 @@ struct SemanticBinaryOperationFacts {
 	CanonicalTypeId operand_common_type{};
 	CanonicalTypeId rhs_conversion_type{};
 	CanonicalTypeId compound_back_conversion_type{};
+};
+
+// The selected rewritten comparison for one binary expression. Sema publishes
+// the chosen `<=>` call and the comparison of its result with literal 0;
+// lowering consumes both instead of rediscovering them from the AST. A
+// comparison-category may be any class with the required operators, so the
+// second call target is part of the fact rather than a hardcoded ordering type.
+struct SemanticComparisonRewriteFact {
+	enum Flags : uint8_t {
+		None = 0,
+		// [over.match.oper]/8: a synthesized reversed candidate reads
+		// 0 @ (y <=> x) instead of (x <=> y) @ 0.
+		Reversed = 1 << 0,
+		Synthesized = 1 << 1,
+		// A builtin category (for example int) needs an IR compare, not a call.
+		CategoryBuiltin = 1 << 2,
+	};
+
+	BinaryOperatorCallTargetId spaceship_target{};
+	BinaryOperatorCallTargetId comparison_target{};
+	CanonicalTypeId result_type{};
+	CanonicalTypeId category_type{};
+	OverloadableOperator comparison_op = OverloadableOperator::None;
+	uint8_t flags = Flags::None;
+
+	bool has(Flags flag) const { return (flags & static_cast<uint8_t>(flag)) != 0; }
 };
 
 // Stable, context-owned semantic expression results. ExprId values remain
@@ -645,6 +672,32 @@ public:
 
 	// Rollback also has to drop facts whose ExprId already exceeds the published
 	// count; those come from stale holders that outlived an earlier rollback.
+	void eraseAfter(ExprId mark) { eraseEntriesAfter(mark); }
+
+	size_t size() const { return entryCount(); }
+};
+
+// Sparse ExprId-keyed publication of the selected rewritten comparison. Only
+// sema-normalized comparisons that selected a `<=>` rewrite carry an entry.
+class SemanticComparisonRewriteFactsTable : public SparseExprFactsTable<SemanticComparisonRewriteFact, 32> {
+public:
+	const SemanticComparisonRewriteFact* find(ExprId id) const {
+		if (!id) {
+			return nullptr;
+		}
+		const SemanticComparisonRewriteFact* fact = findEntry(id);
+		return fact != nullptr && fact->spaceship_target ? fact : nullptr;
+	}
+
+	const SemanticComparisonRewriteFact& publish(ExprId id, const SemanticComparisonRewriteFact& fact) {
+		if (!id || !fact.spaceship_target || !fact.result_type) {
+			throw InternalError("comparison rewrite fact: invalid publication");
+		}
+		return publishEntry(id, fact);
+	}
+
+	void erase(ExprId id) { eraseEntry(id); }
+
 	void eraseAfter(ExprId mark) { eraseEntriesAfter(mark); }
 
 	size_t size() const { return entryCount(); }

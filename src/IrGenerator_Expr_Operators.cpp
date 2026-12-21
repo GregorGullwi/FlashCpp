@@ -3048,7 +3048,146 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 		return makeExprResult(nativeTypeIndex(TypeCategory::Bool), SizeInBits{8}, IrOperand{negate_var}, PointerDepth{}, ValueStorage::ContainsData);
 	};
 
+	// Sema owns rewritten comparison selection. The fact carries both the
+	// selected `<=>` call and the comparison of its result with literal 0, so
+	// lowering never rediscovers the category type or the operand order.
+	auto emitPublishedCall = [&](const BinaryOperatorCallTarget& target, const ExprResult& first,
+								 const ExprResult& second, TypeIndex member_owner) -> std::optional<TempVar> {
+		const TypeSpecifierNode return_spec = materializeCanonicalTypeSpecifier(sema_.typeContext().get(target.return_type));
+		std::vector<TypeSpecifierNode> param_types;
+		for (const CanonicalTypeId parameter : target.parameter_types) {
+			if (parameter) {
+				param_types.push_back(materializeCanonicalTypeSpecifier(sema_.typeContext().get(parameter)));
+			}
+		}
+		const bool member_call = member_owner.is_valid() && target.member_overload != nullptr &&
+			target.member_overload->function_decl.is<FunctionDeclarationNode>();
+		TempVar result_var = var_counter.next();
+		CallOp call_op = createCallOp(result_var, target.symbol, return_spec, member_call, false);
+		if (member_call) {
+			const FunctionDeclarationNode& func_decl = target.member_overload->function_decl.as<FunctionDeclarationNode>();
+			requestInlineFunctionEmission(func_decl);
+			call_op.applyFunctionControlFlow(func_decl);
+			if (needsHiddenReturnParam(return_spec, context_->isLLP64())) {
+				call_op.return_slot = result_var;
+			}
+			TempVar this_addr = emitAddressOf(first.type_index.category(), first.size_in_bits.value,
+				toIrValue(first.value), binaryOperatorNode.get_token());
+			call_op.args.push_back(makeMemberThisCallArgument(member_owner, IrValue(this_addr)));
+			if (!param_types.empty() && param_types[0].is_reference()) {
+				if (auto arg = makeReferenceArgument(second, second.type_index.category(), second.size_in_bits.value, &param_types[0]); arg.has_value()) {
+					call_op.args.push_back(*arg);
+				} else {
+					return std::nullopt;
+				}
+			} else {
+				call_op.args.push_back(toTypedValue(second));
+			}
+		} else {
+			if (target.free_function_overload != nullptr) {
+				const FunctionDeclarationNode& func_decl = *target.free_function_overload;
+				requestInlineFunctionEmission(func_decl);
+				call_op.applyFunctionControlFlow(func_decl);
+			}
+			if (needsHiddenReturnParam(return_spec, context_->isLLP64())) {
+				call_op.return_slot = result_var;
+			}
+			auto pass_argument = [&](const ExprResult& operand, size_t index) -> bool {
+				if (index < param_types.size() && param_types[index].is_reference()) {
+					if (auto arg = makeReferenceArgument(operand, operand.type_index.category(), operand.size_in_bits.value, &param_types[index]); arg.has_value()) {
+						call_op.args.push_back(*arg);
+						return true;
+					}
+					return false;
+				}
+				call_op.args.push_back(toTypedValue(operand));
+				return true;
+			};
+			if (!pass_argument(first, 0) || !pass_argument(second, 1)) {
+				return std::nullopt;
+			}
+		}
+		ir_.addInstruction(IrInstruction(IrOpcode::FunctionCall, std::move(call_op), binaryOperatorNode.get_token()));
+		return result_var;
+	};
+
+	auto emitComparisonRewrite = [&](const SemanticComparisonRewriteFact& fact) -> std::optional<ExprResult> {
+		FrontendContext& frontend = requireFrontendContext();
+		const BinaryOperatorCallTarget& spaceship = frontend.binaryOperatorCallTarget(fact.spaceship_target);
+		const bool reversed = fact.has(SemanticComparisonRewriteFact::Reversed);
+		const ExprResult& spaceship_lhs = reversed ? rhsExprResult : lhsExprResult;
+		const ExprResult& spaceship_rhs = reversed ? lhsExprResult : rhsExprResult;
+		TypeIndex spaceship_owner;
+		if (spaceship.declaring_type) {
+			const TypeInfo* owner_info = tryFindCanonicalOverloadClassTypeInfo(frontend.canonicalTypes(), spaceship.declaring_type);
+			if (owner_info != nullptr) {
+				spaceship_owner = owner_info->registeredTypeIndex();
+			}
+		}
+		const auto spaceship_result = emitPublishedCall(spaceship, spaceship_lhs, spaceship_rhs, spaceship_owner);
+		if (!spaceship_result.has_value()) {
+			return std::nullopt;
+		}
+		const TempVar category_var = *spaceship_result;
+		const CanonicalTypeDesc& category_desc = sema_.typeContext().get(fact.category_type);
+		const TypeIndex category_index = category_desc.type_index.withCategory(category_desc.category());
+		const int category_bits = category_desc.type_index.is_valid()
+			? static_cast<int>(getTypeInfo(category_desc.type_index).sizeInBits().value) : 32;
+		const ExprResult category_result = makeExprResult(category_index, SizeInBits{category_bits},
+			IrOperand{category_var}, PointerDepth{}, ValueStorage::ContainsData);
+		const ExprResult zero_result = makeExprResult(nativeTypeIndex(TypeCategory::Int), SizeInBits{32},
+			IrOperand{0ULL}, PointerDepth{}, ValueStorage::ContainsData);
+		if (fact.comparison_target) {
+			const BinaryOperatorCallTarget& category_comparison = frontend.binaryOperatorCallTarget(fact.comparison_target);
+			TypeIndex comparison_owner;
+			if (category_comparison.declaring_type) {
+				const TypeInfo* owner_info = tryFindCanonicalOverloadClassTypeInfo(frontend.canonicalTypes(), category_comparison.declaring_type);
+				if (owner_info != nullptr) {
+					comparison_owner = owner_info->registeredTypeIndex();
+				}
+			}
+			const ExprResult& first_argument = reversed ? zero_result : category_result;
+			const ExprResult& second_argument = reversed ? category_result : zero_result;
+			const auto comparison_var = emitPublishedCall(category_comparison, first_argument, second_argument, comparison_owner);
+			if (!comparison_var.has_value()) {
+				return std::nullopt;
+			}
+			return makeExprResult(nativeTypeIndex(TypeCategory::Bool), SizeInBits{8},
+				IrOperand{*comparison_var}, PointerDepth{}, ValueStorage::ContainsData);
+		}
+		if (!fact.has(SemanticComparisonRewriteFact::CategoryBuiltin)) {
+			throw InternalError("comparison rewrite: category result has no comparison call");
+		}
+		IrOpcode cmp_opcode = IrOpcode::Equal;
+		switch (fact.comparison_op) {
+		case OverloadableOperator::NotEqual: cmp_opcode = IrOpcode::NotEqual; break;
+		case OverloadableOperator::Less: cmp_opcode = IrOpcode::LessThan; break;
+		case OverloadableOperator::Greater: cmp_opcode = IrOpcode::GreaterThan; break;
+		case OverloadableOperator::LessEqual: cmp_opcode = IrOpcode::LessEqual; break;
+		case OverloadableOperator::GreaterEqual: cmp_opcode = IrOpcode::GreaterEqual; break;
+		default: break;
+		}
+		const TypedValue zero_typed = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{0ULL});
+		const TypedValue category_typed = makeTypedValue(TypeCategory::Int, SizeInBits{32}, IrValue{category_var});
+		TempVar cmp_result = var_counter.next();
+		BinaryOp cmp_op{
+			.lhs = reversed ? zero_typed : category_typed,
+			.rhs = reversed ? category_typed : zero_typed,
+			.result = cmp_result,
+		};
+		ir_.addInstruction(IrInstruction(cmp_opcode, std::move(cmp_op), binaryOperatorNode.get_token()));
+		return makeExprResult(nativeTypeIndex(TypeCategory::Bool), SizeInBits{8},
+			IrOperand{cmp_result}, PointerDepth{}, ValueStorage::ContainsData);
+	};
+
 	if (should_attempt_operator_overload) {
+		if (const SemanticComparisonRewriteFact* rewrite = sema_.getPublishedComparisonRewrite(expression_node)) {
+			if (auto rewritten = emitComparisonRewrite(*rewrite); rewritten.has_value()) {
+				return *rewritten;
+			}
+			throw InternalError("comparison rewrite: published fact could not be lowered");
+		}
+
 		// Check for operator overload (member function or free function)
 		OperatorOverloadResult overload_result;
 		bool can_recompute_recorded_failure =
@@ -3625,30 +3764,7 @@ ExprResult AstToIr::generateBinaryOperatorIr(const BinaryOperatorNode& binaryOpe
 					if (op == "<=>") {
 						return makeExprResult(nativeTypeIndex(return_type), return_size, IrOperand{result_var}, PointerDepth{}, ValueStorage::ContainsData);
 					}
-
-					TempVar cmp_result = var_counter.next();
-					BinaryOp cmp_op{
-						.lhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, result_var),
-						.rhs = makeTypedValue(TypeCategory::Int, SizeInBits{32}, 0ULL),
-						.result = cmp_result,
-					};
-
-					IrOpcode cmp_opcode = IrOpcode::Equal;
-					if (op == "<")
-						cmp_opcode = IrOpcode::LessThan;
-					else if (op == "<=")
-						cmp_opcode = IrOpcode::LessEqual;
-					else if (op == ">")
-						cmp_opcode = IrOpcode::GreaterThan;
-					else if (op == ">=")
-						cmp_opcode = IrOpcode::GreaterEqual;
-					else if (op == "==")
-						cmp_opcode = IrOpcode::Equal;
-					else if (op == "!=")
-						cmp_opcode = IrOpcode::NotEqual;
-
-					ir_.addInstruction(IrInstruction(cmp_opcode, std::move(cmp_op), binaryOperatorNode.get_token()));
-					return makeExprResult(nativeTypeIndex(TypeCategory::Bool), SizeInBits{8}, IrOperand{cmp_result}, PointerDepth{}, ValueStorage::ContainsData);
+					throw InternalError("rewritten comparison reached lowering without a published rewrite fact");
 				}
 			}
 		}
