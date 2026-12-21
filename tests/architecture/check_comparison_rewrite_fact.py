@@ -42,6 +42,11 @@ INVARIANTS = (
     ("src/SemanticAnalysis.cpp", "has", "publishComparisonRewriteResult(expr, *binary_expression)"),
     ("src/SemanticAnalysis.cpp", "has", "requireFrontendContext().comparisonRewriteFacts().eraseAfter(mark)"),
     ("src/SemanticAnalysis.cpp", "has", "requireFrontendContext().comparisonRewriteFacts().erase(id)"),
+    ("src/SemanticAnalysis.cpp", "has", "if (!selection.has_match && !selection.is_ambiguous) {"),
+    ("src/SemanticAnalysis.cpp", "has",
+     "\tif (function->is_deleted()) {\n"
+     "\t\tthrow makeStructuredCompileError(context_.diagnostics(), DiagnosticId::DeletedOperatorFunction, DiagnosticSeverity::Error,\n"
+     "\t\t\tSourceLocation::fromToken(bin_op.get_token()), \"Call to deleted function 'operator<=>'\", {});"),
     ("src/IrGenerator_Expr_Operators.cpp", "has", "sema_.getPublishedComparisonRewrite(expression_node)"),
     ("src/IrGenerator_Expr_Operators.cpp", "has", 'throw InternalError("rewritten comparison reached lowering without a published rewrite fact")'),
     ("src/Parser_Decl_StructEnum.cpp", "absent", "has_user_defined_spaceship"),
@@ -50,8 +55,8 @@ INVARIANTS = (
     ("src/IrGenerator_Visitors_Decl.cpp", "absent", "StringHandle spaceship_mangled;"),
 )
 
-# Each mutation must make check_tree fail. The first two bypass the published
-# fact at lowering and at publication; the last two restore deleted authorities.
+# Each mutation must make check_tree fail. These bypass the published fact at
+# lowering and publication, flip selection logic, or restore deleted authorities.
 MUTATIONS = (
     (
         "bypass_published_fact_in_lowering",
@@ -82,6 +87,22 @@ MUTATIONS = (
         "src/Globals.cpp",
         "context.comparisonRewriteFacts().eraseAfter(semantic_mark);",
         "(void)semantic_mark;",
+    ),
+    (
+        "flip_reversed_fallback",
+        "src/SemanticAnalysis.cpp",
+        "if (!selection.has_match && !selection.is_ambiguous) {",
+        "if (selection.has_match && !selection.is_ambiguous) {",
+    ),
+    (
+        "drop_deleted_spaceship_check",
+        "src/SemanticAnalysis.cpp",
+        "\tif (function->is_deleted()) {\n"
+        "\t\tthrow makeStructuredCompileError(context_.diagnostics(), DiagnosticId::DeletedOperatorFunction, DiagnosticSeverity::Error,\n"
+        "\t\t\tSourceLocation::fromToken(bin_op.get_token()), \"Call to deleted function 'operator<=>'\", {});",
+        "\tif (false && function->is_deleted()) {\n"
+        "\t\tthrow makeStructuredCompileError(context_.diagnostics(), DiagnosticId::DeletedOperatorFunction, DiagnosticSeverity::Error,\n"
+        "\t\t\tSourceLocation::fromToken(bin_op.get_token()), \"Call to deleted function 'operator<=>'\", {});",
     ),
 )
 
