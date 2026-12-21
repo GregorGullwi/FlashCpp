@@ -1243,6 +1243,9 @@ struct TypeInfo {
 	struct TemplateArgInfoColdPayload {
 		std::optional<FunctionSignature> function_signature;
 		std::optional<ASTNode> dependent_expr;
+		// Canonical enclosing specialization for a template-owned template-template
+		// argument. Kept out of the hot TemplateArgInfo because it is rare.
+		TypeId template_owner_specialization{};
 	};
 
 	struct TemplateArgInfo {
@@ -1303,6 +1306,8 @@ struct TypeInfo {
 		std::optional<FunctionSignature>& function_signature();
 		const std::optional<ASTNode>& dependent_expr() const;
 		std::optional<ASTNode>& dependent_expr();
+		TypeId template_owner_specialization() const;
+		void set_template_owner_specialization(TypeId type);
 		void resetColdPayload();
 
 		// Backward-compatible accessor: returns the first (outermost) array dimension if the type
@@ -2582,6 +2587,35 @@ public:
 		}
 		return specialization_template_args_[template_index];
 	}
+	TypeId specialization_arg_template_owner(size_t index) const {
+		if (!specialization_arg_is_template(index)) {
+			throw InternalError("type specifier: expected template specialization argument");
+		}
+		size_t template_index = 0;
+		for (size_t i = 0; i < index; ++i) {
+			if (specialization_arg_kinds_[i] == SpecTemplateArgKind::Template) {
+				++template_index;
+			}
+		}
+		return template_index < specialization_template_arg_owners_.size()
+			? specialization_template_arg_owners_[template_index] : TypeId{};
+	}
+	void set_template_specialization_arg_owner(size_t index, TypeId owner) {
+		if (!specialization_arg_is_template(index)) {
+			throw InternalError("type specifier: expected template specialization argument");
+		}
+		journalTypeSpecifierRewrite(*this);
+		size_t template_index = 0;
+		for (size_t i = 0; i < index; ++i) {
+			if (specialization_arg_kinds_[i] == SpecTemplateArgKind::Template) {
+				++template_index;
+			}
+		}
+		if (specialization_template_arg_owners_.size() <= template_index) {
+			specialization_template_arg_owners_.resize(template_index + 1);
+		}
+		specialization_template_arg_owners_[template_index] = owner;
+	}
 	SpecDependentTemplateArg specialization_arg_dependent_template(size_t index) const {
 		if (!specialization_arg_is_dependent_template(index)) {
 			throw InternalError("type specifier: expected dependent template specialization argument");
@@ -2710,6 +2744,7 @@ public:
 		specialization_type_args_ = std::move(type_args);
 		specialization_nttp_args_ = std::move(nttp_args);
 		specialization_template_args_ = std::move(template_args);
+		specialization_template_arg_owners_.clear();
 		specialization_dependent_template_args_ = std::move(dependent_template_args);
 	}
 	void clear_template_specialization() {
@@ -2721,6 +2756,7 @@ public:
 		specialization_type_args_.clear();
 		specialization_nttp_args_.clear();
 		specialization_template_args_.clear();
+		specialization_template_arg_owners_.clear();
 		specialization_dependent_template_args_.clear();
 	}
 
@@ -2774,6 +2810,7 @@ public:
 		specialization_type_args_ = other.specialization_type_args_;
 		specialization_nttp_args_ = other.specialization_nttp_args_;
 		specialization_template_args_ = other.specialization_template_args_;
+		specialization_template_arg_owners_ = other.specialization_template_arg_owners_;
 		injected_class_declaration_ = other.injected_class_declaration_;
 		member_class_entity_ = other.member_class_entity_;
 		member_class_type_id_ = other.member_class_type_id_;
@@ -3036,6 +3073,7 @@ private:
 	std::vector<TypeSpecifierNode> specialization_type_args_; // Type payloads only
 	std::vector<SpecNonTypeArgument> specialization_nttp_args_; // Expression or typed value identities
 	std::vector<TemplateDeclId> specialization_template_args_; // Template payloads only
+	std::vector<TypeId> specialization_template_arg_owners_; // Canonical enclosing specializations for template-owned primaries
 	std::vector<SpecDependentTemplateArg> specialization_dependent_template_args_; // Dependent template payloads only
 	const StructDeclarationNode* injected_class_declaration_ = nullptr;
 	std::optional<StringHandle> member_class_name_;	// For pointer-to-member types (int Class::*)

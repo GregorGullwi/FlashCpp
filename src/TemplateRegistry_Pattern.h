@@ -717,6 +717,7 @@ struct TemplatePattern {
 		deduced.is_template_template_arg = c.is_template_template_arg;
 		deduced.template_name_handle = c.template_name;
 		deduced.template_decl_id = c.template_decl_id;
+		deduced.template_owner_specialization = c.template_owner_specialization();
 		return deduced;
 	}
 

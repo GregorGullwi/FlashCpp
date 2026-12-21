@@ -311,6 +311,8 @@ struct ClassTemplateArgSpecs {
 	// Stamp storage on TypeSpecifierNode stays parallel until type args are TypeIds;
 	// then collapse it to CanonicalTemplateArgument.
 	std::vector<std::variant<TypeSpecifierNode, ASTNode, TemplateDeclId, SpecDependentTemplateArg, TypeId>> args;
+	// Canonical enclosing specializations, parallel to the TemplateDeclId entries in args.
+	std::vector<TypeId> template_arg_owners;
 };
 
 bool isStampableDependentNttpArgument(const TemplateTypeArg& arg) {
@@ -342,6 +344,8 @@ void applyCollectedClassTemplateArgSpecs(
 	std::vector<SpecNonTypeArgument> nttp_ids;
 	std::vector<TemplateDeclId> template_ids;
 	std::vector<SpecDependentTemplateArg> dependent_template_ids;
+	std::vector<std::pair<size_t, TypeId>> owned_template_arguments;
+	size_t collected_owner_index = 0;
 	arg_kinds.reserve(collected.args.size());
 	type_args.reserve(collected.args.size());
 	nttp_ids.reserve(collected.args.size());
@@ -357,6 +361,12 @@ void applyCollectedClassTemplateArgSpecs(
 		}
 		if (TemplateDeclId* template_arg = std::get_if<TemplateDeclId>(&arg)) {
 			arg_kinds.push_back(SpecTemplateArgKind::Template);
+			if (collected_owner_index < collected.template_arg_owners.size() &&
+				collected.template_arg_owners[collected_owner_index]) {
+				owned_template_arguments.emplace_back(arg_kinds.size(),
+					collected.template_arg_owners[collected_owner_index]);
+			}
+			++collected_owner_index;
 			template_ids.push_back(*template_arg);
 			continue;
 		}
@@ -381,6 +391,9 @@ void applyCollectedClassTemplateArgSpecs(
 		std::move(nttp_ids),
 		std::move(template_ids),
 		std::move(dependent_template_ids));
+	for (const auto [argument_index, owner] : owned_template_arguments) {
+		type_spec.set_template_specialization_arg_owner(argument_index, owner);
+	}
 }
 
 // Shared gates for class-template specialization stamping: published primary
@@ -528,6 +541,7 @@ std::optional<ClassTemplateArgSpecs> collectClassTemplateArgSpecs(
 				return std::nullopt;
 			}
 			collected.args.push_back(*template_argument_decl);
+			collected.template_arg_owners.push_back(arg.template_owner_specialization);
 			continue;
 		}
 		if (arg.is_value && !arg.is_dependent) {

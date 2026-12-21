@@ -1662,31 +1662,18 @@ Supported coverage is recorded in
 [MIGRATION_PROGRESS](MIGRATION_PROGRESS.md#boundary-3b-implemented-coverage).
 Gate 1 remains open on these active gaps:
 
-- Namespace/global data symbols, static data members (including alias-owned
-  and unmaterialized owner shapes), and variable templates with type,
-  template-template (published class-template or alias-template primary),
-  integral, null-pointer, and encodable address arguments now use published
-  declaration, owner, declared-type, and converted-argument identity on COFF
-  and Itanium. Template-template arguments resolve to a published
-  class-template or alias-template primary under their declared namespace or
-  plain class owner, so same-named templates and aliases in different scopes,
-  same-named global versus namespace templates, plain-class member arguments,
-  and reversed declaration/use orders encode distinctly. Clang/MSVC mangle an
-  alias template-template argument with the alias template name (MSVC `$$Y`
-  prefix), not the aliased class-template primary; the canonical link stores
-  the published alias `TemplateDeclId` and both encoders consume that alias
-  declaration identity. Shapes that still keep compatibility spellings or
-  `$hash` recovery are non-type arguments whose canonical value is floating,
-  structural, or lacks an encodable address; template-owned (member of a class
-  template, whose concrete outer specialization arguments the argument link
-  does not carry) or unpublished template-template arguments; and owners or
-  declared types that fail canonical publication. Template-owned arguments
-  reached through the compatibility path keep compatibility spellings, while
-  currently unsupported instantiated member-template argument syntax fails
-  closed during parsing instead of publishing a synthetic or reversed name.
-  Static data members of classes in unnamed namespaces and other class-owned
-  anonymous shapes still keep compatibility spellings, so their data symbols are
-  not yet canonical.
+- Data symbols still keep compatibility spellings or `$hash` recovery for
+  non-type arguments whose canonical value is floating, structural, or lacks
+  an encodable address; for unpublished template-template arguments; and for
+  owners or declared types that fail canonical publication. An unqualified
+  template-owned template-template argument spelled inside the enclosing
+  namespace still takes the compatibility path because the expression parser
+  cannot distinguish the nested template-id from a comparison chain; a
+  qualified owner spelling encodes canonically. Currently unsupported
+  instantiated member-template argument syntax fails closed during parsing
+  instead of publishing a synthetic or reversed name. Static data members of
+  classes in unnamed namespaces and other class-owned anonymous shapes still
+  keep compatibility spellings, so their data symbols are not yet canonical.
 - Legacy compatibility names for template instantiations hash numeric
   `StringHandle` values through `OrderedTemplateInstantiationIdentity::hash`,
   so interning an unrelated string changes the published `$hash` spelling.
@@ -1830,10 +1817,8 @@ Gate 1 remains open on these active gaps:
 
 ## Some deferred alias targets still fail closed
 
-Unresolved, non-type, template-owned, and dependent alias target shapes still
-need canonical publication before their owners can be encoded. Namespace/global
-and plain-class-owned alias template-template arguments resolve through their
-published alias declaration identity.
+Unresolved, non-type, and dependent alias target shapes still need canonical
+publication before their owners can be encoded.
 
 ## Legacy semantic tables still use raw pointers
 

@@ -1052,7 +1052,7 @@ std::optional<StringHandle> Parser::tryResolvePublishedTemplateTemplateArgumentI
 	};
 	const auto handleFor = [&](TemplateDeclId declaration, StringHandle fallback) -> std::optional<StringHandle> {
 		if (const std::optional<StringHandle> qualified =
-				NameMangling::tryGetPublishedTemplateTemplateArgumentQualifiedName(declaration);
+				NameMangling::tryGetPublishedTemplateTemplateArgumentQualifiedName(declaration, TypeId{});
 			qualified.has_value()) {
 			return qualified;
 		}
@@ -1293,9 +1293,7 @@ Parser::PublishedTemplateTemplateArgumentParseResult Parser::tryParsePublishedTe
 		split_right_shift_token();
 	}
 	TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(*resolved);
-	if (const std::optional<TemplateDeclId> published_primary = tryResolvePublishedTemplateArgumentDecl(*resolved); published_primary.has_value()) {
-		template_arg.template_decl_id = *published_primary;
-	}
+	stampPublishedTemplateArgumentIdentity(template_arg, *resolved);
 	template_arg.is_pack = is_pack;
 	template_args.push_back(template_arg);
 	if (out_type_nodes) {
@@ -1889,10 +1887,7 @@ Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentSimple
 			 (currentTemplateParamKind(identifier_handle).has_value() &&
 			  *currentTemplateParamKind(identifier_handle) == TemplateParameterKind::Template))) {
 			TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(identifier_handle);
-			if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(identifier_handle);
-				published.has_value()) {
-				template_arg.template_decl_id = *published;
-			}
+			stampPublishedTemplateArgumentIdentity(template_arg, identifier_handle);
 			template_arg.is_pack = is_pack_expansion;
 			template_args.push_back(template_arg);
 			if (out_type_nodes) {
@@ -2280,6 +2275,22 @@ Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentConsta
 						StringBuilder().append("::").append(StringTable::getStringView(qualified_name)).commit());
 				}
 				dependent_arg = makeDependentCompileTimeArg(qualified_name, std::nullopt);
+				const TemplateParameterNode* target_param = currentExplicitTemplateArgumentTargetParam(template_args.size());
+				if (target_param == nullptr || target_param->kind() == TemplateParameterKind::Template) {
+					StringHandle lookup_name = qualified_name;
+					const std::string_view enclosing_namespace = gNamespaceRegistry.getQualifiedName(qual_id.namespace_handle());
+					if (!enclosing_namespace.empty() &&
+						!StringTable::getStringView(lookup_name).starts_with(enclosing_namespace)) {
+						lookup_name = StringTable::getOrInternStringHandle(
+							StringBuilder().append(enclosing_namespace).append("::")
+								.append(StringTable::getStringView(qualified_name)).commit());
+					}
+					TemplateTypeArg owned = TemplateTypeArg::makeTemplate(lookup_name);
+					stampPublishedTemplateArgumentIdentity(owned, lookup_name);
+					if (owned.template_decl_id) {
+						dependent_arg = owned;
+					}
+				}
 			}
 
 			// Check for pack expansion (...)
@@ -2718,6 +2729,14 @@ Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentDepend
 				} else if (std::holds_alternative<QualifiedIdentifierNode>(expr)) {
 					const auto& qual_id = std::get<QualifiedIdentifierNode>(expr);
 					dependent_arg.dependent_name = gNamespaceRegistry.buildQualifiedIdentifier(qual_id.namespace_handle(), qual_id.nameHandle());
+					const TemplateParameterNode* target_param = currentExplicitTemplateArgumentTargetParam(template_args.size());
+					if (target_param == nullptr || target_param->kind() == TemplateParameterKind::Template) {
+					TemplateTypeArg owned = TemplateTypeArg::makeTemplate(dependent_arg.dependent_name);
+					stampPublishedTemplateArgumentIdentity(owned, dependent_arg.dependent_name);
+					if (owned.template_decl_id) {
+						dependent_arg = owned;
+					}
+				}
 				} else if (std::holds_alternative<MemberAccessNode>(expr)) {
 					// `Trait<T>::value` often arrives as MemberAccess. Prefer a
 					// reconstructible Owner::member marker so later rematerialization
@@ -3313,10 +3332,7 @@ Parser::ExplicitTemplateArgParseStep Parser::classifyExplicitTemplateArgumentTyp
 					StringBuilder().append("::").append(StringTable::getStringView(template_lookup_name)).commit());
 			}
 			arg = TemplateTypeArg::makeTemplate(template_lookup_name);
-			if (const std::optional<TemplateDeclId> published = tryResolvePublishedTemplateArgumentDecl(template_lookup_name);
-				published.has_value()) {
-				arg.template_decl_id = *published;
-			}
+			stampPublishedTemplateArgumentIdentity(arg, template_lookup_name);
 			arg.is_pack = is_pack_expansion;
 			FLASH_LOG(Templates, Trace, "Classified explicit template argument '",
 					  StringTable::getStringView(template_name_handle),
@@ -4169,6 +4185,7 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 				substitution.concrete_template_name.isValid()) {
 				TemplateTypeArg arg = TemplateTypeArg::makeTemplate(substitution.concrete_template_name);
 				arg.template_decl_id = substitution.concrete_template_decl_id;
+				arg.template_owner_specialization = substitution.concrete_template_owner;
 				return arg;
 			}
 		}
@@ -4177,9 +4194,7 @@ void Parser::classifyExplicitTemplateArgumentsAgainstParameters(
 		if (gTemplateRegistry.lookup_alias_template(name).has_value() || gTemplateRegistry.lookupTemplate(name).has_value() ||
 			gTemplateRegistry.isClassTemplate(name) || published_primary.has_value()) {
 			TemplateTypeArg arg = TemplateTypeArg::makeTemplate(name);
-			if (published_primary.has_value()) {
-				arg.template_decl_id = *published_primary;
-			}
+			stampPublishedTemplateArgumentIdentity(arg, name);
 			return arg;
 		}
 		// Template template parameter: the name is a bound parameter, not a concrete

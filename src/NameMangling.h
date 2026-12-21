@@ -2649,13 +2649,15 @@ inline bool isEncodableItaniumClassTemplateValue(CanonicalTypeTable& table, Type
 }
 
 // Published class-template or alias-template primary named by a
-// template-template argument. Components are root-to-leaf namespace/class
-// components followed by the primary spelling; the MSVC tag comes from the
-// declared class key and alias templates use the MSVC `$$Y` alias prefix. A
-// template-owned primary needs the concrete outer specialization arguments
-// that a TemplateTemplateArg link does not carry, so it stays fail closed.
+// template-template argument. Components are the root-to-leaf namespace or
+// plain-class owner path; the primary spelling and MSVC tag are separate.
+// A template-owned primary carries its canonical enclosing specialization on
+// the argument link, so both encoders can rebuild the concrete outer arguments
+// from published identity rather than spelling.
 struct CanonicalTemplateTemplateArgumentName {
 	std::vector<std::string_view> components;
+	std::string_view template_name;
+	TypeId owner_specialization{};
 	char msvc_tag = 'U';
 	bool is_alias_template = false;
 };
@@ -2734,7 +2736,8 @@ inline bool tryAppendPublishedTemplateTemplateOwnerPath(OwnerId owner, std::vect
 	}
 }
 
-inline std::optional<CanonicalTemplateTemplateArgumentName> tryGetPublishedTemplateTemplateArgumentName(TemplateDeclId primary) {
+inline std::optional<CanonicalTemplateTemplateArgumentName> tryGetPublishedTemplateTemplateArgumentName(
+	TemplateDeclId primary, TypeId owner_specialization) {
 	if (!primary) {
 		return std::nullopt;
 	}
@@ -2770,27 +2773,43 @@ inline std::optional<CanonicalTemplateTemplateArgumentName> tryGetPublishedTempl
 	} else {
 		return std::nullopt;
 	}
-	if (!isAbiIdentifierComponent(template_name) || !tryAppendPublishedTemplateTemplateOwnerPath(owner, result.components)) {
+	if (!isAbiIdentifierComponent(template_name)) {
 		return std::nullopt;
 	}
-	result.components.push_back(template_name);
+	result.template_name = template_name;
+	if (owner_specialization) {
+		if (!isTemplateOwnedOwnerId(owner)) {
+			return std::nullopt;
+		}
+		CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+		const CanonicalTypeNode owner_node = table.node(owner_specialization);
+		if (owner_node.kind != CanonicalTypeKind::TemplateSpecialization) {
+			return std::nullopt;
+		}
+		if (table.templateSpecializationDecl(owner_specialization) != templateDeclFromOwnerId(owner)) {
+			return std::nullopt;
+		}
+		result.owner_specialization = owner_specialization;
+		return result;
+	}
+	if (!tryAppendPublishedTemplateTemplateOwnerPath(owner, result.components)) {
+		return std::nullopt;
+	}
 	return result;
 }
 
-inline std::optional<StringHandle> tryGetPublishedTemplateTemplateArgumentQualifiedName(TemplateDeclId primary) {
-	const std::optional<CanonicalTemplateTemplateArgumentName> resolved = tryGetPublishedTemplateTemplateArgumentName(primary);
+inline std::optional<StringHandle> tryGetPublishedTemplateTemplateArgumentQualifiedName(
+	TemplateDeclId primary, TypeId owner_specialization) {
+	const std::optional<CanonicalTemplateTemplateArgumentName> resolved =
+		tryGetPublishedTemplateTemplateArgumentName(primary, owner_specialization);
 	if (!resolved.has_value()) {
 		return std::nullopt;
 	}
 	StringBuilder builder;
-	bool first = true;
 	for (const std::string_view component : resolved->components) {
-		if (!first) {
-			builder.append("::");
-		}
-		builder.append(component);
-		first = false;
+		builder.append(component).append("::");
 	}
+	builder.append(resolved->template_name);
 	return StringTable::getOrInternStringHandle(builder.commit());
 }
 
@@ -2817,7 +2836,8 @@ inline bool isMigratableItaniumSpecialization(CanonicalTypeTable& table, TypeId 
 				break;
 			}
 			case CanonicalTemplateArgKind::Template: {
-				if (!tryGetPublishedTemplateTemplateArgumentQualifiedName(table.templateArgumentTemplate(link)).has_value()) {
+				if (!tryGetPublishedTemplateTemplateArgumentName(table.templateArgumentTemplate(link),
+				table.templateArgumentTemplateOwner(link)).has_value()) {
 					return false;
 				}
 				break;
@@ -2888,7 +2908,8 @@ inline bool isEncodableItaniumSpecializationNode(CanonicalTypeTable& table, Type
 			continue;
 		}
 		if (kind == CanonicalTemplateArgKind::Template) {
-			if (!tryGetPublishedTemplateTemplateArgumentQualifiedName(table.templateArgumentTemplate(link)).has_value()) {
+			if (!tryGetPublishedTemplateTemplateArgumentName(table.templateArgumentTemplate(link),
+				table.templateArgumentTemplateOwner(link)).has_value()) {
 				return false;
 			}
 			continue;
@@ -3254,6 +3275,9 @@ inline std::optional<TypeId> tryResolvePlainOwnerMemberSpecialization(CanonicalT
 template <typename OutputType>
 inline void appendItaniumAddress(OutputType& output, CanonicalTypeTable& table, const TemplateAddressTarget& target);
 
+template <typename OutputType, bool UseSubstitutions>
+inline void appendCanonicalItaniumTemplateTemplateArgument(OutputType& output, CanonicalTypeTable& table, TypeId arg_link);
+
 // Encode types, integral values and direct addresses from published identities.
 template <typename OutputType, bool UseSubstitutions>
 inline void appendCanonicalItaniumTemplateArgs(OutputType& output, CanonicalTypeTable& table, TypeId specialization) {
@@ -3302,16 +3326,7 @@ inline void appendCanonicalItaniumTemplateArgs(OutputType& output, CanonicalType
 			break;
 		}
 		case CanonicalTemplateArgKind::Template: {
-			const std::optional<StringHandle> qualified = tryGetPublishedTemplateTemplateArgumentQualifiedName(table.templateArgumentTemplate(link));
-			if (!qualified.has_value()) {
-				throw InternalError("Itanium name mangling: unsupported canonical template template argument");
-			}
-			const std::string_view qualified_name = StringTable::getStringView(*qualified);
-			if constexpr (UseSubstitutions) {
-				appendItaniumTypeNameWithSubstitution(output, qualified_name);
-			} else {
-				appendItaniumQualifiedTypeName(output, qualified_name);
-			}
+			appendCanonicalItaniumTemplateTemplateArgument<OutputType, UseSubstitutions>(output, table, link);
 			break;
 		}
 		default:
@@ -3795,6 +3810,43 @@ inline bool tryBuildCanonicalItaniumOwnerChain(CanonicalTypeTable& table, TypeId
 		}
 	}
 	return true;
+}
+
+template <typename OutputType, bool UseSubstitutions>
+inline void appendCanonicalItaniumTemplateTemplateArgument(OutputType& output, CanonicalTypeTable& table, TypeId arg_link) {
+	const TemplateDeclId primary = table.templateArgumentTemplate(arg_link);
+	const TypeId owner = table.templateArgumentTemplateOwner(arg_link);
+	const std::optional<CanonicalTemplateTemplateArgumentName> resolved =
+		tryGetPublishedTemplateTemplateArgumentName(primary, owner);
+	if (!resolved.has_value()) {
+		throw InternalError("Itanium name mangling: unsupported canonical template template argument");
+	}
+	if (!owner) {
+		StringBuilder builder;
+		for (const std::string_view component : resolved->components) {
+			builder.append(component).append("::");
+		}
+		builder.append(resolved->template_name);
+		const StringHandle qualified = StringTable::getOrInternStringHandle(builder.commit());
+		const std::string_view qualified_name = StringTable::getStringView(qualified);
+		if constexpr (UseSubstitutions) {
+			appendItaniumTypeNameWithSubstitution(output, qualified_name);
+		} else {
+			appendItaniumQualifiedTypeName(output, qualified_name);
+		}
+		return;
+	}
+	std::vector<TypeId> chain;
+	if (!tryBuildCanonicalItaniumOwnerChain(table, owner, chain)) {
+		throw InternalError("Itanium name mangling: template-owned argument has no canonical owner chain");
+	}
+	const NamespaceHandle ns = canonicalItaniumRootNamespace(table, chain.front());
+	const std::string_view terminal_name = resolved->template_name;
+	appendCanonicalItaniumNameChainWithSuffix<OutputType, UseSubstitutions>(output, table, ns, chain, {}, true,
+		[terminal_name](OutputType& target, std::string&) {
+			target += static_cast<uint64_t>(terminal_name.size());
+			target += terminal_name;
+		});
 }
 
 // Compose an Itanium special-member name from the published canonical owner.
@@ -5370,14 +5422,17 @@ private:
 
 	bool canEncodeTemplateTemplateArgument(TypeId argument) {
 		return table_.templateArgumentKind(argument) == CanonicalTemplateArgKind::Template &&
-			tryGetPublishedTemplateTemplateArgumentName(table_.templateArgumentTemplate(argument)).has_value();
+			tryGetPublishedTemplateTemplateArgumentName(table_.templateArgumentTemplate(argument),
+				table_.templateArgumentTemplateOwner(argument)).has_value();
 	}
 
 	bool tryAppendTemplateTemplateArgument(TypeId argument) {
 		if (table_.templateArgumentKind(argument) != CanonicalTemplateArgKind::Template) {
 			return false;
 		}
-		const std::optional<CanonicalTemplateTemplateArgumentName> resolved = tryGetPublishedTemplateTemplateArgumentName(table_.templateArgumentTemplate(argument));
+		const std::optional<CanonicalTemplateTemplateArgumentName> resolved =
+			tryGetPublishedTemplateTemplateArgumentName(table_.templateArgumentTemplate(argument),
+				table_.templateArgumentTemplateOwner(argument));
 		if (!resolved.has_value()) {
 			return false;
 		}
@@ -5386,10 +5441,27 @@ private:
 		} else {
 			out() += resolved->msvc_tag;
 		}
-		for (auto it = resolved->components.rbegin(); it != resolved->components.rend(); ++it) {
-			appendName(*it);
+		appendName(resolved->template_name);
+		if (resolved->owner_specialization) {
+			// The emitted owner template-id already carries its terminator.
+			template_scopes_.emplace_back();
+			std::vector<Work> pending;
+			appendNominal(pending, resolved->owner_specialization, false);
+			emitWorklist(pending);
+			const std::string owner_component(out().preview());
+			out().reset();
+			template_scopes_.pop_back();
+			out() += owner_component;
+			auto& names = references().names;
+			if (std::find(names.begin(), names.end(), owner_component) == names.end() && names.size() < 10) {
+				names.emplace_back(owner_component);
+			}
+		} else {
+			for (auto it = resolved->components.rbegin(); it != resolved->components.rend(); ++it) {
+				appendName(*it);
+			}
+			out() += '@';
 		}
-		out() += '@';
 		return true;
 	}
 
@@ -6682,7 +6754,8 @@ inline bool isEncodableItaniumVariableTemplateSpecialization(CanonicalTypeTable&
 			continue;
 		}
 		if (kind == CanonicalTemplateArgKind::Template) {
-			if (!tryGetPublishedTemplateTemplateArgumentQualifiedName(table.templateArgumentTemplate(arg)).has_value()) {
+			if (!tryGetPublishedTemplateTemplateArgumentName(table.templateArgumentTemplate(arg),
+				table.templateArgumentTemplateOwner(arg)).has_value()) {
 				return false;
 			}
 			continue;

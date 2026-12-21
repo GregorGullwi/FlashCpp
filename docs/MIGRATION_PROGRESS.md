@@ -347,8 +347,12 @@ data, function pointers, and member pointers all use the canonical encoders.
 Variable templates publish their primary declaration and canonical
 specialization, including template-type arguments, template-template arguments
 resolved to a published class-template or alias-template primary under its
-declared namespace or plain class owner (template-owned primaries and aliases
-stay fail closed), and owner specializations. Verified Clang/MSVC ABI behavior
+declared namespace, plain class, or concrete class-template specialization
+owner, and owner specializations. A template-owned primary (a member alias or
+member class template of a class-template specialization) is carried on the
+canonical argument link together with the concrete enclosing specialization
+TypeId, so both the Itanium and MSVC encoders rebuild the outer arguments from
+published identity instead of a spelling. Verified Clang/MSVC ABI behavior
 mangles an alias template-template argument with the alias template name (MSVC
 prefixes `$$Y`), not the aliased class-template primary; GCC canonicalizes to
 the target. The canonical argument link therefore stores the published alias
@@ -433,7 +437,20 @@ specialization arguments, plain-class member alias and class-template
 arguments, distinct alias and target addresses, and member variable templates;
 volatile runtime reads verify the scalar width, binder, and member values, while
 record-typed variable-template addresses are checked without reading values
-(which remain a documented pre-existing gap). The explicit-name and
+(which remain a documented pre-existing gap).
+`tests/test_canonical_template_owned_template_arg_ret0.cpp` covers member alias
+and member class-template arguments of class-template specializations with
+different outer argument widths, same-named owners in two scopes with reversed
+declaration and use orders, class-template-owned variable-template static
+members, and distinct scalar addresses; scalar reads verify the concrete
+specialization identity while record-typed variable-template addresses are
+checked without reading their zero-filled values. The canonical unit test in
+`tests/FlashCppTest/FlashCppTest/CanonicalTypeTests.cpp` pins both ABI spellings
+for a template-owned alias primary. The COFF corpus
+`tests/abi_coff/data_symbols*` and the Itanium corpus
+`tests/run_abi_data_symbol_mangling_test.sh` add template-owned alias and
+class-template arguments in forward and reversed declaration orders and compare
+byte-for-byte with Clang/MSVC. The explicit-name and
 same-arity owner-order regressions pin direct C/asm symbols and reversed
 specialization materialization. `tests/test_canonical_member_template_argument_shadowing_ret0.cpp`
 covers same-named outer namespace versus enclosing class member templates and

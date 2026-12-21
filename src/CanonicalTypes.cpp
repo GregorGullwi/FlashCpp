@@ -1230,6 +1230,16 @@ TemplateDeclId CanonicalTypeTable::templateArgumentTemplate(TypeId arg_link) con
 	return TemplateDeclId{static_cast<uint32_t>(input.array_extent)};
 }
 
+TypeId CanonicalTypeTable::templateArgumentTemplateOwner(TypeId arg_link) const {
+	std::lock_guard lock(mutex_);
+	checkTransactionThread();
+	const CanonicalTypeNode input = nodeUnlocked(arg_link);
+	if (input.kind != CanonicalTypeKind::TemplateTemplateArg) {
+		throw InternalError("canonical type: TypeId is not a template-template argument link");
+	}
+	return TypeId{static_cast<uint32_t>(input.array_extent >> 32)};
+}
+
 TemplateDeclId CanonicalTypeTable::templateArgumentDependentTemplateDecl(TypeId arg_link) const {
 	std::lock_guard lock(mutex_);
 	checkTransactionThread();
@@ -2908,7 +2918,8 @@ TypeId CanonicalTypeTable::resolveNestedAliasGraphUnlocked(TypeId type, AliasExp
 						ExprId{static_cast<uint32_t>(argument.array_extent)}));
 				} else if (argument.kind == CanonicalTypeKind::TemplateTemplateArg) {
 					arguments.push_back(CanonicalTemplateArgument::makeTemplate(
-						TemplateDeclId{static_cast<uint32_t>(argument.array_extent)}));
+						TemplateDeclId{static_cast<uint32_t>(argument.array_extent)},
+						TypeId{static_cast<uint32_t>(argument.array_extent >> 32)}));
 				} else {
 					concrete = false;
 					break;
@@ -3082,7 +3093,8 @@ TypeId CanonicalTypeTable::resolveNestedAliasGraphUnlocked(TypeId type, AliasExp
 						ExprId{static_cast<uint32_t>(argument.array_extent)}));
 				} else if (argument.kind == CanonicalTypeKind::TemplateTemplateArg) {
 					rebuilt_mixed.push_back(CanonicalTemplateArgument::makeTemplate(
-						TemplateDeclId{static_cast<uint32_t>(argument.array_extent)}));
+						TemplateDeclId{static_cast<uint32_t>(argument.array_extent)},
+						TypeId{static_cast<uint32_t>(argument.array_extent >> 32)}));
 				} else if (argument.kind ==
 					CanonicalTypeKind::DependentTemplateTemplateArg) {
 					rebuilt_mixed.push_back(CanonicalTemplateArgument::makeDependentTemplate(
@@ -3333,7 +3345,8 @@ TypeId CanonicalTypeTable::rebuildMixedTemplateArgListUnlocked(std::span<const C
 				.builtin = CanonicalBuiltinKind::Void,
 				.qualifiers = CVQualifier::None,
 				.flags = CanonicalTypeNodeFlags::None,
-				.array_extent = argument.template_decl.value,
+				.array_extent = static_cast<uint64_t>(argument.template_decl.value) |
+					(static_cast<uint64_t>(argument.type.value) << 32),
 			});
 			continue;
 		}
@@ -3668,7 +3681,8 @@ TypeId CanonicalTypeTable::substituteArgumentsUnlocked(TypeId type, TemplateDecl
 						ExprId{static_cast<uint32_t>(arg_node.array_extent)}));
 				} else if (arg_node.kind == CanonicalTypeKind::TemplateTemplateArg) {
 					rebuilt_mixed.push_back(CanonicalTemplateArgument::makeTemplate(
-						TemplateDeclId{static_cast<uint32_t>(arg_node.array_extent)}));
+						TemplateDeclId{static_cast<uint32_t>(arg_node.array_extent)},
+						TypeId{static_cast<uint32_t>(arg_node.array_extent >> 32)}));
 				} else if (arg_node.kind == CanonicalTypeKind::DependentTemplateTemplateArg) {
 					const TemplateDeclId placeholder_decl =
 						unpackTemplateParameterDecl(arg_node.array_extent);
@@ -3677,7 +3691,7 @@ TypeId CanonicalTypeTable::substituteArgumentsUnlocked(TypeId type, TemplateDecl
 					if (placeholder_decl == env && placeholder_index < args.size() &&
 						args[placeholder_index].kind == CanonicalTemplateArgKind::Template) {
 						rebuilt_mixed.push_back(CanonicalTemplateArgument::makeTemplate(
-							args[placeholder_index].template_decl));
+							args[placeholder_index].template_decl, args[placeholder_index].type));
 						unchanged = false;
 					} else {
 						rebuilt_mixed.push_back(CanonicalTemplateArgument::makeDependentTemplate(

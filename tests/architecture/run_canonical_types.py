@@ -214,7 +214,7 @@ def check_guards():
     if "tryImportClassScalarValue" not in body or re.search(r"\bvalueIdentity\s*\(|\bmakeInstantiationKey\s*\(", body):
         raise RuntimeError("canonical specialization key bypasses converted class arguments")
     shared_clean = re.sub(r"//[^\n]*", "", read_text(ROOT / "src/ParserTemplateClassShared.h"))
-    resolver_start = shared_clean.index("inline std::optional<TemplateDeclId> tryResolvePublishedTemplateArgumentDecl(")
+    resolver_start = shared_clean.index("inline std::optional<PublishedTemplateArgumentIdentity> tryResolvePublishedTemplateArgumentIdentity(")
     resolver_body = shared_clean[resolver_start:shared_clean.index("\n}", resolver_start)]
     if "gTemplateRegistry" in resolver_body or "lookupTemplate(" in resolver_body:
         raise RuntimeError("template-template argument resolution must not use spelling-keyed registry lookup")

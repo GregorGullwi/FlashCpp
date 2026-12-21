@@ -14119,13 +14119,13 @@ TEST_CASE("Plain class-owned template-template argument encodes from published o
 		StringTable::getOrInternStringHandle("Inner"));
 	REQUIRE(inner_primary.has_value());
 	const std::optional<NameMangling::CanonicalTemplateTemplateArgumentName> resolved =
-		NameMangling::tryGetPublishedTemplateTemplateArgumentName(*inner_primary);
+		NameMangling::tryGetPublishedTemplateTemplateArgumentName(*inner_primary, TypeId{});
 	REQUIRE(resolved.has_value());
 	CHECK(resolved->msvc_tag == 'U');
-	REQUIRE(resolved->components.size() == 3);
+	CHECK(resolved->template_name == "Inner");
+	REQUIRE(resolved->components.size() == 2);
 	CHECK(resolved->components[0] == "ttp_encoder_ns");
 	CHECK(resolved->components[1] == "Owner");
-	CHECK(resolved->components[2] == "Inner");
 	const std::optional<TemplateDeclId> holder_primary = context.templateDecls().findPrimaryVariableTemplate(
 		ownerIdFromNamespaceHandle(encoder_namespace), StringTable::getOrInternStringHandle("holder"));
 	REQUIRE(holder_primary.has_value());
@@ -14292,31 +14292,39 @@ TEST_CASE("Alias template-template arguments publish alias declaration identity 
 	CHECK(tryResolvePublishedTemplateArgumentDecl(StringTable::getOrInternStringHandle("alias_ttp_ns::Owner::MemberAlias")) ==
 		member_alias_primary);
 	CHECK_FALSE(tryResolvePublishedTemplateArgumentDecl(StringTable::getOrInternStringHandle("alias_ttp_ns::MissingAlias")).has_value());
-	CHECK_FALSE(tryResolvePublishedTemplateArgumentDecl(StringTable::getOrInternStringHandle("OwnedOuter<int>::Alias")).has_value());
+	CanonicalTypeTable& table = context.canonicalTypes();
+	const std::optional<TemplateDeclId> owned_owner_primary = context.templateDecls().findPrimaryClassTemplate(
+		ownerIdFromNamespaceHandle(NamespaceRegistry::GLOBAL_NAMESPACE), StringTable::getOrInternStringHandle("OwnedOuter"));
+	REQUIRE(owned_owner_primary.has_value());
+	const std::optional<TemplateDeclId> owned_alias_primary = context.templateDecls().findPrimaryAliasTemplate(
+		ownerIdFromTemplateDecl(*owned_owner_primary), StringTable::getOrInternStringHandle("Alias"));
+	REQUIRE(owned_alias_primary.has_value());
+	const CanonicalTemplateArgument owned_owner_arguments[] = {CanonicalTemplateArgument::makeType(table.builtin(CanonicalBuiltinKind::Int))};
+	const TypeId owned_owner_specialization = table.templateSpecialization(*owned_owner_primary, owned_owner_arguments);
+	REQUIRE(owned_owner_specialization);
 	TemplateTypeArg concrete = TemplateTypeArg::makeTemplate(StringTable::getOrInternStringHandle("alias_ttp_ns::Alias"));
 	CHECK(tryResolveConcreteTemplateTemplateArgument(concrete) == alias_primary);
 	concrete.is_dependent = true;
 	CHECK_FALSE(tryResolveConcreteTemplateTemplateArgument(concrete).has_value());
 
 	const std::optional<NameMangling::CanonicalTemplateTemplateArgumentName> resolved =
-		NameMangling::tryGetPublishedTemplateTemplateArgumentName(*alias_primary);
+		NameMangling::tryGetPublishedTemplateTemplateArgumentName(*alias_primary, TypeId{});
 	REQUIRE(resolved.has_value());
 	CHECK(resolved->is_alias_template);
-	REQUIRE(resolved->components.size() == 2);
+	CHECK(resolved->template_name == "Alias");
+	REQUIRE(resolved->components.size() == 1);
 	CHECK(resolved->components[0] == "alias_ttp_ns");
-	CHECK(resolved->components[1] == "Alias");
 	const std::optional<NameMangling::CanonicalTemplateTemplateArgumentName> resolved_member =
-		NameMangling::tryGetPublishedTemplateTemplateArgumentName(*member_alias_primary);
+		NameMangling::tryGetPublishedTemplateTemplateArgumentName(*member_alias_primary, TypeId{});
 	REQUIRE(resolved_member.has_value());
 	CHECK(resolved_member->is_alias_template);
-	REQUIRE(resolved_member->components.size() == 3);
+	CHECK(resolved_member->template_name == "MemberAlias");
+	REQUIRE(resolved_member->components.size() == 2);
 	CHECK(resolved_member->components[0] == "alias_ttp_ns");
 	CHECK(resolved_member->components[1] == "Owner");
-	CHECK(resolved_member->components[2] == "MemberAlias");
 	const std::optional<TemplateDeclId> holder_primary = context.templateDecls().findPrimaryVariableTemplate(
 		ownerIdFromNamespaceHandle(alias_namespace), StringTable::getOrInternStringHandle("holder"));
 	REQUIRE(holder_primary.has_value());
-	CanonicalTypeTable& table = context.canonicalTypes();
 	const CanonicalTemplateArgument alias_arguments[] = {
 		CanonicalTemplateArgument::makeTemplate(*alias_primary),
 	};
@@ -14336,4 +14344,13 @@ TEST_CASE("Alias template-template arguments publish alias declaration identity 
 	CHECK(NameMangling::tryGenerateCanonicalMsvcVariableTemplateSymbolName(table, *holder_primary, fixed_specialization,
 		AccessSpecifier::Public, table.builtin(CanonicalBuiltinKind::LongLong), nullptr).view() ==
 		"??$holder@$$YFixedAlias@alias_ttp_ns@@@alias_ttp_ns@@3_JA");
+	const CanonicalTemplateArgument owned_arguments[] = {
+		CanonicalTemplateArgument::makeTemplate(*owned_alias_primary, owned_owner_specialization),
+	};
+	const TypeId owned_specialization = table.templateSpecialization(*holder_primary, owned_arguments);
+	CHECK(NameMangling::tryGenerateCanonicalItaniumVariableTemplateSymbolName(table, *holder_primary, owned_specialization).view() ==
+		"_ZN12alias_ttp_ns6holderIN10OwnedOuterIiE5AliasEEE");
+	CHECK(NameMangling::tryGenerateCanonicalMsvcVariableTemplateSymbolName(table, *holder_primary, owned_specialization,
+		AccessSpecifier::Public, table.builtin(CanonicalBuiltinKind::LongLong), nullptr).view() ==
+		"??$holder@$$YAlias@?$OwnedOuter@H@@@alias_ttp_ns@@3_JA");
 }

@@ -148,6 +148,7 @@ private:
 	struct SubstitutionTemplateTarget {
 		StringHandle name{};
 		TemplateDeclId published_primary{};
+		TypeId owner_specialization{};
 	};
 	std::optional<SubstitutionTemplateTarget> resolveSubstitutionTemplateTarget(std::string_view template_name) const;
 	Parser::AliasTemplateMaterializationResult materializeTemplateInstantiationForSubstitution(
