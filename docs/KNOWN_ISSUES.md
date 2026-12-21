@@ -1820,6 +1820,36 @@ Gate 1 remains open on these active gaps:
 Unresolved, non-type, and dependent alias target shapes still need canonical
 publication before their owners can be encoded.
 
+## Legacy flat instantiation keys conflate same-named member templates of different owners
+
+`TemplateInstantiationKey` and `OrderedTemplateInstantiationIdentity` encode a
+template-template argument as one interned spelling with no published
+`TemplateDeclId` or enclosing specialization `TypeId`. A member template of a
+class-template specialization reached through class-scope resolution is interned
+under its generic owner path, for example `Outer::Alias`, instead of the
+concrete instantiation spelling `Outer$hash::Alias`. Two such arguments from
+different specializations therefore hash and compare equal in the flat
+instantiation map, in the generated `$hash` name, and in variable-template
+persistent-name lookup. Canonical selection cannot mask this: a request or
+declaration that cannot publish a canonical identity leaves the flat entry
+authoritative, and variable-template storage-name lookup runs before any
+canonical specialization key is built. The same-named member templates of two
+different enclosing specializations can therefore reuse one instantiation or
+storage row and expose the wrong definition or value. Explicitly qualified
+`Outer<int>::Alias` spellings carry the concrete owner name and are unaffected.
+
+## Literal template-id spellings in a template-owned owner path fail closed
+
+`tryResolvePublishedTemplateArgumentIdentity` splits owner components on `::`
+without balancing angle brackets, so a spelling such as
+`Outer<ns::kValue>::Alias` is split inside the template argument. No existing
+string-level splitter balances angle brackets; the balanced helpers work on
+lexer tokens and are not available to this spelling-only resolver. Balancing
+the split alone would still fail closed: owner components are matched against
+published `TypeInfo` names such as `Outer$hash`, and a literal `Outer<ns::kValue>`
+is not a registered name. Resolving that shape needs canonical import of the
+owner template-id rather than a spelling match, so it remains unsupported.
+
 ## Legacy semantic tables still use raw pointers
 
 Legacy sema, parser, and codegen tables still have pointer-keyed state.

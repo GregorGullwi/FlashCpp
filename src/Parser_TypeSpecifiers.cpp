@@ -6088,6 +6088,7 @@ void Parser::tryStampDependentInstantiationMemberChain(
 	DependentExpressionTable& exprs = front_end.dependentExpressions();
 	std::vector<CanonicalTemplateArgument> argument_ids;
 	argument_ids.reserve(collected->args.size());
+	size_t owner_index = 0;
 	for (const auto& arg : collected->args) {
 		if (const TypeSpecifierNode* type_arg = std::get_if<TypeSpecifierNode>(&arg)) {
 			if (type_arg->is_pack_expansion()) {
@@ -6101,7 +6102,10 @@ void Parser::tryStampDependentInstantiationMemberChain(
 			continue;
 		}
 		if (const TemplateDeclId* template_arg = std::get_if<TemplateDeclId>(&arg)) {
-			argument_ids.push_back(CanonicalTemplateArgument::makeTemplate(*template_arg));
+			const TypeId owner = owner_index < collected->template_arg_owners.size()
+				? collected->template_arg_owners[owner_index] : TypeId{};
+			++owner_index;
+			argument_ids.push_back(CanonicalTemplateArgument::makeTemplate(*template_arg, owner));
 			continue;
 		}
 		if (const SpecDependentTemplateArg* template_arg =

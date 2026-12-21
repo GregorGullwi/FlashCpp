@@ -398,7 +398,12 @@ both the MSVC and Itanium data entry points convert encoder `InternalError`
 failures into an empty compatibility result. IR lowering claims the canonical
 emission name across template static members, inherited static definitions, and
 global variable-template definitions, so repeated materializations emit one
-storage definition instead of duplicate global symbols.
+storage definition instead of duplicate global symbols. The owner identity
+survives `TemplateArgInfo` copies, participates in converted-argument equality
+and hashing, and is applied by every template-argument stamping path; an owned
+primary never degrades to a spelling-only qualified name. Itanium gates also
+validate the concrete owner chain before encoding, and the canonical mutation
+guard rejects a link that drops its owner payload.
 
 The COFF corpus pins forward and dependency-preserving reversed declaration
 groups in `tests/abi_coff/data_symbols*`, including namespace/global/member
