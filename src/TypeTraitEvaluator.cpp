@@ -4317,6 +4317,192 @@ static bool hasAuthoritativeDeletedBestMatch(CanonicalTypeTable& table, TypeId t
 	return deleted_best_match;
 }
 
+struct CanonicalOwnReferenceBinding {
+	bool viable;
+	bool rvalue_reference;
+	uint8_t cv_bits;
+};
+
+// [dcl.init.ref]/5 and [over.ics.ref]/1: direct binding of a reference to the
+// class itself, with its cv-qualification and reference kind.
+static CanonicalOwnReferenceBinding canonicalOwnReferenceBinding(CanonicalTypeTable& table, TypeId parameter, TypeId target,
+	bool argument_is_lvalue, CVQualifier argument_cv) {
+	const CanonicalTypeKind parameter_kind = table.node(parameter).kind;
+	if (parameter_kind != CanonicalTypeKind::LValueReference && parameter_kind != CanonicalTypeKind::RValueReference) {
+		return {false, false, 0};
+	}
+	const auto [referent, cv] = stripCanonicalTopCv(table, table.node(parameter).child);
+	if (referent != target) {
+		return {false, false, 0};
+	}
+	const uint8_t cv_bits = static_cast<uint8_t>(cv);
+	const uint8_t argument_cv_bits = static_cast<uint8_t>(argument_cv);
+	if ((argument_cv_bits & ~cv_bits) != 0) {
+		return {false, false, 0};  // the reference must preserve the source's cv
+	}
+	const bool rvalue_reference = parameter_kind == CanonicalTypeKind::RValueReference;
+	if (rvalue_reference) {
+		if (argument_is_lvalue) {
+			return {false, false, 0};
+		}
+	} else if (!argument_is_lvalue && cv_bits != static_cast<uint8_t>(CVQualifier::Const)) {
+		return {false, false, 0};
+	}
+	return {true, rvalue_reference, cv_bits};
+}
+
+// [over.ics.rank]/3.2.3 and /3.2.6: an rvalue reference wins for an rvalue
+// argument, then the less cv-qualified referent wins.
+static bool canonicalOwnReferenceBindingBetter(CanonicalOwnReferenceBinding lhs, CanonicalOwnReferenceBinding rhs, bool argument_is_lvalue) {
+	if (!argument_is_lvalue && lhs.rvalue_reference != rhs.rvalue_reference) {
+		return lhs.rvalue_reference;
+	}
+	if (lhs.rvalue_reference == rhs.rvalue_reference && lhs.cv_bits != rhs.cv_bits) {
+		const uint8_t lhs_count = static_cast<uint8_t>((lhs.cv_bits & 1u) + ((lhs.cv_bits >> 1) & 1u));
+		const uint8_t rhs_count = static_cast<uint8_t>((rhs.cv_bits & 1u) + ((rhs.cv_bits >> 1) & 1u));
+		return lhs_count < rhs_count;
+	}
+	return false;
+}
+
+static bool targetStructInfoMatchesCanonical(CanonicalTypeTable& table, const TypeSpecifierNode& target_syntax,
+	const StructTypeInfo* struct_info, TypeId target) {
+	if (struct_info == nullptr || !target_syntax.type_index().is_valid()) {
+		return false;
+	}
+	const TypeInfo* type_info = tryGetTypeInfo(target_syntax.type_index());
+	if (type_info == nullptr || type_info->getStructInfo() != struct_info) {
+		return false;
+	}
+	const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, *type_info);
+	return imported.status == CanonicalTypeImportStatus::Supported && imported.type == target;
+}
+
+// A deleted own-type reference constructor that binds the argument is the best
+// match when no non-deleted constructor has an equal or better reference
+// binding. [over.match.best]/2.4 then picks it over any constructor template
+// specialization on equal conversion sequences. Constructor-template parameter
+// shapes are checked structurally from the authoritative owner's AST with
+// transaction-local canonical substitution; anything unproven defers.
+static bool hasAuthoritativeDeletedReferenceBestMatch(CanonicalTypeTable& table, const TypeSpecifierNode& target_syntax,
+	TypeId target, TypeId argument, TypeId exact_argument) {
+	const bool argument_is_lvalue = table.node(argument).kind == CanonicalTypeKind::LValueReference;
+	const auto [argument_object, argument_cv] = stripCanonicalTopCv(table, canonicalTypeWithoutReference(table, argument));
+	if (argument_object != target) {
+		return false;  // schema/owner identity is not authoritative for this argument
+	}
+	const size_t constructor_count = table.recordConstructorCount(target);
+	CanonicalOwnReferenceBinding deleted_binding{false, false, 0};
+	size_t conditional_count = 0;
+	for (size_t index = 0; index < constructor_count; ++index) {
+		const CanonicalRecordConstructor constructor = table.recordConstructorAt(target, index);
+		if (constructor.status == CanonicalRecordConstructorStatus::Conditional) {
+			if (constructor.minimum_parameter_count <= 1 && constructor.parameter_count >= 1) {
+				++conditional_count;
+			}
+			continue;
+		}
+		if (constructor.status != CanonicalRecordConstructorStatus::Complete ||
+			constructor.minimum_parameter_count > 1 || constructor.parameter_count == 0) {
+			continue;
+		}
+		if (!hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted)) {
+			continue;
+		}
+		const TypeId parameter = table.recordConstructorParameterAt(target, index, 0);
+		if (parameter == exact_argument) {
+			continue;  // exact identity belongs to hasAuthoritativeDeletedBestMatch
+		}
+		const CanonicalOwnReferenceBinding binding = canonicalOwnReferenceBinding(table, parameter, target, argument_is_lvalue, argument_cv);
+		if (binding.viable && (!deleted_binding.viable || canonicalOwnReferenceBindingBetter(binding, deleted_binding, argument_is_lvalue))) {
+			deleted_binding = binding;
+		}
+	}
+	if (!deleted_binding.viable) {
+		return false;
+	}
+	for (size_t index = 0; index < constructor_count; ++index) {
+		const CanonicalRecordConstructor constructor = table.recordConstructorAt(target, index);
+		if (constructor.status != CanonicalRecordConstructorStatus::Complete ||
+			constructor.minimum_parameter_count > 1 || constructor.parameter_count == 0 ||
+			hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted)) {
+			continue;
+		}
+		const TypeId parameter = table.recordConstructorParameterAt(target, index, 0);
+		const CanonicalOwnReferenceBinding binding = canonicalOwnReferenceBinding(table, parameter, target, argument_is_lvalue, argument_cv);
+		if (binding.viable && !canonicalOwnReferenceBindingBetter(deleted_binding, binding, argument_is_lvalue)) {
+			return false;  // non-deleted constructor binds at least as well
+		}
+	}
+	if (conditional_count == 0) {
+		return true;
+	}
+	// Conditional entries have arity but no parameter TypeIds. Inspect only the
+	// authoritative owner's constructor-template parameter shapes and defer when
+	// a template could bind better than the deleted constructor.
+	const StructTypeInfo* struct_info = structInfoFromTypeIndex(target_syntax.type_index());
+	if (!targetStructInfoMatchesCanonical(table, target_syntax, struct_info, target)) {
+		return false;
+	}
+	const uint8_t argument_cv_bits = static_cast<uint8_t>(argument_cv);
+	for (const StructMemberFunction& member : struct_info->member_functions) {
+		if (!member.is_constructor || !member.function_decl.is<ConstructorDeclarationNode>()) {
+			continue;
+		}
+		const ConstructorDeclarationNode& constructor = member.function_decl.as<ConstructorDeclarationNode>();
+		if (!constructor.has_template_parameters()) {
+			continue;
+		}
+		if (constructor.parameter_nodes().empty() || countMinRequiredArgs(constructor) > 1 ||
+			constructor.explicit_condition() || constructor.has_requires_clause()) {
+			return false;
+		}
+		const TypeSpecifierNode* parameter_type = nullptr;
+		if (constructor.parameter_nodes()[0].is<DeclarationNode>()) {
+			parameter_type = &constructor.parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
+		} else if (constructor.parameter_nodes()[0].is<TypeSpecifierNode>()) {
+			parameter_type = &constructor.parameter_nodes()[0].as<TypeSpecifierNode>();
+		}
+		if (parameter_type == nullptr || !parameter_type->has_template_parameter_identity() ||
+			!parameter_type->type_index().is_valid() || constructor.template_parameters().empty() ||
+			!parameter_type->template_parameter_name().isValid() ||
+			parameter_type->template_parameter_name() != constructor.template_parameters()[0].nameHandle() ||
+			parameter_type->type_index() != constructor.template_parameters()[0].registered_type_index()) {
+			return false;  // cannot bind the parameter to the constructor's type parameter
+		}
+		// Constructor templates publish their parameter's template-parameter name
+		// and registered TypeIndex but not a TemplateDeclId. Stamp a transaction-
+		// local env on a copy so the canonical importer can substitute the argument.
+		TypeSpecifierNode stamped_parameter = *parameter_type;
+		const TemplateDeclId local_env{0x80000000u | parameter_type->type_index().index()};
+		stamped_parameter.set_template_parameter_decl(local_env, 0);
+		const CanonicalTypeImport imported = importCanonicalType(table, stamped_parameter);
+		if (imported.status != CanonicalTypeImportStatus::Supported) {
+			return false;
+		}
+		const CanonicalTypeKind parameter_kind = table.node(imported.type).kind;
+		if (parameter_kind != CanonicalTypeKind::LValueReference && parameter_kind != CanonicalTypeKind::RValueReference) {
+			return false;
+		}
+		const auto [referent, param_cv] = stripCanonicalTopCv(table, table.node(imported.type).child);
+		if (table.node(referent).kind != CanonicalTypeKind::TemplateParameter ||
+			table.templateParameterDecl(referent) != local_env || table.templateParameterIndex(referent) != 0) {
+			return false;
+		}
+		const uint8_t param_cv_bits = static_cast<uint8_t>(param_cv);
+		TypeId deduced = table.qualify(target, static_cast<CVQualifier>(argument_cv_bits & ~param_cv_bits));
+		if (parameter_kind == CanonicalTypeKind::RValueReference && argument_is_lvalue) {
+			deduced = table.reference(table.qualify(target, argument_cv), ReferenceQualifier::LValueReference);
+		}
+		const TypeId substituted = table.substitute(imported.type, local_env, std::span<const TypeId>(&deduced, 1));
+		const CanonicalOwnReferenceBinding binding = canonicalOwnReferenceBinding(table, substituted, target, argument_is_lvalue, argument_cv);
+		if (binding.viable && canonicalOwnReferenceBindingBetter(binding, deleted_binding, argument_is_lvalue)) {
+			return false;  // constructor template has a strictly better reference binding
+		}
+	}
+	return true;
+}
+
 // Canonical constructor query for complete schemas and supported standard conversion sequences.
 // Other overload shapes defer to the compatibility resolver.
 static std::optional<TypeTraitResult> tryEvaluateCanonicalRecordConstructibleFromArgs(TypeTraitKind kind, const TypeSpecifierNode& target,
@@ -4355,7 +4541,10 @@ static std::optional<TypeTraitResult> tryEvaluateCanonicalRecordConstructibleFro
 			: ValueCategory::PRValue;
 		selection_arguments.push_back(CanonicalConstructorArgument{imported_argument.type, value_category, false, CanonicalDefaultException::Unknown});
 	}
-	if (selection_arguments.size() == 1 && hasAuthoritativeDeletedBestMatch(table, imported.type, selection_arguments.front().type)) {
+	if (selection_arguments.size() == 1 &&
+		(hasAuthoritativeDeletedBestMatch(table, imported.type, selection_arguments.front().type) ||
+			hasAuthoritativeDeletedReferenceBestMatch(table, target, imported.type, selection_arguments.front().type,
+				selection_arguments.front().type))) {
 		return TypeTraitResult::success_false();
 	}
 	// A class-fallback argument can enter a pattern-keyed schema whose owner
