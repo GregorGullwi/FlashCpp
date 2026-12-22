@@ -4288,6 +4288,35 @@ TypeTraitResult evaluateRecordConstructibleFromArgs(TypeTraitKind kind, const St
 	return (!struct_info.has_vtable && !struct_info.hasUserDefinedConstructor()) ? TypeTraitResult::success_true() : TypeTraitResult::success_false();
 }
 
+// A deleted non-template constructor is the best match only when its canonical
+// parameter is an exact identity match for the argument on the schema's own
+// owner type, and no non-deleted constructor has that same parameter shape.
+// [over.match.best] prefers the non-template over any constructor template on
+// equal conversion sequences, never over an equal or better non-deleted match.
+static bool hasAuthoritativeDeletedBestMatch(CanonicalTypeTable& table, TypeId target, TypeId exact_argument) {
+	const TypeId argument_object = stripCanonicalTopCv(table, canonicalTypeWithoutReference(table, exact_argument)).first;
+	if (argument_object != target) {
+		return false;  // schema/owner identity is not authoritative for this argument
+	}
+	bool deleted_best_match = false;
+	const size_t constructor_count = table.recordConstructorCount(target);
+	for (size_t index = 0; index < constructor_count; ++index) {
+		const CanonicalRecordConstructor constructor = table.recordConstructorAt(target, index);
+		if (constructor.status != CanonicalRecordConstructorStatus::Complete ||
+			constructor.parameter_count != 1 || constructor.minimum_parameter_count != 1) {
+			continue;
+		}
+		if (table.recordConstructorParameterAt(target, index, 0) != exact_argument) {
+			continue;
+		}
+		if (!hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted)) {
+			return false;
+		}
+		deleted_best_match = true;
+	}
+	return deleted_best_match;
+}
+
 // Canonical constructor query for complete schemas and supported standard conversion sequences.
 // Other overload shapes defer to the compatibility resolver.
 static std::optional<TypeTraitResult> tryEvaluateCanonicalRecordConstructibleFromArgs(TypeTraitKind kind, const TypeSpecifierNode& target,
@@ -4309,36 +4338,31 @@ static std::optional<TypeTraitResult> tryEvaluateCanonicalRecordConstructibleFro
 	if (!table.hasRecordConstructors(imported.type)) {
 		return std::nullopt;
 	}
+	bool uses_class_fallback_argument = false;
 	std::vector<CanonicalConstructorArgument> selection_arguments;
 	selection_arguments.reserve(arguments.size());
 	for (const TypeSpecifierNode& argument : arguments) {
-		const CanonicalTypeImport imported_argument = importCanonicalStructuralTraitOperand(table, argument);
+		CanonicalTypeImport imported_argument = importCanonicalType(table, argument);
 		if (imported_argument.status != CanonicalTypeImportStatus::Supported) {
-			return std::nullopt;
+			uses_class_fallback_argument = true;
+			imported_argument = importCanonicalStructuralTraitOperand(table, argument);
+			if (imported_argument.status != CanonicalTypeImportStatus::Supported) {
+				return std::nullopt;
+			}
 		}
 		const ValueCategory value_category = table.node(imported_argument.type).kind == CanonicalTypeKind::LValueReference
 			? ValueCategory::LValue
 			: ValueCategory::PRValue;
 		selection_arguments.push_back(CanonicalConstructorArgument{imported_argument.type, value_category, false, CanonicalDefaultException::Unknown});
 	}
-	// [over.match.best]: a deleted non-template constructor beats any constructor
-	// template specialization on an equal identity conversion sequence, so a
-	// deleted copy or ordinary constructor makes the definition ill-formed even
-	// when canonical selection cannot rank Conditional template entries yet.
-	if (selection_arguments.size() == 1) {
-		const TypeId exact_argument = selection_arguments.front().type;
-		const size_t constructor_count = table.recordConstructorCount(imported.type);
-		for (size_t index = 0; index < constructor_count; ++index) {
-			const CanonicalRecordConstructor constructor = table.recordConstructorAt(imported.type, index);
-			if (constructor.status != CanonicalRecordConstructorStatus::Complete ||
-				!hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted) ||
-				constructor.parameter_count != 1 || constructor.minimum_parameter_count != 1) {
-				continue;
-			}
-			if (table.recordConstructorParameterAt(imported.type, index, 0) == exact_argument) {
-				return TypeTraitResult::success_false();
-			}
-		}
+	if (selection_arguments.size() == 1 && hasAuthoritativeDeletedBestMatch(table, imported.type, selection_arguments.front().type)) {
+		return TypeTraitResult::success_false();
+	}
+	// A class-fallback argument can enter a pattern-keyed schema whose owner
+	// identity is not authoritative for that specialization; defer unless the
+	// authoritative deleted best-match rule above decided the query.
+	if (uses_class_fallback_argument) {
+		return std::nullopt;
 	}
 	CanonicalConstructorSelectionPolicy policy =
 		CanonicalConstructorSelectionPolicy::AllowExplicit |

@@ -5,11 +5,11 @@ Run from the repository root:
     python tests/architecture/check_canonical_deleted_constructibility.py
     python tests/architecture/check_canonical_deleted_constructibility.py --mutations
 
-The positive check pins the class-fallback argument import and the deleted
-exact-match decision in src/TypeTraitEvaluator.cpp. ``--mutations`` compiles
+The positive check pins the authoritative deleted best-match rule and the
+class-fallback deferral in src/TypeTraitEvaluator.cpp. ``--mutations`` compiles
 each mutated translator into a scratch binary (only the unity shard containing
 TypeTraitEvaluator.cpp is rebuilt against the baseline objects) and requires
-the deleted-copy regression to reject it.
+the relevant regressions to reject it.
 """
 
 import argparse
@@ -22,44 +22,64 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = "src/TypeTraitEvaluator.cpp"
-REGRESSION = "tests/test_canonical_constructible_deleted_copy_specialization_ret0.cpp"
 UNITY_SHARD = "src/UnitySupport.cpp"
 UNITY_HEADER = "src/CompilerIncludes.h"
 OBJ_DIR = "FlashCppMSVC/x64/Sharded"
 
 # (relative path, kind, needle): kind "has" requires the text, "absent" forbids it.
 INVARIANTS = (
-	(TARGET, "has", "\t\tconst CanonicalTypeImport imported_argument = importCanonicalStructuralTraitOperand(table, argument);"),
-	(TARGET, "has", "\t\tif (imported_argument.status != CanonicalTypeImportStatus::Supported) {"),
-	(TARGET, "has", "\t\tconst TypeId exact_argument = selection_arguments.front().type;"),
-	(TARGET, "has", "\t\t\t\t!hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted) ||"),
-	(TARGET, "has", "\t\t\tif (table.recordConstructorParameterAt(imported.type, index, 0) == exact_argument) {\n"
-		"\t\t\t\treturn TypeTraitResult::success_false();\n"
-		"\t\t\t}"),
+	(TARGET, "has", "static bool hasAuthoritativeDeletedBestMatch(CanonicalTypeTable& table, TypeId target, TypeId exact_argument)"),
+	(TARGET, "has", "\tconst TypeId argument_object = stripCanonicalTopCv(table, canonicalTypeWithoutReference(table, exact_argument)).first;"),
+	(TARGET, "has", "\tif (argument_object != target) {"),
+	(TARGET, "has", "\t\tif (!hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted)) {\n"
+		"\t\t\treturn false;\n"
+		"\t\t}\n"
+		"\t\tdeleted_best_match = true;"),
+	(TARGET, "has", "\treturn deleted_best_match;"),
+	(TARGET, "has", "\t\tCanonicalTypeImport imported_argument = importCanonicalType(table, argument);"),
+	(TARGET, "has", "\t\t\timported_argument = importCanonicalStructuralTraitOperand(table, argument);"),
+	(TARGET, "has", "\tif (selection_arguments.size() == 1 && hasAuthoritativeDeletedBestMatch(table, imported.type, selection_arguments.front().type)) {\n"
+		"\t\treturn TypeTraitResult::success_false();\n"
+		"\t}"),
+	(TARGET, "has", "\tif (uses_class_fallback_argument) {\n"
+		"\t\treturn std::nullopt;\n"
+		"\t}"),
 	(TARGET, "absent", "\tfor (const TypeSpecifierNode& argument : arguments) {\n"
 		"\t\tconst std::optional<TypeId> imported_argument = tryImportSupportedCanonical(table, argument);"),
 )
 
-# Each mutation must build cleanly and then fail the deleted-copy regression.
+# Each mutation must build cleanly and then fail every listed regression.
 MUTATIONS = (
 	(
 		"restore_strict_argument_importer",
-		"const CanonicalTypeImport imported_argument = importCanonicalStructuralTraitOperand(table, argument);",
-		"const CanonicalTypeImport imported_argument = importCanonicalType(table, argument);",
+		"imported_argument = importCanonicalStructuralTraitOperand(table, argument);",
+		"imported_argument = importCanonicalType(table, argument);",
+		("tests/test_canonical_constructible_deleted_copy_specialization_ret0.cpp",),
 	),
 	(
 		"bypass_deleted_exact_match",
-		"if (table.recordConstructorParameterAt(imported.type, index, 0) == exact_argument) {\n"
-		"\t\t\t\treturn TypeTraitResult::success_false();\n"
-		"\t\t\t}",
-		"if (table.recordConstructorParameterAt(imported.type, index, 0) == exact_argument) {\n"
-		"\t\t\t\tcontinue;\n"
-		"\t\t\t}",
+		"\treturn deleted_best_match;",
+		"\treturn false;",
+		("tests/test_canonical_constructible_deleted_copy_specialization_ret0.cpp",),
 	),
 	(
 		"drop_deleted_flag_gate",
-		"\t\t\t\t!hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted) ||\n",
-		"",
+		"\t\tif (!hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted)) {\n"
+		"\t\t\treturn false;\n"
+		"\t\t}",
+		"\t\tif (false) {\n"
+		"\t\t\treturn false;\n"
+		"\t\t}",
+		("tests/test_canonical_constructible_deleted_copy_specialization_ret0.cpp",),
+	),
+	(
+		"bypass_fallback_deferral",
+		"\tif (uses_class_fallback_argument) {\n"
+		"\t\treturn std::nullopt;\n"
+		"\t}",
+		"\tif (uses_class_fallback_argument) {\n"
+		"\t}",
+		("tests/implicit_copy_ctor_cv_deep_ret0.cpp", "tests/test_member_partial_shared_pattern_deleted_ctor_ret0.cpp"),
 	),
 )
 
@@ -127,7 +147,7 @@ def link_baseline_objects(scratch: Path) -> list[str]:
 	return linked
 
 
-def run_mutation(name: str, before: str, after: str, env, cl: Path, link: Path) -> str | None:
+def run_mutation(name: str, before: str, after: str, tests: tuple[str, ...], env, cl: Path, link: Path) -> str | None:
 	text = read_text(ROOT, TARGET)
 	if text.count(before) != 1:
 		return f"anchor count is {text.count(before)}"
@@ -166,21 +186,22 @@ def run_mutation(name: str, before: str, after: str, env, cl: Path, link: Path) 
 		linked_exe = subprocess.run(link_cmd, cwd=ROOT, env=env, capture_output=True, text=True)
 		if linked_exe.returncode != 0:
 			return "mutated compiler failed to link: " + linked_exe.stdout.strip()[-300:]
-		regressed = subprocess.run(
-			[str(exe), "-o", str(scratch / "regression.obj"), str(ROOT / REGRESSION)],
-			cwd=ROOT, capture_output=True, text=True)
-		if regressed.returncode == 0:
-			return "regression accepted the mutation"
+		for relative in tests:
+			regressed = subprocess.run(
+				[str(exe), "-o", str(scratch / (Path(relative).stem + ".obj")), str(ROOT / relative)],
+				cwd=ROOT, capture_output=True, text=True)
+			if regressed.returncode == 0:
+				return f"{relative} accepted the mutation"
 		return None
 
 
 def run_mutations() -> int:
 	env, cl, link = msvc_environment()
 	failed = 0
-	for name, before, after in MUTATIONS:
-		reason = run_mutation(name, before, after, env, cl, link)
+	for name, before, after, tests in MUTATIONS:
+		reason = run_mutation(name, before, after, tests, env, cl, link)
 		if reason is None:
-			print(f"OK   {name}: regression rejected the mutation")
+			print(f"OK   {name}: regressions rejected the mutation")
 		else:
 			print(f"FAIL {name}: {reason}")
 			failed += 1
