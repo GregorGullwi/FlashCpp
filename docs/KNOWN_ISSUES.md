@@ -884,6 +884,12 @@ Remaining gaps:
   candidate ranks recomputed from the current AST for a limited set (own-type reference constructors
   currently in `member_functions` and `deleted_constructors`); the ranks are not stored, and
   inherited/base candidates and template provenance are not shown.
+- A volatile-qualified rvalue can bind to a `const U&` constructor-template parameter: for
+  `struct P { P() {} template<class U> P(const U&) {} };`, FlashCpp reports
+  `__is_constructible(P, const volatile P&&)` as `true`, while clang-cl/clang++ report `false`.
+  [dcl.init.ref]/5.2 forbids a non-volatile const lvalue reference from binding a volatile rvalue,
+  so the deduced `const volatile U&` parameter is not viable. This reproduces without a deleted
+  constructor and is a pre-existing reference-binding defect in the compatibility resolver.
 
 Remaining identity and signature work is recorded in [migration progress](MIGRATION_PROGRESS.md).
 

@@ -58,6 +58,13 @@ INVARIANTS = (
 	(TARGET, "has", "\t\tif (binding.viable && canonicalOwnReferenceBindingBetter(binding, deleted_binding, argument_is_lvalue)) {\n"
 		"\t\t\treturn false;  // constructor template has a strictly better reference binding\n"
 		"\t\t}"),
+	(TARGET, "has", "\t\tif (!constructor.has_template_parameters()) {\n"
+		"\t\t\tif ((constructor.explicit_condition() || constructor.has_requires_clause()) &&\n"
+		"\t\t\t\tcountMinRequiredArgs(constructor) <= 1 && !constructor.parameter_nodes().empty()) {\n"
+		"\t\t\t\treturn false;  // deferred non-template condition cannot be ranked here\n"
+		"\t\t\t}\n"
+		"\t\t\tcontinue;\n"
+		"\t\t}"),
 	(TARGET, "has", "\tif (!targetStructInfoMatchesCanonical(table, target_syntax, struct_info, target)) {"),
 	(TARGET, "has", "\t\tCanonicalTypeImport imported_argument = importCanonicalType(table, argument);"),
 	(TARGET, "has", "\t\t\timported_argument = importCanonicalStructuralTraitOperand(table, argument);"),
@@ -144,6 +151,16 @@ MUTATIONS = (
 		"\t\treturn {false, false, 0};  // the reference must preserve the source's cv\n"
 		"\t}",
 		("tests/test_canonical_constructible_deleted_copy_specialization_ret0.cpp",),
+	),
+	(
+		"ignore_rvalue_reference_binding_rank",
+		"\tif (!argument_is_lvalue && lhs.rvalue_reference != rhs.rvalue_reference) {\n"
+		"\t\treturn lhs.rvalue_reference;\n"
+		"\t}",
+		"\tif (false) {\n"
+		"\t\treturn lhs.rvalue_reference;\n"
+		"\t}",
+		("tests/test_canonical_constructible_deleted_const_ref_ret0.cpp",),
 	),
 )
 

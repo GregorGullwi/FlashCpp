@@ -52,10 +52,21 @@ struct ForwardingTemplateWins {
 	template<class U> ForwardingTemplateWins(U&&) : wide(0) {}
 };
 
+// A deleted `const D&&` beats a defaulted `const D&` on rvalues (rvalue
+// reference binding wins), but cannot bind an lvalue ([dcl.init.ref]/5).
+struct DeletedConstRvalueRef {
+	short narrow;
+	DeletedConstRvalueRef() : narrow(0) {}
+	DeletedConstRvalueRef(const DeletedConstRvalueRef&) = default;
+	DeletedConstRvalueRef(const DeletedConstRvalueRef&&) = delete;
+	template<class U> DeletedConstRvalueRef(const U&) : narrow(0) {}
+};
+
 static_assert(!__is_constructible(DeletedConstRefPlain, DeletedConstRefPlain));
 static_assert(!__is_constructible(DeletedConstRefPlain, DeletedConstRefPlain&&));
 static_assert(!__is_constructible(DeletedConstRefPlain, DeletedConstRefPlain&));
 static_assert(!__is_constructible(DeletedConstRefPlain, const DeletedConstRefPlain&));
+static_assert(!__is_constructible(DeletedConstRefPlain, const DeletedConstRefPlain&&));
 static_assert(!__is_trivially_constructible(DeletedConstRefPlain, DeletedConstRefPlain));
 static_assert(!__is_nothrow_constructible(DeletedConstRefPlain, DeletedConstRefPlain&&));
 
@@ -84,11 +95,18 @@ static_assert(__is_constructible(ForwardingTemplateWins, ForwardingTemplateWins&
 static_assert(__is_constructible(ForwardingTemplateWins, ForwardingTemplateWins&));
 static_assert(!__is_constructible(ForwardingTemplateWins, const ForwardingTemplateWins&));
 
+static_assert(!__is_constructible(DeletedConstRvalueRef, DeletedConstRvalueRef));
+static_assert(!__is_constructible(DeletedConstRvalueRef, DeletedConstRvalueRef&&));
+static_assert(!__is_constructible(DeletedConstRvalueRef, const DeletedConstRvalueRef&&));
+static_assert(__is_constructible(DeletedConstRvalueRef, DeletedConstRvalueRef&));
+static_assert(__is_constructible(DeletedConstRvalueRef, const DeletedConstRvalueRef&));
+
 int main() {
 	const int failures =
 		(__is_constructible(DeletedConstRefPlain, DeletedConstRefPlain) ? 1 : 0) +
 		(__is_constructible(DeletedConstRefPlain, DeletedConstRefPlain&&) ? 1 : 0) +
 		(__is_constructible(DeletedConstRefPlain, DeletedConstRefPlain&) ? 1 : 0) +
+		(__is_constructible(DeletedConstRefPlain, const DeletedConstRefPlain&&) ? 1 : 0) +
 		(__is_constructible(DeletedConstRef<short>, DeletedConstRef<short>) ? 1 : 0) +
 		(__is_constructible(DeletedConstRef<short>, DeletedConstRef<short>&&) ? 1 : 0) +
 		(__is_constructible(DeletedConstRef<long long>, DeletedConstRef<long long>) ? 1 : 0) +
@@ -103,6 +121,11 @@ int main() {
 		(__is_constructible(ForwardingTemplateWins, ForwardingTemplateWins) ? 0 : 1) +
 		(__is_constructible(ForwardingTemplateWins, ForwardingTemplateWins&&) ? 0 : 1) +
 		(__is_constructible(ForwardingTemplateWins, ForwardingTemplateWins&) ? 0 : 1) +
-		(__is_constructible(ForwardingTemplateWins, const ForwardingTemplateWins&) ? 1 : 0);
+		(__is_constructible(ForwardingTemplateWins, const ForwardingTemplateWins&) ? 1 : 0) +
+		(__is_constructible(DeletedConstRvalueRef, DeletedConstRvalueRef) ? 1 : 0) +
+		(__is_constructible(DeletedConstRvalueRef, DeletedConstRvalueRef&&) ? 1 : 0) +
+		(__is_constructible(DeletedConstRvalueRef, const DeletedConstRvalueRef&&) ? 1 : 0) +
+		(__is_constructible(DeletedConstRvalueRef, DeletedConstRvalueRef&) ? 0 : 1) +
+		(__is_constructible(DeletedConstRvalueRef, const DeletedConstRvalueRef&) ? 0 : 1);
 	return failures;
 }
