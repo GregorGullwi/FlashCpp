@@ -1671,9 +1671,10 @@ Gate 1 remains open on these active gaps:
   cannot distinguish the nested template-id from a comparison chain; a
   qualified owner spelling encodes canonically. Currently unsupported
   instantiated member-template argument syntax fails closed during parsing
-  instead of publishing a synthetic or reversed name. Static data members of
-  classes in unnamed namespaces and other class-owned anonymous shapes still
-  keep compatibility spellings, so their data symbols are not yet canonical.
+  instead of publishing a synthetic or reversed name. Itanium static data
+  members of plain nested classes in unnamed namespaces still keep
+  compatibility spellings because canonical nested-record import requires a
+  specialization or nested-record owner.
 - Legacy compatibility names for template instantiations hash numeric
   `StringHandle` values through `OrderedTemplateInstantiationIdentity::hash`,
   so interning an unrelated string changes the published `$hash` spelling.

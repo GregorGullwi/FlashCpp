@@ -820,7 +820,8 @@ void AstToIr::visitVariableDeclarationNode(const ASTNode& ast_node) {
 			: NamespaceHandle{};
 		const bool is_anonymous_namespace = NameMangling::hasAnonymousNamespaceComponent(declaration_namespace) ||
 			(published_namespace.isValid() && NameMangling::hasAnonymousNamespaceComponent(published_namespace)) ||
-			(variable_template_namespace.isValid() && NameMangling::hasAnonymousNamespaceComponent(variable_template_namespace));
+			(variable_template_namespace.isValid() && NameMangling::hasAnonymousNamespaceComponent(variable_template_namespace)) ||
+			NameMangling::isTranslationUnitLocalVariableTemplateOwner(node);
 		if (is_static_local) {
 			if (!symbol_table.insert(decl.identifier_token().value(), ast_node)) {
 				throw InternalError("Expected identifier to be unique");

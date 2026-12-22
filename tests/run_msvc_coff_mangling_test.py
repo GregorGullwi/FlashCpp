@@ -318,6 +318,89 @@ def check_anonymous_data_canonical(compiler_command, clang_command, nm, tmp):
     return passed
 
 
+def anonymous_class_static_member_fixture(tmp, name):
+    fixture = tmp / name
+    fixture.write_text(
+        'namespace {\n'
+        'struct Record { long long wide; short narrow; };\n'
+        'struct Cell { static int small; static long long wide; static Record payload; };\n'
+        'int Cell::small = 1;\n'
+        'long long Cell::wide = 2;\n'
+        'Record Cell::payload = {3, 4};\n'
+        'struct Nested { struct Inner { static short tag; }; };\n'
+        'short Nested::Inner::tag = 5;\n'
+        'template <class T> struct Box { static T value; };\n'
+        'template <class T> T Box<T>::value = T{};\n'
+        'template <class T> T var = T{};\n'
+        'template <class T> struct Holder { template <class U> static constexpr U slot = U(6); };\n'
+        '}\n'
+        'const long long* holder_address() { return &Holder<int>::slot<long long>; }\n'
+        'namespace outer { namespace { struct Cell { static constexpr short inside_named = 7; }; } }\n'
+        'const short* outer_address() { return &outer::Cell::inside_named; }\n'
+        'namespace alpha { namespace { struct Cell { static constexpr int small = 8; }; } }\n'
+        'namespace beta { namespace { struct Cell { static constexpr short small = 9; }; } }\n'
+        'const void* alpha_address() { return &alpha::Cell::small; }\n'
+        'const void* beta_address() { return &beta::Cell::small; }\n'
+        'namespace named_control { struct Cell { static int small; }; int Cell::small = 10; }\n'
+        'const int* control_address() { return &named_control::Cell::small; }\n'
+        'int* cell_small_address() { return &Cell::small; }\n'
+        'long long* cell_wide_address() { return &Cell::wide; }\n'
+        'long long cell_payload_wide() { return Cell::payload.wide; }\n'
+        'short* nested_tag_address() { return &Nested::Inner::tag; }\n'
+        'int* box_int_address() { return &Box<int>::value; }\n'
+        'double* box_double_address() { return &Box<double>::value; }\n'
+        'long long* var_address() { return &var<long long>; }\n'
+        'const int* control_read() { return control_address(); }\n',
+        encoding='ascii',
+    )
+    return fixture
+
+
+def check_anonymous_class_static_member_canonical(compiler_command, clang_command, nm, tmp):
+    # Static data members of classes in unnamed namespaces must spell the same
+    # owner chain as Clang/MSVC with the published ?A0x<tu-hash> component, and
+    # must be translation-unit local. The hash itself is implementation-defined.
+    fixture = anonymous_class_static_member_fixture(tmp, 'anonymous-class-static-member.cpp')
+    normalized = {}
+    flash_hashes = set()
+    passed = True
+    for label, command in (('FlashCpp', compiler_command), ('Clang', clang_command)):
+        obj = tmp / f'anonymous-class-static-member-{label}.obj'
+        result = subprocess.run([*command, '-std=c++20', '-c', fixture, '-o', obj], capture_output=True, text=True)
+        if result.returncode:
+            print(result.stdout + result.stderr)
+            return False
+        symbols = anonymous_data_symbols(nm, obj)
+        normalized[label] = sorted(ANONYMOUS_NAMESPACE_COMPONENT.sub('?A0xTU@', name) for name in symbols)
+        local_count = 0
+        for name, kind in symbols.items():
+            if '?A0x' not in name:
+                continue
+            local_count += 1
+            if not kind.islower():
+                print(f'{label}: anonymous class static data is not local: {kind} {name}')
+                passed = False
+            if label == 'FlashCpp':
+                flash_hashes.update(ANONYMOUS_NAMESPACE_HASH.findall(name))
+        if local_count != 11:
+            print(f'{label}: expected 11 anonymous class data symbols, got {local_count}')
+            passed = False
+    passed &= compare(normalized['Clang'], normalized['FlashCpp'], 'anonymous class static data (canonical COFF)')
+    other_fixture = anonymous_class_static_member_fixture(tmp, 'anonymous-class-static-member-other.cpp')
+    other_obj = tmp / 'anonymous-class-static-member-other.obj'
+    result = subprocess.run([*compiler_command, '-std=c++20', '-c', other_fixture, '-o', other_obj], capture_output=True, text=True)
+    if result.returncode:
+        print(result.stdout + result.stderr)
+        return False
+    other_hashes = set()
+    for name in anonymous_data_symbols(nm, other_obj):
+        other_hashes.update(ANONYMOUS_NAMESPACE_HASH.findall(name))
+    if len(flash_hashes) != 1 or len(other_hashes) != 1 or flash_hashes & other_hashes:
+        print(f'FlashCpp: translation-unit hashes must differ: {sorted(flash_hashes)} vs {sorted(other_hashes)}')
+        passed = False
+    return passed
+
+
 def check_template_template_data_canonical(command, nm, tmp):
     # A variable-template template-template argument publishes its canonical
     # TemplateDeclId and argument link; the MSVC data symbol must use the
@@ -439,6 +522,12 @@ def main():
         if 'callable' in stems:
             passed &= check_anonymous_nested_owner_compatibility([args.compiler.resolve(), '--log-level=1'], args.nm, Path(tmp))
         passed &= check_anonymous_data_canonical(
+            [args.compiler.resolve(), '--log-level=1'],
+            [args.clang, '--target=x86_64-pc-windows-msvc'],
+            args.nm,
+            Path(tmp),
+        )
+        passed &= check_anonymous_class_static_member_canonical(
             [args.compiler.resolve(), '--log-level=1'],
             [args.clang, '--target=x86_64-pc-windows-msvc'],
             args.nm,
