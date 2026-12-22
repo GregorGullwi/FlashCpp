@@ -10029,6 +10029,61 @@ int main() {
 		CHECK(builder.entity(result.entity_id).latest_decl_id == result.decl_id);
 	}
 
+	TEST_CASE("Itanium plain nested owner recovery rejects unpublished kinds and dead enclosing entities") {
+		FrontendContext context;
+		DeclarationBuilder& builder = context.declarationBuilder();
+		const DeclarationBuilder& readonly_builder = builder;
+		SymbolTable table;
+		const ScopeId global_scope = table.currentScopeId();
+		CHECK(NameMangling::tryGetPublishedEnclosingClassEntity(readonly_builder, EntityId{}) == EntityId{});
+		CHECK(NameMangling::tryGetPublishedEnclosingClassEntity(readonly_builder, EntityId{1}) == EntityId{});
+		const ClassDeclRequest outer {
+			.lexical_scope_id = global_scope,
+			.name = StringTable::getOrInternStringHandle("nested_owner_guard_outer"),
+			.is_definition = true,
+		};
+		const PublishResult outer_result = builder.publishClass(outer, table);
+		REQUIRE(outer_result.status == PublishStatus::Created);
+		CHECK(NameMangling::tryGetPublishedEnclosingClassEntity(readonly_builder, outer_result.entity_id) == EntityId{});
+		const ClassDeclRequest nested {
+			.lexical_scope_id = global_scope,
+			.name = StringTable::getOrInternStringHandle("nested_owner_guard_inner"),
+			.is_definition = true,
+			.owner_id = ownerIdFromClassEntity(outer_result.entity_id),
+		};
+		const PublishResult nested_result = builder.publishClass(nested, table);
+		REQUIRE(nested_result.status == PublishStatus::Created);
+		CHECK(NameMangling::tryGetPublishedEnclosingClassEntity(readonly_builder, nested_result.entity_id) == outer_result.entity_id);
+		const ClassDeclRequest variable {
+			.lexical_scope_id = global_scope,
+			.name = StringTable::getOrInternStringHandle("nested_owner_guard_variable"),
+			.is_definition = false,
+			.kind = DeclKind::Variable,
+			.owner_id = ownerIdFromClassEntity(outer_result.entity_id),
+		};
+		const PublishResult variable_result = builder.publishVariable(variable, table);
+		REQUIRE(variable_result.status == PublishStatus::Created);
+		CHECK(NameMangling::tryGetPublishedEnclosingClassEntity(readonly_builder, variable_result.entity_id) == EntityId{});
+		const ClassDeclRequest non_class_owner {
+			.lexical_scope_id = global_scope,
+			.name = StringTable::getOrInternStringHandle("nested_owner_guard_non_class_owner"),
+			.is_definition = false,
+			.owner_id = ownerIdFromClassEntity(variable_result.entity_id),
+		};
+		const PublishResult non_class_owner_result = builder.publishClass(non_class_owner, table);
+		REQUIRE(non_class_owner_result.status == PublishStatus::Created);
+		CHECK(NameMangling::tryGetPublishedEnclosingClassEntity(readonly_builder, non_class_owner_result.entity_id) == EntityId{});
+		const ClassDeclRequest dangling {
+			.lexical_scope_id = global_scope,
+			.name = StringTable::getOrInternStringHandle("nested_owner_guard_dangling"),
+			.is_definition = false,
+			.owner_id = ownerIdFromClassEntity(EntityId{builder.entityCount() + 2u}),
+		};
+		const PublishResult dangling_result = builder.publishClass(dangling, table);
+		REQUIRE(dangling_result.status == PublishStatus::Created);
+		CHECK(NameMangling::tryGetPublishedEnclosingClassEntity(readonly_builder, dangling_result.entity_id) == EntityId{});
+	}
+
 	TEST_CASE("DeclarationBuilder merges compatible class redeclaration into one EntityId") {
 		FrontendContext context;
 		DeclarationBuilder& builder = context.declarationBuilder();

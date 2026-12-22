@@ -3748,19 +3748,24 @@ inline void appendCanonicalItaniumTypeCodeImpl(OutputType& output, CanonicalType
 // EntityId owner chain. The EntityId selects the declaration; no flattened
 // spelling or AST address decides the owner. A namespace-owned or unpublished
 // record has no enclosing class entity.
-inline EntityId tryGetPublishedEnclosingClassEntity(EntityId entity) {
-	if (!entity) {
+inline EntityId tryGetPublishedEnclosingClassEntity(const DeclarationBuilder& declarations, EntityId entity) {
+	if (!entity || entity.value > declarations.entityCount()) {
 		return EntityId{};
 	}
-	DeclarationBuilder& declarations = requireFrontendContext().declarationBuilder();
-	if (entity.value > declarations.entityCount()) {
+	const EntityRecord& record = declarations.entity(entity);
+	if (record.kind != static_cast<uint8_t>(DeclKind::Class)) {
 		return EntityId{};
 	}
-	const OwnerId owner = declarations.entity(entity).owner_id;
+	const OwnerId owner = record.owner_id;
 	if (!isClassOwnedOwnerId(owner)) {
 		return EntityId{};
 	}
-	return classEntityFromOwnerId(owner);
+	const EntityId enclosing = classEntityFromOwnerId(owner);
+	if (!enclosing || enclosing.value > declarations.entityCount() ||
+		declarations.entity(enclosing).kind != static_cast<uint8_t>(DeclKind::Class)) {
+		return EntityId{};
+	}
+	return enclosing;
 }
 
 // Build the canonical owner chain from the outermost owner to `owner`. Every
@@ -3795,7 +3800,7 @@ inline bool tryBuildCanonicalItaniumOwnerChain(CanonicalTypeTable& table, TypeId
 		} else if (kind == CanonicalTypeKind::TemplateSpecialization) {
 			parent = resolvePublishedCanonicalOwner(table, table.templateSpecializationOwner(link));
 		} else if (kind == CanonicalTypeKind::Record) {
-			const EntityId enclosing = tryGetPublishedEnclosingClassEntity(table.recordEntity(link));
+			const EntityId enclosing = tryGetPublishedEnclosingClassEntity(requireFrontendContext().declarationBuilder(), table.recordEntity(link));
 			if (!enclosing) {
 				break;
 			}
