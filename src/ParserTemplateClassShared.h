@@ -97,10 +97,10 @@ inline DeletedSpecialClassification classifyDeletedSpecialConstructor(
 template <typename ParamContainer>
 inline DeletedConstructorFlags legacyPatternDeletedSpecialKind(const ParamContainer& parameters,
 	const TypeInfo* owner_info, std::string_view simple_name, std::string_view qualified_name) {
-	if (parameters.empty() || !parameters[0].is<DeclarationNode>() || computeMinRequiredArgs(parameters) != 1) {
+	if (parameters.empty() || !parameters[0].template is<DeclarationNode>() || computeMinRequiredArgs(parameters) != 1) {
 		return DeletedConstructorFlags::None;
 	}
-	const TypeSpecifierNode& type_spec = parameters[0].as<DeclarationNode>().type_specifier_node();
+	const TypeSpecifierNode& type_spec = parameters[0].template as<DeclarationNode>().type_specifier_node();
 	if (type_spec.pointer_depth() != 0 || type_spec.is_array()) {
 		return DeletedConstructorFlags::None;
 	}
