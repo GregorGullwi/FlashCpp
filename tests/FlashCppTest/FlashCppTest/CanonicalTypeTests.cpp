@@ -13879,6 +13879,22 @@ struct MsvcDataSymbolTestAccess {
 	static size_t templateScopeCount(const MsvcManglingCtx& context) {
 		return context.template_scopes_.size();
 	}
+
+	static void appendNamespacePathFromHandle(MsvcManglingCtx& context, NamespaceHandle namespace_handle, std::string_view anonymous_component) {
+		context.appendNamespacePathFromHandle(namespace_handle, anonymous_component);
+	}
+
+	static void appendSpecialSourceName(MsvcManglingCtx& context, std::string_view name) {
+		context.appendSpecialSourceName(name);
+	}
+
+	static void appendName(MsvcManglingCtx& context, std::string_view name) {
+		context.appendName(name);
+	}
+
+	static const std::vector<std::string>& nameBackReferences(const MsvcManglingCtx& context) {
+		return context.symbol_references_.names;
+	}
 };
 }
 
@@ -13901,6 +13917,33 @@ TEST_CASE("MSVC data symbol cleanup resets template scopes and output builder af
 		CHECK(builder.preview() == "?plain@@3HA");
 		builder.reset();
 	}
+}
+
+TEST_CASE("MSVC special source names are spelled out and excluded from back-references") {
+	FrontendContext context;
+	CanonicalTypeTable& table = context.canonicalTypes();
+	StringBuilder builder;
+	NameMangling::MsvcManglingCtx mangling(builder, table, true);
+	const NamespaceHandle named = gNamespaceRegistry.getOrCreateNamespace(NamespaceRegistry::GLOBAL_NAMESPACE, StringTable::getOrInternStringHandle("outer"));
+	const NamespaceHandle anonymous = gNamespaceRegistry.getOrCreateNamespace(named, StringHandle{});
+	const std::string_view source_name = "?A0x12345678";
+	const std::vector<std::string> expected_references{"outer"};
+	NameMangling::MsvcDataSymbolTestAccess::appendNamespacePathFromHandle(mangling, anonymous, source_name);
+	CHECK(builder.preview() == "?A0x12345678@outer@");
+	CHECK(NameMangling::MsvcDataSymbolTestAccess::nameBackReferences(mangling) == expected_references);
+	builder.reset();
+	// Repeated special source names stay spelled out while ordinary namespace
+	// components still use their back-reference slot.
+	NameMangling::MsvcDataSymbolTestAccess::appendNamespacePathFromHandle(mangling, anonymous, source_name);
+	CHECK(builder.preview() == "?A0x12345678@0");
+	CHECK(NameMangling::MsvcDataSymbolTestAccess::nameBackReferences(mangling) == expected_references);
+	builder.reset();
+	NameMangling::MsvcDataSymbolTestAccess::appendSpecialSourceName(mangling, source_name);
+	CHECK(builder.preview() == "?A0x12345678@");
+	CHECK(NameMangling::MsvcDataSymbolTestAccess::nameBackReferences(mangling) == expected_references);
+	builder.reset();
+	NameMangling::MsvcDataSymbolTestAccess::appendName(mangling, "outer");
+	CHECK(builder.preview() == "0");
 }
 
 TEST_CASE("MSVC variable-template data symbol resets its builder when canonical arguments fail") {
