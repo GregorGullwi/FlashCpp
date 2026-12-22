@@ -5417,15 +5417,7 @@ private:
 				appendNominal(pending, publishedNominalType(owner_type), false);
 				emitWorklist(pending);
 			} else {
-				const std::vector<std::string_view> namespace_path = buildNamespacePathFromHandle(owner_namespace);
-				const std::string_view anonymous_component = tryGetMsvcAnonymousNamespaceComponent(owner_namespace);
-				for (auto it = namespace_path.rbegin(); it != namespace_path.rend(); ++it) {
-					if (it->empty()) {
-						appendSpecialSourceName(anonymous_component);
-					} else {
-						appendName(*it);
-					}
-				}
+				appendNamespacePathFromHandle(owner_namespace, requiredMsvcAnonymousNamespaceComponent(owner_namespace));
 				output_ += '@';
 			}
 			output_ += static_cast<char>('0' + static_cast<int>(storage_kind));
@@ -6027,6 +6019,41 @@ private:
 		out().append(name).append('@');
 	}
 
+	std::string_view requiredMsvcAnonymousNamespaceComponent(NamespaceHandle namespace_handle) {
+		if (!hasAnonymousNamespaceComponent(namespace_handle)) {
+			return {};
+		}
+		const std::string_view component = tryGetMsvcAnonymousNamespaceComponent(namespace_handle);
+		if (component.empty()) {
+			throw InternalError("MSVC name mangling: missing translation-unit anonymous-namespace component");
+		}
+		return component;
+	}
+
+	void appendNamespacePathFromHandle(NamespaceHandle namespace_handle, std::string_view anonymous_component) {
+		const std::vector<std::string_view> namespace_path = buildNamespacePathFromHandle(namespace_handle);
+		for (auto it = namespace_path.rbegin(); it != namespace_path.rend(); ++it) {
+			if (it->empty()) {
+				appendSpecialSourceName(anonymous_component);
+			} else {
+				appendName(*it);
+			}
+		}
+	}
+
+	void appendRecordNameComponents(const TypeInfo& info, NamespaceHandle type_namespace, std::string_view anonymous_component) {
+		std::string_view qualified = getQualifiedTypeInfoName(info);
+		const std::string_view namespace_prefix = gNamespaceRegistry.getQualifiedName(type_namespace);
+		if (!namespace_prefix.empty() && qualified.starts_with(namespace_prefix)) {
+			qualified = qualified.substr(namespace_prefix.size());
+		}
+		while (qualified.starts_with("::")) {
+			qualified.remove_prefix(2);
+		}
+		appendQualifiedName(qualified);
+		appendNamespacePathFromHandle(type_namespace, anonymous_component);
+	}
+
 	void appendQualifiedName(std::string_view name) {
 		for (size_t separator = name.rfind("::"); separator != std::string_view::npos; separator = name.rfind("::")) {
 			appendName(name.substr(separator + 2));
@@ -6225,19 +6252,7 @@ private:
 					}
 				}
 				if (append_anonymous_namespace_type_components_ && hasAnonymousNamespaceComponent(type_namespace)) {
-					const std::string_view component = tryGetMsvcAnonymousNamespaceComponent(type_namespace);
-					if (component.empty()) {
-						throw InternalError("MSVC name mangling: missing translation-unit anonymous-namespace component");
-					}
-					appendName(info.name().view());
-					const std::vector<std::string_view> namespace_path = buildNamespacePathFromHandle(type_namespace);
-					for (auto it = namespace_path.rbegin(); it != namespace_path.rend(); ++it) {
-						if (it->empty()) {
-							appendSpecialSourceName(component);
-						} else {
-							appendName(*it);
-						}
-					}
+					appendRecordNameComponents(info, type_namespace, requiredMsvcAnonymousNamespaceComponent(type_namespace));
 				} else {
 					appendQualifiedName(getQualifiedTypeInfoName(info));
 				}
@@ -6452,9 +6467,14 @@ private:
 				break;
 			}
 			case Action::TemplateNamespace: {
-				const auto namespaces = buildNamespacePathFromHandle(templateNamespace(work.type));
-				for (auto it = namespaces.rbegin(); it != namespaces.rend(); ++it) {
-					appendName(*it);
+				const NamespaceHandle ns = templateNamespace(work.type);
+				if (append_anonymous_namespace_type_components_ && hasAnonymousNamespaceComponent(ns)) {
+					appendNamespacePathFromHandle(ns, requiredMsvcAnonymousNamespaceComponent(ns));
+				} else {
+					const auto namespaces = buildNamespacePathFromHandle(ns);
+					for (auto it = namespaces.rbegin(); it != namespaces.rend(); ++it) {
+						appendName(*it);
+					}
 				}
 				break;
 			}
@@ -6624,6 +6644,51 @@ inline NamespaceHandle tryGetVariableTemplateNamespaceHandle(TemplateDeclId prim
 	return owner.has_value() ? namespaceHandleFromOwnerId(*owner) : NamespaceHandle{};
 }
 
+inline bool isTranslationUnitLocalCanonicalOwner(CanonicalTypeTable& table, TypeId owner) {
+	for (size_t depth = 0; owner && depth < 128; ++depth) {
+		const CanonicalTypeKind kind = table.node(owner).kind;
+		if (kind == CanonicalTypeKind::TemplateSpecialization) {
+			const TypeId owner_link = table.templateSpecializationOwner(owner);
+			if (!owner_link) {
+				return hasAnonymousNamespaceComponent(tryGetCanonicalTemplatePrimaryComponents(table.templateSpecializationDecl(owner)).ns);
+			}
+			owner = resolvePublishedCanonicalOwner(table, owner_link);
+			continue;
+		}
+		if (kind == CanonicalTypeKind::NestedRecord) {
+			owner = resolvePublishedCanonicalOwner(table, table.nestedRecordOwner(owner));
+			continue;
+		}
+		break;
+	}
+	const TypeInfo* info = tryFindPublishedCanonicalClassTypeInfo(table, owner);
+	return info != nullptr && isTranslationUnitLocalClassOwner(*info);
+}
+
+inline bool isTranslationUnitLocalVariableTemplateOwner(const VariableDeclarationNode& variable) {
+	if (!variable.has_variable_template_identity()) {
+		return false;
+	}
+	const TemplateDeclId primary = variable.variable_template_primary();
+	const TypeId specialization = variable.variable_template_specialization();
+	if (primary && specialization) {
+		CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+		const TypeId owner = table.templateSpecializationOwner(specialization);
+		if (owner && isTranslationUnitLocalCanonicalOwner(table, owner)) {
+			return true;
+		}
+	}
+	if (!primary) {
+		return false;
+	}
+	const std::optional<OwnerId> owner = requireFrontendContext().templateDecls().primaryVariableTemplateOwner(primary);
+	if (owner.has_value() && isClassOwnedOwnerId(*owner)) {
+		const TypeInfo* info = tryFindTypeInfoByEntityId(classEntityFromOwnerId(*owner));
+		return info != nullptr && isTranslationUnitLocalClassOwner(*info);
+	}
+	return false;
+}
+
 inline std::optional<TypeId> tryImportCanonicalDataObjectType(CanonicalTypeTable& table, TypeId published_type, const TypeSpecifierNode* syntax) {
 	if (published_type) {
 		if (table.hasDependentTypeComponents(published_type)) {
@@ -6643,32 +6708,6 @@ inline std::optional<TypeId> tryImportCanonicalDataObjectType(CanonicalTypeTable
 	}
 	transaction.commit();
 	return imported.type;
-}
-
-inline bool canonicalOwnerUsesAnonymousNamespace(CanonicalTypeTable& table, TypeId owner) {
-	TypeId root = owner;
-	for (size_t depth = 0; root && depth < 128; ++depth) {
-		const CanonicalTypeKind kind = table.node(root).kind;
-		if (kind == CanonicalTypeKind::TemplateSpecialization) {
-			const TypeId owner_link = table.templateSpecializationOwner(root);
-			if (!owner_link) {
-				return hasAnonymousNamespaceComponent(tryGetCanonicalTemplatePrimaryComponents(table.templateSpecializationDecl(root)).ns);
-			}
-			root = resolvePublishedCanonicalOwner(table, owner_link);
-			continue;
-		}
-		if (kind == CanonicalTypeKind::NestedRecord) {
-			root = resolvePublishedCanonicalOwner(table, table.nestedRecordOwner(root));
-			continue;
-		}
-		break;
-	}
-	const TypeInfo* info = tryFindPublishedCanonicalClassTypeInfo(table, root);
-	if (info == nullptr) {
-		return true;
-	}
-	const NamespaceHandle ns = info->namespaceHandle().isValid() ? info->namespaceHandle() : info->sourceNamespace();
-	return hasAnonymousNamespaceComponent(ns);
 }
 
 inline MangledName tryGenerateCanonicalItaniumDataMemberSymbolName(CanonicalTypeTable& table, TypeId owner_type, StringHandle member_name,
@@ -6851,7 +6890,7 @@ inline MangledName tryGenerateCanonicalMsvcDataMemberSymbolName(CanonicalTypeTab
 		return {};
 	}
 	const std::optional<TypeId> owner_type = tryImportCanonicalDataOwner(table, owner);
-	if (!owner_type.has_value() || canonicalOwnerUsesAnonymousNamespace(table, *owner_type)) {
+	if (!owner_type.has_value()) {
 		return {};
 	}
 	const std::optional<TypeId> data_type = tryImportCanonicalDataObjectType(table, published_type, type_syntax);
@@ -6885,9 +6924,6 @@ inline MangledName tryGenerateCanonicalMsvcVariableTemplateSymbolName(CanonicalT
 	MsvcDataSymbolKind storage_kind = MsvcDataSymbolKind::Global;
 	NamespaceHandle namespace_handle{};
 	if (owner) {
-		if (canonicalOwnerUsesAnonymousNamespace(table, owner)) {
-			return {};
-		}
 		storage_kind = msvcDataSymbolKindForAccess(access);
 	} else {
 		namespace_handle = tryGetVariableTemplateNamespaceHandle(primary);

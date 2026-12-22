@@ -81,6 +81,12 @@ data_symbols() {
 	nm -g --defined-only "$1" | awk '$2 ~ /^[DdBbRrVv]$/ && ($3 ~ /^_Z/ || $3 ~ /^c_linkage_/ || $3 == "explicit_asm_data_symbol") {print $3}' | sort -u
 }
 
+# Anonymous-namespace class data has local (lowercase) ELF binding; include it
+# alongside the global corpus by checking name and binding separately.
+anonymous_class_data_symbols() {
+	nm --defined-only "$1" | awk '$2 ~ /^[DdBbRr]$/ && $3 ~ /12_GLOBAL__N_1/ {print $2, $3}' | sort -k2
+}
+
 cat > "$workdir/forward.cpp" <<'EOF'
 template <template <class> class TT>
 long long global_ttp_var = 29;
@@ -717,3 +723,58 @@ if ! diff -u "$workdir/forward-flash.txt" "$workdir/reversed-flash.txt"; then
 fi
 
 echo "Itanium data-symbol ABI corpus: $(wc -l < "$workdir/expected.sorted.txt") symbols match clang in both declaration orders"
+
+cat > "$workdir/anonymous_class.cpp" <<'EOF'
+namespace {
+struct Record {
+	long long wide;
+	short narrow;
+};
+struct Cell {
+	static int small;
+	static long long wide;
+	static Record payload;
+};
+int Cell::small = 1;
+long long Cell::wide = 2;
+Record Cell::payload = {3, 4};
+template <class T> struct Box {
+	static T value;
+};
+template <class T> T Box<T>::value = T{};
+template <class T> T var = T{};
+}
+namespace outer {
+namespace {
+struct Cell {
+	static constexpr short inside_named = 7;
+};
+}
+}
+const short* outer_address() { return &outer::Cell::inside_named; }
+int* cell_small_address() { return &Cell::small; }
+long long* cell_wide_address() { return &Cell::wide; }
+long long cell_payload_wide() { return Cell::payload.wide; }
+int* box_int_address() { return &Box<int>::value; }
+double* box_double_address() { return &Box<double>::value; }
+long long* var_address() { return &var<long long>; }
+EOF
+
+"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/anonymous_class.cpp" -o "$workdir/anonymous_class-flash.o" >/dev/null
+"$CXX" -std=c++20 -c "$workdir/anonymous_class.cpp" -o "$workdir/anonymous_class-clang.o"
+anonymous_class_data_symbols "$workdir/anonymous_class-clang.o" | awk '{print $2}' > "$workdir/anonymous-class-clang.txt"
+anonymous_class_data_symbols "$workdir/anonymous_class-flash.o" | awk '{print $2}' > "$workdir/anonymous-class-flash.txt"
+if ! diff -u "$workdir/anonymous-class-clang.txt" "$workdir/anonymous-class-flash.txt"; then
+	echo "FlashCpp anonymous-namespace class data symbols differ from clang" >&2
+	exit 1
+fi
+if [ "$(wc -l < "$workdir/anonymous-class-flash.txt")" -ne 7 ]; then
+	echo "expected 7 anonymous-namespace class data symbols" >&2
+	exit 1
+fi
+if anonymous_class_data_symbols "$workdir/anonymous_class-flash.o" | grep -q '^[A-Z]'; then
+	echo "FlashCpp anonymous-namespace class data is not local" >&2
+	exit 1
+fi
+
+echo "Itanium anonymous-namespace class data corpus: $(wc -l < "$workdir/anonymous-class-flash.txt") local symbols match clang"

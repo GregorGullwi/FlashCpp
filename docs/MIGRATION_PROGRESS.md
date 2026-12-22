@@ -433,6 +433,24 @@ compares decorated data names with Clang modulo the implementation-defined TU
 hash for each of those shapes, including a record and a pointer to a record in
 an unnamed namespace and a variable template instantiated with that record, and
 asserts local COFF binding and distinct hashes across translation units.
+Static data members of unnamed-namespace classes now use the same published
+`?A0x<tu-hash>` owner chain on COFF: plain and nested classes, class-template
+specializations, static member variable templates, class-owned variable-template
+arguments, unnamed namespaces inside named scopes, and same-named owners in
+distinct scopes. `tests/test_coff_anonymous_class_static_member_ret0.cpp` checks
+mixed native widths, a record payload, a nested class, a class template, a
+static member variable template and a named-namespace control with distinct
+storage; `tests/test_coff_anonymous_class_static_member_reversed_ret0.cpp`
+covers reversed accessor declaration/use order and same-named owners in separate
+named scopes. `tests/multi_tu/anonymous_class_static_member_ret0` links two
+translation units with identically named unnamed-namespace class static data,
+nested classes, class-template static members and static member variable
+templates, verifying each unit reads its own values. The COFF corpus check
+compares all decorated data names against Clang modulo the TU hash and asserts
+local binding and distinct hashes across translation units; the Itanium
+data-symbol corpus adds a byte-for-byte local-symbol comparison for unnamed-
+namespace plain/class-template static members, an unnamed-namespace variable
+template and a named-scope unnamed-namespace class static member.
 `tests/test_canonical_variable_template_template_arg_ret0.cpp` covers
 same-spelled wrapper templates in reversed declaration and use orders,
 global-versus-namespace unqualified selection, member variable templates and
@@ -531,7 +549,9 @@ plain and nested classes, `TemplateDeclId` for namespace-owned primaries and
 canonical arguments for specializations. Each anonymous namespace contributes
 `12_GLOBAL__N_1`, including inside named or anonymous namespaces. Functions,
 vtables, RTTI and data use local binding according to owner identity. Static
-data members take locality from their class and retain compatibility names.
+data members take locality from their class and encode canonical names for
+unnamed-namespace class owners; plain nested-class owners still retain
+compatibility names.
 COFF now honors `GlobalDataBinding` for data symbols, including unnamed-namespace
 data; callable, vtable and RTTI locality metadata is still ignored.
 
