@@ -878,10 +878,6 @@ Remaining gaps:
   and keeps source spelling only as a lookup key. A published canonical "not a special member"
   decision is never overridden. Sema's implicit-twin filter and the canonical schema use the real
   referent shape independently.
-- Canonical constructibility defers to the compatibility resolver when an argument is a reference to a
-  class-template specialization because strict canonical import does not recover its published entity.
-  `__is_constructible(D, const D&)` with a deleted noexcept copy and a viable template still reports
-  true.
 - Canonical record constructor schemas publish deleted copy/move/default declarations from their real
   signatures with reference kind, cv and the canonical referent as parameter TypeIds, so canonical
   constructibility sees the deleted same-type candidate. `--dump-sema-facts` prints the winner fact and

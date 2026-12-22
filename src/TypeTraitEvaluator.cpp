@@ -4312,14 +4312,33 @@ static std::optional<TypeTraitResult> tryEvaluateCanonicalRecordConstructibleFro
 	std::vector<CanonicalConstructorArgument> selection_arguments;
 	selection_arguments.reserve(arguments.size());
 	for (const TypeSpecifierNode& argument : arguments) {
-		const std::optional<TypeId> imported_argument = tryImportSupportedCanonical(table, argument);
-		if (!imported_argument.has_value()) {
+		const CanonicalTypeImport imported_argument = importCanonicalStructuralTraitOperand(table, argument);
+		if (imported_argument.status != CanonicalTypeImportStatus::Supported) {
 			return std::nullopt;
 		}
-		const ValueCategory value_category = table.node(*imported_argument).kind == CanonicalTypeKind::LValueReference
+		const ValueCategory value_category = table.node(imported_argument.type).kind == CanonicalTypeKind::LValueReference
 			? ValueCategory::LValue
 			: ValueCategory::PRValue;
-		selection_arguments.push_back(CanonicalConstructorArgument{*imported_argument, value_category, false, CanonicalDefaultException::Unknown});
+		selection_arguments.push_back(CanonicalConstructorArgument{imported_argument.type, value_category, false, CanonicalDefaultException::Unknown});
+	}
+	// [over.match.best]: a deleted non-template constructor beats any constructor
+	// template specialization on an equal identity conversion sequence, so a
+	// deleted copy or ordinary constructor makes the definition ill-formed even
+	// when canonical selection cannot rank Conditional template entries yet.
+	if (selection_arguments.size() == 1) {
+		const TypeId exact_argument = selection_arguments.front().type;
+		const size_t constructor_count = table.recordConstructorCount(imported.type);
+		for (size_t index = 0; index < constructor_count; ++index) {
+			const CanonicalRecordConstructor constructor = table.recordConstructorAt(imported.type, index);
+			if (constructor.status != CanonicalRecordConstructorStatus::Complete ||
+				!hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted) ||
+				constructor.parameter_count != 1 || constructor.minimum_parameter_count != 1) {
+				continue;
+			}
+			if (table.recordConstructorParameterAt(imported.type, index, 0) == exact_argument) {
+				return TypeTraitResult::success_false();
+			}
+		}
 	}
 	CanonicalConstructorSelectionPolicy policy =
 		CanonicalConstructorSelectionPolicy::AllowExplicit |
