@@ -1,0 +1,206 @@
+"""Guard canonical constructibility's deleted same-type candidate decision.
+
+Run from the repository root:
+
+    python tests/architecture/check_canonical_deleted_constructibility.py
+    python tests/architecture/check_canonical_deleted_constructibility.py --mutations
+
+The positive check pins the class-fallback argument import and the deleted
+exact-match decision in src/TypeTraitEvaluator.cpp. ``--mutations`` compiles
+each mutated translator into a scratch binary (only the unity shard containing
+TypeTraitEvaluator.cpp is rebuilt against the baseline objects) and requires
+the deleted-copy regression to reject it.
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+TARGET = "src/TypeTraitEvaluator.cpp"
+REGRESSION = "tests/test_canonical_constructible_deleted_copy_specialization_ret0.cpp"
+UNITY_SHARD = "src/UnitySupport.cpp"
+UNITY_HEADER = "src/CompilerIncludes.h"
+OBJ_DIR = "FlashCppMSVC/x64/Sharded"
+
+# (relative path, kind, needle): kind "has" requires the text, "absent" forbids it.
+INVARIANTS = (
+	(TARGET, "has", "\t\tconst CanonicalTypeImport imported_argument = importCanonicalStructuralTraitOperand(table, argument);"),
+	(TARGET, "has", "\t\tif (imported_argument.status != CanonicalTypeImportStatus::Supported) {"),
+	(TARGET, "has", "\t\tconst TypeId exact_argument = selection_arguments.front().type;"),
+	(TARGET, "has", "\t\t\t\t!hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted) ||"),
+	(TARGET, "has", "\t\t\tif (table.recordConstructorParameterAt(imported.type, index, 0) == exact_argument) {\n"
+		"\t\t\t\treturn TypeTraitResult::success_false();\n"
+		"\t\t\t}"),
+	(TARGET, "absent", "\tfor (const TypeSpecifierNode& argument : arguments) {\n"
+		"\t\tconst std::optional<TypeId> imported_argument = tryImportSupportedCanonical(table, argument);"),
+)
+
+# Each mutation must build cleanly and then fail the deleted-copy regression.
+MUTATIONS = (
+	(
+		"restore_strict_argument_importer",
+		"const CanonicalTypeImport imported_argument = importCanonicalStructuralTraitOperand(table, argument);",
+		"const CanonicalTypeImport imported_argument = importCanonicalType(table, argument);",
+	),
+	(
+		"bypass_deleted_exact_match",
+		"if (table.recordConstructorParameterAt(imported.type, index, 0) == exact_argument) {\n"
+		"\t\t\t\treturn TypeTraitResult::success_false();\n"
+		"\t\t\t}",
+		"if (table.recordConstructorParameterAt(imported.type, index, 0) == exact_argument) {\n"
+		"\t\t\t\tcontinue;\n"
+		"\t\t\t}",
+	),
+	(
+		"drop_deleted_flag_gate",
+		"\t\t\t\t!hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted) ||\n",
+		"",
+	),
+)
+
+
+def read_text(root: Path, relative: str) -> str:
+	return (root / relative).read_text(encoding="utf-8")
+
+
+def check_tree(root: Path) -> list[str]:
+	failures = []
+	for relative, kind, needle in INVARIANTS:
+		text = read_text(root, relative)
+		present = needle in text
+		if kind == "has" and not present:
+			failures.append(f"{relative}: missing {needle!r}")
+		if kind == "absent" and present:
+			failures.append(f"{relative}: forbidden {needle!r}")
+	return failures
+
+
+def msvc_environment():
+	if sys.platform != "win32":
+		raise RuntimeError("mutation build requires Windows MSVC")
+	program_files = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+	vswhere = Path(program_files) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+	if vswhere.exists():
+		found = subprocess.run(
+			[str(vswhere), "-latest", "-products", "*", "-find", r"VC\Auxiliary\Build\vcvars64.bat"],
+			capture_output=True, text=True, check=True).stdout.splitlines()
+		vcvars = Path(found[0].strip()) if found else None
+	else:
+		vcvars = None
+	if vcvars is None or not vcvars.exists():
+		vcvars = Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat")
+	if not vcvars.exists():
+		raise RuntimeError("vcvars64.bat not found")
+	listing = subprocess.run(["cmd", "/c", str(vcvars), "&&", "set"], capture_output=True, text=True, check=True).stdout
+	env = dict(os.environ)
+	for line in listing.splitlines():
+		if "=" in line:
+			key, value = line.split("=", 1)
+			env[key] = value
+	tools = Path(env["VCToolsInstallDir"]) / "bin" / "Hostx64" / "x64"
+	cl, link = tools / "cl.exe", tools / "link.exe"
+	if not cl.exists() or not link.exists():
+		raise RuntimeError("MSVC cl.exe/link.exe not found under " + str(tools))
+	return env, cl, link
+
+
+def link_baseline_objects(scratch: Path) -> list[str]:
+	baseline = ROOT / OBJ_DIR
+	objects = sorted(baseline.glob("*.obj"))
+	if not objects:
+		raise RuntimeError("baseline objects missing; run .\\build_flashcpp.bat first")
+	linked = []
+	for obj in objects:
+		if obj.name == "UnitySupport.obj":
+			continue
+		destination = scratch / obj.name
+		try:
+			os.link(obj, destination)
+		except OSError:
+			shutil.copy2(obj, destination)
+		linked.append(str(destination))
+	return linked
+
+
+def run_mutation(name: str, before: str, after: str, env, cl: Path, link: Path) -> str | None:
+	text = read_text(ROOT, TARGET)
+	if text.count(before) != 1:
+		return f"anchor count is {text.count(before)}"
+	with tempfile.TemporaryDirectory(prefix="flashcpp-deleted-ctor-") as scratch_name:
+		scratch = Path(scratch_name)
+		src = scratch / "src"
+		src.mkdir()
+		for relative in (UNITY_SHARD, UNITY_HEADER):
+			shutil.copyfile(ROOT / relative, src / Path(relative).name)
+		(src / Path(TARGET).name).write_text(text.replace(before, after), encoding="utf-8")
+		objects = link_baseline_objects(scratch)
+		unity_obj = scratch / "UnitySupport.obj"
+		compile_cmd = [
+			str(cl), "/c", f"/I{src}", f"/I{ROOT / 'src'}", f"/I{ROOT / 'external'}",
+			f"/I{ROOT / 'tests/external/doctest'}", "/Zi", "/nologo", "/W1", "/WX-",
+			"/diagnostics:column", "/MP", "/Od", "/D", "_CRT_SECURE_NO_WARNINGS",
+			"/D", "_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS", "/Gm-", "/EHsc", "/MD",
+			"/GS", "/fp:precise", "/Zc:wchar_t", "/Zc:forScope", "/Zc:inline",
+			"/std:c++20", f"/Fo{unity_obj}", f"/Fd{scratch / 'vc143.pdb'}",
+			"/external:W1", "/Gd", "/TP", "/FC", "/errorReport:queue", "/bigobj",
+			str(src / Path(UNITY_SHARD).name),
+		]
+		compiled = subprocess.run(compile_cmd, cwd=ROOT, env=env, capture_output=True, text=True)
+		if compiled.returncode != 0:
+			return "mutated compiler failed to build: " + compiled.stdout.strip()[-300:]
+		exe = scratch / "FlashCppMut.exe"
+		link_cmd = [
+			str(link), "/ERRORREPORT:QUEUE", f"/OUT:{exe}", "/NOLOGO",
+			"ws2_32.lib", "kernel32.lib", "user32.lib", "gdi32.lib", "winspool.lib",
+			"comdlg32.lib", "advapi32.lib", "shell32.lib", "ole32.lib", "oleaut32.lib",
+			"uuid.lib", "odbc32.lib", "odbccp32.lib",
+			"/DEBUG:FULL", f"/PDB:{scratch / 'FlashCppMut.pdb'}", "/STACK:33554432",
+			"/TLBID:1", "/DYNAMICBASE", "/NXCOMPAT", f"/IMPLIB:{scratch / 'FlashCppMut.lib'}",
+			"/MACHINE:X64", str(unity_obj),
+		] + objects
+		linked_exe = subprocess.run(link_cmd, cwd=ROOT, env=env, capture_output=True, text=True)
+		if linked_exe.returncode != 0:
+			return "mutated compiler failed to link: " + linked_exe.stdout.strip()[-300:]
+		regressed = subprocess.run(
+			[str(exe), "-o", str(scratch / "regression.obj"), str(ROOT / REGRESSION)],
+			cwd=ROOT, capture_output=True, text=True)
+		if regressed.returncode == 0:
+			return "regression accepted the mutation"
+		return None
+
+
+def run_mutations() -> int:
+	env, cl, link = msvc_environment()
+	failed = 0
+	for name, before, after in MUTATIONS:
+		reason = run_mutation(name, before, after, env, cl, link)
+		if reason is None:
+			print(f"OK   {name}: regression rejected the mutation")
+		else:
+			print(f"FAIL {name}: {reason}")
+			failed += 1
+	return failed
+
+
+def main() -> int:
+	parser = argparse.ArgumentParser(description=__doc__)
+	parser.add_argument("--mutations", action="store_true", help="verify that bypasses are rejected by the regression")
+	options = parser.parse_args()
+	failures = check_tree(ROOT)
+	for failure in failures:
+		print("FAIL", failure)
+	if failures:
+		return 1
+	print("OK   canonical deleted same-type constructibility ownership")
+	if options.mutations:
+		return run_mutations()
+	return 0
+
+
+if __name__ == "__main__":
+	sys.exit(main())

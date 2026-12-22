@@ -60,9 +60,28 @@ static_assert(!__is_constructible(NonConstDeletedCopy<short>, NonConstDeletedCop
 static_assert(!__is_nothrow_constructible(NonConstDeletedCopy<long long>, NonConstDeletedCopy<long long>&));
 static_assert(__is_constructible(NonConstDeletedCopy<short>, const NonConstDeletedCopy<short>&));
 
+// A deleted move is selected over the forwarding template on an rvalue of the
+// same specialization, while a defaulted const copy still accepts const lvalues.
+template<class T> struct DeletedNoexceptMove {
+	T value;
+	DeletedNoexceptMove() : value(0) {}
+	DeletedNoexceptMove(const DeletedNoexceptMove&) = default;
+	DeletedNoexceptMove(DeletedNoexceptMove&&) noexcept = delete;
+	template<class U> DeletedNoexceptMove(U&&) : value(0) {}
+};
+
+static_assert(!__is_constructible(DeletedNoexceptMove<short>, DeletedNoexceptMove<short>&&));
+static_assert(!__is_nothrow_constructible(DeletedNoexceptMove<short>, DeletedNoexceptMove<short>&&));
+static_assert(__is_constructible(DeletedNoexceptMove<short>, const DeletedNoexceptMove<short>&));
+
 // A defaulted move still accepts an rvalue of the specialization.
 static_assert(__is_constructible(DeletedNoexceptCopy<short>, DeletedNoexceptCopy<short>&&));
 static_assert(__is_nothrow_constructible(DeletedNoexceptCopy<short>, DeletedNoexceptCopy<short>&&));
+
+// A deleted const copy loses to the forwarding template on a non-const lvalue,
+// and a const reference to a different specialization is not a deleted-wins shape.
+static_assert(__is_constructible(DeletedNoexceptCopy<short>, DeletedNoexceptCopy<short>&));
+static_assert(__is_constructible(DeletedNoexceptCopy<short>, const DeletedNoexceptCopy<long long>&));
 
 // Without the deleted copy, the constructor template makes const-lvalue
 // construction well-formed. The template also accepts unrelated struct and
@@ -83,6 +102,9 @@ int main() {
 		(__is_constructible(DeletedNoexceptCopy<IncompletePayload<int>>, const DeletedNoexceptCopy<IncompletePayload<int>>&) ? 1 : 0) +
 		(__is_constructible(DeletedCopyFromSpecialization, const DeletedCopyFromSpecialization&) ? 1 : 0) +
 		(__is_constructible(NonConstDeletedCopy<short>, NonConstDeletedCopy<short>&) ? 1 : 0) +
+		(__is_constructible(DeletedNoexceptMove<short>, DeletedNoexceptMove<short>&&) ? 1 : 0) +
+		(__is_constructible(DeletedNoexceptCopy<short>, DeletedNoexceptCopy<short>&) ? 0 : 1) +
+		(__is_constructible(DeletedNoexceptCopy<short>, const DeletedNoexceptCopy<long long>&) ? 0 : 1) +
 		(__is_constructible(CopyControl<short>, const CopyControl<short>&) ? 0 : 1);
 	return failures;
 }
