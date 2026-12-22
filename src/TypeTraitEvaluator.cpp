@@ -4451,6 +4451,10 @@ static bool hasAuthoritativeDeletedReferenceBestMatch(CanonicalTypeTable& table,
 		}
 		const ConstructorDeclarationNode& constructor = member.function_decl.as<ConstructorDeclarationNode>();
 		if (!constructor.has_template_parameters()) {
+			if ((constructor.explicit_condition() || constructor.has_requires_clause()) &&
+				countMinRequiredArgs(constructor) <= 1 && !constructor.parameter_nodes().empty()) {
+				return false;  // deferred non-template condition cannot be ranked here
+			}
 			continue;
 		}
 		if (constructor.parameter_nodes().empty() || countMinRequiredArgs(constructor) > 1 ||
