@@ -1283,6 +1283,14 @@ void AstToIr::generateStaticMemberDeclarations() {
 					isTemplateOwnedOrDependentTypeName(static_member_owner_name) ||
 					gTemplateRegistry.lookupTemplate(static_member_owner_name).has_value();
 
+				// A pure declaration inside an uninstantiated template pattern
+				// (including a plain nested class of a class template) has no
+				// storage of its own; its instantiated definitions emit it.
+				if (!type_info->isTemplateInstantiation() && !type_info->hasInstantiationContext() && isTemplateOwnedOrDependentTypeName(static_member_owner_name) &&
+					!static_member.initializer.has_value() && !static_member.normalized_init.has_value()) {
+					continue;
+				}
+
 				bool unresolved_identifier_initializer = false;
 				// Skip static members with unsubstituted template parameters, identifiers, or sizeof...
 				// These are in pattern templates and should only generate code when instantiated

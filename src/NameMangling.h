@@ -3744,12 +3744,33 @@ inline void appendCanonicalItaniumTypeCodeImpl(OutputType& output, CanonicalType
 	}
 }
 
+// Resolve the published enclosing class of a plain record from its declaration
+// EntityId owner chain. The EntityId selects the declaration; no flattened
+// spelling or AST address decides the owner. A namespace-owned or unpublished
+// record has no enclosing class entity.
+inline EntityId tryGetPublishedEnclosingClassEntity(EntityId entity) {
+	if (!entity) {
+		return EntityId{};
+	}
+	DeclarationBuilder& declarations = requireFrontendContext().declarationBuilder();
+	if (entity.value > declarations.entityCount()) {
+		return EntityId{};
+	}
+	const OwnerId owner = declarations.entity(entity).owner_id;
+	if (!isClassOwnedOwnerId(owner)) {
+		return EntityId{};
+	}
+	return classEntityFromOwnerId(owner);
+}
+
 // Build the canonical owner chain from the outermost owner to `owner`. Every
 // component must have a published ABI name and the root must resolve to the
 // namespace the chain encoder will use, so a validated chain never aborts the
 // encoder. A chain may be a plain record, a nested record, a class-template
 // specialization, or any mix of those; the caller decides which shapes it
-// migrates.
+// migrates. Plain nested classes are linked through their published declaration
+// owner EntityIds rather than nested-record canonical rows, which are reserved
+// for template-specialization owners.
 inline bool tryBuildCanonicalItaniumOwnerChain(CanonicalTypeTable& table, TypeId owner, std::vector<TypeId>& chain) {
 	TypeId link = owner;
 	while (true) {
@@ -3773,6 +3794,12 @@ inline bool tryBuildCanonicalItaniumOwnerChain(CanonicalTypeTable& table, TypeId
 			}
 		} else if (kind == CanonicalTypeKind::TemplateSpecialization) {
 			parent = resolvePublishedCanonicalOwner(table, table.templateSpecializationOwner(link));
+		} else if (kind == CanonicalTypeKind::Record) {
+			const EntityId enclosing = tryGetPublishedEnclosingClassEntity(table.recordEntity(link));
+			if (!enclosing) {
+				break;
+			}
+			parent = resolvePublishedCanonicalOwner(table, table.record(enclosing));
 		}
 		if (!parent) {
 			break;
