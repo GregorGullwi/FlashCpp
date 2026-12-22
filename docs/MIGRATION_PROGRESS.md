@@ -457,6 +457,25 @@ across translation units; the Itanium
 data-symbol corpus adds a byte-for-byte local-symbol comparison for unnamed-
 namespace plain/class-template static members, an unnamed-namespace variable
 template and a named-scope unnamed-namespace class static member.
+Itanium static data members of plain nested classes in unnamed namespaces now
+encode the published declaration-owner EntityId chain as canonical `Record`
+components under the root owner's anonymous-namespace path, so `12_GLOBAL__N_1`
+appears once for each unnamed namespace along the path and never a compatibility
+`Outer::Inner::tag` spelling. Pure static-member declarations inside
+uninstantiated class-template patterns (including their plain nested classes)
+no longer allocate placeholder storage; instantiated definitions emit the
+canonical symbol. `tests/test_itanium_anonymous_nested_class_static_member_ret0.cpp`
+covers mixed native widths, a record payload, multiple nesting levels, nested
+and named-scope unnamed namespaces, a class-template owner and a named-namespace
+control with distinct storage.
+`tests/test_itanium_anonymous_nested_class_static_member_reversed_ret0.cpp`
+covers reversed accessor declaration/definition/use order and same-spelled
+owners in distinct scopes. `tests/multi_tu/itanium_anonymous_nested_class_static_member_ret0`
+links two translation units with identically spelled unnamed-namespace nested
+class data and distinct values. The Itanium data-symbol corpus pins nine
+byte-for-byte local symbols against Clang in both declaration orders, covering
+plain nested classes, nested unnamed namespaces, named-scope unnamed namespaces,
+same-named owners in different named scopes and class-template owners.
 `tests/test_canonical_variable_template_template_arg_ret0.cpp` covers
 same-spelled wrapper templates in reversed declaration and use orders,
 global-versus-namespace unqualified selection, member variable templates and
@@ -556,8 +575,8 @@ canonical arguments for specializations. Each anonymous namespace contributes
 `12_GLOBAL__N_1`, including inside named or anonymous namespaces. Functions,
 vtables, RTTI and data use local binding according to owner identity. Static
 data members take locality from their class and encode canonical names for
-unnamed-namespace class owners; plain nested-class owners still retain
-compatibility names.
+unnamed-namespace class owners, including plain nested-class owners linked
+through their published declaration-owner EntityIds.
 COFF now honors `GlobalDataBinding` for data symbols, including unnamed-namespace
 data; callable, vtable and RTTI locality metadata is still ignored.
 

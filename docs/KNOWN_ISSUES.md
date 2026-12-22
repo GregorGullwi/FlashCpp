@@ -1660,7 +1660,14 @@ still collide through the legacy type registry, omitting one namespace's
 symbol and aliasing runtime storage, and a static data member template
 specialization whose address is first taken before its out-of-line definition
 keeps zero-initialized storage. Non-constexpr namespace variable templates are
-lowered into read-only storage, so writing to one faults at runtime. These are
+lowered into read-only storage, so writing to one faults at runtime. Qualified
+value or address lookup of a nested class's `static constexpr` member inside a
+named-scope unnamed namespace can resolve to a same-spelled static member from
+a global unnamed namespace instead, and short-typed constexpr static members
+can trigger a missed `int -> short` return conversion when odr-used through a
+const reference. Out-of-line initializers for static data members of plain
+nested classes inside class templates are dropped, leaving canonical symbols
+zero-initialized with local ELF/COFF binding. These are
 storage/name-resolution issues outside mangling.
 
 ## Remaining Boundary 3B mangling paths
@@ -1678,10 +1685,7 @@ Gate 1 remains open on these active gaps:
   cannot distinguish the nested template-id from a comparison chain; a
   qualified owner spelling encodes canonically. Currently unsupported
   instantiated member-template argument syntax fails closed during parsing
-  instead of publishing a synthetic or reversed name. Itanium static data
-  members of plain nested classes in unnamed namespaces still keep
-  compatibility spellings because canonical nested-record import requires a
-  specialization or nested-record owner.
+  instead of publishing a synthetic or reversed name.
 - Legacy compatibility names for template instantiations hash numeric
   `StringHandle` values through `OrderedTemplateInstantiationIdentity::hash`,
   so interning an unrelated string changes the published `$hash` spelling.

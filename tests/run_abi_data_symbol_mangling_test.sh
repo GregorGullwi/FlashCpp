@@ -778,3 +778,200 @@ if anonymous_class_data_symbols "$workdir/anonymous_class-flash.o" | grep -q '^[
 fi
 
 echo "Itanium anonymous-namespace class data corpus: $(wc -l < "$workdir/anonymous-class-flash.txt") local symbols match clang"
+
+cat > "$workdir/expected-anonymous-nested.txt" <<'EOF'
+_ZN12_GLOBAL__N_112_GLOBAL__N_19InnerAnon5Inner3tagE
+_ZN12_GLOBAL__N_14WrapIxE5Inner3tagE
+_ZN12_GLOBAL__N_16Nested5Inner3tagE
+_ZN12_GLOBAL__N_16Nested5Inner4Leaf8leaf_tagE
+_ZN12_GLOBAL__N_16Nested5Inner4wideE
+_ZN12_GLOBAL__N_16Nested7payloadE
+_ZN4beta12_GLOBAL__N_14Cell5Inner3tagE
+_ZN5alpha12_GLOBAL__N_14Cell5Inner3tagE
+_ZN5outer12_GLOBAL__N_116NamedScopeNested5Inner3tagE
+EOF
+
+anonymous_nested_data_symbols() {
+	nm --defined-only "$1" | awk '$2 ~ /^[DdBbRr]$/ && $3 ~ /12_GLOBAL__N_1/ {print $2, $3}' | sort -k2
+}
+
+cat > "$workdir/anonymous_nested_forward.cpp" <<'EOF'
+namespace {
+struct Record {
+	long long wide;
+	short narrow;
+};
+struct Nested {
+	static Record payload;
+	struct Inner {
+		static int tag;
+		static long long wide;
+		struct Leaf {
+			static short leaf_tag;
+		};
+	};
+};
+Record Nested::payload = {3, 4};
+int Nested::Inner::tag = 5;
+long long Nested::Inner::wide = 6;
+short Nested::Inner::Leaf::leaf_tag = 7;
+namespace {
+struct InnerAnon {
+	struct Inner {
+		static long long tag;
+	};
+};
+long long InnerAnon::Inner::tag = 8;
+}
+template <class T>
+struct Wrap {
+	struct Inner {
+		static int tag;
+	};
+};
+template <class T>
+int Wrap<T>::Inner::tag = 9;
+}
+namespace outer {
+namespace {
+struct NamedScopeNested {
+	struct Inner {
+		static constexpr int tag = 10;
+	};
+};
+}
+}
+namespace alpha {
+namespace {
+struct Cell {
+	struct Inner {
+		static constexpr int tag = 11;
+	};
+};
+}
+}
+namespace beta {
+namespace {
+struct Cell {
+	struct Inner {
+		static constexpr int tag = 12;
+	};
+};
+}
+}
+int* nested_tag_address() { return &Nested::Inner::tag; }
+long long* nested_wide_address() { return &Nested::Inner::wide; }
+short* nested_leaf_address() { return &Nested::Inner::Leaf::leaf_tag; }
+long long nested_payload_wide() { return Nested::payload.wide; }
+long long* inner_anon_address() { return &InnerAnon::Inner::tag; }
+int* wrap_nested_address() { return &Wrap<long long>::Inner::tag; }
+int outer_nested_use() { const int& r = outer::NamedScopeNested::Inner::tag; return r; }
+int alpha_nested_use() { const int& r = alpha::Cell::Inner::tag; return r; }
+int beta_nested_use() { const int& r = beta::Cell::Inner::tag; return r; }
+EOF
+
+cat > "$workdir/anonymous_nested_reversed.cpp" <<'EOF'
+int* nested_tag_address();
+long long* nested_wide_address();
+short* nested_leaf_address();
+long long nested_payload_wide();
+long long* inner_anon_address();
+int* wrap_nested_address();
+int outer_nested_use();
+int alpha_nested_use();
+int beta_nested_use();
+namespace beta {
+namespace {
+struct Cell {
+	struct Inner {
+		static constexpr int tag = 12;
+	};
+};
+}
+}
+namespace alpha {
+namespace {
+struct Cell {
+	struct Inner {
+		static constexpr int tag = 11;
+	};
+};
+}
+}
+namespace outer {
+namespace {
+struct NamedScopeNested {
+	struct Inner {
+		static constexpr int tag = 10;
+	};
+};
+}
+}
+namespace {
+template <class T>
+struct Wrap {
+	struct Inner {
+		static int tag;
+	};
+};
+template <class T>
+int Wrap<T>::Inner::tag = 9;
+namespace {
+struct InnerAnon {
+	struct Inner {
+		static long long tag;
+	};
+};
+long long InnerAnon::Inner::tag = 8;
+}
+struct Record {
+	long long wide;
+	short narrow;
+};
+struct Nested {
+	struct Inner {
+		struct Leaf {
+			static short leaf_tag;
+		};
+		static long long wide;
+		static int tag;
+	};
+	static Record payload;
+};
+short Nested::Inner::Leaf::leaf_tag = 7;
+long long Nested::Inner::wide = 6;
+int Nested::Inner::tag = 5;
+Record Nested::payload = {3, 4};
+}
+int beta_nested_use() { const int& r = beta::Cell::Inner::tag; return r; }
+int alpha_nested_use() { const int& r = alpha::Cell::Inner::tag; return r; }
+int outer_nested_use() { const int& r = outer::NamedScopeNested::Inner::tag; return r; }
+int* wrap_nested_address() { return &Wrap<long long>::Inner::tag; }
+long long* inner_anon_address() { return &InnerAnon::Inner::tag; }
+long long nested_payload_wide() { return Nested::payload.wide; }
+short* nested_leaf_address() { return &Nested::Inner::Leaf::leaf_tag; }
+long long* nested_wide_address() { return &Nested::Inner::wide; }
+int* nested_tag_address() { return &Nested::Inner::tag; }
+EOF
+
+sort -u "$workdir/expected-anonymous-nested.txt" > "$workdir/expected-anonymous-nested.sorted.txt"
+for variant in forward reversed; do
+	"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/anonymous_nested_$variant.cpp" -o "$workdir/anonymous_nested_${variant}-flash.o" >/dev/null
+	"$CXX" --target=x86_64-unknown-linux-gnu -std=c++20 -c "$workdir/anonymous_nested_$variant.cpp" -o "$workdir/anonymous_nested_${variant}-clang.o"
+	anonymous_nested_data_symbols "$workdir/anonymous_nested_${variant}-clang.o" | awk '{print $2}' > "$workdir/anonymous-nested-clang-$variant.txt"
+	anonymous_nested_data_symbols "$workdir/anonymous_nested_${variant}-flash.o" | awk '{print $2}' > "$workdir/anonymous-nested-flash-$variant.txt"
+	if ! diff -u "$workdir/expected-anonymous-nested.sorted.txt" "$workdir/anonymous-nested-clang-$variant.txt"; then
+		echo "clang output drifted from the recorded anonymous nested data-symbol corpus ($variant)" >&2
+		exit 1
+	fi
+	if ! diff -u "$workdir/expected-anonymous-nested.sorted.txt" "$workdir/anonymous-nested-flash-$variant.txt"; then
+		echo "FlashCpp anonymous nested data symbols differ from clang byte-for-byte ($variant)" >&2
+		exit 1
+	fi
+	if anonymous_nested_data_symbols "$workdir/anonymous_nested_${variant}-flash.o" | grep -q '^[A-Z]'; then
+		echo "FlashCpp anonymous nested class data is not local ($variant)" >&2
+		exit 1
+	fi
+done
+
+echo "Itanium anonymous-nested class data corpus: $(wc -l < "$workdir/expected-anonymous-nested.sorted.txt") local symbols match clang in both declaration orders"
