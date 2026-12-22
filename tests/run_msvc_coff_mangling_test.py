@@ -356,6 +356,26 @@ def anonymous_class_static_member_fixture(tmp, name):
     return fixture
 
 
+# Normalized byte-for-byte COFF data names for the anonymous class static member
+# fixture above. Pinning the spelling here ensures the ABI check fails on
+# compatibility names such as 'Cell::small' or '$hash' recovery, not only on
+# drift between FlashCpp and Clang.
+ANONYMOUS_CLASS_DATA_SYMBOLS = [
+    '??$slot@_J@?$Holder@H@?A0xTU@@2_JB',
+    '??$var@_J@?A0xTU@@3_JA',
+    '?inside_named@Cell@?A0xTU@outer@@2FB',
+    '?payload@Cell@?A0xTU@@2URecord@?A0xTU@@A',
+    '?small@Cell@?A0xTU@@2HA',
+    '?small@Cell@?A0xTU@alpha@@2HB',
+    '?small@Cell@?A0xTU@beta@@2FB',
+    '?small@Cell@named_control@@2HA',
+    '?tag@Inner@Nested@?A0xTU@@2FA',
+    '?value@?$Box@H@?A0xTU@@2HA',
+    '?value@?$Box@N@?A0xTU@@2NA',
+    '?wide@Cell@?A0xTU@@2_JA',
+]
+
+
 def check_anonymous_class_static_member_canonical(compiler_command, clang_command, nm, tmp):
     # Static data members of classes in unnamed namespaces must spell the same
     # owner chain as Clang/MSVC with the published ?A0x<tu-hash> component, and
@@ -372,6 +392,7 @@ def check_anonymous_class_static_member_canonical(compiler_command, clang_comman
             return False
         symbols = anonymous_data_symbols(nm, obj)
         normalized[label] = sorted(ANONYMOUS_NAMESPACE_COMPONENT.sub('?A0xTU@', name) for name in symbols)
+        passed &= compare(ANONYMOUS_CLASS_DATA_SYMBOLS, normalized[label], f'anonymous class static data ({label})')
         local_count = 0
         for name, kind in symbols.items():
             if '?A0x' not in name:
