@@ -5,11 +5,12 @@ Run from the repository root:
     python tests/architecture/check_canonical_deleted_constructibility.py
     python tests/architecture/check_canonical_deleted_constructibility.py --mutations
 
-The positive check pins the authoritative deleted best-match rule and the
-class-fallback deferral in src/TypeTraitEvaluator.cpp. ``--mutations`` compiles
-each mutated translator into a scratch binary (only the unity shard containing
-TypeTraitEvaluator.cpp is rebuilt against the baseline objects) and requires
-the relevant regressions to reject it.
+The positive check pins the authoritative deleted best-match rules (exact
+identity and own-type reference binding) and the class-fallback deferral in
+src/TypeTraitEvaluator.cpp. ``--mutations`` compiles each mutated translator
+into a scratch binary (only the unity shard containing TypeTraitEvaluator.cpp
+is rebuilt against the baseline objects) and requires the relevant regressions
+to reject it.
 """
 
 import argparse
@@ -36,9 +37,34 @@ INVARIANTS = (
 		"\t\t}\n"
 		"\t\tdeleted_best_match = true;"),
 	(TARGET, "has", "\treturn deleted_best_match;"),
+	(TARGET, "has", "static CanonicalOwnReferenceBinding canonicalOwnReferenceBinding(CanonicalTypeTable& table, TypeId parameter, TypeId target,\n"
+		"\tbool argument_is_lvalue, CVQualifier argument_cv)"),
+	(TARGET, "has", "\tif ((argument_cv_bits & ~cv_bits) != 0) {"),
+	(TARGET, "has", "\t} else if (!argument_is_lvalue && cv_bits != static_cast<uint8_t>(CVQualifier::Const)) {"),
+	(TARGET, "has", "static bool canonicalOwnReferenceBindingBetter(CanonicalOwnReferenceBinding lhs, CanonicalOwnReferenceBinding rhs, bool argument_is_lvalue) {"),
+	(TARGET, "has", "\tif (!argument_is_lvalue && lhs.rvalue_reference != rhs.rvalue_reference) {\n"
+		"\t\treturn lhs.rvalue_reference;\n"
+		"\t}"),
+	(TARGET, "has", "static bool hasAuthoritativeDeletedReferenceBestMatch(CanonicalTypeTable& table, const TypeSpecifierNode& target_syntax,\n"
+		"\tTypeId target, TypeId argument, TypeId exact_argument)"),
+	(TARGET, "has", "\t\tif (parameter == exact_argument) {\n"
+		"\t\t\tcontinue;  // exact identity belongs to hasAuthoritativeDeletedBestMatch\n"
+		"\t\t}"),
+	(TARGET, "has", "\tconst auto [argument_object, argument_cv] = stripCanonicalTopCv(table, canonicalTypeWithoutReference(table, argument));\n"
+		"\tif (argument_object != target) {"),
+	(TARGET, "has", "\t\tif (binding.viable && !canonicalOwnReferenceBindingBetter(deleted_binding, binding, argument_is_lvalue)) {\n"
+		"\t\t\treturn false;  // non-deleted constructor binds at least as well\n"
+		"\t\t}"),
+	(TARGET, "has", "\t\tif (binding.viable && canonicalOwnReferenceBindingBetter(binding, deleted_binding, argument_is_lvalue)) {\n"
+		"\t\t\treturn false;  // constructor template has a strictly better reference binding\n"
+		"\t\t}"),
+	(TARGET, "has", "\tif (!targetStructInfoMatchesCanonical(table, target_syntax, struct_info, target)) {"),
 	(TARGET, "has", "\t\tCanonicalTypeImport imported_argument = importCanonicalType(table, argument);"),
 	(TARGET, "has", "\t\t\timported_argument = importCanonicalStructuralTraitOperand(table, argument);"),
-	(TARGET, "has", "\tif (selection_arguments.size() == 1 && hasAuthoritativeDeletedBestMatch(table, imported.type, selection_arguments.front().type)) {\n"
+	(TARGET, "has", "\tif (selection_arguments.size() == 1 &&\n"
+		"\t\t(hasAuthoritativeDeletedBestMatch(table, imported.type, selection_arguments.front().type) ||\n"
+		"\t\t\thasAuthoritativeDeletedReferenceBestMatch(table, target, imported.type, selection_arguments.front().type,\n"
+		"\t\t\t\tselection_arguments.front().type))) {\n"
 		"\t\treturn TypeTraitResult::success_false();\n"
 		"\t}"),
 	(TARGET, "has", "\tif (uses_class_fallback_argument) {\n"
@@ -80,6 +106,44 @@ MUTATIONS = (
 		"\tif (uses_class_fallback_argument) {\n"
 		"\t}",
 		("tests/implicit_copy_ctor_cv_deep_ret0.cpp", "tests/test_member_partial_shared_pattern_deleted_ctor_ret0.cpp"),
+	),
+	(
+		"bypass_non_deleted_binding_veto",
+		"\t\tif (binding.viable && !canonicalOwnReferenceBindingBetter(deleted_binding, binding, argument_is_lvalue)) {\n"
+		"\t\t\treturn false;  // non-deleted constructor binds at least as well\n"
+		"\t\t}",
+		"\t\tif (false) {\n"
+		"\t\t\treturn false;  // non-deleted constructor binds at least as well\n"
+		"\t\t}",
+		("tests/test_canonical_constructible_deleted_const_ref_ret0.cpp",),
+	),
+	(
+		"bypass_constructor_template_binding_veto",
+		"\t\tif (binding.viable && canonicalOwnReferenceBindingBetter(binding, deleted_binding, argument_is_lvalue)) {\n"
+		"\t\t\treturn false;  // constructor template has a strictly better reference binding\n"
+		"\t\t}",
+		"\t\tif (false) {\n"
+		"\t\t\treturn false;  // constructor template has a strictly better reference binding\n"
+		"\t\t}",
+		("tests/test_canonical_constructible_deleted_const_ref_ret0.cpp",),
+	),
+	(
+		"drop_reference_owner_check",
+		"\tconst auto [argument_object, argument_cv] = stripCanonicalTopCv(table, canonicalTypeWithoutReference(table, argument));\n"
+		"\tif (argument_object != target) {",
+		"\tconst auto [argument_object, argument_cv] = stripCanonicalTopCv(table, canonicalTypeWithoutReference(table, argument));\n"
+		"\tif (false) {",
+		("tests/test_canonical_constructible_deleted_copy_specialization_ret0.cpp",),
+	),
+	(
+		"ignore_reference_cv_viability",
+		"\tif ((argument_cv_bits & ~cv_bits) != 0) {\n"
+		"\t\treturn {false, false, 0};  // the reference must preserve the source's cv\n"
+		"\t}",
+		"\tif (false) {\n"
+		"\t\treturn {false, false, 0};  // the reference must preserve the source's cv\n"
+		"\t}",
+		("tests/test_canonical_constructible_deleted_copy_specialization_ret0.cpp",),
 	),
 )
 

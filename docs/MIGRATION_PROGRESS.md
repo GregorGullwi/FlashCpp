@@ -990,11 +990,17 @@ These seed adjacent slices; the authoritative inventory is
   specialization argument only to establish an authoritative deleted best match:
   a deleted one-parameter non-template constructor whose canonical parameter
   TypeId equals the argument on the schema's own owner type, with no equal
-  non-deleted parameter shape. That is a sufficient deleted-wins condition under
-  [over.match.best] before Conditional constructor-template entries defer; all
-  other class-fallback shapes defer to the compatibility resolver because
-  pattern-keyed schemas are not authoritative there. General constructor-template
-  ranking still depends on Boundary 6 declaration identity. Sema suppresses an implicit twin
+  non-deleted parameter shape, or a deleted own-type reference constructor that
+  binds the argument directly (`const D&` or `D&&`), provided no non-deleted
+  constructor binds at least as well under [over.ics.rank] and no constructor
+  template deduces a strictly better reference binding. Constructor-template
+  parameter shapes are checked structurally through transaction-local canonical
+  substitution from the authoritative owner's AST; any shape that cannot be
+  proven decisive defers to the compatibility resolver because pattern-keyed
+  schemas are not authoritative there. That is a sufficient deleted-wins
+  condition under [over.match.best]/2.4 before Conditional constructor-template
+  entries defer. General constructor-template ranking still depends on Boundary 6
+  declaration identity. Sema suppresses an implicit twin
   only when a deleted declaration has the same referent shape, and
   constructor-call, initializer-list,
   and codegen selections consume the selected declaration's published facts with
