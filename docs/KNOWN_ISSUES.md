@@ -884,6 +884,15 @@ Remaining gaps:
   candidate ranks recomputed from the current AST for a limited set (own-type reference constructors
   currently in `member_functions` and `deleted_constructors`); the ranks are not stored, and
   inherited/base candidates and template provenance are not shown.
+- Deleted same-type best matches needing reference binding from a prvalue or rvalue argument are still
+  missed when a constructor template competes: for
+  `struct F2 { F2(const F2&) = delete; template<class U> F2(const U&) {} };`, [over.match.best]
+  selects the deleted `const F2&` copy, so clang-cl reports `__is_constructible(F2, F2)` and
+  `__is_constructible(F2, F2&&)` false while FlashCpp reports true (same for `F<int>`). Canonical
+  selection skips `Deleted` entries and defers on `Conditional` constructor templates
+  (`src/CanonicalConstructorSelection.h:808,811-815,980`), and the exact-identity deleted guard does
+  not cover prvalue/rvalue binding to `const D&`; full ranking depends on Boundary 6 declaration
+  identity.
 
 Remaining identity and signature work is recorded in [migration progress](MIGRATION_PROGRESS.md).
 

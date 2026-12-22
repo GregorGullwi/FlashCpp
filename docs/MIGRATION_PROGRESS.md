@@ -987,11 +987,13 @@ These seed adjacent slices; the authoritative inventory is
   canonical TypeId, so alias and qualified spellings no longer leave it unset;
   owners without a published canonical identity fail closed. Canonical
   constructibility imports class-template specialization arguments through the
-  structural class-fallback path used for the target and rejects a deleted
-  same-type candidate whose canonical parameter TypeId is an exact identity
-  match, before Conditional constructor-template entries defer selection to the
-  compatibility resolver; ranking general constructor-template candidates still
-  depends on Boundary 6 declaration identity. Sema suppresses an implicit twin
+  structural class-fallback path used for the target and answers false for a
+  deleted one-parameter non-template constructor whose canonical parameter
+  TypeId equals the argument, a sufficient deleted-wins condition under
+  [over.match.best] before Conditional constructor-template entries defer
+  selection to the compatibility resolver. Other deleted best-match shapes still
+  defer, and ranking general constructor-template candidates depends on
+  Boundary 6 declaration identity. Sema suppresses an implicit twin
   only when a deleted declaration has the same referent shape, and
   constructor-call, initializer-list,
   and codegen selections consume the selected declaration's published facts with
