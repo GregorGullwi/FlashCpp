@@ -3,9 +3,11 @@
 // keep one translation-unit-local storage identity. Mixed native widths, a
 // record payload, multiple nesting levels, named-scope and nested unnamed
 // namespaces, a class-template owner, and a named-namespace control cover the
-// declaration, definition, and address-use paths. On ELF, __asm__-named extern
-// aliases pin the canonical symbol spellings at link time so compatibility
-// names fail the source regression too.
+// declaration, definition, and address-use paths. Under FlashCpp's ELF frontend
+// only, __asm__-named extern aliases pin the canonical symbol spellings at link
+// time so compatibility names fail the source regression too; native clang/GCC
+// omit those aliases because STB_LOCAL unnamed-namespace data cannot satisfy an
+// external alias.
 int* nested_tag_address();
 long long* nested_wide_address();
 short* deep_leaf_address();
@@ -13,9 +15,9 @@ const long long* nested_anon_address();
 int* template_nested_tag_address();
 int* control_address();
 
-#if defined(__ELF__)
-// ELF symbol-level non-vacuity: each canonical Itanium symbol must resolve to
-// the declaration's storage. Pre-fix compatibility spellings such as
+#if defined(__ELF__) && defined(__FLASHCPP__)
+// FlashCpp-ELF symbol-level non-vacuity: each canonical Itanium symbol must
+// resolve to the declaration's storage. Pre-fix compatibility spellings such as
 // `Nested::Inner::tag` leave these externs undefined at link time, so the
 // regression fails on the old mangler rather than passing only at runtime.
 extern int nested_inner_tag_symbol __asm__("_ZN12_GLOBAL__N_16Nested5Inner3tagE");
@@ -131,7 +133,7 @@ int main() {
 	if (Nested::Inner::tag != 12 || Wrap<long long>::Inner::tag != 56 || *control_address() != 99) {
 		return 6;
 	}
-#if defined(__ELF__)
+#if defined(__ELF__) && defined(__FLASHCPP__)
 	if (&nested_inner_tag_symbol != &Nested::Inner::tag ||
 		&nested_inner_wide_symbol != &Nested::Inner::wide ||
 		&nested_leaf_tag_symbol != &Nested::Inner::Leaf::leaf_tag ||
