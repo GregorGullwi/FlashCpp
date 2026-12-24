@@ -991,16 +991,18 @@ These seed adjacent slices; the authoritative inventory is
   a deleted one-parameter non-template constructor whose canonical parameter
   TypeId equals the argument on the schema's own owner type, with no equal
   non-deleted parameter shape, or a deleted cv-compatible own-type reference
-  constructor (`D&`, `const D&`, `const volatile D&`, `D&&`, `const D&&`) that
-  binds the argument directly, provided no non-deleted constructor binds at
-  least as well under [over.ics.rank] and no constructor template deduces a
-  strictly better reference binding. Constructor-template
-  parameter shapes are checked structurally through transaction-local canonical
-  substitution from the authoritative owner's AST; any shape that cannot be
-  proven decisive defers to the compatibility resolver because pattern-keyed
-  schemas are not authoritative there. That is a sufficient deleted-wins
-  condition under [over.match.best]/2.4 before Conditional constructor-template
-  entries defer. General constructor-template ranking still depends on Boundary 6
+  constructor whose parameter cv is no more qualified than the argument cv and
+  which binds the argument directly (an rvalue binds to an lvalue reference only
+  when const non-volatile, covering `D&`, `const D&`, `volatile D&`,
+  `const volatile D&`, `D&&`, `const D&&`, `volatile D&&`, `const volatile D&&`),
+  provided no non-deleted constructor binds at least as well under [over.ics.rank]
+  and no constructor template deduces a strictly better reference binding.
+  Constructor-template parameter shapes are checked structurally through
+  transaction-local canonical substitution from the authoritative owner's AST;
+  any shape that cannot be proven decisive defers to the compatibility resolver
+  because pattern-keyed schemas are not authoritative there. That is a sufficient
+  deleted-wins condition under [over.match.best]/2.4 before Conditional entries
+  defer. General constructor-template ranking still depends on Boundary 6
   declaration identity. Sema suppresses an implicit twin
   only when a deleted declaration has the same referent shape, and
   constructor-call, initializer-list,

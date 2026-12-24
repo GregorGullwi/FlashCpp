@@ -887,8 +887,9 @@ Remaining gaps:
 - A volatile-qualified rvalue can bind to a `const U&` constructor-template parameter: for
   `struct P { P() {} template<class U> P(const U&) {} };`, FlashCpp reports
   `__is_constructible(P, const volatile P&&)` as `true`, while clang-cl/clang++ report `false`.
-  [dcl.init.ref]/5.2 forbids a non-volatile const lvalue reference from binding a volatile rvalue,
-  so the deduced `const volatile U&` parameter is not viable. This reproduces without a deleted
+  [dcl.init.ref]/5.2 forbids an lvalue reference to a volatile-qualified type from binding an
+  rvalue, so the deduced `const volatile P&` parameter (`U = volatile P`) is not viable. This
+  reproduces without a deleted
   constructor and is a pre-existing reference-binding defect in the compatibility resolver.
 
 Remaining identity and signature work is recorded in [migration progress](MIGRATION_PROGRESS.md).
