@@ -79,14 +79,20 @@ INVARIANTS = (
 		"\t}"),
 	(TARGET, "absent", "\tfor (const TypeSpecifierNode& argument : arguments) {\n"
 		"\t\tconst std::optional<TypeId> imported_argument = tryImportSupportedCanonical(table, argument);"),
+	(TARGET, "has", "\t\t\t\tif (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index]) == false) {"),
+	(TARGET, "has", "\tif (binding.has_value() && !binding->is_valid) {\n"
+		"\t\treturn ArgumentConversionInfo{ConversionRank::NoMatch, &parameter_type, false};\n"
+		"\t}"),
 )
 
 # Each mutation must build cleanly and then fail every listed regression.
 MUTATIONS = (
 	(
 		"restore_strict_argument_importer",
-		"imported_argument = importCanonicalStructuralTraitOperand(table, argument);",
-		"imported_argument = importCanonicalType(table, argument);",
+		"\t\t\tuses_class_fallback_argument = true;\n"
+		"\t\t\timported_argument = importCanonicalStructuralTraitOperand(table, argument);",
+		"\t\t\tuses_class_fallback_argument = true;\n"
+		"\t\t\timported_argument = importCanonicalType(table, argument);",
 		("tests/test_canonical_constructible_deleted_copy_specialization_ret0.cpp",),
 	),
 	(
@@ -161,6 +167,22 @@ MUTATIONS = (
 		"\t\treturn lhs.rvalue_reference;\n"
 		"\t}",
 		("tests/test_canonical_constructible_deleted_const_ref_ret0.cpp",),
+	),
+	(
+		"bypass_ctor_template_volatile_rvalue_viability",
+		"\t\t\t\tif (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index]) == false) {",
+		"\t\t\t\tif (false) {",
+		("tests/test_canonical_constructible_volatile_rvalue_ret0.cpp",),
+	),
+	(
+		"bypass_canonical_reference_viability_gate",
+		"\tif (binding.has_value() && !binding->is_valid) {\n"
+		"\t\treturn ArgumentConversionInfo{ConversionRank::NoMatch, &parameter_type, false};\n"
+		"\t}",
+		"\tif (false) {\n"
+		"\t\treturn ArgumentConversionInfo{ConversionRank::NoMatch, &parameter_type, false};\n"
+		"\t}",
+		("tests/test_canonical_constructible_volatile_rvalue_ret0.cpp",),
 	),
 )
 
