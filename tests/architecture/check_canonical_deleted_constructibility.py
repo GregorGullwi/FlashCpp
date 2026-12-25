@@ -79,14 +79,23 @@ INVARIANTS = (
 		"\t}"),
 	(TARGET, "absent", "\tfor (const TypeSpecifierNode& argument : arguments) {\n"
 		"\t\tconst std::optional<TypeId> imported_argument = tryImportSupportedCanonical(table, argument);"),
+	(TARGET, "has", "\t\t\t\tif (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index]) == false) {"),
+	(TARGET, "has", "\tif (binding.has_value() && !binding->is_valid) {\n"
+		"\t\treturn ArgumentConversionInfo{ConversionRank::NoMatch, &parameter_type, false};\n"
+		"\t}"),
+	(TARGET, "has", "\tfor (size_t index = 0; index < parameter_index; ++index) {\n"
+		"\t\tsubstitution_arguments.push_back(table.templateParameter(local_env, static_cast<uint32_t>(index)));\n"
+		"\t}"),
 )
 
 # Each mutation must build cleanly and then fail every listed regression.
 MUTATIONS = (
 	(
 		"restore_strict_argument_importer",
-		"imported_argument = importCanonicalStructuralTraitOperand(table, argument);",
-		"imported_argument = importCanonicalType(table, argument);",
+		"\t\t\tuses_class_fallback_argument = true;\n"
+		"\t\t\timported_argument = importCanonicalStructuralTraitOperand(table, argument);",
+		"\t\t\tuses_class_fallback_argument = true;\n"
+		"\t\t\timported_argument = importCanonicalType(table, argument);",
 		("tests/test_canonical_constructible_deleted_copy_specialization_ret0.cpp",),
 	),
 	(
@@ -161,6 +170,34 @@ MUTATIONS = (
 		"\t\treturn lhs.rvalue_reference;\n"
 		"\t}",
 		("tests/test_canonical_constructible_deleted_const_ref_ret0.cpp",),
+	),
+	(
+		"bypass_ctor_template_volatile_rvalue_viability",
+		"\t\t\t\tif (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index]) == false) {",
+		"\t\t\t\tif (false) {",
+		("tests/test_canonical_constructible_volatile_rvalue_ret0.cpp",),
+	),
+	(
+		"bypass_canonical_reference_viability_gate",
+		"\tif (binding.has_value() && !binding->is_valid) {\n"
+		"\t\treturn ArgumentConversionInfo{ConversionRank::NoMatch, &parameter_type, false};\n"
+		"\t}",
+		"\tif (false) {\n"
+		"\t\treturn ArgumentConversionInfo{ConversionRank::NoMatch, &parameter_type, false};\n"
+		"\t}",
+		("tests/test_canonical_constructible_volatile_rvalue_ret0.cpp",),
+	),
+	(
+		"restore_single_template_argument_span",
+		"\tstd::vector<TypeId> substitution_arguments;\n"
+		"\tsubstitution_arguments.reserve(parameter_index + 1);\n"
+		"\tfor (size_t index = 0; index < parameter_index; ++index) {\n"
+		"\t\tsubstitution_arguments.push_back(table.templateParameter(local_env, static_cast<uint32_t>(index)));\n"
+		"\t}\n"
+		"\tsubstitution_arguments.push_back(deduced);\n"
+		"\tconst TypeId substituted = table.substitute(imported_parameter.type, local_env, substitution_arguments);",
+		"\tconst TypeId substituted = table.substitute(imported_parameter.type, local_env, std::span<const TypeId>(&deduced, 1));",
+		("tests/test_canonical_constructible_volatile_rvalue_ret0.cpp",),
 	),
 )
 
