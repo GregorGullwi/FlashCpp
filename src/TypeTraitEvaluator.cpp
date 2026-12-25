@@ -4141,6 +4141,105 @@ static std::optional<TypeTraitResult> tryEvaluateCanonicalScalarConstructionFrom
 	return TypeTraitResult::success_false();
 }
 
+struct CanonicalOwnReferenceBinding {
+	bool viable;
+	bool rvalue_reference;
+	uint8_t cv_bits;
+};
+
+// [dcl.init.ref]/5 and [over.ics.ref]/1: direct binding of a reference to the
+// class itself, with its cv-qualification and reference kind.
+static CanonicalOwnReferenceBinding canonicalOwnReferenceBinding(CanonicalTypeTable& table, TypeId parameter, TypeId target,
+	bool argument_is_lvalue, CVQualifier argument_cv) {
+	const CanonicalTypeKind parameter_kind = table.node(parameter).kind;
+	if (parameter_kind != CanonicalTypeKind::LValueReference && parameter_kind != CanonicalTypeKind::RValueReference) {
+		return {false, false, 0};
+	}
+	const auto [referent, cv] = stripCanonicalTopCv(table, table.node(parameter).child);
+	if (referent != target) {
+		return {false, false, 0};
+	}
+	const uint8_t cv_bits = static_cast<uint8_t>(cv);
+	const uint8_t argument_cv_bits = static_cast<uint8_t>(argument_cv);
+	if ((argument_cv_bits & ~cv_bits) != 0) {
+		return {false, false, 0};  // the reference must preserve the source's cv
+	}
+	const bool rvalue_reference = parameter_kind == CanonicalTypeKind::RValueReference;
+	if (rvalue_reference) {
+		if (argument_is_lvalue) {
+			return {false, false, 0};
+		}
+	} else if (!argument_is_lvalue && cv_bits != static_cast<uint8_t>(CVQualifier::Const)) {
+		return {false, false, 0};
+	}
+	return {true, rvalue_reference, cv_bits};
+}
+
+// [temp.deduct.call] and [dcl.init.ref]/5.2: deduce a constructor template's
+// type parameter from the argument and check the substituted reference binding
+// with the canonical own-type reference rule. An unimportable shape returns
+// std::nullopt so compatibility resolution keeps its existing decision.
+static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const ConstructorDeclarationNode& constructor, const TypeSpecifierNode& parameter_type,
+	const TypeSpecifierNode& argument) {
+	FrontendContext* context = FrontendContext::active();
+	if (context == nullptr) {
+		return std::nullopt;
+	}
+	CanonicalTypeTable& table = context->canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	CanonicalTypeImport imported_argument = importCanonicalType(table, argument);
+	if (imported_argument.status != CanonicalTypeImportStatus::Supported) {
+		imported_argument = importCanonicalStructuralTraitOperand(table, argument);
+		if (imported_argument.status != CanonicalTypeImportStatus::Supported) {
+			return std::nullopt;
+		}
+	}
+	const CanonicalTypeKind argument_kind = table.node(imported_argument.type).kind;
+	const bool argument_is_lvalue = argument_kind == CanonicalTypeKind::LValueReference;
+	const TypeId argument_referent = (argument_kind == CanonicalTypeKind::LValueReference ||
+		argument_kind == CanonicalTypeKind::RValueReference) ? table.node(imported_argument.type).child : imported_argument.type;
+	const auto [argument_object, argument_cv] = stripCanonicalTopCv(table, argument_referent);
+	if (!parameter_type.has_template_parameter_identity() || !parameter_type.type_index().is_valid()) {
+		return std::nullopt;
+	}
+	size_t parameter_index = constructor.template_parameters().size();
+	for (size_t index = 0; index < constructor.template_parameters().size(); ++index) {
+		const TemplateParameterNode& template_parameter = constructor.template_parameters()[index];
+		if (parameter_type.template_parameter_name() == template_parameter.nameHandle() &&
+			parameter_type.type_index() == template_parameter.registered_type_index()) {
+			parameter_index = index;
+			break;
+		}
+	}
+	if (parameter_index == constructor.template_parameters().size()) {
+		return std::nullopt;
+	}
+	TypeSpecifierNode stamped_parameter = parameter_type;
+	const TemplateDeclId local_env{0x80000000u | parameter_type.type_index().index()};
+	stamped_parameter.set_template_parameter_decl(local_env, static_cast<uint32_t>(parameter_index));
+	const CanonicalTypeImport imported_parameter = importCanonicalType(table, stamped_parameter);
+	if (imported_parameter.status != CanonicalTypeImportStatus::Supported) {
+		return std::nullopt;
+	}
+	const CanonicalTypeKind parameter_kind = table.node(imported_parameter.type).kind;
+	if (parameter_kind != CanonicalTypeKind::LValueReference && parameter_kind != CanonicalTypeKind::RValueReference) {
+		return std::nullopt;
+	}
+	const auto [referent, param_cv] = stripCanonicalTopCv(table, table.node(imported_parameter.type).child);
+	if (table.node(referent).kind != CanonicalTypeKind::TemplateParameter ||
+		table.templateParameterDecl(referent) != local_env || table.templateParameterIndex(referent) != parameter_index) {
+		return std::nullopt;
+	}
+	const uint8_t argument_cv_bits = static_cast<uint8_t>(argument_cv);
+	const uint8_t param_cv_bits = static_cast<uint8_t>(param_cv);
+	TypeId deduced = table.qualify(argument_object, static_cast<CVQualifier>(argument_cv_bits & ~param_cv_bits));
+	if (parameter_kind == CanonicalTypeKind::RValueReference && argument_is_lvalue) {
+		deduced = table.reference(table.qualify(argument_object, argument_cv), ReferenceQualifier::LValueReference);
+	}
+	const TypeId substituted = table.substitute(imported_parameter.type, local_env, std::span<const TypeId>(&deduced, 1));
+	return canonicalOwnReferenceBinding(table, substituted, argument_object, argument_is_lvalue, argument_cv).viable;
+}
+
 // Constructor templates need deduction before overload resolution can compare
 // them with ordinary constructors. This handles the direct-template-parameter
 // and ellipsis shapes whose fixed parameters are independently convertible;
@@ -4211,6 +4310,10 @@ static const ConstructorDeclarationNode* findMatchingSimpleConstructorTemplate(
 			}
 			const TypeSpecifierNode& parameter_type = parameter_type_node.as<TypeSpecifierNode>();
 			if (isDirectCtorTemplateParameterMatch(member, parameter_type)) {
+				if (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index]) == false) {
+					matches = false;
+					break;
+				}
 				continue;
 			}
 			if (!buildConversionPlan(arguments[index], parameter_type, nullptr).is_valid) {
@@ -4229,6 +4332,41 @@ static const ConstructorDeclarationNode* findMatchingSimpleConstructorTemplate(
 	return match;
 }
 
+// [dcl.init.ref]/5 and [over.ics.ref]/1: the compatibility planner can accept
+// a cv-qualified rvalue for a same-type reference parameter when the canonical
+// importer falls back to a structural class identity. Reject any binding that
+// the canonical direct-binding rule proves invalid, while leaving unrelated
+// or converted referents to the existing compatibility planner.
+static ArgumentConversionInfo buildCanonicalReferenceViabilityConversionInfo(const TypeSpecifierNode& argument_type, const TypeSpecifierNode& parameter_type,
+	const ASTNode* argument_node) {
+	ArgumentConversionInfo info = buildArgumentConversionInfo(argument_type, parameter_type, argument_node);
+	if (!info.is_valid || (!parameter_type.is_reference() && !parameter_type.is_rvalue_reference())) {
+		return info;
+	}
+	FrontendContext* context = FrontendContext::active();
+	if (context == nullptr) {
+		return info;
+	}
+	CanonicalTypeTable& table = context->canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	CanonicalTypeImport imported_argument = importCanonicalType(table, argument_type);
+	if (imported_argument.status != CanonicalTypeImportStatus::Supported) {
+		imported_argument = importCanonicalStructuralTraitOperand(table, argument_type);
+	}
+	CanonicalTypeImport imported_parameter = importCanonicalType(table, parameter_type);
+	if (imported_parameter.status != CanonicalTypeImportStatus::Supported) {
+		imported_parameter = importCanonicalStructuralTraitOperand(table, parameter_type);
+	}
+	if (imported_argument.status != CanonicalTypeImportStatus::Supported || imported_parameter.status != CanonicalTypeImportStatus::Supported) {
+		return info;
+	}
+	const std::optional<ConversionPlan> binding = tryBuildCanonicalDirectReferenceBindingPlan(table, imported_argument.type, imported_parameter.type);
+	if (binding.has_value() && !binding->is_valid) {
+		return ArgumentConversionInfo{ConversionRank::NoMatch, &parameter_type, false};
+	}
+	return info;
+}
+
 // Shared record branch of the argument-bearing constructibility query. The
 // caller supplies the already-resolved argument types; a record target is
 // constructible when constructor-overload resolution finds a match, with the
@@ -4238,7 +4376,8 @@ TypeTraitResult evaluateRecordConstructibleFromArgs(TypeTraitKind kind, const St
 	if (struct_info.is_union || target_pointer_depth != 0) {
 		return TypeTraitResult::success_false();
 	}
-	const ConstructorOverloadResolutionResult ctor_resolution = resolve_constructor_overload(struct_info, arguments, false);
+	const ConstructorOverloadResolutionResult ctor_resolution = resolve_constructor_overload_using_conversion(
+		struct_info, arguments, ConstructorCandidates::IncludeImplicitCopyMove, std::span<const ASTNode* const>{}, buildCanonicalReferenceViabilityConversionInfo);
 	// A synthesized implicit copy carries the deleted state of its subobjects
 	// on its declaration; a selected deleted constructor makes every
 	// constructibility trait false, not just the plain __is_constructible.
@@ -4315,40 +4454,6 @@ static bool hasAuthoritativeDeletedBestMatch(CanonicalTypeTable& table, TypeId t
 		deleted_best_match = true;
 	}
 	return deleted_best_match;
-}
-
-struct CanonicalOwnReferenceBinding {
-	bool viable;
-	bool rvalue_reference;
-	uint8_t cv_bits;
-};
-
-// [dcl.init.ref]/5 and [over.ics.ref]/1: direct binding of a reference to the
-// class itself, with its cv-qualification and reference kind.
-static CanonicalOwnReferenceBinding canonicalOwnReferenceBinding(CanonicalTypeTable& table, TypeId parameter, TypeId target,
-	bool argument_is_lvalue, CVQualifier argument_cv) {
-	const CanonicalTypeKind parameter_kind = table.node(parameter).kind;
-	if (parameter_kind != CanonicalTypeKind::LValueReference && parameter_kind != CanonicalTypeKind::RValueReference) {
-		return {false, false, 0};
-	}
-	const auto [referent, cv] = stripCanonicalTopCv(table, table.node(parameter).child);
-	if (referent != target) {
-		return {false, false, 0};
-	}
-	const uint8_t cv_bits = static_cast<uint8_t>(cv);
-	const uint8_t argument_cv_bits = static_cast<uint8_t>(argument_cv);
-	if ((argument_cv_bits & ~cv_bits) != 0) {
-		return {false, false, 0};  // the reference must preserve the source's cv
-	}
-	const bool rvalue_reference = parameter_kind == CanonicalTypeKind::RValueReference;
-	if (rvalue_reference) {
-		if (argument_is_lvalue) {
-			return {false, false, 0};
-		}
-	} else if (!argument_is_lvalue && cv_bits != static_cast<uint8_t>(CVQualifier::Const)) {
-		return {false, false, 0};
-	}
-	return {true, rvalue_reference, cv_bits};
 }
 
 // [over.ics.rank]/3.2.3 and /3.2.6: an rvalue reference wins for an rvalue

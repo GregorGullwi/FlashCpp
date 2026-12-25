@@ -1021,7 +1021,14 @@ These seed adjacent slices; the authoritative inventory is
   any shape that cannot be proven decisive defers to the compatibility resolver
   because pattern-keyed schemas are not authoritative there. That is a sufficient
   deleted-wins condition under [over.match.best]/2.4 before Conditional entries
-  defer. General constructor-template ranking still depends on Boundary 6
+  defer. When canonical selection defers on a Conditional constructor-template
+  entry, the compatibility constructibility resolver deduces the template
+  parameter through transaction-local canonical substitution and rejects a
+  substituted reference binding that violates [dcl.init.ref]/5.2 (an rvalue
+  cannot bind an lvalue reference to a volatile-qualified type); the same
+  canonical direct-binding rule also vetoes implicit copy/move bindings whose
+  cv-qualification the compatibility planner would otherwise accept. General
+  constructor-template ranking still depends on Boundary 6
   declaration identity. Sema suppresses an implicit twin
   only when a deleted declaration has the same referent shape, and
   constructor-call, initializer-list,
