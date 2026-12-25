@@ -2400,6 +2400,9 @@ private:
 		const TemplateNameLookupResult& template_lookup,
 		TemplateAstNodeVector* out_type_nodes);
 	std::optional<StringHandle> tryConsumePublishedTemplateTemplateArgumentName(Token& resolved_token);
+	std::optional<StringHandle> tryConsumePublishedTemplateOwnedArgumentName(Token& resolved_token);
+	std::optional<StringHandle> tryResolvePublishedTemplateOwnedArgumentOwner(
+		std::string_view owner_template_name, std::span<const TemplateTypeArg> owner_args, StringHandle member_name);
 	std::optional<StringHandle> tryResolvePublishedTemplateTemplateArgumentInScope(std::span<const StringHandle> components, bool global_qualified);
 	enum class PublishedTemplateTemplateArgumentParseResult : uint8_t { NotMatched, Continue, Done, Invalid };
 	PublishedTemplateTemplateArgumentParseResult tryParsePublishedTemplateTemplateArgument(

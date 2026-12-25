@@ -64,6 +64,8 @@ _ZN8data_abi10ttp_binderINS_13TtpFixedAliasENS_7PayloadEEE
 _ZN8data_abi10ttp_holderINS_12TtpWrapAliasEEE
 _ZN8data_abi10ttp_holderINS_13TtpClassOwner5InnerEEE
 _ZN8data_abi10ttp_holderINS_16TtpTemplateOwnerIiE5AliasEEE
+_ZN8data_abi10ttp_holderINS_16TtpTemplateOwnerIsE5AliasEEE
+_ZN8data_abi10ttp_holderINS_16TtpTemplateOwnerIcE5InnerEEE
 _ZN8data_abi10ttp_holderINS_16TtpTemplateOwnerIxE5InnerEEE
 _ZN8data_abi10ttp_holderINS_13TtpAliasOwner5AliasEEE
 _ZN8data_abi10ttp_holderINS_15ttp_alias_scope5AliasEEE
@@ -388,6 +390,8 @@ long long *ttp_holder_member_alias_address() { return &data_abi::ttp_holder<data
 long long *ttp_holder_class_member_address() { return &data_abi::ttp_holder<data_abi::TtpClassOwner::Inner>; }
 long long *ttp_holder_template_owned_alias_address() { return &data_abi::ttp_holder<data_abi::TtpTemplateOwner<int>::Alias>; }
 long long *ttp_holder_template_owned_class_address() { return &data_abi::ttp_holder<data_abi::TtpTemplateOwner<long long>::Inner>; }
+long long *ttp_holder_unqualified_template_owned_alias_address() { return &ttp_holder<TtpTemplateOwner<short>::Alias>; }
+long long *ttp_holder_unqualified_template_owned_class_address() { return &data_abi::ttp_holder<TtpTemplateOwner<char>::Inner>; }
 long long *shadow_holder_global_address() { return &data_abi::shadow_holder<::ShadowAlias>; }
 
 }
@@ -609,6 +613,8 @@ long long *ttp_holder_member_alias_address() { return &data_abi::ttp_holder<data
 long long *ttp_holder_class_member_address() { return &data_abi::ttp_holder<data_abi::TtpClassOwner::Inner>; }
 long long *ttp_holder_template_owned_alias_address() { return &data_abi::ttp_holder<data_abi::TtpTemplateOwner<int>::Alias>; }
 long long *ttp_holder_template_owned_class_address() { return &data_abi::ttp_holder<data_abi::TtpTemplateOwner<long long>::Inner>; }
+long long *ttp_holder_unqualified_template_owned_alias_address() { return &ttp_holder<TtpTemplateOwner<short>::Alias>; }
+long long *ttp_holder_unqualified_template_owned_class_address() { return &data_abi::ttp_holder<TtpTemplateOwner<char>::Inner>; }
 long long *shadow_holder_global_address() { return &data_abi::shadow_holder<::ShadowAlias>; }
 
 long long *global_ttp_holder_address() { return &data_abi::global_ttp_holder<TtpWrap>; }

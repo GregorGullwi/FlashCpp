@@ -1273,6 +1273,119 @@ std::optional<StringHandle> Parser::tryConsumePublishedTemplateTemplateArgumentN
 	return *resolved;
 }
 
+std::optional<StringHandle> Parser::tryResolvePublishedTemplateOwnedArgumentOwner(
+	std::string_view owner_template_name, std::span<const TemplateTypeArg> owner_args, StringHandle member_name) {
+	if (owner_template_name.empty() || owner_args.empty() || !member_name.isValid()) {
+		return std::nullopt;
+	}
+	while (owner_template_name.starts_with("::")) {
+		owner_template_name.remove_prefix(2);
+	}
+	if (owner_template_name.empty()) {
+		return std::nullopt;
+	}
+	if (owner_template_name.find("::") == std::string_view::npos &&
+		!templateNameDenotesTypeProducingTemplate(StringTable::getOrInternStringHandle(owner_template_name))) {
+		return std::nullopt;
+	}
+	AliasTemplateMaterializationResult materialized = materializePrimaryTemplateOwnerForLookup(owner_template_name, {}, owner_args);
+	const TypeInfo* owner_info = materialized.resolved_type_info;
+	if (owner_info == nullptr && !materialized.instantiated_name.empty()) {
+		owner_info = findTypeByName(StringTable::getOrInternStringHandle(materialized.instantiated_name));
+	}
+	if (owner_info == nullptr) {
+		return std::nullopt;
+	}
+	if (!tryResolvePublishedTemplateOwnedArgumentIdentity(*owner_info, member_name).has_value()) {
+		return std::nullopt;
+	}
+	return tryBuildPublishedInstantiatedOwnerHandle(*owner_info);
+}
+
+std::optional<StringHandle> Parser::tryConsumePublishedTemplateOwnedArgumentName(Token& resolved_token) {
+	if (peek().is_identifier()) {
+		const std::optional<TemplateParameterKind> parameter_kind = currentTemplateParamKind(peek_info().handle());
+		if (parameter_kind.has_value() && *parameter_kind == TemplateParameterKind::Template) {
+			return std::nullopt;
+		}
+	}
+	SaveHandle start = save_token_position();
+	const size_t saved_failed_handle = last_failed_template_arg_parse_handle_;
+	bool global_qualified = false;
+	if (peek() == "::"_tok) {
+		global_qualified = true;
+		advance();
+	}
+	std::vector<StringHandle> owner_components;
+	Token member_token{};
+	std::optional<StringHandle> owner_handle;
+	while (peek().is_identifier()) {
+		owner_components.push_back(peek_info().handle());
+		advance();
+		if (peek() == "<"_tok) {
+			std::optional<TemplateArgumentVector> owner_args = parse_explicit_template_arguments();
+			if (!owner_args.has_value() || peek() != "::"_tok) {
+				restoreAndDiscardTokenPosition(start);
+				last_failed_template_arg_parse_handle_ = saved_failed_handle;
+				return std::nullopt;
+			}
+			StringBuilder owner_builder;
+			if (global_qualified) {
+				owner_builder.append("::");
+			}
+			for (size_t index = 0; index < owner_components.size(); ++index) {
+				if (index > 0) {
+					owner_builder.append("::");
+				}
+				owner_builder.append(owner_components[index]);
+			}
+			advance(); // consume '::'
+			if (peek() == "template"_tok) {
+				advance();
+			}
+			if (!peek().is_identifier()) {
+				restoreAndDiscardTokenPosition(start);
+				last_failed_template_arg_parse_handle_ = saved_failed_handle;
+				return std::nullopt;
+			}
+			member_token = peek_info();
+			advance();
+			owner_handle = tryResolvePublishedTemplateOwnedArgumentOwner(
+				owner_builder.commit(),
+				std::span<const TemplateTypeArg>(owner_args->data(), owner_args->size()),
+				member_token.handle());
+			break;
+		}
+		if (peek() == "::"_tok) {
+			advance();
+			if (peek() == "template"_tok) {
+				advance();
+			}
+			if (!peek().is_identifier()) {
+				restoreAndDiscardTokenPosition(start);
+				last_failed_template_arg_parse_handle_ = saved_failed_handle;
+				return std::nullopt;
+			}
+			continue;
+		}
+		break;
+	}
+	if (!owner_handle.has_value() ||
+		!(peek() == ">"_tok || peek() == ">>"_tok || peek() == ","_tok || peek() == "..."_tok)) {
+		restoreAndDiscardTokenPosition(start);
+		last_failed_template_arg_parse_handle_ = saved_failed_handle;
+		return std::nullopt;
+	}
+	const StringHandle resolved = StringTable::getOrInternStringHandle(
+		StringBuilder().append(StringTable::getStringView(*owner_handle)).append("::")
+			.append(member_token.value()).commit());
+	resolved_token = Token(Token::Type::Identifier, StringTable::getStringView(resolved),
+		member_token.line(), member_token.column(), member_token.file_index());
+	discard_saved_token(start);
+	last_failed_template_arg_parse_handle_ = SIZE_MAX;
+	return resolved;
+}
+
 Parser::PublishedTemplateTemplateArgumentParseResult Parser::tryParsePublishedTemplateTemplateArgument(
 	TemplateArgumentVector& template_args, TemplateAstNodeVector* out_type_nodes) {
 	const TemplateParameterNode* target_param = currentExplicitTemplateArgumentTargetParam(template_args.size());
@@ -1280,7 +1393,10 @@ Parser::PublishedTemplateTemplateArgumentParseResult Parser::tryParsePublishedTe
 		return PublishedTemplateTemplateArgumentParseResult::NotMatched;
 	}
 	Token resolved_token{};
-	const std::optional<StringHandle> resolved = tryConsumePublishedTemplateTemplateArgumentName(resolved_token);
+	std::optional<StringHandle> resolved = tryConsumePublishedTemplateTemplateArgumentName(resolved_token);
+	if (!resolved.has_value()) {
+		resolved = tryConsumePublishedTemplateOwnedArgumentName(resolved_token);
+	}
 	if (!resolved.has_value()) {
 		return PublishedTemplateTemplateArgumentParseResult::NotMatched;
 	}
