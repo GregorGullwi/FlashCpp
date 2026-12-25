@@ -598,16 +598,21 @@ ParseResult Parser::parse_expression(int precedence, ExpressionContext context) 
 					//    treat < as comparison operator
 
 					std::string_view member_name;
+					StringHandle qualified_lookup_name{};
 					if (const auto* qual_id = std::get_if<QualifiedIdentifierNode>(&expr)) {
 						member_name = qual_id->name();
+						qualified_lookup_name = gNamespaceRegistry.buildQualifiedIdentifier(
+							qual_id->namespace_handle(), qual_id->nameHandle());
 					} else {
 						const auto& member_access = std::get<MemberAccessNode>(expr);
 						member_name = member_access.member_name();
 					}
 
-					// Check if the member is a known template
-					if (findKnownQualifiedMemberTemplate(member_name, member_name)
-							.has_value()) {
+					// Check if the member is a known template, including a
+					// namespace-qualified template-name found by [temp.names] lookup.
+					if (findKnownQualifiedMemberTemplate(member_name, member_name).has_value() ||
+						(qualified_lookup_name.isValid() &&
+						 templateNameDenotesTypeProducingTemplate(qualified_lookup_name))) {
 						// Member is a known template, allow template argument parsing
 						could_be_template_name = true;
 					} else if (context == ExpressionContext::TemplateTypeArg) {
@@ -663,6 +668,8 @@ ParseResult Parser::parse_expression(int precedence, ExpressionContext context) 
 						const auto& expr = result.node()->as<ExpressionNode>();
 						if (const auto* identifier_ptr = std::get_if<IdentifierNode>(&expr)) {
 							base_name = identifier_ptr->name();
+						} else if (const auto* qualified_ptr = std::get_if<QualifiedIdentifierNode>(&expr)) {
+							base_name = buildQualifiedNameFromHandle(qualified_ptr->namespace_handle(), qualified_ptr->name());
 						}
 					}
 
@@ -738,6 +745,27 @@ ParseResult Parser::parse_expression(int precedence, ExpressionContext context) 
 							return makeBinaryLoopStallError();
 						}
 						continue;
+					}
+
+					// [temp.names]: in a template-argument context, a template-id
+					// owner followed by `::member` keeps the concrete owner
+					// specialization identity when `member` is a published
+					// template-owned template-template argument; it is not a
+					// comparison chain or a bare member identifier.
+					if (context == ExpressionContext::TemplateTypeArg && !base_name.empty() && isAtTemplateArgumentTerminator()) {
+						const bool global_qualified = base_name.starts_with("::");
+						const std::optional<StringHandle> owner_handle = tryResolvePublishedTemplateOwnedArgumentOwner(
+							base_name, template_args.read_template_type_args(), member_token.handle(), global_qualified);
+						if (owner_handle.has_value()) {
+							NamespaceHandle owner_ns = gNamespaceRegistry.getOrCreateNamespace(
+								NamespaceRegistry::GLOBAL_NAMESPACE, *owner_handle);
+							auto ident_node = emplace_node<ExpressionNode>(QualifiedIdentifierNode(owner_ns, member_token));
+							result = ParseResult::success(ident_node);
+							if (isParserAtSameToken(loop_start_token, peek_info())) {
+								return makeBinaryLoopStallError();
+							}
+							continue;
+						}
 					}
 
 					// Not a function call - just a qualified identifier access

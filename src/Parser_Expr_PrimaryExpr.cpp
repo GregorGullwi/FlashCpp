@@ -10743,10 +10743,34 @@ ParseResult Parser::parse_primary_expression(ExpressionContext context) {
 								return *member_var_result;
 							}
 
+							// Anchor a published template-owned template-template argument to
+							// the global-rooted spelling of the fully resolved owner chain, never
+							// to the first identifier of a multi-segment owner path.
+							std::string_view published_owner_name = resolved_namespace_name;
+							if (explicit_template_args.has_value() && isAtTemplateArgumentTerminator()) {
+								const TypeInfo* resolved_owner_info = findTypeByName(StringTable::getOrInternStringHandle(resolved_namespace_name));
+								const std::optional<StringHandle> owner_handle = resolved_owner_info != nullptr
+									? tryBuildPublishedInstantiatedOwnerHandle(*resolved_owner_info)
+									: std::nullopt;
+								const bool published = owner_handle.has_value() &&
+									tryResolvePublishedTemplateOwnedArgumentIdentity(*resolved_owner_info, final_identifier.handle()).has_value();
+								if (published) {
+									published_owner_name = StringTable::getStringView(*owner_handle);
+								} else if (resolved_namespace_name.find("::") != std::string_view::npos) {
+									const SourceLocation location = lexer_.getSourceLocation(final_identifier);
+									if (location.line != last_rejected_template_owned_location_.line ||
+										location.column != last_rejected_template_owned_location_.column ||
+										location.file_index != last_rejected_template_owned_location_.file_index) {
+										last_rejected_template_owned_location_ = location;
+										context_.diagnostics().report(DiagnosticId::UnexpectedToken, DiagnosticSeverity::Error, location,
+											"Nested template-id owner chain cannot publish template-owned template argument", {});
+									}
+								}
+							}
 							// Create a QualifiedIdentifierNode with the instantiated type name (stack-local; copied into ExpressionNode)
 							NamespaceHandle ns_handle = gNamespaceRegistry.getOrCreateNamespace(
 								NamespaceRegistry::GLOBAL_NAMESPACE,
-								StringTable::getOrInternStringHandle(resolved_namespace_name));
+								StringTable::getOrInternStringHandle(published_owner_name));
 							QualifiedIdentifierNode qual_id(ns_handle, final_identifier);
 							attachQualifiedIdentifierTemplateArguments(
 								qual_id,

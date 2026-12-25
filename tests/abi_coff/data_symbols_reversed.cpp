@@ -300,4 +300,6 @@ long long *ttp_holder_address() { return &data_abi::ttp_holder<TtpWrap>; }
 
 long long *ttp_holder_template_owned_alias_address() { return &data_abi::ttp_holder<data_abi::TtpTemplateOwner<int>::Alias>; }
 long long *ttp_holder_template_owned_class_address() { return &data_abi::ttp_holder<data_abi::TtpTemplateOwner<long long>::Inner>; }
+long long *ttp_holder_unqualified_template_owned_alias_address() { return &ttp_holder<TtpTemplateOwner<short>::Alias>; }
+long long *ttp_holder_unqualified_template_owned_class_address() { return &data_abi::ttp_holder<TtpTemplateOwner<char>::Inner>; }
 }

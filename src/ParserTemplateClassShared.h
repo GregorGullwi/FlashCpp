@@ -929,6 +929,39 @@ inline void stampPublishedTemplateArgumentIdentity(TemplateTypeArg& argument, St
 	argument.template_owner_specialization = identity->owner_specialization;
 }
 
+// Return the registered TypeInfo spelling of a concrete class-template
+// instantiation as the owner anchor for published identity resolution. The
+// legacy instantiation key stem already keeps the namespace prefix when
+// same-named primaries conflict and strips it otherwise; in the flat case the
+// owner's declared NamespaceHandle supplies the scope for identity resolution.
+inline std::optional<StringHandle> tryBuildPublishedInstantiatedOwnerHandle(const TypeInfo& owner_info) {
+	if (!owner_info.isTemplateInstantiation() || owner_info.isDependentPlaceholder() ||
+		owner_info.is_incomplete_instantiation_ || !owner_info.name().isValid()) {
+		return std::nullopt;
+	}
+	return owner_info.name();
+}
+
+// Resolve a template-owned member template of a concrete class-template
+// instantiation to its published primary and enclosing specialization. The
+// owner TypeInfo supplies both the published identity anchor and the concrete
+// enclosing specialization.
+inline std::optional<PublishedTemplateArgumentIdentity> tryResolvePublishedTemplateOwnedArgumentIdentity(
+	const TypeInfo& owner_info, StringHandle member_name) {
+	const std::optional<StringHandle> owner_handle = tryBuildPublishedInstantiatedOwnerHandle(owner_info);
+	if (!owner_handle.has_value() || !member_name.isValid()) {
+		return std::nullopt;
+	}
+	const StringHandle candidate = StringTable::getOrInternStringHandle(
+		StringBuilder().append(StringTable::getStringView(*owner_handle)).append("::")
+			.append(StringTable::getStringView(member_name)).commit());
+	const std::optional<PublishedTemplateArgumentIdentity> identity = tryResolvePublishedTemplateArgumentIdentity(candidate);
+	if (!identity.has_value() || !identity->owner_specialization) {
+		return std::nullopt;
+	}
+	return identity;
+}
+
 // Fail-closed concrete template-template argument resolution shared by class
 // specialization keys and class-template argument stamping. Dependent
 // template-template parameters must not fall through to concrete lookup even

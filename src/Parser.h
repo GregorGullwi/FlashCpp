@@ -1751,6 +1751,7 @@ private:
 
 	// Track last failed template argument parse handle to prevent infinite loops
 	SaveHandle last_failed_template_arg_parse_handle_ = SIZE_MAX;
+	SourceLocation last_rejected_template_owned_location_{};
 
 	struct PublishedTemplateLookupOverride {
 		StringHandle name;
@@ -2028,6 +2029,9 @@ private:
 	Token advance();
 	// Consumes the current token only if it matches `kind`. Returns true if consumed.
 	bool consume(TokenKind kind);
+	// True when the current token can end a template-argument list or a pack
+	// expansion within one (`>`, `>>`, `,`, `...`).
+	bool isAtTemplateArgumentTerminator() const;
 	// Consumes the current token if it matches; otherwise emits a diagnostic.
 	Token expect(TokenKind kind);
 
@@ -2400,6 +2404,10 @@ private:
 		const TemplateNameLookupResult& template_lookup,
 		TemplateAstNodeVector* out_type_nodes);
 	std::optional<StringHandle> tryConsumePublishedTemplateTemplateArgumentName(Token& resolved_token);
+	std::optional<StringHandle> tryConsumePublishedTemplateOwnedArgumentName(Token& resolved_token);
+	std::optional<StringHandle> tryResolvePublishedTemplateOwnedArgumentOwner(
+		std::string_view owner_template_name, std::span<const TemplateTypeArg> owner_args,
+		StringHandle member_name, bool global_qualified);
 	std::optional<StringHandle> tryResolvePublishedTemplateTemplateArgumentInScope(std::span<const StringHandle> components, bool global_qualified);
 	enum class PublishedTemplateTemplateArgumentParseResult : uint8_t { NotMatched, Continue, Done, Invalid };
 	PublishedTemplateTemplateArgumentParseResult tryParsePublishedTemplateTemplateArgument(

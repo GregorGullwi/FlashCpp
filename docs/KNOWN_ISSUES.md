@@ -1679,13 +1679,14 @@ Gate 1 remains open on these active gaps:
 - Data symbols still keep compatibility spellings or `$hash` recovery for
   non-type arguments whose canonical value is floating, structural, or lacks
   an encodable address; for unpublished template-template arguments; and for
-  owners or declared types that fail canonical publication. An unqualified
-  template-owned template-template argument spelled inside the enclosing
-  namespace still takes the compatibility path because the expression parser
-  cannot distinguish the nested template-id from a comparison chain; a
-  qualified owner spelling encodes canonically. Currently unsupported
-  instantiated member-template argument syntax fails closed during parsing
-  instead of publishing a synthetic or reversed name.
+  owners or declared types that fail canonical publication. Currently
+  unsupported instantiated member-template argument syntax fails closed during
+  parsing instead of publishing a synthetic or reversed name.
+- Multi-segment template-id owner chains in template-template arguments, such
+  as `Outer<int>::Inner<char>::Alias` where `Outer<int>` also publishes
+  `Alias`, fail closed: nested member-template instantiations keep flat `$hash`
+  keys without their enclosing specialization, so the terminal member cannot
+  be resolved from a published owner chain.
 - Legacy compatibility names for template instantiations hash numeric
   `StringHandle` values through `OrderedTemplateInstantiationIdentity::hash`,
   so interning an unrelated string changes the published `$hash` spelling.
