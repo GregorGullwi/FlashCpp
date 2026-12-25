@@ -1273,22 +1273,94 @@ std::optional<StringHandle> Parser::tryConsumePublishedTemplateTemplateArgumentN
 	return *resolved;
 }
 
-std::optional<StringHandle> Parser::tryResolvePublishedTemplateOwnedArgumentOwner(
-	std::string_view owner_template_name, std::span<const TemplateTypeArg> owner_args, StringHandle member_name) {
-	if (owner_template_name.empty() || owner_args.empty() || !member_name.isValid()) {
-		return std::nullopt;
-	}
+namespace {
+struct PublishedOwnerPrimaryResolution {
+	TemplateDeclId primary{};
+	NamespaceHandle declared_namespace{};
+	StringHandle owner_name{};
+};
+
+// [temp.names]: after lookup finds a template-name, `<` introduces a
+// template-argument-list. Resolve the owner primary through published
+// declaration identity scoped to its declared namespace, never through
+// raw unqualified spelling lookup.
+std::optional<PublishedOwnerPrimaryResolution> tryResolvePublishedOwnerTemplatePrimary(
+	std::string_view owner_template_name, bool global_qualified) {
 	while (owner_template_name.starts_with("::")) {
 		owner_template_name.remove_prefix(2);
+		global_qualified = true;
 	}
 	if (owner_template_name.empty()) {
 		return std::nullopt;
 	}
-	if (owner_template_name.find("::") == std::string_view::npos &&
-		!templateNameDenotesTypeProducingTemplate(StringTable::getOrInternStringHandle(owner_template_name))) {
+	const size_t separator = owner_template_name.rfind("::");
+	const StringHandle owner_name = StringTable::getOrInternStringHandle(
+		separator == std::string_view::npos ? owner_template_name : owner_template_name.substr(separator + 2));
+	const TemplateDeclTable& declarations = requireFrontendContext().templateDecls();
+	const auto findOwnerPrimary = [&](NamespaceHandle ns) -> std::optional<TemplateDeclId> {
+		if (const std::optional<TemplateDeclId> published =
+				declarations.findPrimaryClassTemplate(ownerIdFromNamespaceHandle(ns), owner_name);
+			published.has_value()) {
+			return verifyPublishedPrimaryClassTemplateDecl(*published);
+		}
+		return std::nullopt;
+	};
+	NamespaceHandle declared_namespace{};
+	TemplateDeclId published_primary{};
+	if (separator == std::string_view::npos) {
+		if (global_qualified) {
+			declared_namespace = NamespaceRegistry::GLOBAL_NAMESPACE;
+			published_primary = findOwnerPrimary(declared_namespace).value_or(TemplateDeclId{});
+		} else {
+			for (NamespaceHandle ns = gSymbolTable.get_current_namespace_handle(); ns.isValid(); ns = gNamespaceRegistry.getParent(ns)) {
+				if (const std::optional<TemplateDeclId> found = findOwnerPrimary(ns); found.has_value()) {
+					declared_namespace = ns;
+					published_primary = *found;
+					break;
+				}
+				if (ns.isGlobal()) {
+					break;
+				}
+			}
+		}
+	} else {
+		declared_namespace = NamespaceRegistry::GLOBAL_NAMESPACE;
+		const std::string_view namespace_path = owner_template_name.substr(0, separator);
+		size_t start = 0;
+		while (start < namespace_path.size()) {
+			const size_t next = namespace_path.find("::", start);
+			const std::string_view component = namespace_path.substr(start, next == std::string_view::npos ? std::string_view::npos : next - start);
+			const NamespaceHandle next_ns = gNamespaceRegistry.lookupNamespace(declared_namespace, StringTable::getOrInternStringHandle(component));
+			if (!next_ns.isValid() || !gNamespaceRegistry.isDeclared(next_ns)) {
+				return std::nullopt;
+			}
+			declared_namespace = next_ns;
+			if (next == std::string_view::npos) {
+				break;
+			}
+			start = next + 2;
+		}
+		published_primary = findOwnerPrimary(declared_namespace).value_or(TemplateDeclId{});
+	}
+	if (!published_primary || !declared_namespace.isValid()) {
 		return std::nullopt;
 	}
-	AliasTemplateMaterializationResult materialized = materializePrimaryTemplateOwnerForLookup(owner_template_name, {}, owner_args);
+	return PublishedOwnerPrimaryResolution{published_primary, declared_namespace, owner_name};
+}
+}
+
+std::optional<StringHandle> Parser::tryResolvePublishedTemplateOwnedArgumentOwner(
+	std::string_view owner_template_name, std::span<const TemplateTypeArg> owner_args,
+	StringHandle member_name, bool global_qualified) {
+	if (owner_args.empty() || !member_name.isValid()) {
+		return std::nullopt;
+	}
+	const std::optional<PublishedOwnerPrimaryResolution> resolved = tryResolvePublishedOwnerTemplatePrimary(owner_template_name, global_qualified);
+	if (!resolved.has_value()) {
+		return std::nullopt;
+	}
+	const StringHandle declared_name = gNamespaceRegistry.buildQualifiedIdentifier(resolved->declared_namespace, resolved->owner_name);
+	AliasTemplateMaterializationResult materialized = materializePrimaryTemplateOwnerForLookup(StringTable::getStringView(declared_name), {}, owner_args);
 	const TypeInfo* owner_info = materialized.resolved_type_info;
 	if (owner_info == nullptr && !materialized.instantiated_name.empty()) {
 		owner_info = findTypeByName(StringTable::getOrInternStringHandle(materialized.instantiated_name));
@@ -1350,10 +1422,24 @@ std::optional<StringHandle> Parser::tryConsumePublishedTemplateOwnedArgumentName
 			}
 			member_token = peek_info();
 			advance();
-			owner_handle = tryResolvePublishedTemplateOwnedArgumentOwner(
-				owner_builder.commit(),
-				std::span<const TemplateTypeArg>(owner_args->data(), owner_args->size()),
-				member_token.handle());
+			if (!isAtTemplateArgumentTerminator()) {
+				if (peek() == "<"_tok) {
+					const SourceLocation location = lexer_.getSourceLocation(member_token);
+					if (location.line != last_rejected_template_owned_location_.line ||
+						location.column != last_rejected_template_owned_location_.column ||
+						location.file_index != last_rejected_template_owned_location_.file_index) {
+						last_rejected_template_owned_location_ = location;
+						context_.diagnostics().report(DiagnosticId::UnexpectedToken, DiagnosticSeverity::Error, location,
+							"Nested template-id owner chain cannot publish template-owned template argument", {});
+					}
+				}
+				owner_builder.reset();
+				restoreAndDiscardTokenPosition(start);
+				last_failed_template_arg_parse_handle_ = saved_failed_handle;
+				return std::nullopt;
+			}
+			owner_handle = tryResolvePublishedTemplateOwnedArgumentOwner(owner_builder.commit(),
+				std::span<const TemplateTypeArg>(owner_args->data(), owner_args->size()), member_token.handle(), global_qualified);
 			break;
 		}
 		if (peek() == "::"_tok) {
@@ -1371,10 +1457,18 @@ std::optional<StringHandle> Parser::tryConsumePublishedTemplateOwnedArgumentName
 		}
 		break;
 	}
-	if (!owner_handle.has_value() || !isAtTemplateArgumentTerminator()) {
-		if (!owner_handle.has_value()) {
-			owner_builder.reset();
+	if (!owner_handle.has_value()) {
+		if (global_qualified) {
+			const SourceLocation location = lexer_.getSourceLocation(member_token);
+			if (location.line != last_rejected_template_owned_location_.line ||
+				location.column != last_rejected_template_owned_location_.column ||
+				location.file_index != last_rejected_template_owned_location_.file_index) {
+				last_rejected_template_owned_location_ = location;
+				context_.diagnostics().report(DiagnosticId::UnexpectedToken, DiagnosticSeverity::Error, location,
+					"Global-qualified template-owned template argument is not published", {});
+			}
 		}
+		owner_builder.reset();
 		restoreAndDiscardTokenPosition(start);
 		last_failed_template_arg_parse_handle_ = saved_failed_handle;
 		return std::nullopt;

@@ -1682,6 +1682,11 @@ Gate 1 remains open on these active gaps:
   owners or declared types that fail canonical publication. Currently
   unsupported instantiated member-template argument syntax fails closed during
   parsing instead of publishing a synthetic or reversed name.
+- Multi-segment template-id owner chains in template-template arguments, such
+  as `Outer<int>::Inner<char>::Alias` where `Outer<int>` also publishes
+  `Alias`, fail closed: nested member-template instantiations keep flat `$hash`
+  keys without their enclosing specialization, so the terminal member cannot
+  be resolved from a published owner chain.
 - Legacy compatibility names for template instantiations hash numeric
   `StringHandle` values through `OrderedTemplateInstantiationIdentity::hash`,
   so interning an unrelated string changes the published `$hash` spelling.
