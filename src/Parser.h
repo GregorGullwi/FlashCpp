@@ -2028,6 +2028,9 @@ private:
 	Token advance();
 	// Consumes the current token only if it matches `kind`. Returns true if consumed.
 	bool consume(TokenKind kind);
+	// True when the current token can end a template-argument list or a pack
+	// expansion within one (`>`, `>>`, `,`, `...`).
+	bool isAtTemplateArgumentTerminator() const;
 	// Consumes the current token if it matches; otherwise emits a diagnostic.
 	Token expect(TokenKind kind);
 

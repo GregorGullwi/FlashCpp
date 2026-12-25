@@ -752,8 +752,7 @@ ParseResult Parser::parse_expression(int precedence, ExpressionContext context) 
 					// specialization identity when `member` is a published
 					// template-owned template-template argument; it is not a
 					// comparison chain or a bare member identifier.
-					if (context == ExpressionContext::TemplateTypeArg && !base_name.empty() &&
-						(peek() == ">"_tok || peek() == ">>"_tok || peek() == ","_tok || peek() == "..."_tok)) {
+					if (context == ExpressionContext::TemplateTypeArg && !base_name.empty() && isAtTemplateArgumentTerminator()) {
 						const std::optional<StringHandle> owner_handle = tryResolvePublishedTemplateOwnedArgumentOwner(
 							base_name, template_args.read_template_type_args(), member_token.handle());
 						if (owner_handle.has_value()) {

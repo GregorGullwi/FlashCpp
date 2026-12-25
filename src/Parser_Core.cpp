@@ -1604,6 +1604,11 @@ TokenKind Parser::peek() const {
 	return current_token_.kind();
 }
 
+bool Parser::isAtTemplateArgumentTerminator() const {
+	const TokenKind kind = peek();
+	return kind == ">"_tok || kind == ">>"_tok || kind == ","_tok || kind == "..."_tok;
+}
+
 TokenKind Parser::peek(size_t lookahead) {
 	if (lookahead == 0) {
 		return peek();

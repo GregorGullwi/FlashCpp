@@ -1258,7 +1258,7 @@ std::optional<StringHandle> Parser::tryConsumePublishedTemplateTemplateArgumentN
 		}
 		break;
 	}
-	if (!(peek() == ">"_tok || peek() == ">>"_tok || peek() == ","_tok || peek() == "..."_tok)) {
+	if (!isAtTemplateArgumentTerminator()) {
 		restoreAndDiscardTokenPosition(start);
 		return std::nullopt;
 	}
@@ -1316,34 +1316,34 @@ std::optional<StringHandle> Parser::tryConsumePublishedTemplateOwnedArgumentName
 		global_qualified = true;
 		advance();
 	}
-	std::vector<StringHandle> owner_components;
+	StringBuilder owner_builder;
+	if (global_qualified) {
+		owner_builder.append("::");
+	}
+	bool has_owner_component = false;
 	Token member_token{};
 	std::optional<StringHandle> owner_handle;
 	while (peek().is_identifier()) {
-		owner_components.push_back(peek_info().handle());
+		if (has_owner_component) {
+			owner_builder.append("::");
+		}
+		owner_builder.append(peek_info().handle());
+		has_owner_component = true;
 		advance();
 		if (peek() == "<"_tok) {
 			std::optional<TemplateArgumentVector> owner_args = parse_explicit_template_arguments();
 			if (!owner_args.has_value() || peek() != "::"_tok) {
+				owner_builder.reset();
 				restoreAndDiscardTokenPosition(start);
 				last_failed_template_arg_parse_handle_ = saved_failed_handle;
 				return std::nullopt;
-			}
-			StringBuilder owner_builder;
-			if (global_qualified) {
-				owner_builder.append("::");
-			}
-			for (size_t index = 0; index < owner_components.size(); ++index) {
-				if (index > 0) {
-					owner_builder.append("::");
-				}
-				owner_builder.append(owner_components[index]);
 			}
 			advance(); // consume '::'
 			if (peek() == "template"_tok) {
 				advance();
 			}
 			if (!peek().is_identifier()) {
+				owner_builder.reset();
 				restoreAndDiscardTokenPosition(start);
 				last_failed_template_arg_parse_handle_ = saved_failed_handle;
 				return std::nullopt;
@@ -1362,6 +1362,7 @@ std::optional<StringHandle> Parser::tryConsumePublishedTemplateOwnedArgumentName
 				advance();
 			}
 			if (!peek().is_identifier()) {
+				owner_builder.reset();
 				restoreAndDiscardTokenPosition(start);
 				last_failed_template_arg_parse_handle_ = saved_failed_handle;
 				return std::nullopt;
@@ -1370,8 +1371,10 @@ std::optional<StringHandle> Parser::tryConsumePublishedTemplateOwnedArgumentName
 		}
 		break;
 	}
-	if (!owner_handle.has_value() ||
-		!(peek() == ">"_tok || peek() == ">>"_tok || peek() == ","_tok || peek() == "..."_tok)) {
+	if (!owner_handle.has_value() || !isAtTemplateArgumentTerminator()) {
+		if (!owner_handle.has_value()) {
+			owner_builder.reset();
+		}
 		restoreAndDiscardTokenPosition(start);
 		last_failed_template_arg_parse_handle_ = saved_failed_handle;
 		return std::nullopt;
@@ -2561,7 +2564,7 @@ Parser::ExplicitTemplateArgParseStep Parser::parseExplicitTemplateArgumentDepend
 									   (simple_identifier_can_be_type_like && followed_by_reference) ||
 									   (simple_identifier_can_be_type_like && followed_by_pointer);
 
-		if (!should_try_type_parsing && !peek().is_eof() && (peek() == ","_tok || peek() == ">"_tok || peek() == ">>"_tok || peek() == "..."_tok)) {
+		if (!should_try_type_parsing && !peek().is_eof() && isAtTemplateArgumentTerminator()) {
 			// Check if this is actually a concrete type (not a template parameter)
 			// If it's a concrete struct or type alias, we should fall through to type parsing instead
 			bool is_concrete_type = false;
