@@ -4236,7 +4236,13 @@ static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const Cons
 	if (parameter_kind == CanonicalTypeKind::RValueReference && argument_is_lvalue) {
 		deduced = table.reference(table.qualify(argument_object, argument_cv), ReferenceQualifier::LValueReference);
 	}
-	const TypeId substituted = table.substitute(imported_parameter.type, local_env, std::span<const TypeId>(&deduced, 1));
+	std::vector<TypeId> substitution_arguments;
+	substitution_arguments.reserve(parameter_index + 1);
+	for (size_t index = 0; index < parameter_index; ++index) {
+		substitution_arguments.push_back(table.templateParameter(local_env, static_cast<uint32_t>(index)));
+	}
+	substitution_arguments.push_back(deduced);
+	const TypeId substituted = table.substitute(imported_parameter.type, local_env, substitution_arguments);
 	return canonicalOwnReferenceBinding(table, substituted, argument_object, argument_is_lvalue, argument_cv).viable;
 }
 
