@@ -10748,8 +10748,7 @@ ParseResult Parser::parse_primary_expression(ExpressionContext context) {
 							// different scopes cannot share a spelling-only identity.
 							std::string_view published_owner_name = resolved_namespace_name;
 							if (final_identifier.type() == Token::Type::Identifier &&
-								explicit_template_args.has_value() &&
-								(peek() == ">"_tok || peek() == ">>"_tok || peek() == ","_tok || peek() == "..."_tok)) {
+								explicit_template_args.has_value() && isAtTemplateArgumentTerminator()) {
 								const std::optional<StringHandle> owner_handle = tryResolvePublishedTemplateOwnedArgumentOwner(
 									template_name,
 									std::span<const TemplateTypeArg>(explicit_template_args->data(), explicit_template_args->size()),
