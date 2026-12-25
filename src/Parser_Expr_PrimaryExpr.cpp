@@ -10743,10 +10743,25 @@ ParseResult Parser::parse_primary_expression(ExpressionContext context) {
 								return *member_var_result;
 							}
 
+							// Anchor a published template-owned template-template argument to
+							// the global-rooted instantiated owner so same-named owners in
+							// different scopes cannot share a spelling-only identity.
+							std::string_view published_owner_name = resolved_namespace_name;
+							if (final_identifier.type() == Token::Type::Identifier &&
+								explicit_template_args.has_value() &&
+								(peek() == ">"_tok || peek() == ">>"_tok || peek() == ","_tok || peek() == "..."_tok)) {
+								const std::optional<StringHandle> owner_handle = tryResolvePublishedTemplateOwnedArgumentOwner(
+									template_name,
+									std::span<const TemplateTypeArg>(explicit_template_args->data(), explicit_template_args->size()),
+									final_identifier.handle());
+								if (owner_handle.has_value()) {
+									published_owner_name = StringTable::getStringView(*owner_handle);
+								}
+							}
 							// Create a QualifiedIdentifierNode with the instantiated type name (stack-local; copied into ExpressionNode)
 							NamespaceHandle ns_handle = gNamespaceRegistry.getOrCreateNamespace(
 								NamespaceRegistry::GLOBAL_NAMESPACE,
-								StringTable::getOrInternStringHandle(resolved_namespace_name));
+								StringTable::getOrInternStringHandle(published_owner_name));
 							QualifiedIdentifierNode qual_id(ns_handle, final_identifier);
 							attachQualifiedIdentifierTemplateArguments(
 								qual_id,
