@@ -502,14 +502,21 @@ for a template-owned alias primary. The COFF corpus
 `tests/run_abi_data_symbol_mangling_test.sh` add template-owned alias and
 class-template arguments in forward and reversed declaration orders and compare
 byte-for-byte with Clang/MSVC. Unqualified `Owner<Args>::Alias` and
-`Owner<Args>::Inner` spellings inside the declaring namespace now anchor their
-concrete owner specialization through published identity while keeping `<` /
-comparison-chain disambiguation intact; `tests/test_canonical_unqualified_template_owned_template_arg_ret0.cpp`
-verifies distinct runtime values and addresses for mixed native widths, structs,
+`Owner<Args>::Inner` spellings inside the declaring namespace now resolve the
+owner primary through published declaration identity scoped to its declared
+namespace and anchor the concrete owner specialization without touching the
+published lookup override; `<` / comparison-chain disambiguation stays intact.
+`tests/test_canonical_unqualified_template_owned_template_arg_ret0.cpp` verifies
+distinct runtime values and addresses for mixed native widths, structs,
 same-named owners in two scopes and reversed declaration orders, alongside
-comparison expressions in template-argument lists. Both ABI corpora pin the
-additional unqualified-owner alias and class-template data symbols against
-Clang/MSVC in forward and reversed orders. The explicit-name and
+comparison expressions in template-argument lists;
+`tests/test_canonical_global_qualified_template_owned_argument_ret0.cpp` and
+`tests/test_canonical_global_qualified_template_owned_argument_missing_e1901.cpp`
+pin global-qualified owner scoping against a same-named namespace member, and
+`tests/test_canonical_nested_template_owned_argument_fail_closed_e1901.cpp`
+pins fail-closed behavior for multi-segment template-id owner chains. Both ABI
+corpora pin the additional unqualified-owner alias and class-template data
+symbols against Clang/MSVC in forward and reversed orders. The explicit-name and
 same-arity owner-order regressions pin direct C/asm symbols and reversed
 specialization materialization. `tests/test_canonical_member_template_argument_shadowing_ret0.cpp`
 covers same-named outer namespace versus enclosing class member templates and

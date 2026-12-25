@@ -929,30 +929,23 @@ inline void stampPublishedTemplateArgumentIdentity(TemplateTypeArg& argument, St
 	argument.template_owner_specialization = identity->owner_specialization;
 }
 
-// Build the global-rooted spelling of a concrete class-template instantiation
-// from its registered TypeInfo. Anchoring at the declared namespace keeps
-// same-named instantiations in different scopes distinct during identity
-// resolution instead of relying on an unqualified name match.
+// Return the registered TypeInfo spelling of a concrete class-template
+// instantiation as the owner anchor for published identity resolution. The
+// legacy instantiation key stem already keeps the namespace prefix when
+// same-named primaries conflict and strips it otherwise; in the flat case the
+// owner's declared NamespaceHandle supplies the scope for identity resolution.
 inline std::optional<StringHandle> tryBuildPublishedInstantiatedOwnerHandle(const TypeInfo& owner_info) {
 	if (!owner_info.isTemplateInstantiation() || owner_info.isDependentPlaceholder() ||
 		owner_info.is_incomplete_instantiation_ || !owner_info.name().isValid()) {
 		return std::nullopt;
 	}
-	const std::string_view owner_name = StringTable::getStringView(owner_info.name());
-	const std::string_view namespace_name = gNamespaceRegistry.getQualifiedName(owner_info.namespaceHandle());
-	if (namespace_name.empty()) {
-		return owner_info.name();
-	}
-	const std::string_view prefix = StringBuilder().append(namespace_name).append("::").commit();
-	const std::string_view local_name = owner_name.starts_with(prefix) ? owner_name.substr(prefix.size()) : owner_name;
-	return StringTable::getOrInternStringHandle(StringBuilder().append(prefix).append(local_name).commit());
+	return owner_info.name();
 }
 
 // Resolve a template-owned member template of a concrete class-template
 // instantiation to its published primary and enclosing specialization. The
-// owner TypeInfo supplies the concrete specialization; identity resolution
-// stays anchored at the global namespace so same-named owners in different
-// scopes cannot collide.
+// owner TypeInfo supplies both the published identity anchor and the concrete
+// enclosing specialization.
 inline std::optional<PublishedTemplateArgumentIdentity> tryResolvePublishedTemplateOwnedArgumentIdentity(
 	const TypeInfo& owner_info, StringHandle member_name) {
 	const std::optional<StringHandle> owner_handle = tryBuildPublishedInstantiatedOwnerHandle(owner_info);

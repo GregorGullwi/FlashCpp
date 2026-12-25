@@ -1751,6 +1751,7 @@ private:
 
 	// Track last failed template argument parse handle to prevent infinite loops
 	SaveHandle last_failed_template_arg_parse_handle_ = SIZE_MAX;
+	SourceLocation last_rejected_template_owned_location_{};
 
 	struct PublishedTemplateLookupOverride {
 		StringHandle name;
@@ -2405,7 +2406,8 @@ private:
 	std::optional<StringHandle> tryConsumePublishedTemplateTemplateArgumentName(Token& resolved_token);
 	std::optional<StringHandle> tryConsumePublishedTemplateOwnedArgumentName(Token& resolved_token);
 	std::optional<StringHandle> tryResolvePublishedTemplateOwnedArgumentOwner(
-		std::string_view owner_template_name, std::span<const TemplateTypeArg> owner_args, StringHandle member_name);
+		std::string_view owner_template_name, std::span<const TemplateTypeArg> owner_args,
+		StringHandle member_name, bool global_qualified);
 	std::optional<StringHandle> tryResolvePublishedTemplateTemplateArgumentInScope(std::span<const StringHandle> components, bool global_qualified);
 	enum class PublishedTemplateTemplateArgumentParseResult : uint8_t { NotMatched, Continue, Done, Invalid };
 	PublishedTemplateTemplateArgumentParseResult tryParsePublishedTemplateTemplateArgument(
