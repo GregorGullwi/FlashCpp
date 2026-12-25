@@ -889,6 +889,13 @@ Remaining gaps:
   the generic compatibility planner: `P p(static_cast<const volatile P&&>(r))` is accepted for
   `struct P { P() {} template<class U> P(const U&) {} };` while clang-cl/clang++ reject it because
   the deduced `const volatile P&` parameter cannot bind an rvalue.
+- By-value constructor templates accept volatile-qualified rvalues as constructible: for
+  `struct Base {}; struct T { T() {} template<class U> T(U) {} };`, FlashCpp reports
+  `__is_constructible(T, volatile Base&&)` and `__is_constructible(T, const volatile Base&&)`
+  as `true` while clang-cl/clang++ report `false`. [temp.deduct.call] deduces `U = Base`,
+  which cannot copy from a volatile rvalue; the compatibility overload planner still treats
+  the dependent by-value parameter as viable (`isDirectCtorTemplateParameterMatch` and
+  `buildConversionPlan` in `src/OverloadResolution.h`), outside the reference-binding gates.
 Remaining identity and signature work is recorded in [migration progress](MIGRATION_PROGRESS.md).
 
 ## Residual defaulted-copy subobject limitations

@@ -41,6 +41,30 @@ static_assert(__is_constructible(Plain, const Plain&));
 static_assert(__is_constructible(Plain, volatile Plain&));
 static_assert(__is_constructible(Plain, const volatile Plain&));
 
+// Multi-parameter constructor templates must deduce the matched parameter's
+// index rather than assuming it is the first template parameter.
+template<class U, class V> struct Single {
+	U first;
+	V second;
+	Single() : first{}, second{} {}
+	template<class A = int, class B> Single(const B&) : first{}, second{} {}
+};
+
+template<class U, class V> struct Multi {
+	U first;
+	V second;
+	Multi() : first{}, second{} {}
+	template<class A, class B> Multi(const B&, const A&) : first{}, second{} {}
+};
+
+static_assert(!__is_constructible(Single<int, short>, const volatile Single<int, short>&&));
+static_assert(!__is_constructible(Single<int, short>, volatile Single<int, short>&&));
+static_assert(__is_constructible(Single<int, short>, const Single<int, short>&&));
+static_assert(__is_constructible(Single<int, short>, const volatile Single<int, short>&));
+static_assert(!__is_constructible(Multi<short, long long>, const volatile Multi<short, long long>&&, Multi<short, long long>&));
+static_assert(!__is_constructible(Multi<short, long long>, Multi<short, long long>&, const volatile Multi<short, long long>&&));
+static_assert(__is_constructible(Multi<short, long long>, const Multi<short, long long>&&, Multi<short, long long>&));
+
 int main() {
 	const int failures =
 		(__is_constructible(Plain, const volatile Plain&&) ? 1 : 0) +
@@ -60,6 +84,13 @@ int main() {
 		(__is_constructible(Box<short>, const Box<short>&&) ? 0 : 1) +
 		(__is_constructible(Box<short>, const volatile Box<short>&) ? 0 : 1) +
 		(__is_constructible(Box<long long>, Box<long long>) ? 0 : 1) +
-		(__is_constructible(Box<Payload>, volatile Box<Payload>&) ? 0 : 1);
+		(__is_constructible(Box<Payload>, volatile Box<Payload>&) ? 0 : 1) +
+		(__is_constructible(Single<int, short>, const volatile Single<int, short>&&) ? 1 : 0) +
+		(__is_constructible(Single<int, short>, volatile Single<int, short>&&) ? 1 : 0) +
+		(__is_constructible(Single<int, short>, const Single<int, short>&&) ? 0 : 1) +
+		(__is_constructible(Single<int, short>, const volatile Single<int, short>&) ? 0 : 1) +
+		(__is_constructible(Multi<short, long long>, const volatile Multi<short, long long>&&, Multi<short, long long>&) ? 1 : 0) +
+		(__is_constructible(Multi<short, long long>, Multi<short, long long>&, const volatile Multi<short, long long>&&) ? 1 : 0) +
+		(__is_constructible(Multi<short, long long>, const Multi<short, long long>&&, Multi<short, long long>&) ? 0 : 1);
 	return failures;
 }
