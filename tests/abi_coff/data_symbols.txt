@@ -24,7 +24,6 @@
 ??$ttp_holder@$$YAlias@inner@ttp_alias_scope@data_abi@@@data_abi@@3_JA
 ??$ttp_holder@$$YAlias@ttp_alias_scope@data_abi@@@data_abi@@3_JA
 ??$ttp_holder@$$YTtpWrapAlias@data_abi@@@data_abi@@3_JA
-??$ttp_holder@UInner@?$TtpTemplateOwner@D@data_abi@@@data_abi@@3_JA
 ??$ttp_holder@UInner@?$TtpTemplateOwner@_J@data_abi@@@data_abi@@3_JA
 ??$ttp_holder@UInner@TtpClassOwner@data_abi@@@data_abi@@3_JA
 ??$ttp_holder@UTtpWrap@data_abi@@@data_abi@@3_JA
