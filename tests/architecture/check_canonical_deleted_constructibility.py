@@ -79,13 +79,15 @@ INVARIANTS = (
 		"\t}"),
 	(TARGET, "absent", "\tfor (const TypeSpecifierNode& argument : arguments) {\n"
 		"\t\tconst std::optional<TypeId> imported_argument = tryImportSupportedCanonical(table, argument);"),
-	(TARGET, "has", "\t\t\t\tif (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index]) == false) {"),
+	(TARGET, "has", "\t\t\t\tif (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index], {}) == false) {"),
 	(TARGET, "has", "\tif (binding.has_value() && !binding->is_valid) {\n"
 		"\t\treturn ArgumentConversionInfo{ConversionRank::NoMatch, &parameter_type, false};\n"
 		"\t}"),
 	(TARGET, "has", "\tfor (size_t index = 0; index < parameter_index; ++index) {\n"
 		"\t\tsubstitution_arguments.push_back(table.templateParameter(local_env, static_cast<uint32_t>(index)));\n"
 		"\t}"),
+	(TARGET, "has", "\t\treturn canonicalByValueClassParameterViable(table, argument_object, imported_argument.type, argument, active_classes);"),
+	(TARGET, "has", "\t\t\tif (parameter_type.has_template_parameter_identity() && tryCanonicalCtorTemplateArgumentViable(selected, parameter_type, arguments[index]) == false) {"),
 )
 
 # Each mutation must build cleanly and then fail every listed regression.
@@ -173,7 +175,7 @@ MUTATIONS = (
 	),
 	(
 		"bypass_ctor_template_volatile_rvalue_viability",
-		"\t\t\t\tif (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index]) == false) {",
+		"\t\t\t\tif (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index], {}) == false) {",
 		"\t\t\t\tif (false) {",
 		("tests/test_canonical_constructible_volatile_rvalue_ret0.cpp",),
 	),
@@ -198,6 +200,18 @@ MUTATIONS = (
 		"\tconst TypeId substituted = table.substitute(imported_parameter.type, local_env, substitution_arguments);",
 		"\tconst TypeId substituted = table.substitute(imported_parameter.type, local_env, std::span<const TypeId>(&deduced, 1));",
 		("tests/test_canonical_constructible_volatile_rvalue_ret0.cpp",),
+	),
+	(
+		"bypass_byvalue_ctor_template_copy_viability",
+		"\t\treturn canonicalByValueClassParameterViable(table, argument_object, imported_argument.type, argument, active_classes);",
+		"\t\treturn true;",
+		("tests/test_byvalue_ctor_template_volatile_rvalue_ret0.cpp",),
+	),
+	(
+		"bypass_selected_ctor_template_viability_recheck",
+		"\t\t\tif (parameter_type.has_template_parameter_identity() && tryCanonicalCtorTemplateArgumentViable(selected, parameter_type, arguments[index]) == false) {",
+		"\t\t\tif (false) {",
+		("tests/test_byvalue_ctor_template_volatile_rvalue_ret0.cpp",),
 	),
 )
 

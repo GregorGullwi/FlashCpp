@@ -4175,12 +4175,109 @@ static CanonicalOwnReferenceBinding canonicalOwnReferenceBinding(CanonicalTypeTa
 	return {true, rvalue_reference, cv_bits};
 }
 
-// [temp.deduct.call] and [dcl.init.ref]/5.2: deduce a constructor template's
-// type parameter from the argument and check the substituted reference binding
-// with the canonical own-type reference rule. An unimportable shape returns
-// std::nullopt so compatibility resolution keeps its existing decision.
 static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const ConstructorDeclarationNode& constructor, const TypeSpecifierNode& parameter_type,
-	const TypeSpecifierNode& argument) {
+	const TypeSpecifierNode& argument, const std::vector<TypeId>& active_classes);
+
+// [class.copy.ctor], [dcl.init.ref]/5.2 and [temp.deduct.call]: initializing a
+// by-value class parameter from a same-class argument needs a non-explicit,
+// accessible, non-deleted constructor able to bind the source. A deduced
+// by-value constructor template repeats the same copy requirement on the same
+// class, so revisiting a class in the active chain cannot bootstrap a copy from
+// an unbindable source; the cycle terminates as non-viable.
+static std::optional<bool> canonicalByValueClassParameterViable(CanonicalTypeTable& table, TypeId parameter_class, TypeId argument,
+	const TypeSpecifierNode& argument_syntax, const std::vector<TypeId>& active_classes) {
+	if (!table.hasRecordConstructors(parameter_class)) {
+		return std::nullopt;
+	}
+	if (std::find(active_classes.begin(), active_classes.end(), parameter_class) != active_classes.end()) {
+		return false;
+	}
+	std::vector<TypeId> nested_active = active_classes;
+	nested_active.push_back(parameter_class);
+	bool saw_undecidable = false;
+	const size_t constructor_count = table.recordConstructorCount(parameter_class);
+	for (size_t index = 0; index < constructor_count; ++index) {
+		const CanonicalRecordConstructor constructor = table.recordConstructorAt(parameter_class, index);
+		if (constructor.status == CanonicalRecordConstructorStatus::Conditional) {
+			continue;  // constructor templates and conditional ctors are inspected from the owner AST below
+		}
+		if (constructor.status == CanonicalRecordConstructorStatus::Unimportable) {
+			if (canonicalConstructorArityMatches(constructor, 1)) {
+				saw_undecidable = true;
+			}
+			continue;
+		}
+		if (constructor.status != CanonicalRecordConstructorStatus::Complete ||
+			constructor.minimum_parameter_count > 1 || constructor.parameter_count == 0 ||
+			hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Explicit) ||
+			hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::Deleted) ||
+			hasCanonicalRecordFunctionFlag(constructor.flags, CanonicalRecordFunctionFlags::NonPublic)) {
+			continue;
+		}
+		const TypeId parameter = table.recordConstructorParameterAt(parameter_class, index, 0);
+		const std::optional<ConversionPlan> binding = tryBuildCanonicalDirectReferenceBindingPlan(table, argument, parameter);
+		if (binding.has_value()) {
+			if (binding->is_valid) {
+				return true;
+			}
+			continue;
+		}
+		if (canonicalTypeWithoutReference(table, stripCanonicalTopCv(table, parameter).first) == parameter_class) {
+			const std::optional<bool> nested = canonicalByValueClassParameterViable(table, parameter_class, argument, argument_syntax, nested_active);
+			if (nested.has_value()) {
+				if (*nested) {
+					return true;
+				}
+				continue;
+			}
+		}
+		saw_undecidable = true;
+	}
+	const StructTypeInfo* owner_record = tryResolveCanonicalMemberPointerOwnerRecord(table, parameter_class);
+	if (owner_record == nullptr) {
+		return saw_undecidable ? std::nullopt : std::optional<bool>(false);
+	}
+	for (const StructMemberFunction& member : owner_record->member_functions) {
+		if (!member.is_constructor || !member.function_decl.is<ConstructorDeclarationNode>()) {
+			continue;
+		}
+		const ConstructorDeclarationNode& ctor = member.function_decl.as<ConstructorDeclarationNode>();
+		if (!ctor.has_template_parameters() || ctor.is_explicit() || ctor.explicit_condition() || ctor.has_requires_clause() ||
+			countMinRequiredArgs(ctor) > 1 || ctor.parameter_nodes().empty()) {
+			if (ctor.has_template_parameters() && countMinRequiredArgs(ctor) <= 1 && !ctor.parameter_nodes().empty()) {
+				return std::nullopt;  // deferred dependent condition
+			}
+			continue;
+		}
+		if (!ctor.parameter_nodes()[0].is<DeclarationNode>()) {
+			continue;
+		}
+		const TypeSpecifierNode& parameter_type = ctor.parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
+		if (parameter_type.has_template_parameter_identity()) {
+			const std::optional<bool> viable = canonicalCtorTemplateArgumentBindingViable(ctor, parameter_type, argument_syntax, nested_active);
+			if (viable.has_value()) {
+				if (*viable) {
+					return true;
+				}
+				continue;
+			}
+			return std::nullopt;
+		}
+		saw_undecidable = true;
+	}
+	return saw_undecidable ? std::nullopt : std::optional<bool>(false);
+}
+
+// [temp.deduct.call], [dcl.init.ref]/5.2 and [class.copy.ctor]: deduce a
+// constructor template's type parameter from the argument and check the
+// substituted parameter's viability. A reference parameter uses the canonical
+// own-type direct-binding rule; a by-value class parameter needs a usable
+// copy/move constructor of the deduced type to initialize the parameter from
+// the argument (deduction strips top-level cv, so a volatile source cannot bind
+// `const T&`). An unimportable shape returns std::nullopt so compatibility
+// resolution keeps its existing decision.
+static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const ConstructorDeclarationNode& constructor, const TypeSpecifierNode& parameter_type,
+	const TypeSpecifierNode& argument, const std::vector<TypeId>& active_classes) {
 	FrontendContext* context = FrontendContext::active();
 	if (context == nullptr) {
 		return std::nullopt;
@@ -4222,6 +4319,15 @@ static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const Cons
 		return std::nullopt;
 	}
 	const CanonicalTypeKind parameter_kind = table.node(imported_parameter.type).kind;
+	if (parameter_kind == CanonicalTypeKind::TemplateParameter) {
+		if (table.templateParameterDecl(imported_parameter.type) != local_env || table.templateParameterIndex(imported_parameter.type) != parameter_index) {
+			return std::nullopt;
+		}
+		if (!isCanonicalClassTypeKind(table.node(argument_object).kind)) {
+			return true;  // [temp.deduct.call]/2: by-value deduction strips top-level cv
+		}
+		return canonicalByValueClassParameterViable(table, argument_object, imported_argument.type, argument, active_classes);
+	}
 	if (parameter_kind != CanonicalTypeKind::LValueReference && parameter_kind != CanonicalTypeKind::RValueReference) {
 		return std::nullopt;
 	}
@@ -4244,6 +4350,11 @@ static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const Cons
 	substitution_arguments.push_back(deduced);
 	const TypeId substituted = table.substitute(imported_parameter.type, local_env, substitution_arguments);
 	return canonicalOwnReferenceBinding(table, substituted, argument_object, argument_is_lvalue, argument_cv).viable;
+}
+
+std::optional<bool> tryCanonicalCtorTemplateArgumentViable(const ConstructorDeclarationNode& constructor, const TypeSpecifierNode& parameter_type,
+	const TypeSpecifierNode& argument) {
+	return canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, argument, {});
 }
 
 // Constructor templates need deduction before overload resolution can compare
@@ -4316,7 +4427,7 @@ static const ConstructorDeclarationNode* findMatchingSimpleConstructorTemplate(
 			}
 			const TypeSpecifierNode& parameter_type = parameter_type_node.as<TypeSpecifierNode>();
 			if (isDirectCtorTemplateParameterMatch(member, parameter_type)) {
-				if (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index]) == false) {
+				if (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index], {}) == false) {
 					matches = false;
 					break;
 				}
@@ -4349,24 +4460,7 @@ static ArgumentConversionInfo buildCanonicalReferenceViabilityConversionInfo(con
 	if (!info.is_valid || (!parameter_type.is_reference() && !parameter_type.is_rvalue_reference())) {
 		return info;
 	}
-	FrontendContext* context = FrontendContext::active();
-	if (context == nullptr) {
-		return info;
-	}
-	CanonicalTypeTable& table = context->canonicalTypes();
-	CanonicalTypeTransaction transaction(table);
-	CanonicalTypeImport imported_argument = importCanonicalType(table, argument_type);
-	if (imported_argument.status != CanonicalTypeImportStatus::Supported) {
-		imported_argument = importCanonicalStructuralTraitOperand(table, argument_type);
-	}
-	CanonicalTypeImport imported_parameter = importCanonicalType(table, parameter_type);
-	if (imported_parameter.status != CanonicalTypeImportStatus::Supported) {
-		imported_parameter = importCanonicalStructuralTraitOperand(table, parameter_type);
-	}
-	if (imported_argument.status != CanonicalTypeImportStatus::Supported || imported_parameter.status != CanonicalTypeImportStatus::Supported) {
-		return info;
-	}
-	const std::optional<ConversionPlan> binding = tryBuildCanonicalDirectReferenceBindingPlan(table, imported_argument.type, imported_parameter.type);
+	const std::optional<ConversionPlan> binding = tryBuildCanonicalSyntaxDirectReferenceBindingPlan(argument_type, parameter_type);
 	if (binding.has_value() && !binding->is_valid) {
 		return ArgumentConversionInfo{ConversionRank::NoMatch, &parameter_type, false};
 	}
@@ -4382,8 +4476,25 @@ TypeTraitResult evaluateRecordConstructibleFromArgs(TypeTraitKind kind, const St
 	if (struct_info.is_union || target_pointer_depth != 0) {
 		return TypeTraitResult::success_false();
 	}
-	const ConstructorOverloadResolutionResult ctor_resolution = resolve_constructor_overload_using_conversion(
+	ConstructorOverloadResolutionResult ctor_resolution = resolve_constructor_overload_using_conversion(
 		struct_info, arguments, ConstructorCandidates::IncludeImplicitCopyMove, std::span<const ASTNode* const>{}, buildCanonicalReferenceViabilityConversionInfo);
+	// A dependent constructor-template parameter stays unresolved in the ordinary
+	// overload planner; recheck the selected constructor's deduced parameter
+	// viability with the canonical authority before accepting the match.
+	if (ctor_resolution.has_match && ctor_resolution.selected_overload != nullptr && ctor_resolution.selected_overload->has_template_parameters()) {
+		const ConstructorDeclarationNode& selected = *ctor_resolution.selected_overload;
+		const std::span<const ASTNode> parameters = selected.parameter_nodes();
+		for (size_t index = 0; index < arguments.size() && index < parameters.size(); ++index) {
+			if (!parameters[index].is<DeclarationNode>()) {
+				continue;
+			}
+			const TypeSpecifierNode& parameter_type = parameters[index].as<DeclarationNode>().type_specifier_node();
+			if (parameter_type.has_template_parameter_identity() && tryCanonicalCtorTemplateArgumentViable(selected, parameter_type, arguments[index]) == false) {
+				ctor_resolution = ConstructorOverloadResolutionResult::no_match();
+				break;
+			}
+		}
+	}
 	// A synthesized implicit copy carries the deleted state of its subobjects
 	// on its declaration; a selected deleted constructor makes every
 	// constructibility trait false, not just the plain __is_constructible.
