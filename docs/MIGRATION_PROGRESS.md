@@ -515,8 +515,8 @@ comparison expressions in template-argument lists;
 pin global-qualified owner scoping against a same-named namespace member, and
 `tests/test_canonical_nested_template_owned_argument_fail_closed_e1901.cpp`
 pins fail-closed behavior for multi-segment template-id owner chains. Both ABI
-corpora pin the additional unqualified-owner alias and class-template data
-symbols against Clang/MSVC in forward and reversed orders. The explicit-name and
+corpora pin the additional unqualified-owner alias data symbol against
+Clang/MSVC in forward and reversed orders. The explicit-name and
 same-arity owner-order regressions pin direct C/asm symbols and reversed
 specialization materialization. `tests/test_canonical_member_template_argument_shadowing_ret0.cpp`
 covers same-named outer namespace versus enclosing class member templates and
