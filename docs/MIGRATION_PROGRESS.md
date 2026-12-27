@@ -1052,8 +1052,13 @@ These seed adjacent slices; the authoritative inventory is
   substituted reference binding that violates [dcl.init.ref]/5.2 (an rvalue
   cannot bind an lvalue reference to a volatile-qualified type); the same
   canonical direct-binding rule also vetoes implicit copy/move bindings whose
-  cv-qualification the compatibility planner would otherwise accept. General
-  constructor-template ranking still depends on Boundary 6
+  cv-qualification the compatibility planner would otherwise accept, including
+  concrete constructor-template specializations on direct constructor calls.
+  For a by-value deduced constructor-template parameter, [temp.deduct.call]/2
+  strips top-level cv and the canonical copy-binding check requires a usable
+  copy/move constructor of the deduced class type, so volatile arguments cannot
+  copy into `U` whose own `const T&` copy constructor cannot bind volatile.
+  General constructor-template ranking still depends on Boundary 6
   declaration identity. Sema suppresses an implicit twin
   only when a deleted declaration has the same referent shape, and
   constructor-call, initializer-list,

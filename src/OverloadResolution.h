@@ -1907,6 +1907,33 @@ inline std::optional<ConversionPlan> tryBuildCanonicalDirectReferenceBindingPlan
 		ConversionPlan{ConversionRank::Conversion, StandardConversionKind::DerivedToBase, true};
 }
 
+// Canonical direct-binding authority for syntactic argument/parameter pairs.
+// Unimportable shapes return std::nullopt so compatibility resolution decides.
+inline std::optional<ConversionPlan> tryBuildCanonicalSyntaxDirectReferenceBindingPlan(const TypeSpecifierNode& argument_type,
+	const TypeSpecifierNode& parameter_type) {
+	if (!parameter_type.is_reference() && !parameter_type.is_rvalue_reference()) {
+		return std::nullopt;
+	}
+	FrontendContext* context = FrontendContext::active();
+	if (context == nullptr) {
+		return std::nullopt;
+	}
+	CanonicalTypeTable& table = context->canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	CanonicalTypeImport imported_argument = importCanonicalType(table, argument_type);
+	if (imported_argument.status != CanonicalTypeImportStatus::Supported) {
+		imported_argument = importCanonicalStructuralTraitOperand(table, argument_type);
+	}
+	CanonicalTypeImport imported_parameter = importCanonicalType(table, parameter_type);
+	if (imported_parameter.status != CanonicalTypeImportStatus::Supported) {
+		imported_parameter = importCanonicalStructuralTraitOperand(table, parameter_type);
+	}
+	if (imported_argument.status != CanonicalTypeImportStatus::Supported || imported_parameter.status != CanonicalTypeImportStatus::Supported) {
+		return std::nullopt;
+	}
+	return tryBuildCanonicalDirectReferenceBindingPlan(table, imported_argument.type, imported_parameter.type);
+}
+
 inline std::optional<ConversionPlan> tryBuildCanonicalEnumToBuiltinConversionPlan(CanonicalTypeTable& table, TypeId source_type, TypeId target_type) {
 	while (table.node(source_type).kind == CanonicalTypeKind::LValueReference ||
 		table.node(source_type).kind == CanonicalTypeKind::RValueReference) {
@@ -2048,6 +2075,8 @@ inline std::optional<ConversionPlan> tryBuildCanonicalReferenceArgumentConversio
 
 std::optional<bool> tryHasCanonicalImplicitConvertingConstructorForArgument(const TypeSpecifierNode& target_type,
 	const TypeSpecifierNode& source_type, const ASTNode* argument_node, UserDefinedConversionIdentity* selected_identity);
+std::optional<bool> tryCanonicalCtorTemplateArgumentViable(const ConstructorDeclarationNode& constructor,
+	const TypeSpecifierNode& parameter_type, const TypeSpecifierNode& argument);
 
 // The constructor schema publishes canonical parameter TypeIds in declaration
 // order, but that order is a snapshot detail. The canonical parameter shape is
@@ -2322,10 +2351,13 @@ inline std::optional<ConversionPlan> tryBuildImplicitConvertingConstructorConver
 		}
 		if (isDirectCtorTemplateParameterMatch(mf, param_spec)) {
 			// Constructor templates like `template<class T> _Literal_zero(T)` do
-			// not have a concrete first-parameter type to resolve here. Matching
-			// the ctor's own template parameter name keeps the viability check
-			// narrow while still allowing the later template-deduction path to
-			// instantiate the concrete conversion when needed.
+			// not have a concrete first-parameter type to resolve here. Match the
+			// ctor's own template parameter name and reject deduced parameters
+			// whose reference binding or by-value copy cannot bind the argument.
+			if (mf.function_decl.is<ConstructorDeclarationNode>() &&
+				tryCanonicalCtorTemplateArgumentViable(mf.function_decl.as<ConstructorDeclarationNode>(), param_spec, source_type) == false) {
+				continue;
+			}
 			return makeUserDefinedConstructorConversionPlan(compatibility_identity());
 		}
 		if (param_spec.category() == TypeCategory::Struct) {
@@ -5991,6 +6023,13 @@ inline bool matchesConstructorArgumentTypes(const ConstructorDeclarationNode& ct
 		}
 		const auto& parameter_type = parameters[i].as<DeclarationNode>().type_specifier_node();
 		if (!can_convert_type(argument_types[i], parameter_type).is_valid) {
+			return false;
+		}
+		// [dcl.init.ref]/5.2: a concrete constructor-template specialization with
+		// a same-type reference parameter must still satisfy canonical direct
+		// reference binding (e.g. `const volatile P&` cannot bind an rvalue).
+		const std::optional<ConversionPlan> binding = tryBuildCanonicalSyntaxDirectReferenceBindingPlan(argument_types[i], parameter_type);
+		if (binding.has_value() && !binding->is_valid) {
 			return false;
 		}
 	}
