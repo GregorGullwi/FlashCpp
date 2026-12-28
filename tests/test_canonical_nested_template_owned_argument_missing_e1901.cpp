@@ -1,6 +1,6 @@
-// A multi-segment template-id owner chain such as
-// Outer<int>::Inner<char>::Alias must fail closed when the nested owner cannot
-// publish the terminal member, rather than mis-anchoring to Outer<int>::Alias.
+// A multi-segment template-id owner chain whose terminal member does not exist
+// must fail closed instead of binding to `Outer<int>::Alias` or any other
+// same-spelled member of an enclosing specialization.
 
 namespace nested_scope {
 template <class T>
@@ -29,7 +29,7 @@ struct Outer {
 		using Alias = Triple<V>;
 	};
 };
-const long long *bad_address() { return &alias_holder<Outer<int>::Inner<char>::Alias>; }
+const long long *bad_address() { return &alias_holder<Outer<int>::Inner<char>::Missing>; }
 }
 
 int main() {
