@@ -20,6 +20,8 @@
 ??$ttp_binder@UTtpWrap@data_abi@@U?$TtpPair@F_J@2@@data_abi@@3HB
 ??$ttp_holder@$$YAlias@?$Inner@D@?$TtpTemplateOwner@F@data_abi@@@data_abi@@3_JA
 ??$ttp_holder@$$YAlias@?$Inner@D@?$TtpTemplateOwner@H@data_abi@@@data_abi@@3_JA
+??$ttp_holder@$$YAlias@?$Inner@D@?$TtpTemplateOwner@H@ttp_alt@data_abi@@@data_abi@@3_JA
+??$ttp_holder@$$YAlias@?$Inner@F@?$TtpTemplateOwner@F@data_abi@@@data_abi@@3_JA
 ??$ttp_holder@$$YAlias@?$TtpTemplateOwner@F@data_abi@@@data_abi@@3_JA
 ??$ttp_holder@$$YAlias@?$TtpTemplateOwner@H@data_abi@@@data_abi@@3_JA
 ??$ttp_holder@$$YAlias@TtpAliasOwner@data_abi@@@data_abi@@3_JA

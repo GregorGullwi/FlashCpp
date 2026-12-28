@@ -51,6 +51,7 @@ _ZN8data_abi9plain_intE
 _Z14global_ttp_varIN8data_abi7TtpWrapEE
 _ZN8data_abi10ttp_binderINS_7TtpWrapENS_7TtpPairIsxEEEE
 _ZN8data_abi10ttp_holderINS_7TtpWrapEEE
+_ZN8data_abi10ttp_holderINS_7ttp_alt16TtpTemplateOwnerIiE5InnerIcE5AliasEEE
 _ZN8data_abi14ttp_two_holderINS_7TtpPairENS1_IsxEENS_7PayloadEEE
 _ZN8data_abi17global_ttp_holderINS_7TtpWrapEEE
 _ZN8data_abi18ttp_payload_binderINS_7ttp_alt7TtpWrapENS_7PayloadEEE
@@ -66,6 +67,7 @@ _ZN8data_abi10ttp_holderINS_13TtpClassOwner5InnerEEE
 _ZN8data_abi10ttp_holderINS_16TtpTemplateOwnerIiE5AliasEEE
 _ZN8data_abi10ttp_holderINS_16TtpTemplateOwnerIiE5InnerIcE5AliasEEE
 _ZN8data_abi10ttp_holderINS_16TtpTemplateOwnerIsE5InnerIcE5AliasEEE
+_ZN8data_abi10ttp_holderINS_16TtpTemplateOwnerIsE5InnerIsE5AliasEEE
 _ZN8data_abi10ttp_holderINS_16TtpTemplateOwnerIsE5AliasEEE
 _ZN8data_abi10ttp_holderINS_16TtpTemplateOwnerIxE5InnerEEE
 _ZN8data_abi10ttp_holderINS_13TtpAliasOwner5AliasEEE
@@ -180,6 +182,17 @@ namespace ttp_alt {
 template <class T>
 struct TtpWrap {
 	T value;
+};
+template <class T>
+struct TtpTemplateOwner {
+	template <class U>
+	using Alias = TtpWrap<T>;
+	template <class U>
+	struct Inner {
+		U value;
+		template <class V>
+		using Alias = TtpWrap<V>;
+	};
 };
 }
 
@@ -396,6 +409,10 @@ long long *ttp_holder_template_owned_class_address() { return &data_abi::ttp_hol
 long long *ttp_holder_unqualified_template_owned_alias_address() { return &ttp_holder<TtpTemplateOwner<short>::Alias>; }
 long long *ttp_holder_nested_template_owned_alias_address() { return &data_abi::ttp_holder<data_abi::TtpTemplateOwner<int>::Inner<char>::Alias>; }
 long long *ttp_holder_unqualified_nested_template_owned_alias_address() { return &ttp_holder<TtpTemplateOwner<short>::Inner<char>::Alias>; }
+long long *ttp_holder_cross_namespace_nested_alias_address() { return &ttp_holder<ttp_alt::TtpTemplateOwner<int>::Inner<char>::Alias>; }
+namespace ttp_alt {
+long long *global_qualified_nested_alias_address() { return &data_abi::ttp_holder<::data_abi::TtpTemplateOwner<short>::Inner<short>::Alias>; }
+}
 long long *shadow_holder_global_address() { return &data_abi::shadow_holder<::ShadowAlias>; }
 
 }
@@ -464,6 +481,17 @@ namespace ttp_alt {
 template <class T>
 struct TtpWrap {
 	T value;
+};
+template <class T>
+struct TtpTemplateOwner {
+	template <class U>
+	using Alias = TtpWrap<T>;
+	template <class U>
+	struct Inner {
+		U value;
+		template <class V>
+		using Alias = TtpWrap<V>;
+	};
 };
 }
 template <class T, class U>
@@ -622,6 +650,10 @@ long long *ttp_holder_template_owned_class_address() { return &data_abi::ttp_hol
 long long *ttp_holder_unqualified_template_owned_alias_address() { return &ttp_holder<TtpTemplateOwner<short>::Alias>; }
 long long *ttp_holder_nested_template_owned_alias_address() { return &data_abi::ttp_holder<data_abi::TtpTemplateOwner<int>::Inner<char>::Alias>; }
 long long *ttp_holder_unqualified_nested_template_owned_alias_address() { return &ttp_holder<TtpTemplateOwner<short>::Inner<char>::Alias>; }
+long long *ttp_holder_cross_namespace_nested_alias_address() { return &ttp_holder<ttp_alt::TtpTemplateOwner<int>::Inner<char>::Alias>; }
+namespace ttp_alt {
+long long *global_qualified_nested_alias_address() { return &data_abi::ttp_holder<::data_abi::TtpTemplateOwner<short>::Inner<short>::Alias>; }
+}
 long long *shadow_holder_global_address() { return &data_abi::shadow_holder<::ShadowAlias>; }
 
 long long *global_ttp_holder_address() { return &data_abi::global_ttp_holder<TtpWrap>; }
