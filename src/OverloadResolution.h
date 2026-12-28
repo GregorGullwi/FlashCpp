@@ -6017,6 +6017,7 @@ inline bool matchesConstructorArgumentTypes(const ConstructorDeclarationNode& ct
 	if (argument_types.size() < countMinRequiredArgs(ctor) || argument_types.size() > parameters.size()) {
 		return false;
 	}
+	const ConstructorDeclarationNode* source_template = ctor.template_specialization_source();
 	for (size_t i = 0; i < argument_types.size(); ++i) {
 		if (!parameters[i].is<DeclarationNode>()) {
 			return false;
@@ -6031,6 +6032,17 @@ inline bool matchesConstructorArgumentTypes(const ConstructorDeclarationNode& ct
 		const std::optional<ConversionPlan> binding = tryBuildCanonicalSyntaxDirectReferenceBindingPlan(argument_types[i], parameter_type);
 		if (binding.has_value() && !binding->is_valid) {
 			return false;
+		}
+		// [temp.deduct.call]/2 and [class.copy.ctor]: a deduced by-value parameter
+		// also needs a usable copy/move constructor of the deduced class type, which
+		// only the source template's dependent parameter syntax can express.
+		if (source_template != nullptr && i < source_template->parameter_nodes().size() &&
+			source_template->parameter_nodes()[i].is<DeclarationNode>()) {
+			const TypeSpecifierNode& source_param = source_template->parameter_nodes()[i].as<DeclarationNode>().type_specifier_node();
+			if (source_param.has_template_parameter_identity() &&
+				tryCanonicalCtorTemplateArgumentViable(*source_template, source_param, argument_types[i]) == false) {
+				return false;
+			}
 		}
 	}
 	return true;
