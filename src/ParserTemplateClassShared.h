@@ -822,11 +822,6 @@ inline std::optional<TemplateDeclId> tryFindPublishedMemberTemplate(
 // leading `::` is accepted and stripped. Namespace and class/owner components
 // are resolved strictly from global identities, and qualified class members
 // search the class base hierarchy. All unresolved shapes fail closed.
-struct PublishedTemplateArgumentIdentity {
-	TemplateDeclId primary{};
-	TypeId owner_specialization{};
-};
-
 inline std::optional<PublishedTemplateArgumentIdentity> tryResolvePublishedTemplateArgumentIdentity(StringHandle name) {
 	if (!name.isValid()) {
 		return std::nullopt;
@@ -920,20 +915,23 @@ inline TypeId tryGetDeducedTemplateArgumentOwner(const TypeInfo& type_info, Temp
 
 // Stamp a concrete template-template argument with both its published primary
 // and, for a template-owned primary, the canonical enclosing specialization.
+inline void stampPublishedTemplateArgumentIdentity(TemplateTypeArg& argument, const PublishedTemplateArgumentIdentity& identity) {
+	argument.template_decl_id = identity.primary;
+	argument.template_owner_specialization = identity.owner_specialization;
+}
+
 inline void stampPublishedTemplateArgumentIdentity(TemplateTypeArg& argument, StringHandle name) {
 	const std::optional<PublishedTemplateArgumentIdentity> identity = tryResolvePublishedTemplateArgumentIdentity(name);
 	if (!identity.has_value()) {
 		return;
 	}
-	argument.template_decl_id = identity->primary;
-	argument.template_owner_specialization = identity->owner_specialization;
+	stampPublishedTemplateArgumentIdentity(argument, *identity);
 }
 
 // Return the registered TypeInfo spelling of a concrete class-template
-// instantiation as the owner anchor for published identity resolution. The
-// legacy instantiation key stem already keeps the namespace prefix when
-// same-named primaries conflict and strips it otherwise; in the flat case the
-// owner's declared NamespaceHandle supplies the scope for identity resolution.
+// instantiation. The legacy instantiation key stem already keeps the namespace
+// prefix when same-named primaries conflict and strips it otherwise; this is a
+// display/registry key and never the semantic identity of the argument.
 inline std::optional<StringHandle> tryBuildPublishedInstantiatedOwnerHandle(const TypeInfo& owner_info) {
 	if (!owner_info.isTemplateInstantiation() || owner_info.isDependentPlaceholder() ||
 		owner_info.is_incomplete_instantiation_ || !owner_info.name().isValid()) {
@@ -943,20 +941,51 @@ inline std::optional<StringHandle> tryBuildPublishedInstantiatedOwnerHandle(cons
 }
 
 // Resolve a template-owned member template of a concrete class-template
-// instantiation to its published primary and enclosing specialization. The
-// owner TypeInfo supplies both the published identity anchor and the concrete
-// enclosing specialization.
+// instantiation directly from its canonical specialization identity. Using the
+// imported canonical TypeId avoids rebuilding a spelling chain from flat `$hash`
+// labels or namespace-prefixed owner keys, so nested member-template
+// instantiations keep their published enclosing specialization.
 inline std::optional<PublishedTemplateArgumentIdentity> tryResolvePublishedTemplateOwnedArgumentIdentity(
 	const TypeInfo& owner_info, StringHandle member_name) {
-	const std::optional<StringHandle> owner_handle = tryBuildPublishedInstantiatedOwnerHandle(owner_info);
-	if (!owner_handle.has_value() || !member_name.isValid()) {
+	if (!owner_info.isTemplateInstantiation() || owner_info.isDependentPlaceholder() ||
+		owner_info.is_incomplete_instantiation_ || !member_name.isValid()) {
 		return std::nullopt;
 	}
-	const StringHandle candidate = StringTable::getOrInternStringHandle(
-		StringBuilder().append(StringTable::getStringView(*owner_handle)).append("::")
-			.append(StringTable::getStringView(member_name)).commit());
-	const std::optional<PublishedTemplateArgumentIdentity> identity = tryResolvePublishedTemplateArgumentIdentity(candidate);
-	if (!identity.has_value() || !identity->owner_specialization) {
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	CanonicalTypeTransaction transaction(table);
+	const CanonicalTypeImport imported = importCanonicalClassTypeInfo(table, owner_info);
+	if (imported.status != CanonicalTypeImportStatus::Supported ||
+		table.node(imported.type).kind != CanonicalTypeKind::TemplateSpecialization) {
+		return std::nullopt;
+	}
+	const TemplateDeclId owner_primary = table.templateSpecializationDecl(imported.type);
+	const TypeId owner_specialization = imported.type;
+	if (!owner_primary) {
+		return std::nullopt;
+	}
+	const std::optional<TemplateDeclId> primary = tryFindPublishedMemberTemplate(ownerIdFromTemplateDecl(owner_primary), member_name, nullptr);
+	if (!primary.has_value()) {
+		return std::nullopt;
+	}
+	transaction.commit();
+	return PublishedTemplateArgumentIdentity{*primary, owner_specialization};
+}
+
+// A nested owner specialization carries its enclosing specialization on the
+// canonical owner link. Requiring that link keeps flat `$hash` rows that lost
+// their outer binding from binding a terminal member to the wrong owner.
+inline bool publishedTemplateOwnerHasEnclosingSpecialization(TypeId owner_specialization) {
+	if (!owner_specialization) {
+		return false;
+	}
+	CanonicalTypeTable& table = requireFrontendContext().canonicalTypes();
+	return table.node(owner_specialization).kind == CanonicalTypeKind::TemplateSpecialization && table.templateSpecializationOwner(owner_specialization);
+}
+
+inline std::optional<PublishedTemplateArgumentIdentity> tryResolvePublishedChainedTemplateOwnedArgumentIdentity(
+	const TypeInfo& owner_info, StringHandle member_name) {
+	const std::optional<PublishedTemplateArgumentIdentity> identity = tryResolvePublishedTemplateOwnedArgumentIdentity(owner_info, member_name);
+	if (!identity.has_value() || !publishedTemplateOwnerHasEnclosingSpecialization(identity->owner_specialization)) {
 		return std::nullopt;
 	}
 	return identity;

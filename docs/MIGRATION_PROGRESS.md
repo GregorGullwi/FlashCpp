@@ -512,11 +512,21 @@ same-named owners in two scopes and reversed declaration orders, alongside
 comparison expressions in template-argument lists;
 `tests/test_canonical_global_qualified_template_owned_argument_ret0.cpp` and
 `tests/test_canonical_global_qualified_template_owned_argument_missing_e1901.cpp`
-pin global-qualified owner scoping against a same-named namespace member, and
-`tests/test_canonical_nested_template_owned_argument_fail_closed_e1901.cpp`
-pins fail-closed behavior for multi-segment template-id owner chains. Both ABI
-corpora pin the additional unqualified-owner alias data symbol against
-Clang/MSVC in forward and reversed orders. The explicit-name and
+pin global-qualified owner scoping against a same-named namespace member.
+Multi-segment template-id owner chains now resolve each intermediate owner
+specialization through its canonical enclosing specialization identity and
+publish the terminal member from the nested owner's primary, so nested
+member-template instantiations no longer need flat `$hash` keys to carry their
+outer arguments. `tests/test_canonical_nested_template_owned_argument_ret0.cpp`
+covers `Outer<int>::Inner<char>::Alias` where `Outer<int>` also publishes
+`Alias`, mixed native widths and structs, reversed declaration/use orders, and
+same-named owners in separate scopes;
+`tests/test_canonical_deep_nested_template_owned_argument_ret0.cpp` exercises a
+three-segment owner chain under the normal process stack, and
+`tests/test_canonical_nested_template_owned_argument_missing_e1901.cpp` pins
+fail-closed behavior for a missing terminal member. Both ABI corpora pin the
+additional unqualified-owner and multi-segment nested-owner alias data symbols
+against Clang/MSVC in forward and reversed orders. The explicit-name and
 same-arity owner-order regressions pin direct C/asm symbols and reversed
 specialization materialization. `tests/test_canonical_member_template_argument_shadowing_ret0.cpp`
 covers same-named outer namespace versus enclosing class member templates and

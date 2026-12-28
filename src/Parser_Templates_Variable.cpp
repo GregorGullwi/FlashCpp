@@ -8,70 +8,64 @@
 
 namespace {
 
-// Publish TemplateDeclId for a primary member alias template when its
-// immediate enclosing class has either a published EntityId (namespace/global
-// non-template classes and nested classes) or a published primary
-// TemplateDeclId (direct members of namespace/global class templates).
+// The immediate enclosing class of a member template owns its published
+// primary either through a class EntityId (plain class or nested class) or
+// through a published primary class-template TemplateDeclId (top-level class
+// template or member class template of another class template). Nested member
+// templates need the same identity anchor as direct members of top-level class
+// templates, otherwise a multi-segment owner chain cannot resolve its terminal.
+std::optional<OwnerId> tryGetPublishedMemberTemplateOwner(const StructDeclarationNode& enclosing) {
+	if (enclosing.has_entity_id()) {
+		return ownerIdFromClassEntity(enclosing.entity_id());
+	}
+	if (enclosing.has_template_decl_id() &&
+		requireFrontendContext().templateDecls().primaryClassTemplateOwner(enclosing.template_decl_id()).has_value()) {
+		return ownerIdFromTemplateDecl(enclosing.template_decl_id());
+	}
+	return std::nullopt;
+}
+
 // Qualified member alias type-ids resolve through this identity; the registry
 // spelling keys remain the fail-closed fallback. Spelling is a lookup key
 // only and is never TypeId identity.
 std::optional<TemplateDeclId> tryPublishMemberPrimaryAliasTemplate(
 	StructDeclarationNode& enclosing,
 	ASTNode alias_node,
-	StringHandle simple_name,
-	TemplateDeclId enclosing_template_decl,
-	bool is_direct_member_of_top_level_class_template) {
+	StringHandle simple_name) {
 	if (!simple_name.isValid()) {
 		return std::nullopt;
 	}
-	OwnerId owner{};
-	if (enclosing.has_entity_id()) {
-		owner = ownerIdFromClassEntity(enclosing.entity_id());
-	} else if (is_direct_member_of_top_level_class_template &&
-		enclosing.has_template_decl_id() &&
-		enclosing.template_decl_id() == enclosing_template_decl) {
-		owner = ownerIdFromTemplateDecl(enclosing_template_decl);
-	}
-	if (!owner) {
+	const std::optional<OwnerId> owner = tryGetPublishedMemberTemplateOwner(enclosing);
+	if (!owner.has_value()) {
 		return std::nullopt;
 	}
 	FrontendContext& front_end = requireFrontendContext();
 	const TemplateDeclId template_decl =
-		front_end.templateDecls().publishPrimaryAliasTemplate(owner, simple_name);
+		front_end.templateDecls().publishPrimaryAliasTemplate(*owner, simple_name);
 	front_end.templateDecls().attachPrimaryAliasPattern(template_decl, alias_node);
 	return template_decl;
 }
 
 // Publish TemplateDeclId for a primary member variable template when its
-// immediate enclosing class has either a published EntityId (namespace/global
-// non-template classes and nested classes) or a published primary
-// TemplateDeclId (direct members of namespace/global class templates).
-// Qualified member variable-template spellings resolve through this identity;
-// the registry spelling keys remain the fail-closed fallback. Spelling is a
-// lookup key only and is never semantic identity.
+// immediate enclosing class publishes a class EntityId or a primary class
+// template TemplateDeclId. Qualified member variable-template spellings
+// resolve through this identity; the registry spelling keys remain the
+// fail-closed fallback. Spelling is a lookup key only and is never TypeId
+// identity.
 std::optional<TemplateDeclId> tryPublishMemberPrimaryVariableTemplate(
 	StructDeclarationNode& enclosing,
 	ASTNode variable_node,
-	StringHandle simple_name,
-	TemplateDeclId enclosing_template_decl,
-	bool is_direct_member_of_top_level_class_template) {
+	StringHandle simple_name) {
 	if (!simple_name.isValid()) {
 		return std::nullopt;
 	}
-	OwnerId owner{};
-	if (enclosing.has_entity_id()) {
-		owner = ownerIdFromClassEntity(enclosing.entity_id());
-	} else if (is_direct_member_of_top_level_class_template &&
-		enclosing.has_template_decl_id() &&
-		enclosing.template_decl_id() == enclosing_template_decl) {
-		owner = ownerIdFromTemplateDecl(enclosing_template_decl);
-	}
-	if (!owner) {
+	const std::optional<OwnerId> owner = tryGetPublishedMemberTemplateOwner(enclosing);
+	if (!owner.has_value()) {
 		return std::nullopt;
 	}
 	FrontendContext& front_end = requireFrontendContext();
 	const TemplateDeclId template_decl =
-		front_end.templateDecls().publishPrimaryVariableTemplate(owner, simple_name);
+		front_end.templateDecls().publishPrimaryVariableTemplate(*owner, simple_name);
 	front_end.templateDecls().attachPrimaryVariablePattern(template_decl, variable_node);
 	return template_decl;
 }
@@ -423,12 +417,7 @@ ParseResult Parser::parse_member_template_alias(StructDeclarationNode& struct_no
 
 	// Publish the member alias primary's identity so qualified type-ids
 	// resolve through the owner chain instead of registry spelling keys.
-	const std::optional<TemplateDeclId> template_decl = tryPublishMemberPrimaryAliasTemplate(
-		struct_node,
-		alias_node,
-		alias_name_handle,
-		active_template_decl_id_,
-		struct_parsing_context_stack_.size() == 1u);
+	const std::optional<TemplateDeclId> template_decl = tryPublishMemberPrimaryAliasTemplate(struct_node, alias_node, alias_name_handle);
 	if (template_decl.has_value()) {
 		const TemplateDeclId owner_template_decl =
 			struct_parsing_context_stack_.size() == 1u &&
@@ -714,8 +703,7 @@ ParseResult Parser::parse_member_variable_template(StructDeclarationNode& struct
 	// spelling keys, whose bare and enclosing-name keys conflate same-named
 	// members under different owners.
 	if (!is_partial_specialization) {
-		if (const std::optional<TemplateDeclId> template_decl = tryPublishMemberPrimaryVariableTemplate(
-				struct_node, template_var_node, var_name_token.handle(), active_template_decl_id_, struct_parsing_context_stack_.size() == 1u);
+		if (const std::optional<TemplateDeclId> template_decl = tryPublishMemberPrimaryVariableTemplate(struct_node, template_var_node, var_name_token.handle());
 			template_decl.has_value()) {
 			template_var_node.as<TemplateVariableDeclarationNode>().set_template_decl_id(*template_decl);
 		}

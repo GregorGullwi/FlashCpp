@@ -1671,7 +1671,11 @@ a global unnamed namespace instead, and short-typed constexpr static members
 can trigger a missed `int -> short` return conversion when odr-used through a
 const reference. Out-of-line initializers for static data members of plain
 nested classes inside class templates are dropped, leaving canonical symbols
-zero-initialized with local ELF/COFF binding. These are
+zero-initialized with local ELF/COFF binding. When a member alias template of a
+nested member class template has a target type referencing enclosing outer
+template parameters (`Outer<T>::Inner<U>::Alias = Trait<T, U, V>`), constant
+evaluation of `sizeof` through a template-template argument keeps dependent
+outer arguments and zero-initializes the canonical data symbol. These are
 storage/name-resolution issues outside mangling.
 
 ## Remaining Boundary 3B mangling paths
@@ -1686,11 +1690,6 @@ Gate 1 remains open on these active gaps:
   owners or declared types that fail canonical publication. Currently
   unsupported instantiated member-template argument syntax fails closed during
   parsing instead of publishing a synthetic or reversed name.
-- Multi-segment template-id owner chains in template-template arguments, such
-  as `Outer<int>::Inner<char>::Alias` where `Outer<int>` also publishes
-  `Alias`, fail closed: nested member-template instantiations keep flat `$hash`
-  keys without their enclosing specialization, so the terminal member cannot
-  be resolved from a published owner chain.
 - Legacy compatibility names for template instantiations hash numeric
   `StringHandle` values through `OrderedTemplateInstantiationIdentity::hash`,
   so interning an unrelated string changes the published `$hash` spelling.
