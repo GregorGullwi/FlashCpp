@@ -4175,8 +4175,17 @@ static CanonicalOwnReferenceBinding canonicalOwnReferenceBinding(CanonicalTypeTa
 	return {true, rvalue_reference, cv_bits};
 }
 
+// Parent-linked frame on the synchronous recursion stack; replaces copying an
+// active-class vector at every by-value constructor-template recursion step.
+struct ActiveByValueClassFrame {
+	const ActiveByValueClassFrame* parent;
+	TypeId owner;
+	uint32_t depth;
+};
+constexpr uint32_t kMaxActiveByValueClassDepth = 64;
+
 static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const ConstructorDeclarationNode& constructor, const TypeSpecifierNode& parameter_type,
-	const TypeSpecifierNode& argument, const std::vector<TypeId>& active_classes);
+	const TypeSpecifierNode& argument, const ActiveByValueClassFrame* active);
 
 // [class.copy.ctor], [dcl.init.ref]/5.2 and [temp.deduct.call]: initializing a
 // by-value class parameter from a same-class argument needs a non-explicit,
@@ -4185,15 +4194,19 @@ static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const Cons
 // class, so revisiting a class in the active chain cannot bootstrap a copy from
 // an unbindable source; the cycle terminates as non-viable.
 static std::optional<bool> canonicalByValueClassParameterViable(CanonicalTypeTable& table, TypeId parameter_class, TypeId argument,
-	const TypeSpecifierNode& argument_syntax, const std::vector<TypeId>& active_classes) {
+	const TypeSpecifierNode& argument_syntax, const ActiveByValueClassFrame* active) {
 	if (!table.hasRecordConstructors(parameter_class)) {
 		return std::nullopt;
 	}
-	if (std::find(active_classes.begin(), active_classes.end(), parameter_class) != active_classes.end()) {
-		return false;
+	for (const ActiveByValueClassFrame* frame = active; frame != nullptr; frame = frame->parent) {
+		if (frame->owner == parameter_class) {
+			return false;
+		}
 	}
-	std::vector<TypeId> nested_active = active_classes;
-	nested_active.push_back(parameter_class);
+	if (active != nullptr && active->depth >= kMaxActiveByValueClassDepth) {
+		return std::nullopt;  // bound native recursion; defer to compatibility resolution
+	}
+	const ActiveByValueClassFrame nested_active{active, parameter_class, active == nullptr ? 1u : active->depth + 1u};
 	bool saw_undecidable = false;
 	const size_t constructor_count = table.recordConstructorCount(parameter_class);
 	for (size_t index = 0; index < constructor_count; ++index) {
@@ -4223,7 +4236,7 @@ static std::optional<bool> canonicalByValueClassParameterViable(CanonicalTypeTab
 			continue;
 		}
 		if (canonicalTypeWithoutReference(table, stripCanonicalTopCv(table, parameter).first) == parameter_class) {
-			const std::optional<bool> nested = canonicalByValueClassParameterViable(table, parameter_class, argument, argument_syntax, nested_active);
+			const std::optional<bool> nested = canonicalByValueClassParameterViable(table, parameter_class, argument, argument_syntax, &nested_active);
 			if (nested.has_value()) {
 				if (*nested) {
 					return true;
@@ -4254,7 +4267,7 @@ static std::optional<bool> canonicalByValueClassParameterViable(CanonicalTypeTab
 		}
 		const TypeSpecifierNode& parameter_type = ctor.parameter_nodes()[0].as<DeclarationNode>().type_specifier_node();
 		if (parameter_type.has_template_parameter_identity()) {
-			const std::optional<bool> viable = canonicalCtorTemplateArgumentBindingViable(ctor, parameter_type, argument_syntax, nested_active);
+			const std::optional<bool> viable = canonicalCtorTemplateArgumentBindingViable(ctor, parameter_type, argument_syntax, &nested_active);
 			if (viable.has_value()) {
 				if (*viable) {
 					return true;
@@ -4277,7 +4290,7 @@ static std::optional<bool> canonicalByValueClassParameterViable(CanonicalTypeTab
 // `const T&`). An unimportable shape returns std::nullopt so compatibility
 // resolution keeps its existing decision.
 static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const ConstructorDeclarationNode& constructor, const TypeSpecifierNode& parameter_type,
-	const TypeSpecifierNode& argument, const std::vector<TypeId>& active_classes) {
+	const TypeSpecifierNode& argument, const ActiveByValueClassFrame* active) {
 	FrontendContext* context = FrontendContext::active();
 	if (context == nullptr) {
 		return std::nullopt;
@@ -4326,7 +4339,7 @@ static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const Cons
 		if (!isCanonicalClassTypeKind(table.node(argument_object).kind)) {
 			return true;  // [temp.deduct.call]/2: by-value deduction strips top-level cv
 		}
-		return canonicalByValueClassParameterViable(table, argument_object, imported_argument.type, argument, active_classes);
+		return canonicalByValueClassParameterViable(table, argument_object, imported_argument.type, argument, active);
 	}
 	if (parameter_kind != CanonicalTypeKind::LValueReference && parameter_kind != CanonicalTypeKind::RValueReference) {
 		return std::nullopt;
@@ -4342,7 +4355,7 @@ static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const Cons
 	if (parameter_kind == CanonicalTypeKind::RValueReference && argument_is_lvalue) {
 		deduced = table.reference(table.qualify(argument_object, argument_cv), ReferenceQualifier::LValueReference);
 	}
-	std::vector<TypeId> substitution_arguments;
+	FlashCpp::InlineVector<TypeId, FlashCpp::InlineVectorSpillFamily::OverloadResolution, 4> substitution_arguments;
 	substitution_arguments.reserve(parameter_index + 1);
 	for (size_t index = 0; index < parameter_index; ++index) {
 		substitution_arguments.push_back(table.templateParameter(local_env, static_cast<uint32_t>(index)));
@@ -4354,7 +4367,7 @@ static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const Cons
 
 std::optional<bool> tryCanonicalCtorTemplateArgumentViable(const ConstructorDeclarationNode& constructor, const TypeSpecifierNode& parameter_type,
 	const TypeSpecifierNode& argument) {
-	return canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, argument, {});
+	return canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, argument, nullptr);
 }
 
 // Constructor templates need deduction before overload resolution can compare
@@ -4427,7 +4440,7 @@ static const ConstructorDeclarationNode* findMatchingSimpleConstructorTemplate(
 			}
 			const TypeSpecifierNode& parameter_type = parameter_type_node.as<TypeSpecifierNode>();
 			if (isDirectCtorTemplateParameterMatch(member, parameter_type)) {
-				if (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index], {}) == false) {
+				if (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index], nullptr) == false) {
 					matches = false;
 					break;
 				}
