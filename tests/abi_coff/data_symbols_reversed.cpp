@@ -80,6 +80,17 @@ template <class T>
 struct TtpWrap {
 	T value;
 };
+template <class T>
+struct TtpTemplateOwner {
+	template <class U>
+	using Alias = TtpWrap<T>;
+	template <class U>
+	struct Inner {
+		U value;
+		template <class V>
+		using Alias = TtpWrap<V>;
+	};
+};
 }
 template <class T, class U>
 struct TtpPair {
@@ -305,4 +316,8 @@ long long *ttp_holder_template_owned_class_address() { return &data_abi::ttp_hol
 long long *ttp_holder_unqualified_template_owned_alias_address() { return &ttp_holder<TtpTemplateOwner<short>::Alias>; }
 long long *ttp_holder_nested_template_owned_alias_address() { return &data_abi::ttp_holder<data_abi::TtpTemplateOwner<int>::Inner<char>::Alias>; }
 long long *ttp_holder_unqualified_nested_template_owned_alias_address() { return &ttp_holder<TtpTemplateOwner<short>::Inner<char>::Alias>; }
+long long *ttp_holder_cross_namespace_nested_alias_address() { return &ttp_holder<ttp_alt::TtpTemplateOwner<int>::Inner<char>::Alias>; }
+namespace ttp_alt {
+long long *global_qualified_nested_alias_address() { return &data_abi::ttp_holder<::data_abi::TtpTemplateOwner<short>::Inner<short>::Alias>; }
+}
 }

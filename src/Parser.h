@@ -2416,7 +2416,8 @@ private:
 	const TypeInfo* tryResolvePublishedTemplateInstantiationOwner(
 		std::string_view owner_template_name, std::span<const TemplateTypeArg> owner_args, bool global_qualified);
 	const TypeInfo* tryResolvePublishedNestedTemplateOwner(
-		const TypeInfo& enclosing_owner_info, StringHandle member_name, std::span<const TemplateTypeArg> owner_args);
+		const TypeInfo& enclosing_owner_info, StringHandle member_name, std::span<const TemplateTypeArg> owner_args,
+		std::vector<TemplateTypeArg>& segment_args_scratch);
 	std::optional<StringHandle> tryResolvePublishedTemplateOwnedArgumentOwner(
 		std::string_view owner_template_name, std::span<const TemplateTypeArg> owner_args,
 		StringHandle member_name, bool global_qualified);
