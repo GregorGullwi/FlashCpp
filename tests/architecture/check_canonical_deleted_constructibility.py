@@ -41,7 +41,8 @@ INVARIANTS = (
 		"\tbool argument_is_lvalue, CVQualifier argument_cv)"),
 	(TARGET, "has", "\tif ((argument_cv_bits & ~cv_bits) != 0) {"),
 	(TARGET, "has", "\t} else if (!argument_is_lvalue && cv_bits != static_cast<uint8_t>(CVQualifier::Const)) {"),
-	(TARGET, "has", "static bool canonicalOwnReferenceBindingBetter(CanonicalOwnReferenceBinding lhs, CanonicalOwnReferenceBinding rhs, bool argument_is_lvalue) {"),
+	(TARGET, "has", "static bool canonicalOwnReferenceBindingBetter(CanonicalOwnReferenceBinding lhs, "
+		"CanonicalOwnReferenceBinding rhs, bool argument_is_lvalue) {"),
 	(TARGET, "has", "\tif (!argument_is_lvalue && lhs.rvalue_reference != rhs.rvalue_reference) {\n"
 		"\t\treturn lhs.rvalue_reference;\n"
 		"\t}"),
@@ -79,15 +80,16 @@ INVARIANTS = (
 		"\t}"),
 	(TARGET, "absent", "\tfor (const TypeSpecifierNode& argument : arguments) {\n"
 		"\t\tconst std::optional<TypeId> imported_argument = tryImportSupportedCanonical(table, argument);"),
-	(TARGET, "has", "\t\t\t\tif (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index], {}) == false) {"),
+	(TARGET, "has", "\t\t\t\tif (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index], nullptr) == false) {"),
 	(TARGET, "has", "\tif (binding.has_value() && !binding->is_valid) {\n"
 		"\t\treturn ArgumentConversionInfo{ConversionRank::NoMatch, &parameter_type, false};\n"
 		"\t}"),
 	(TARGET, "has", "\tfor (size_t index = 0; index < parameter_index; ++index) {\n"
 		"\t\tsubstitution_arguments.push_back(table.templateParameter(local_env, static_cast<uint32_t>(index)));\n"
 		"\t}"),
-	(TARGET, "has", "\t\treturn canonicalByValueClassParameterViable(table, argument_object, imported_argument.type, argument, active_classes);"),
-	(TARGET, "has", "\t\t\tif (parameter_type.has_template_parameter_identity() && tryCanonicalCtorTemplateArgumentViable(selected, parameter_type, arguments[index]) == false) {"),
+	(TARGET, "has", "\t\treturn canonicalByValueClassParameterViable(table, argument_object, imported_argument.type, argument, active);"),
+	(TARGET, "has", "\t\t\tif (parameter_type.has_template_parameter_identity() && "
+		"tryCanonicalCtorTemplateArgumentViable(selected, parameter_type, arguments[index]) == false) {"),
 )
 
 # Each mutation must build cleanly and then fail every listed regression.
@@ -175,7 +177,7 @@ MUTATIONS = (
 	),
 	(
 		"bypass_ctor_template_volatile_rvalue_viability",
-		"\t\t\t\tif (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index], {}) == false) {",
+		"\t\t\t\tif (canonicalCtorTemplateArgumentBindingViable(constructor, parameter_type, arguments[index], nullptr) == false) {",
 		"\t\t\t\tif (false) {",
 		("tests/test_canonical_constructible_volatile_rvalue_ret0.cpp",),
 	),
@@ -191,7 +193,7 @@ MUTATIONS = (
 	),
 	(
 		"restore_single_template_argument_span",
-		"\tstd::vector<TypeId> substitution_arguments;\n"
+		"\tFlashCpp::InlineVector<TypeId, FlashCpp::InlineVectorSpillFamily::OverloadResolution, 4> substitution_arguments;\n"
 		"\tsubstitution_arguments.reserve(parameter_index + 1);\n"
 		"\tfor (size_t index = 0; index < parameter_index; ++index) {\n"
 		"\t\tsubstitution_arguments.push_back(table.templateParameter(local_env, static_cast<uint32_t>(index)));\n"
@@ -203,13 +205,14 @@ MUTATIONS = (
 	),
 	(
 		"bypass_byvalue_ctor_template_copy_viability",
-		"\t\treturn canonicalByValueClassParameterViable(table, argument_object, imported_argument.type, argument, active_classes);",
+		"\t\treturn canonicalByValueClassParameterViable(table, argument_object, imported_argument.type, argument, active);",
 		"\t\treturn true;",
 		("tests/test_byvalue_ctor_template_volatile_rvalue_ret0.cpp",),
 	),
 	(
 		"bypass_selected_ctor_template_viability_recheck",
-		"\t\t\tif (parameter_type.has_template_parameter_identity() && tryCanonicalCtorTemplateArgumentViable(selected, parameter_type, arguments[index]) == false) {",
+		"\t\t\tif (parameter_type.has_template_parameter_identity() && "
+		"tryCanonicalCtorTemplateArgumentViable(selected, parameter_type, arguments[index]) == false) {",
 		"\t\t\tif (false) {",
 		("tests/test_byvalue_ctor_template_volatile_rvalue_ret0.cpp",),
 	),
