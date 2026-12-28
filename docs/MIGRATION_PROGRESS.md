@@ -1048,6 +1048,11 @@ These seed adjacent slices; the authoritative inventory is
   strips top-level cv and the canonical copy-binding check requires a usable
   copy/move constructor of the deduced class type, so volatile arguments cannot
   copy into `U` whose own `const T&` copy constructor cannot bind volatile.
+  Direct constructor calls consult the same viability decision on the source
+  template's dependent parameter before materializing a specialization. The
+  by-value copy walk uses a parent-linked active-class frame capped at 64 levels
+  to bound native stack recursion; exceeding the cap defers to the compatibility
+  resolver rather than deciding viability.
   General constructor-template ranking still depends on Boundary 6
   declaration identity. Sema suppresses an implicit twin
   only when a deleted declaration has the same referent shape, and
