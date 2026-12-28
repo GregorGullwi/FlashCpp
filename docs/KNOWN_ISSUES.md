@@ -1203,15 +1203,66 @@ Concepts using unsupported sema-owned traits must retain an explicit unknown out
 it as satisfaction or failure. Static member semantic identity must remain
 canonical through any remaining flat-consumer migration.
 One remaining by-value constructor-template gap: when a class-template specialization declares a
-constructor template, its canonical record schema publishes no implicit copy constructor. For
-`template<int N> struct Link { long long state; Link() : state(N) {}`
-`template<class U> Link(U from) : state(from.state + 1) {} };`,
-`__is_constructible(Link<1>, Link<0>&&)` and `__is_constructible(Link<1>, Link<0>&)` return
-`false` in FlashCpp while clang-cl and clang++ `-std=c++20` report `true`. The deduced by-value
-copy-viability walk sees only the source's constructor template, which repeats the same class and
-terminates as non-viable on the active-class cycle guard; publishing implicit copy/move
-constructors in canonical schemas for those specializations is pending, and no failing regression
-pins this case.
+constructor template, its canonical record schema publishes no implicit copy constructor, so both
+constructibility traits and direct calls reject a valid copy from a different specialization:
+
+```cpp
+template<int N> struct Link {
+	long long state;
+	Link() : state(N) {}
+	template<class U> Link(U from) : state(from.state + 1) {}
+};
+
+static_assert(__is_constructible(Link<1>, Link<0>&&)); // false in FlashCpp, true in clang
+int main() {
+	Link<0> a;
+	Link<1> b(a); // NoMatchingConstructor#1508 in FlashCpp, accepted by clang
+}
+```
+
+`__is_constructible(Link<1>, Link<0>&)` likewise returns `false` in FlashCpp while clang-cl and
+clang++ `-std=c++20` report `true`; the direct-call failure reproduces both with and without a
+source-template viability gate, and adding an explicit copy constructor to `Link` fixes both.
+The deduced by-value copy-viability walk sees only the source's constructor template, which
+repeats the same class and terminates as non-viable on the active-class cycle guard; publishing
+implicit copy/move constructors in canonical schemas for those specializations is pending, and no
+failing regression pins this case.
+
+Another remaining by-value constructor-template gap affects non-direct initialization contexts:
+copy-initialization and member initializers through `template<class U> Q(U)` silently accept a
+volatile source that deduction strips to a non-volatile by-value parameter:
+
+```cpp
+struct Base {};
+struct Q {
+	Q() {}
+	template<class U> Q(U) {}
+};
+
+struct Holder {
+	Q q;
+	Holder(volatile Base&& b) : q(static_cast<volatile Base&&>(b)) {}
+};
+
+int main() {
+	volatile Base vb;
+	Q q = static_cast<volatile Base&&>(vb);
+	Holder h(static_cast<volatile Base&&>(vb));
+	(void)q;
+	(void)h;
+	return 0;
+}
+```
+
+clang-cl and clang++ `-std=c++20` reject both initializations because initializing the deduced
+`Base` parameter from a volatile `Base` rvalue requires a copy constructor able to bind volatile,
+while FlashCpp compiles this file cleanly. Analogous `new Q(static_cast<volatile Base&&>(vb))`
+and `return Q(static_cast<volatile Base&&>(b));` paths fail late in IR conversion
+(`Published new-expression constructor template could not be materialized` and
+`Sema-normalized constructor call is missing a resolved constructor`) rather than being diagnosed
+by the canonical viability gate. Direct constructor calls reject the same source with
+`NoMatchingConstructor#1508`. Extending the canonical deduced-parameter check to those
+initialization contexts is pending; no failing regression pins this case.
 
 ## Production speculative parsing is not yet integrated with frontend scratch transactions
 `decltype` default-template-argument reparses, including one re-entered from semantic analysis's
