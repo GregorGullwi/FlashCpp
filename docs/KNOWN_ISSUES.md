@@ -1202,6 +1202,16 @@ are published.
 Concepts using unsupported sema-owned traits must retain an explicit unknown outcome rather than treating
 it as satisfaction or failure. Static member semantic identity must remain
 canonical through any remaining flat-consumer migration.
+One remaining by-value constructor-template gap: when a class-template specialization declares a
+constructor template, its canonical record schema publishes no implicit copy constructor. For
+`template<int N> struct Link { long long state; Link() : state(N) {}`
+`template<class U> Link(U from) : state(from.state + 1) {} };`,
+`__is_constructible(Link<1>, Link<0>&&)` and `__is_constructible(Link<1>, Link<0>&)` return
+`false` in FlashCpp while clang-cl and clang++ `-std=c++20` report `true`. The deduced by-value
+copy-viability walk sees only the source's constructor template, which repeats the same class and
+terminates as non-viable on the active-class cycle guard; publishing implicit copy/move
+constructors in canonical schemas for those specializations is pending, and no failing regression
+pins this case.
 
 ## Production speculative parsing is not yet integrated with frontend scratch transactions
 `decltype` default-template-argument reparses, including one re-entered from semantic analysis's
