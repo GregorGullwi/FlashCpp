@@ -6012,12 +6012,61 @@ inline size_t countMinRequiredArgs(const ConstructorDeclarationNode& ctor) {
 	return min_required;
 }
 
+// [temp.deduct.call]/2, [dcl.init.ref]/5.2 and [class.copy.ctor]: one canonical
+// viability decision for deduced constructor-template parameters, shared by
+// overload ranking and specialization materialization. A materialized
+// specialization exposes the dependent parameter syntax through its source
+// template, while an uninstantiated template is its own source.
+inline bool isCanonicalCtorTemplateArgumentsViable(const ConstructorDeclarationNode& ctor, std::span<const TypeSpecifierNode> argument_types) {
+	const ConstructorDeclarationNode* source_template = ctor.template_specialization_source();
+	if (source_template == nullptr && ctor.has_template_parameters()) {
+		source_template = &ctor;
+	}
+	if (source_template == nullptr) {
+		return true;
+	}
+	const std::span<const ASTNode> source_parameters = source_template->parameter_nodes();
+	for (size_t i = 0; i < argument_types.size() && i < source_parameters.size(); ++i) {
+		if (!source_parameters[i].is<DeclarationNode>()) {
+			continue;
+		}
+		const TypeSpecifierNode& source_param = source_parameters[i].as<DeclarationNode>().type_specifier_node();
+		if (source_param.has_template_parameter_identity() &&
+			tryCanonicalCtorTemplateArgumentViable(*source_template, source_param, argument_types[i]) == false) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Diagnostic classifier: did the canonical deduced-parameter authority
+// actively reject a constructor-template candidate of matching arity? Used by
+// sema to report NoMatchingConstructor where codegen would otherwise see an
+// unresolved call, without disturbing unrelated overload-resolution deferrals.
+inline bool hasCanonicalRejectedCtorTemplate(const StructTypeInfo& struct_info, std::span<const TypeSpecifierNode> argument_types) {
+	for (const auto& member_func : struct_info.member_functions) {
+		if (!member_func.is_constructor || !member_func.function_decl.is<ConstructorDeclarationNode>()) {
+			continue;
+		}
+		const auto& ctor_decl = member_func.function_decl.as<ConstructorDeclarationNode>();
+		if (ctor_decl.template_specialization_source() == nullptr && !ctor_decl.has_template_parameters()) {
+			continue;
+		}
+		if (argument_types.size() < countMinRequiredArgs(ctor_decl) || argument_types.size() > ctor_decl.parameter_nodes().size()) {
+			continue;
+		}
+		if (!isCanonicalCtorTemplateArgumentsViable(ctor_decl, argument_types)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 inline bool matchesConstructorArgumentTypes(const ConstructorDeclarationNode& ctor, std::span<const TypeSpecifierNode> argument_types) {
 	const auto& parameters = ctor.parameter_nodes();
 	if (argument_types.size() < countMinRequiredArgs(ctor) || argument_types.size() > parameters.size()) {
 		return false;
 	}
-	const ConstructorDeclarationNode* source_template = ctor.template_specialization_source();
 	for (size_t i = 0; i < argument_types.size(); ++i) {
 		if (!parameters[i].is<DeclarationNode>()) {
 			return false;
@@ -6033,19 +6082,8 @@ inline bool matchesConstructorArgumentTypes(const ConstructorDeclarationNode& ct
 		if (binding.has_value() && !binding->is_valid) {
 			return false;
 		}
-		// [temp.deduct.call]/2 and [class.copy.ctor]: a deduced by-value parameter
-		// also needs a usable copy/move constructor of the deduced class type, which
-		// only the source template's dependent parameter syntax can express.
-		if (source_template != nullptr && i < source_template->parameter_nodes().size() &&
-			source_template->parameter_nodes()[i].is<DeclarationNode>()) {
-			const TypeSpecifierNode& source_param = source_template->parameter_nodes()[i].as<DeclarationNode>().type_specifier_node();
-			if (source_param.has_template_parameter_identity() &&
-				tryCanonicalCtorTemplateArgumentViable(*source_template, source_param, argument_types[i]) == false) {
-				return false;
-			}
-		}
 	}
-	return true;
+	return isCanonicalCtorTemplateArgumentsViable(ctor, argument_types);
 }
 
 inline bool isSameTypeCopyOrMoveConstructorCandidate(
@@ -6108,6 +6146,9 @@ inline bool tryBuildConstructorConversionInfos(
 	const auto& parameters = ctor_decl.parameter_nodes();
 	size_t min_required = countMinRequiredArgs(ctor_decl);
 	if (argument_types.size() < min_required || argument_types.size() > parameters.size()) {
+		return false;
+	}
+	if (!isCanonicalCtorTemplateArgumentsViable(ctor_decl, argument_types)) {
 		return false;
 	}
 

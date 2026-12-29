@@ -7,24 +7,29 @@ Run from the repository root:
 
 The positive check pins the authoritative deleted best-match rules (exact
 identity and own-type reference binding) and the class-fallback deferral in
-src/TypeTraitEvaluator.cpp. ``--mutations`` compiles each mutated translator
-into a scratch binary (only the unity shard containing TypeTraitEvaluator.cpp
-is rebuilt against the baseline objects) and requires the relevant regressions
-to reject it.
+src/TypeTraitEvaluator.cpp, plus the shared deduced-parameter viability gates
+in src/OverloadResolution.h and src/SemanticAnalysis.cpp. ``--mutations``
+compiles each of the 18 behavioral mutations (15 MUTATIONS + 3
+OVERLAY_MUTATIONS) into a scratch binary (only the unity shard containing
+TypeTraitEvaluator.cpp is rebuilt against the baseline objects) and checks that
+the relevant regressions catch each bypass. Encoded negative regressions must
+match their exact emitted DiagnosticId multiset and source-rejection exit code,
+mirroring RunnerCommon.ps1, so late IR failures cannot masquerade as contracts.
 """
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = "src/TypeTraitEvaluator.cpp"
 UNITY_SHARD = "src/UnitySupport.cpp"
-UNITY_HEADER = "src/CompilerIncludes.h"
 OBJ_DIR = "FlashCppMSVC/x64/Sharded"
 
 # (relative path, kind, needle): kind "has" requires the text, "absent" forbids it.
@@ -88,8 +93,27 @@ INVARIANTS = (
 		"\t\tsubstitution_arguments.push_back(table.templateParameter(local_env, static_cast<uint32_t>(index)));\n"
 		"\t}"),
 	(TARGET, "has", "\t\treturn canonicalByValueClassParameterViable(table, argument_object, imported_argument.type, argument, active);"),
-	(TARGET, "has", "\t\t\tif (parameter_type.has_template_parameter_identity() && "
-		"tryCanonicalCtorTemplateArgumentViable(selected, parameter_type, arguments[index]) == false) {"),
+	(TARGET, "has", "\tif (argument_is_prvalue && stripCanonicalTopCv(table, argument).first == parameter_class) {\n"
+		"\t\treturn true;\n"
+		"\t}"),
+	(TARGET, "has", "\t\tif (!declval_argument.is_reference() && !declval_argument.is_rvalue_reference()) {\n"
+		"\t\t\tdeclval_argument.set_reference_qualifier(ReferenceQualifier::RValueReference);\n"
+		"\t\t}"),
+	("src/OverloadResolution.h", "has", "inline bool isCanonicalCtorTemplateArgumentsViable(const ConstructorDeclarationNode& ctor, "
+		"std::span<const TypeSpecifierNode> argument_types) {"),
+	("src/OverloadResolution.h", "has", "inline bool hasCanonicalRejectedCtorTemplate(const StructTypeInfo& struct_info, "
+		"std::span<const TypeSpecifierNode> argument_types) {"),
+	("src/OverloadResolution.h", "has", "\tif (!isCanonicalCtorTemplateArgumentsViable(ctor_decl, argument_types)) {\n"
+		"\t\treturn false;\n"
+		"\t}"),
+	("src/OverloadResolution.h", "has", "\treturn isCanonicalCtorTemplateArgumentsViable(ctor, argument_types);"),
+	("src/SemanticAnalysis.cpp", "has", "\t\tif (!isCanonicalCtorTemplateArgumentsViable(ctor_decl, "
+		"std::span<const TypeSpecifierNode>(&arg_type, 1))) {\n"
+		"\t\t\tcontinue;\n"
+		"\t\t}"),
+	("src/SemanticAnalysis.cpp", "has", "\t\t\t\t\thasCanonicalRejectedCtorTemplate(*member_struct_info, "
+		"std::span<const TypeSpecifierNode>(&*arg_type, 1))) {"),
+	("src/SemanticAnalysis.cpp", "has", "\t\t(is_brace_init_call || hasCanonicalRejectedCtorTemplate(*struct_info, arg_types));"),
 )
 
 # Each mutation must build cleanly and then fail every listed regression.
@@ -210,13 +234,106 @@ MUTATIONS = (
 		("tests/test_byvalue_ctor_template_volatile_rvalue_ret0.cpp",),
 	),
 	(
-		"bypass_selected_ctor_template_viability_recheck",
-		"\t\t\tif (parameter_type.has_template_parameter_identity() && "
-		"tryCanonicalCtorTemplateArgumentViable(selected, parameter_type, arguments[index]) == false) {",
-		"\t\t\tif (false) {",
-		("tests/test_byvalue_ctor_template_volatile_rvalue_ret0.cpp",),
+		"bypass_prvalue_elision_in_byvalue_viability",
+		"\tif (argument_is_prvalue && stripCanonicalTopCv(table, argument).first == parameter_class) {\n"
+		"\t\treturn true;\n"
+		"\t}",
+		"\tif (false) {\n"
+		"\t\treturn true;\n"
+		"\t}",
+		("tests/test_byvalue_ctor_template_prvalue_elision_ret0.cpp",),
+	),
+	(
+		"bypass_constructibility_declval_xvalue",
+		"\t\tif (!declval_argument.is_reference() && !declval_argument.is_rvalue_reference()) {\n"
+		"\t\t\tdeclval_argument.set_reference_qualifier(ReferenceQualifier::RValueReference);\n"
+		"\t\t}",
+		"\t\tif (false) {\n"
+		"\t\t\tdeclval_argument.set_reference_qualifier(ReferenceQualifier::RValueReference);\n"
+		"\t\t}",
+		("tests/test_byvalue_ctor_template_prvalue_elision_ret0.cpp",),
 	),
 )
+
+# Overlay mutations touch shared headers/sema sources included by the unity
+# shard. "accept" expects the negative regression to compile cleanly on the
+# mutated compiler (proving that the bypassed gate is load-bearing); "reject"
+# expects the regression to fail its contract, including the emitted
+# DiagnosticId multiset for encoded negative names.
+OVERLAY_MUTATIONS = (
+	(
+		"bypass_shared_ctor_template_viability_gate",
+		"src/OverloadResolution.h",
+		"\tif (!isCanonicalCtorTemplateArgumentsViable(ctor_decl, argument_types)) {\n"
+		"\t\treturn false;\n"
+		"\t}",
+		"\tif (false) {\n"
+		"\t\treturn false;\n"
+		"\t}",
+		("tests/test_byvalue_ctor_template_copy_init_volatile_e1508.cpp",),
+		"accept",
+	),
+	(
+		"bypass_member_init_sema_rejection",
+		"src/SemanticAnalysis.cpp",
+		"\t\t\t\t\thasCanonicalRejectedCtorTemplate(*member_struct_info, "
+		"std::span<const TypeSpecifierNode>(&*arg_type, 1))) {",
+		"\t\t\t\t\tfalse) {",
+		("tests/test_byvalue_ctor_template_member_init_volatile_e1508.cpp",),
+		"accept",
+	),
+	(
+		"bypass_nondirect_sema_rejection_classifier",
+		"src/SemanticAnalysis.cpp",
+		"\t\t(is_brace_init_call || hasCanonicalRejectedCtorTemplate(*struct_info, arg_types));",
+		"\t\t(is_brace_init_call || false);",
+		("tests/test_byvalue_ctor_template_return_volatile_e1508.cpp",),
+		"reject",
+	),
+)
+
+
+def expected_diagnostic_ids(file_name: str) -> list[str]:
+	"""Mirror Get-FlashCppNegativeNameInfo in RunnerCommon.ps1."""
+	if not file_name.endswith(".cpp"):
+		return []
+	work = file_name[:-4]
+	ids = []
+	while True:
+		match = re.search(r"_e([1-9][0-9]*)$", work)
+		if match is None:
+			break
+		ids.insert(0, match.group(1))
+		work = work[:match.start()]
+	return ids if ids and work else []
+
+
+def emitted_diagnostic_ids(compiler_output: str) -> list[str]:
+	"""Mirror Get-FlashCppPlainDiagnosticIds in RunnerCommon.ps1."""
+	ids = []
+	for line in compiler_output.splitlines():
+		if not line.strip():
+			continue
+		first = line.lstrip()[0]
+		if first == "\x1b" or first == "[":
+			continue
+		match = re.search(r"^.*\[[A-Za-z][A-Za-z0-9_]*#(\d+)\]\s*$", line)
+		if match is not None:
+			ids.append(match.group(1))
+	return ids
+
+
+def check_test_contract(file_name: str, returncode: int, compiler_output: str, obj_path: Path) -> str | None:
+	"""Return None when the outcome satisfies the test's contract, else the mismatch."""
+	expected = expected_diagnostic_ids(file_name)
+	if expected:
+		if returncode != 1 or obj_path.exists():
+			return f"exit {returncode} (expected source rejection exit 1 and no object)"
+		emitted = emitted_diagnostic_ids(compiler_output)
+		if Counter(emitted) != Counter(expected):
+			return f"diagnostic mismatch: expected {expected}, emitted {emitted}"
+		return None
+	return None if returncode == 0 else f"exit {returncode}"
 
 
 def read_text(root: Path, relative: str) -> str:
@@ -282,64 +399,89 @@ def link_baseline_objects(scratch: Path) -> list[str]:
 	return linked
 
 
-def run_mutation(name: str, before: str, after: str, tests: tuple[str, ...], env, cl: Path, link: Path) -> str | None:
-	text = read_text(ROOT, TARGET)
+def run_mutation(name: str, before: str, after: str, tests: tuple[str, ...], env, cl: Path, link: Path,
+	scratch_root: Path, src_cache: Path, relative: str = TARGET, expected: str = "reject") -> str | None:
+	text = read_text(ROOT, relative)
 	if text.count(before) != 1:
 		return f"anchor count is {text.count(before)}"
-	with tempfile.TemporaryDirectory(prefix="flashcpp-deleted-ctor-") as scratch_name:
-		scratch = Path(scratch_name)
-		src = scratch / "src"
-		src.mkdir()
-		for relative in (UNITY_SHARD, UNITY_HEADER):
-			shutil.copyfile(ROOT / relative, src / Path(relative).name)
-		(src / Path(TARGET).name).write_text(text.replace(before, after), encoding="utf-8")
-		objects = link_baseline_objects(scratch)
-		unity_obj = scratch / "UnitySupport.obj"
-		compile_cmd = [
-			str(cl), "/c", f"/I{src}", f"/I{ROOT / 'src'}", f"/I{ROOT / 'external'}",
-			f"/I{ROOT / 'tests/external/doctest'}", "/Zi", "/nologo", "/W1", "/WX-",
-			"/diagnostics:column", "/MP", "/Od", "/D", "_CRT_SECURE_NO_WARNINGS",
-			"/D", "_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS", "/Gm-", "/EHsc", "/MD",
-			"/GS", "/fp:precise", "/Zc:wchar_t", "/Zc:forScope", "/Zc:inline",
-			"/std:c++20", f"/Fo{unity_obj}", f"/Fd{scratch / 'vc143.pdb'}",
-			"/external:W1", "/Gd", "/TP", "/FC", "/errorReport:queue", "/bigobj",
-			str(src / Path(UNITY_SHARD).name),
-		]
-		compiled = subprocess.run(compile_cmd, cwd=ROOT, env=env, capture_output=True, text=True)
-		if compiled.returncode != 0:
-			return "mutated compiler failed to build: " + compiled.stdout.strip()[-300:]
-		exe = scratch / "FlashCppMut.exe"
-		link_cmd = [
-			str(link), "/ERRORREPORT:QUEUE", f"/OUT:{exe}", "/NOLOGO",
-			"ws2_32.lib", "kernel32.lib", "user32.lib", "gdi32.lib", "winspool.lib",
-			"comdlg32.lib", "advapi32.lib", "shell32.lib", "ole32.lib", "oleaut32.lib",
-			"uuid.lib", "odbc32.lib", "odbccp32.lib",
-			"/DEBUG:FULL", f"/PDB:{scratch / 'FlashCppMut.pdb'}", "/STACK:33554432",
-			"/TLBID:1", "/DYNAMICBASE", "/NXCOMPAT", f"/IMPLIB:{scratch / 'FlashCppMut.lib'}",
-			"/MACHINE:X64", str(unity_obj),
-		] + objects
-		linked_exe = subprocess.run(link_cmd, cwd=ROOT, env=env, capture_output=True, text=True)
-		if linked_exe.returncode != 0:
-			return "mutated compiler failed to link: " + linked_exe.stdout.strip()[-300:]
-		for relative in tests:
-			regressed = subprocess.run(
-				[str(exe), "-o", str(scratch / (Path(relative).stem + ".obj")), str(ROOT / relative)],
-				cwd=ROOT, capture_output=True, text=True)
-			if regressed.returncode == 0:
-				return f"{relative} accepted the mutation"
-		return None
+	scratch = scratch_root / name
+	scratch.mkdir()
+	src = scratch / "src"
+	src.mkdir()
+	for item in src_cache.iterdir():
+		destination = src / item.name
+		if item.is_dir():
+			shutil.copytree(item, destination, copy_function=os.link)
+		else:
+			os.link(item, destination)
+	mutated = scratch / relative
+	mutated.unlink()
+	mutated.write_text(text.replace(before, after), encoding="utf-8")
+	objects = link_baseline_objects(scratch)
+	unity_obj = scratch / "UnitySupport.obj"
+	compile_cmd = [
+		str(cl), "/c", f"/I{src}", f"/I{ROOT / 'external'}",
+		f"/I{ROOT / 'tests/external/doctest'}", "/Zi", "/nologo", "/W1", "/WX-",
+		"/diagnostics:column", "/MP", "/Od", "/D", "_CRT_SECURE_NO_WARNINGS",
+		"/D", "_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS", "/Gm-", "/EHsc", "/MD",
+		"/GS", "/fp:precise", "/Zc:wchar_t", "/Zc:forScope", "/Zc:inline",
+		"/std:c++20", f"/Fo{unity_obj}", f"/Fd{scratch / 'vc143.pdb'}",
+		"/external:W1", "/Gd", "/TP", "/FC", "/errorReport:queue", "/bigobj",
+		str(src / Path(UNITY_SHARD).name),
+	]
+	compiled = subprocess.run(compile_cmd, cwd=ROOT, env=env, capture_output=True, text=True)
+	if compiled.returncode != 0:
+		return "mutated compiler failed to build: " + compiled.stdout.strip()[-300:]
+	exe = scratch / "FlashCppMut.exe"
+	link_cmd = [
+		str(link), "/ERRORREPORT:QUEUE", f"/OUT:{exe}", "/NOLOGO",
+		"ws2_32.lib", "kernel32.lib", "user32.lib", "gdi32.lib", "winspool.lib",
+		"comdlg32.lib", "advapi32.lib", "shell32.lib", "ole32.lib", "oleaut32.lib",
+		"uuid.lib", "odbc32.lib", "odbccp32.lib",
+		"/DEBUG:FULL", f"/PDB:{scratch / 'FlashCppMut.pdb'}", "/STACK:33554432",
+		"/TLBID:1", "/DYNAMICBASE", "/NXCOMPAT", f"/IMPLIB:{scratch / 'FlashCppMut.lib'}",
+		"/MACHINE:X64", str(unity_obj),
+	] + objects
+	linked_exe = subprocess.run(link_cmd, cwd=ROOT, env=env, capture_output=True, text=True)
+	if linked_exe.returncode != 0:
+		return "mutated compiler failed to link: " + linked_exe.stdout.strip()[-300:]
+	for test in tests:
+		obj_path = scratch / (Path(test).stem + ".obj")
+		if obj_path.exists():
+			obj_path.unlink()
+		regressed = subprocess.run(
+			[str(exe), "-o", str(obj_path), str(ROOT / test)],
+			cwd=ROOT, capture_output=True, text=True)
+		output = regressed.stdout + regressed.stderr
+		contract_error = check_test_contract(Path(test).name, regressed.returncode, output, obj_path)
+		if expected == "accept" and regressed.returncode != 0:
+			return f"{test} rejected the mutation (expected clean acceptance): {output.strip()[-200:]}"
+		if expected == "reject" and contract_error is None:
+			return f"{test} satisfied its contract despite the mutation"
+	return None
 
 
 def run_mutations() -> int:
 	env, cl, link = msvc_environment()
 	failed = 0
-	for name, before, after, tests in MUTATIONS:
-		reason = run_mutation(name, before, after, tests, env, cl, link)
-		if reason is None:
-			print(f"OK   {name}: regressions rejected the mutation")
-		else:
-			print(f"FAIL {name}: {reason}")
-			failed += 1
+	with tempfile.TemporaryDirectory(prefix="flashcpp-deleted-ctor-") as scratch_root:
+		root = Path(scratch_root)
+		src_cache = root / "src_cache"
+		shutil.copytree(ROOT / "src", src_cache)
+		for name, before, after, tests in MUTATIONS:
+			reason = run_mutation(name, before, after, tests, env, cl, link, root, src_cache)
+			if reason is None:
+				print(f"OK   {name}: regressions detected the mutation", flush=True)
+			else:
+				print(f"FAIL {name}: {reason}", flush=True)
+				failed += 1
+		for name, relative, before, after, tests, expected in OVERLAY_MUTATIONS:
+			reason = run_mutation(name, before, after, tests, env, cl, link, root, src_cache, relative, expected)
+			if reason is None:
+				print(f"OK   {name}: regressions detected the mutation", flush=True)
+			else:
+				print(f"FAIL {name}: {reason}", flush=True)
+				failed += 1
 	return failed
 
 

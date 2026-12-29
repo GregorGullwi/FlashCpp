@@ -5472,7 +5472,24 @@ void SemanticAnalysis::normalizeConstructorDeclaration(const ConstructorDeclarat
 			tryAnnotateInitListConstructorArgs(mi.initializer_expr.as<InitializerListNode>(), *member_struct_info, member_type, ctor.name_token());
 		} else {
 			const std::span<const ASTNode> arguments(&mi.initializer_expr, 1);
-			tryAnnotateConstructorArgReferenceBindings(member_type_id, *member_struct_info, arguments, &mi, " in member initializer argument", false);
+			const ConstructorDeclarationNode* selected_ctor = tryAnnotateConstructorArgReferenceBindings(
+				member_type_id, *member_struct_info, arguments, &mi, " in member initializer argument", false);
+			if (selected_ctor == nullptr && mi.initializer_expr.is<ExpressionNode>()) {
+				std::optional<TypeSpecifierNode> arg_type = buildOverloadResolutionArgType(mi.initializer_expr, nullptr);
+				if (arg_type.has_value() && !hasIncompleteConstructorArgumentTypes(std::span<const TypeSpecifierNode>(&*arg_type, 1)) &&
+					hasCanonicalRejectedCtorTemplate(*member_struct_info, std::span<const TypeSpecifierNode>(&*arg_type, 1))) {
+					const std::string message = std::string(StringBuilder()
+						.append("No matching constructor for member initializer '")
+						.append(mi.member_name)
+						.append("' of '")
+						.append(StringTable::getStringView(member_struct_info->getName()))
+						.append("' with 1 argument(s)")
+						.commit());
+					throw makeStructuredCompileError(context_.diagnostics(), DiagnosticId::NoMatchingConstructor, DiagnosticSeverity::Error,
+						SourceLocation::fromToken(FlashCpp::detail::ConstraintSubsumption::tryGetSourceToken(mi.initializer_expr).value_or(ctor.name_token())),
+						message, {});
+				}
+			}
 		}
 	}
 	// Normalize base class initializer arguments as well.
@@ -16678,6 +16695,9 @@ bool SemanticAnalysis::tryAnnotateCopyInitConvertingConstructor(const ASTNode& e
 			continue;
 		}
 		const auto& param_type = param_type_node.as<TypeSpecifierNode>();
+		if (!isCanonicalCtorTemplateArgumentsViable(ctor_decl, std::span<const TypeSpecifierNode>(&arg_type, 1))) {
+			continue;
+		}
 
 		const TypeConversionResult conversion = can_convert_type(arg_type, param_type);
 		if (!conversion.is_valid)
@@ -20866,9 +20886,7 @@ void SemanticAnalysis::tryAnnotateConstructorCallArgConversions(const Constructo
 				.append(" argument(s)")
 				.commit());
 	};
-	const bool require_constructor_match =
-		struct_info->hasUserDefinedConstructor() &&
-		call_node.called_from().value() == std::string_view{"{"};
+	const bool is_brace_init_call = call_node.called_from().value() == std::string_view{"{"};
 
 	// Resolve the matching constructor via overload resolution.
 	std::vector<TypeSpecifierNode> arg_types;
@@ -20944,6 +20962,12 @@ void SemanticAnalysis::tryAnnotateConstructorCallArgConversions(const Constructo
 			"Ambiguous constructor call",
 			{});
 	}
+	// Sema owns constructor selection for brace initializers and for
+	// sema-normalized functional casts rejected by the canonical deduced-
+	// parameter authority; diagnose here instead of leaving an unresolved call
+	// for IR conversion.
+	const bool require_constructor_match = struct_info->hasUserDefinedConstructor() &&
+		(is_brace_init_call || hasCanonicalRejectedCtorTemplate(*struct_info, arg_types));
 	if (!resolution.selected_overload) {
 		if (require_constructor_match) {
 			const std::string message = buildConstructorDiagnostic("No matching constructor", num_args);

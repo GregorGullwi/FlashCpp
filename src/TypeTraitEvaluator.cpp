@@ -4187,7 +4187,10 @@ constexpr uint32_t kMaxActiveByValueClassDepth = 64;
 static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const ConstructorDeclarationNode& constructor, const TypeSpecifierNode& parameter_type,
 	const TypeSpecifierNode& argument, const ActiveByValueClassFrame* active);
 
-// [class.copy.ctor], [dcl.init.ref]/5.2 and [temp.deduct.call]: initializing a
+// [dcl.init]/17.6.1, [class.copy.ctor], [dcl.init.ref]/5.2 and
+// [temp.deduct.call]: a prvalue of the same cv-unqualified class initializes a
+// by-value parameter directly with guaranteed copy elision, so no copy/move
+// constructor is needed even when both are deleted. Otherwise initializing a
 // by-value class parameter from a same-class argument needs a non-explicit,
 // accessible, non-deleted constructor able to bind the source. A deduced
 // by-value constructor template repeats the same copy requirement on the same
@@ -4195,6 +4198,12 @@ static std::optional<bool> canonicalCtorTemplateArgumentBindingViable(const Cons
 // an unbindable source; the cycle terminates as non-viable.
 static std::optional<bool> canonicalByValueClassParameterViable(CanonicalTypeTable& table, TypeId parameter_class, TypeId argument,
 	const TypeSpecifierNode& argument_syntax, const ActiveByValueClassFrame* active) {
+	const CanonicalTypeKind argument_kind = table.node(argument).kind;
+	const bool argument_is_prvalue = argument_kind != CanonicalTypeKind::LValueReference &&
+		argument_kind != CanonicalTypeKind::RValueReference;
+	if (argument_is_prvalue && stripCanonicalTopCv(table, argument).first == parameter_class) {
+		return true;
+	}
 	if (!table.hasRecordConstructors(parameter_class)) {
 		return std::nullopt;
 	}
@@ -4489,6 +4498,19 @@ TypeTraitResult evaluateRecordConstructibleFromArgs(TypeTraitKind kind, const St
 	if (struct_info.is_union || target_pointer_depth != 0) {
 		return TypeTraitResult::success_false();
 	}
+	// [meta.unary.prop]: constructibility arguments are declval<Args>(), so a
+	// non-reference operand is an xvalue rather than a prvalue and cannot use
+	// guaranteed copy elision into a by-value constructor-template parameter.
+	std::vector<TypeSpecifierNode> xvalue_arguments;
+	xvalue_arguments.reserve(arguments.size());
+	for (const TypeSpecifierNode& argument : arguments) {
+		TypeSpecifierNode declval_argument = argument;
+		if (!declval_argument.is_reference() && !declval_argument.is_rvalue_reference()) {
+			declval_argument.set_reference_qualifier(ReferenceQualifier::RValueReference);
+		}
+		xvalue_arguments.push_back(std::move(declval_argument));
+	}
+	arguments = std::span<const TypeSpecifierNode>(xvalue_arguments);
 	ConstructorOverloadResolutionResult ctor_resolution = resolve_constructor_overload_using_conversion(
 		struct_info, arguments, ConstructorCandidates::IncludeImplicitCopyMove, std::span<const ASTNode* const>{}, buildCanonicalReferenceViabilityConversionInfo);
 	// A dependent constructor-template parameter stays unresolved in the ordinary

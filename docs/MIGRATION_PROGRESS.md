@@ -1058,8 +1058,13 @@ These seed adjacent slices; the authoritative inventory is
   strips top-level cv and the canonical copy-binding check requires a usable
   copy/move constructor of the deduced class type, so volatile arguments cannot
   copy into `U` whose own `const T&` copy constructor cannot bind volatile.
-  The by-value copy walk uses a parent-linked active-class frame capped at 64
-  levels to bound native stack recursion. Past the cap the guard is fail-closed:
+  One shared canonical viability decision now governs constructor overload
+  ranking, specialization materialization, converting-constructor annotation,
+  new-expression leaves, member initializers, and sema-normalized constructor
+  calls, so copy-initialization, member initializers, `new`, and `return` report
+  `NoMatchingConstructor#1508` instead of accepting the source or failing late
+  in IR conversion. The by-value copy walk uses a parent-linked active-class
+  frame capped at 64 levels to bound native stack recursion. Past the cap the guard is fail-closed:
   it returns `nullopt` with no viability decision, so valid very deep chains of
   by-value constructor-template classes are not recovered by the compatibility
   resolver and can be rejected with `NoMatchingConstructor#1508` where clang++
