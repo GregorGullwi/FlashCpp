@@ -32,18 +32,19 @@ struct AltBox {
 }
 
 namespace ttp_rev {
+// Function templates are declared and defined before the primary templates
+// they bind, while the call site checks the concrete primary through sizeof.
 template<template<class> class TT>
-long long rev_size(long long value) { return value + 1; }
+long long rev_size(long long value) { return static_cast<long long>(sizeof(TT<long long>)) + value; }
 template<template<class> class TT, class T>
-long long rev_mixed(T value) { return static_cast<long long>(value) + 2; }
+long long rev_mixed(T value) { return static_cast<long long>(sizeof(TT<T>)) + static_cast<long long>(value); }
+template<template<class> class... TTs>
+long long rev_pack() { return static_cast<long long>(sizeof...(TTs)); }
 
 template<class T>
-struct RevBox;
+struct RevBox { T value; };
 template<class T>
 using RevAlias = RevBox<T>;
-template<class T>
-struct RevOwner;
-
 template<class T>
 struct RevOwner {
 	template<class U>
@@ -56,14 +57,16 @@ struct RevOwner {
 };
 
 long long rev_use() {
-	long long total = rev_size<RevBox>(1LL) + rev_size<RevAlias>(2LL) + rev_size<ttp_alt::AltBox>(3LL)
-		+ rev_size<::ttp_alt::AltBox>(0LL) + rev_mixed<RevAlias, unsigned short>(4);
-	total += rev_size<RevOwner<int>::Inner<char>::Alias>(5LL);
-	return total;
+	long long failures = 0;
+	failures += (rev_size<RevBox>(1LL) != static_cast<long long>(sizeof(long long)) + 1);
+	failures += (rev_size<ttp_rev::RevAlias>(2LL) != static_cast<long long>(sizeof(long long)) + 2);
+	failures += (rev_size<ttp_alt::AltBox>(3LL) != 3 * static_cast<long long>(sizeof(long long)) + 3);
+	failures += (rev_size<::ttp_alt::AltBox>(0LL) != 3 * static_cast<long long>(sizeof(long long)));
+	failures += (rev_size<RevOwner<int>::Inner<char>::Alias>(5LL) != 2 * static_cast<long long>(sizeof(long long)) + 5);
+	failures += (rev_mixed<ttp_rev::RevAlias, unsigned short>(4) != static_cast<long long>(sizeof(unsigned short)) + 4);
+	failures += (rev_pack<RevBox, ttp_rev::RevAlias, ttp_alt::AltBox>() != 3);
+	return failures;
 }
-
-template<class T>
-struct RevBox { T value; };
 }
 
 template<class T>
@@ -90,6 +93,7 @@ int main() {
 	failures += (global_size<ttp_runtime::Box>(11) != static_cast<long long>(sizeof(long long)) + 11);
 	failures += (ttp_runtime::ttp_fixed<ttp_runtime::Box>(12) != static_cast<long long>(sizeof(short)) + 12);
 	failures += (ttp_runtime::ttp_fixed<ttp_runtime::WideBox>(13) != 2 * static_cast<long long>(sizeof(short)) + 13);
+	failures += ttp_rev::rev_use();
 	runtime_sink = failures;
 	return failures == 0 ? 0 : 1;
 }

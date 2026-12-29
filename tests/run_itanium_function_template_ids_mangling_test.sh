@@ -209,6 +209,10 @@ template<class T, template<class> class TT, int N>
 int ttp_mixed_vt(long long) { return 0; }
 template<template<class> class TT, template<class> class TT2>
 int ttp_two_params() { return 0; }
+template<template<class> class TT, template<class> class TT2>
+int two_same() { return 0; }
+template<template<class> class... TTs>
+int pack() { return 0; }
 template<template<class, class> class TT, class T, class U>
 int ttp_two_arity(short) { return 0; }
 template<template<class> class... TTs>
@@ -235,6 +239,8 @@ int ttp_use() {
 	failures += ttp_mixed_vt<Widget, TtpOwner<int>::Inner<char>::Alias, 9>(4LL);
 	failures += ttp_two_params<Box, BoxAlias>();
 	failures += ttp_two_params<Box, Box>();
+	failures += two_same<TtpOwner<int>::Inner<char>::Alias, TtpOwner<int>::Inner<char>::Alias>();
+	failures += pack<TtpOwner<int>::Inner<char>::Alias, TtpOwner<int>::Inner<char>::Alias>();
 	failures += ttp_two_arity<Pair, int, long long>(1);
 	failures += ttp_pack<Box, BoxAlias, TtpOwner<int>::Inner<char>::Alias>();
 	failures += ttp_reuse<Box, Box<int>>(box_int);
@@ -491,6 +497,7 @@ _ZN3abi7nt_enumILNS_9PlainEnumE3EEEiv
 _ZN3abi7nt_enumILNS_9PlainEnumEn3EEEiv
 _ZN3abi7nt_uintILj2EEEiv
 _ZN3abi7ttp_useEv
+_ZN3abi4packIJNS_8TtpOwnerIiE5InnerIcE5AliasES5_EEEiv
 _ZN3abi8by_valueINS_5SmallEEEiT_S2_
 _ZN3abi8mixed_tvIsLi8EEEiT_
 _ZN3abi8mixed_vtILi13ElEEiT0_
@@ -499,6 +506,7 @@ _ZN3abi8nt_wcharILw99EEEiv
 _ZN3abi8sink_twoIMNS_5OwnerEiS2_EEiv
 _ZN3abi8sink_twoINS_3BoxIiEENS1_INS_6WidgetEEEEEiv
 _ZN3abi8sink_twoIPFilES2_EEiv
+_ZN3abi8two_sameINS_8TtpOwnerIiE5InnerIcE5AliasES5_EEiv
 _ZN3abi8ttp_packIJNS_3BoxENS_8BoxAliasENS_8TtpOwnerIiE5InnerIcE5AliasEEEEiv
 _ZN3abi8type_oneIiEEiT_
 _ZN3abi8type_ptrIiEEiPT_S2_
@@ -726,6 +734,8 @@ template<template<class> class TT>
 int ttp_sig(TT<int>*) { return 0; }
 template<template<class> class... TTs>
 int ttp_empty_pack() { return 0; }
+template<template<class> class... TTs>
+int ttp_pack_sig(TTs<int>...) { return 0; }
 }
 
 int main() {
@@ -746,6 +756,7 @@ int main() {
 	failures += fc::pack_ptr<int, long>(nullptr, nullptr);
 	failures += fc::ttp_sig<fc::Box>(nullptr);
 	failures += fc::ttp_empty_pack<>();
+	failures += fc::ttp_pack_sig<fc::Box, fc::Box>(fc::Box<int>{1}, fc::Box<int>{2});
 	return failures;
 }
 EOF
@@ -755,7 +766,7 @@ if grep -qE '__anonymous_|\$local\$' "$workdir/fallback.txt"; then
 	echo "FlashCpp published a synthetic or local nominal name in a template id" >&2
 	exit 1
 fi
-for shape in sink dep_array floating two_packs pack_ptr ttp_sig ttp_empty_pack; do
+for shape in sink dep_array floating two_packs pack_ptr ttp_sig ttp_empty_pack ttp_pack_sig; do
 	if ! grep -qE "_ZN2fc[0-9]+$shape" "$workdir/fallback.txt"; then
 		echo "missing the $shape fallback instantiation" >&2
 		exit 1

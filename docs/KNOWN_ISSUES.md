@@ -270,6 +270,18 @@ only through a using-directive (e.g. `f<BoxAlias>` from global scope when
 the directive, so the gap is in substitution lookup for alias-template
 identifier nodes.
 
+## Template-owned alias target depending on the outer specialization in TTP bodies
+
+When a template-owned alias template whose target names the enclosing
+specialization's argument (e.g. `Owner<short>::DirectAlias = Box<short>`) is
+passed as a template-template argument to a free function template, the emitted
+name is canonical and distinct, but body substitution can drop the concrete
+outer binding and fall back to `int`. For `f<::Owner<short>::DirectAlias>(7LL)`
+with `sizeof(TT<long long>)`, Clang evaluates `sizeof(Box<short>) + 7` while the
+front end evaluates `sizeof(Box<int>) + 7`. Aliases whose target depends only on
+their own parameter (`Owner<int>::Inner<char>::Alias = WideBox<V>`) are
+unaffected.
+
 ## Member-template access through a template-template parameter does not terminate
 
 A member class template reached through a template-template parameter qualifier
@@ -1718,8 +1730,10 @@ Gate 1 remains open on these active gaps:
   `$hash` symbol because the pattern's signature cannot encode the bound
   symbolically; the instantiated signature resolves the concrete extent.
   Template-template arguments still fall back when a function parameter's
-  dependent signature instantiates the parameter (`TT<int>*`) or when an empty
-  template-template parameter pack needs its `<template-param-decl>` prefix.
+  dependent signature instantiates the parameter (`TT<int>*`) or expands a
+  template-template pack (`TTs<int>...`, whose `DpT_IiE` form the signature
+  encoder does not publish), or when an empty template-template parameter pack
+  needs its `<template-param-decl>` prefix.
   A nested specialization of a specialization
   (`Box<int>::Nested`) still keeps the legacy symbol. Nominal arguments with no
   ABI-publishable name stay on the legacy symbol: a function-local class or

@@ -593,7 +593,8 @@ declaration orders, and template-template parameter packs share the namespace
 and type substitution table. The Itanium function-template corpus pins forward
 and reversed orders against clang 18, and the runtime regression exercises
 calls through those instantiations. Empty template-template packs and
-dependent `TT<int>*` signatures stay on the documented compatibility fallback.
+dependent `TT<int>*` or `TTs<int>...` signatures stay on the documented
+compatibility fallback.
 
 **Nested constructors and destructors.** Constructor selection uses the
 instantiated layout's declaration namespace. In-class destructors, including deferred bodies,

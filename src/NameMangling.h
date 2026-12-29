@@ -3893,10 +3893,39 @@ inline bool tryAppendItaniumPublishedTemplateTemplateArgument(OutputType& output
 	}
 	const NamespaceHandle ns = canonicalItaniumRootNamespace(table, chain.front());
 	const std::string_view terminal_name = resolved.template_name;
+	// The full template-owned <template-prefix> (owner chain plus terminal
+	// template name) is itself one substitution candidate: build its key from
+	// the same canonical chain encoder before emitting, so repeats back-reference
+	// it directly rather than only its owner prefix.
+	std::string full_key;
+	if constexpr (UseSubstitutions && ItaniumSubsAware<OutputType>) {
+		{
+			StringBuilder key_builder;
+			appendCanonicalItaniumNameChainWithSuffix<StringBuilder, false>(key_builder, table, ns, chain, {}, true,
+				[terminal_name, &full_key](StringBuilder&, std::string& prefix) {
+					prefix += std::to_string(terminal_name.size());
+					prefix += terminal_name;
+					full_key = std::move(prefix);
+				});
+			key_builder.reset();
+		}
+		if (output.tryEmitSubstitution(full_key)) {
+			return true;
+		}
+	}
 	appendCanonicalItaniumNameChainWithSuffix<OutputType, UseSubstitutions>(output, table, ns, chain, {}, true,
-		[terminal_name](OutputType& target, std::string&) {
-			target += static_cast<uint64_t>(terminal_name.size());
-			target += terminal_name;
+		[terminal_name](OutputType& target, std::string& prefix) {
+			const size_t owner_length = prefix.size();
+			StringBuilder literal(gTemporaryChunkedStringAllocator);
+			literal.append(static_cast<uint64_t>(terminal_name.size())).append(terminal_name);
+			prefix += literal.preview();
+			literal.reset();
+			target += std::string_view(prefix).substr(owner_length);
+			// The full template-owned <template-prefix> is itself a
+			// substitution candidate, so repeated arguments back-reference it.
+			if constexpr (UseSubstitutions && ItaniumSubsAware<OutputType>) {
+				target.addSubstitution(std::move(prefix));
+			}
 		});
 	return true;
 }
