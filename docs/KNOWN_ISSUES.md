@@ -1258,6 +1258,29 @@ annotation resolves it, but the lowering-side converting-constructor recovery do
 selection into the `ConstructorCallOp` for a volatile lvalue source; no failing regression pins
 this case.
 
+A separate pre-existing lowering gap drops a deduced argument's `long long` member when a
+by-value constructor template's copy-initialization body adds it to a `short` member, even without
+deleted copy/move constructors:
+
+```cpp
+struct Payload { short narrow; long long wide; };
+Payload makePayload() { Payload p; p.narrow = 3; p.wide = 40LL; return p; }
+struct Q {
+	long long total;
+	Q() : total(0) {}
+	template<class U> Q(U from) : total(static_cast<long long>(from.narrow) + from.wide) {}
+};
+
+int main() {
+	Q a = makePayload(); // a.total == 3 in FlashCpp, 43 in clang-cl and clang++ -std=c++20
+	Q b(makePayload());  // b.total == 43 in both
+	return static_cast<int>(a.total) == 43 ? 0 : 1;
+}
+```
+
+Direct initialization, member initializers, `new`, and `return` produce `43` in FlashCpp; no failing
+regression pins this case.
+
 ## Production speculative parsing is not yet integrated with frontend scratch transactions
 `decltype` default-template-argument reparses, including one re-entered from semantic analysis's
 pending-root pass, and speculative constant-expression probes issued by `ExpressionSubstitutor` with an

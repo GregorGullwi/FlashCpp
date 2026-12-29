@@ -9,19 +9,22 @@ The positive check pins the authoritative deleted best-match rules (exact
 identity and own-type reference binding) and the class-fallback deferral in
 src/TypeTraitEvaluator.cpp, plus the shared deduced-parameter viability gates
 in src/OverloadResolution.h and src/SemanticAnalysis.cpp. ``--mutations``
-compiles each mutated translator into a scratch binary (only the unity shard
-containing TypeTraitEvaluator.cpp is rebuilt against the baseline objects) and
-checks that the relevant regressions catch each bypass: existing trait mutations
-must be rejected, while bypassing a non-direct constructor-template gate must
-let its negative regression compile.
+compiles each of the 18 behavioral mutations (15 MUTATIONS + 3
+OVERLAY_MUTATIONS) into a scratch binary (only the unity shard containing
+TypeTraitEvaluator.cpp is rebuilt against the baseline objects) and checks that
+the relevant regressions catch each bypass. Encoded negative regressions must
+match their exact emitted DiagnosticId multiset and source-rejection exit code,
+mirroring RunnerCommon.ps1, so late IR failures cannot masquerade as contracts.
 """
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -90,6 +93,12 @@ INVARIANTS = (
 		"\t\tsubstitution_arguments.push_back(table.templateParameter(local_env, static_cast<uint32_t>(index)));\n"
 		"\t}"),
 	(TARGET, "has", "\t\treturn canonicalByValueClassParameterViable(table, argument_object, imported_argument.type, argument, active);"),
+	(TARGET, "has", "\tif (argument_is_prvalue && stripCanonicalTopCv(table, argument).first == parameter_class) {\n"
+		"\t\treturn true;\n"
+		"\t}"),
+	(TARGET, "has", "\t\tif (!declval_argument.is_reference() && !declval_argument.is_rvalue_reference()) {\n"
+		"\t\t\tdeclval_argument.set_reference_qualifier(ReferenceQualifier::RValueReference);\n"
+		"\t\t}"),
 	("src/OverloadResolution.h", "has", "inline bool isCanonicalCtorTemplateArgumentsViable(const ConstructorDeclarationNode& ctor, "
 		"std::span<const TypeSpecifierNode> argument_types) {"),
 	("src/OverloadResolution.h", "has", "inline bool hasCanonicalRejectedCtorTemplate(const StructTypeInfo& struct_info, "
@@ -224,12 +233,33 @@ MUTATIONS = (
 		"\t\treturn true;",
 		("tests/test_byvalue_ctor_template_volatile_rvalue_ret0.cpp",),
 	),
+	(
+		"bypass_prvalue_elision_in_byvalue_viability",
+		"\tif (argument_is_prvalue && stripCanonicalTopCv(table, argument).first == parameter_class) {\n"
+		"\t\treturn true;\n"
+		"\t}",
+		"\tif (false) {\n"
+		"\t\treturn true;\n"
+		"\t}",
+		("tests/test_byvalue_ctor_template_prvalue_elision_ret0.cpp",),
+	),
+	(
+		"bypass_constructibility_declval_xvalue",
+		"\t\tif (!declval_argument.is_reference() && !declval_argument.is_rvalue_reference()) {\n"
+		"\t\t\tdeclval_argument.set_reference_qualifier(ReferenceQualifier::RValueReference);\n"
+		"\t\t}",
+		"\t\tif (false) {\n"
+		"\t\t\tdeclval_argument.set_reference_qualifier(ReferenceQualifier::RValueReference);\n"
+		"\t\t}",
+		("tests/test_byvalue_ctor_template_prvalue_elision_ret0.cpp",),
+	),
 )
 
 # Overlay mutations touch shared headers/sema sources included by the unity
-# shard. "accept" expects the negative regression to compile on the mutated
-# compiler (proving that the bypassed gate is load-bearing); "reject" expects
-# a compile failure as above.
+# shard. "accept" expects the negative regression to compile cleanly on the
+# mutated compiler (proving that the bypassed gate is load-bearing); "reject"
+# expects the regression to fail its contract, including the emitted
+# DiagnosticId multiset for encoded negative names.
 OVERLAY_MUTATIONS = (
 	(
 		"bypass_shared_ctor_template_viability_gate",
@@ -261,6 +291,49 @@ OVERLAY_MUTATIONS = (
 		"reject",
 	),
 )
+
+
+def expected_diagnostic_ids(file_name: str) -> list[str]:
+	"""Mirror Get-FlashCppNegativeNameInfo in RunnerCommon.ps1."""
+	if not file_name.endswith(".cpp"):
+		return []
+	work = file_name[:-4]
+	ids = []
+	while True:
+		match = re.search(r"_e([1-9][0-9]*)$", work)
+		if match is None:
+			break
+		ids.insert(0, match.group(1))
+		work = work[:match.start()]
+	return ids if ids and work else []
+
+
+def emitted_diagnostic_ids(compiler_output: str) -> list[str]:
+	"""Mirror Get-FlashCppPlainDiagnosticIds in RunnerCommon.ps1."""
+	ids = []
+	for line in compiler_output.splitlines():
+		if not line.strip():
+			continue
+		first = line.lstrip()[0]
+		if first == "\x1b" or first == "[":
+			continue
+		match = re.search(r"^.*\[[A-Za-z][A-Za-z0-9_]*#(\d+)\]\s*$", line)
+		if match is not None:
+			ids.append(match.group(1))
+	return ids
+
+
+def check_test_contract(file_name: str, returncode: int, compiler_output: str, obj_path: Path) -> str | None:
+	"""Return None when the outcome satisfies the test's contract, else the mismatch."""
+	expected = expected_diagnostic_ids(file_name)
+	if expected:
+		if returncode != 1 or obj_path.exists():
+			return f"exit {returncode} (expected source rejection exit 1 and no object)"
+		emitted = emitted_diagnostic_ids(compiler_output)
+		if Counter(emitted) != Counter(expected):
+			return f"diagnostic mismatch: expected {expected}, emitted {emitted}"
+		return None
+	return None if returncode == 0 else f"exit {returncode}"
 
 
 def read_text(root: Path, relative: str) -> str:
@@ -373,13 +446,18 @@ def run_mutation(name: str, before: str, after: str, tests: tuple[str, ...], env
 	if linked_exe.returncode != 0:
 		return "mutated compiler failed to link: " + linked_exe.stdout.strip()[-300:]
 	for test in tests:
+		obj_path = scratch / (Path(test).stem + ".obj")
+		if obj_path.exists():
+			obj_path.unlink()
 		regressed = subprocess.run(
-			[str(exe), "-o", str(scratch / (Path(test).stem + ".obj")), str(ROOT / test)],
+			[str(exe), "-o", str(obj_path), str(ROOT / test)],
 			cwd=ROOT, capture_output=True, text=True)
+		output = regressed.stdout + regressed.stderr
+		contract_error = check_test_contract(Path(test).name, regressed.returncode, output, obj_path)
 		if expected == "accept" and regressed.returncode != 0:
-			return f"{test} rejected the mutation (expected acceptance)"
-		if expected == "reject" and regressed.returncode == 0:
-			return f"{test} accepted the mutation"
+			return f"{test} rejected the mutation (expected clean acceptance): {output.strip()[-200:]}"
+		if expected == "reject" and contract_error is None:
+			return f"{test} satisfied its contract despite the mutation"
 	return None
 
 
