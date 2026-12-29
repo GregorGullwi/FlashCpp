@@ -4107,6 +4107,26 @@ std::optional<ASTNode> Parser::try_instantiate_template_explicit(std::string_vie
 		size_t explicit_idx = 0;	 // Track position in explicit_types
 		std::unordered_map<StringHandle, TemplateTypeArg, StringHash, StringEqual> param_name_to_arg;
 		std::optional<CallArgDeductionInfo> deduction_info;
+		const auto makeExplicitTemplateTemplateArg = [](const TemplateTypeArg& arg) -> TemplateTypeArg {
+			StringHandle tpl_name_handle;
+			if (arg.is_template_template_arg && arg.template_name_handle.isValid()) {
+				tpl_name_handle = arg.template_name_handle;
+			} else if (arg.category() == TypeCategory::Struct) {
+				if (const TypeInfo* type_info = tryGetTypeInfo(arg.type_index)) {
+					tpl_name_handle = type_info->name();
+				}
+			} else if (arg.is_dependent) {
+				tpl_name_handle = arg.dependent_name;
+			}
+			TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(tpl_name_handle);
+			if (arg.is_template_template_arg && arg.template_decl_id) {
+				template_arg.template_decl_id = arg.template_decl_id;
+				template_arg.template_owner_specialization = arg.template_owner_specialization;
+			} else {
+				stampPublishedTemplateArgumentIdentity(template_arg, tpl_name_handle);
+			}
+			return template_arg;
+		};
 		// Build a name-to-arg deduction map whenever call arg types are available,
 		// regardless of whether the template has variadic parameters.
 		// buildDeductionMapFromCallArgs now safely skips parameter-pack function slots,
@@ -4129,7 +4149,9 @@ std::optional<ASTNode> Parser::try_instantiate_template_explicit(std::string_vie
 					explicit_seed_idx += remaining_args;
 					continue;
 				}
-				explicitly_bound_args.emplace(param.nameHandle(), explicit_types[explicit_seed_idx]);
+				explicitly_bound_args.emplace(param.nameHandle(), param.kind() == TemplateParameterKind::Template
+					? makeExplicitTemplateTemplateArg(explicit_types[explicit_seed_idx])
+					: explicit_types[explicit_seed_idx]);
 				++explicit_seed_idx;
 			}
 			deduction_info = buildDeductionMapFromCallArgs(
@@ -4151,37 +4173,12 @@ std::optional<ASTNode> Parser::try_instantiate_template_explicit(std::string_vie
 		for (size_t i = 0; i < template_params.size(); ++i) {
 			const TemplateParameterNode& param = template_params[i];
 			size_t arg_start_index = template_args.size();
-			if (param.kind() == TemplateParameterKind::Template) {
-				if (explicit_idx < explicit_types.size()) {
-					StringHandle tpl_name_handle;
-					const auto& arg = explicit_types[explicit_idx];
-					if (arg.is_template_template_arg && arg.template_name_handle.isValid()) {
-						tpl_name_handle = arg.template_name_handle;
-					} else if (arg.category() == TypeCategory::Struct) {
-						if (const TypeInfo* type_info = tryGetTypeInfo(arg.type_index))
-							tpl_name_handle = type_info->name();
-					} else if (arg.is_dependent) {
-						tpl_name_handle = arg.dependent_name;
-					}
-					TemplateTypeArg template_arg = TemplateTypeArg::makeTemplate(tpl_name_handle);
-					if (arg.is_template_template_arg && arg.template_decl_id) {
-						template_arg.template_decl_id = arg.template_decl_id;
-						template_arg.template_owner_specialization = arg.template_owner_specialization;
-					} else {
-						stampPublishedTemplateArgumentIdentity(template_arg, tpl_name_handle);
-					}
-					template_args.push_back(template_arg);
-					++explicit_idx;
-				} else if (!tryAppendDefaultTemplateArg(param, template_params, template_args, func_decl.namespace_handle())) {
-					overload_mismatch = true;
-					break;
-				}
-				recordTemplateParamArgRange(i, arg_start_index);
-			} else if (param.is_variadic()) {
+			size_t pack_size = 0;
+			if (param.is_variadic()) {
 				size_t remaining_args = explicit_idx < explicit_types.size()
 										   ? explicit_types.size() - explicit_idx
 										   : 0;
-				size_t pack_size = remaining_args;
+				pack_size = remaining_args;
 				if (current_explicit_call_arg_types_ == nullptr) {
 					size_t required_after = countRequiredTemplateArgsAfter(
 						template_params, i + 1);
@@ -4190,9 +4187,28 @@ std::optional<ASTNode> Parser::try_instantiate_template_explicit(std::string_vie
 									 : 0;
 				}
 				for (size_t j = 0; j < pack_size; ++j) {
-					template_args.push_back(explicit_types[explicit_idx + j]);
+					template_args.push_back(param.kind() == TemplateParameterKind::Template
+						? makeExplicitTemplateTemplateArg(explicit_types[explicit_idx + j])
+						: explicit_types[explicit_idx + j]);
 				}
 				explicit_idx += pack_size;
+				if (param.kind() == TemplateParameterKind::Template) {
+					recordTemplateParamArgRange(i, arg_start_index);
+					continue;
+				}
+			} else if (param.kind() == TemplateParameterKind::Template) {
+				if (explicit_idx < explicit_types.size()) {
+					template_args.push_back(makeExplicitTemplateTemplateArg(explicit_types[explicit_idx]));
+					++explicit_idx;
+				} else if (!tryAppendDefaultTemplateArg(param, template_params, template_args, func_decl.namespace_handle())) {
+					overload_mismatch = true;
+					break;
+				}
+				recordTemplateParamArgRange(i, arg_start_index);
+				continue;
+			}
+			if (param.is_variadic()) {
+				// Only non-template packs reach the deduced pack suffix below.
 				const TemplateArgumentVector* deduced_pack = nullptr;
 				if (deduction_info.has_value()) {
 					auto deduced_pack_it =
@@ -4277,7 +4293,9 @@ std::optional<ASTNode> Parser::try_instantiate_template_explicit(std::string_vie
 					StringHandle param_handle = param.nameHandle();
 					auto map_it = param_name_to_arg.find(param_handle);
 					if (map_it != param_name_to_arg.end()) {
-						template_args.push_back(map_it->second);
+						template_args.push_back(param.kind() == TemplateParameterKind::Template
+							? makeExplicitTemplateTemplateArg(map_it->second)
+							: map_it->second);
 						recordTemplateParamArgRange(i, arg_start_index);
 						continue;
 					}

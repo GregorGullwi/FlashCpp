@@ -5,7 +5,8 @@
 # template symbol may reach the object file. The second half checks that the
 # nullptr/typed-identity regression's free-function shapes are canonical, and
 # that shapes with no ABI-publishable name still fall back to $hash instead of
-# publishing a wrong or non-demanglable name.
+# publishing a wrong or non-demanglable name. The template-template parameter
+# section also checks forward/reversed declaration orders.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -178,7 +179,81 @@ template<wchar_t C>
 int nt_wchar() { return 0; }
 template<char8_t C>
 int nt_char8() { return 0; }
+
+// Template-template parameter arguments: namespace and alias primaries,
+// qualified/top-level :: owners, template-owned multi-segment chains,
+// mixed native widths, repeated arguments and substitution compression.
+template<class T, class U>
+struct Pair {
+	T first;
+	U second;
+};
+template<class T>
+using BoxAlias = Box<T>;
+template<class T>
+struct TtpOwner {
+	template<class U>
+	using DirectAlias = Box<T>;
+	template<class U>
+	struct Inner {
+		template<class V>
+		using Alias = Box<V>;
+	};
+};
+
+template<template<class> class TT>
+int ttp_basic(short) { return 0; }
+template<template<class> class TT, class T, class U>
+int ttp_with_types(T, U) { return 0; }
+template<class T, template<class> class TT, int N>
+int ttp_mixed_vt(long long) { return 0; }
+template<template<class> class TT, template<class> class TT2>
+int ttp_two_params() { return 0; }
+template<template<class> class TT, template<class> class TT2>
+int two_same() { return 0; }
+template<template<class> class... TTs>
+int pack() { return 0; }
+template<template<class, class> class TT, class T, class U>
+int ttp_two_arity(short) { return 0; }
+template<template<class> class... TTs>
+int ttp_pack() { return 0; }
+template<template<class> class TT, class U>
+int ttp_reuse(U) { return 0; }
+
+int ttp_use() {
+	Widget widget{1};
+	Small small{2};
+	Box<int> box_int{3};
+	int failures = 0;
+	failures += ttp_basic<Box>(1);
+	failures += ttp_basic<BoxAlias>(1);
+	failures += ttp_basic<::abi::Box>(1);
+	failures += ttp_basic<abi::Box>(1);
+	failures += ttp_basic<TtpOwner<int>::DirectAlias>(1);
+	failures += ttp_basic<TtpOwner<int>::Inner<char>::Alias>(1);
+	failures += ttp_basic<TtpOwner<long long>::Inner<short>::Alias>(1);
+	failures += ttp_basic<::abi::TtpOwner<short>::Inner<unsigned>::Alias>(1);
+	failures += ttp_with_types<Box, int, long long>(1, 2LL);
+	failures += ttp_with_types<BoxAlias, Small, Widget>(small, widget);
+	failures += ttp_mixed_vt<unsigned short, Box, 7>(3LL);
+	failures += ttp_mixed_vt<Widget, TtpOwner<int>::Inner<char>::Alias, 9>(4LL);
+	failures += ttp_two_params<Box, BoxAlias>();
+	failures += ttp_two_params<Box, Box>();
+	failures += two_same<TtpOwner<int>::Inner<char>::Alias, TtpOwner<int>::Inner<char>::Alias>();
+	failures += pack<TtpOwner<int>::Inner<char>::Alias, TtpOwner<int>::Inner<char>::Alias>();
+	failures += ttp_two_arity<Pair, int, long long>(1);
+	failures += ttp_pack<Box, BoxAlias, TtpOwner<int>::Inner<char>::Alias>();
+	failures += ttp_reuse<Box, Box<int>>(box_int);
+	return failures;
 }
+}
+
+template<class T>
+struct GlobalBox {
+	T value;
+};
+template<template<class> class TT>
+int global_ttp(long) { return 0; }
 
 // Nested-namespace types exercise longest-prefix substitution: the symbol's own
 // name already registered `abi::nested`, so the type back-references it once.
@@ -336,6 +411,10 @@ int main() {
 	failures += UsesHidden{2}.value != 2;
 	failures += uses_hidden_value != 3;
 	failures += using_outer::uses_hidden.value;
+	failures += abi::ttp_use();
+	failures += global_ttp<GlobalBox>(1L);
+	failures += global_ttp<::GlobalBox>(1L);
+	failures += global_ttp<abi::Box>(1L);
 	(void)box_int;
 	(void)box_widget;
 	return failures;
@@ -363,9 +442,16 @@ _ZN3abi11repeat_sameIiEEiT_S1_PS1_
 _ZN3abi11repeat_sameINS_6WidgetEEEiT_S2_PS2_
 _ZN3abi12nt_const_intILi4EEEii
 _ZN3abi12nt_const_ptrILPKi0EEEiv
+_ZN3abi12ttp_mixed_vtINS_6WidgetENS_8TtpOwnerIiE5InnerIcE5AliasELi9EEEix
+_ZN3abi12ttp_mixed_vtItNS_3BoxELi7EEEix
 _ZN3abi13const_ptr_argINS_6WidgetEEEiPKT_PS2_
 _ZN3abi13dep_const_ptrIiTnPKT_LPKi0EEEii
+_ZN3abi13ttp_two_arityINS_4PairEixEEis
 _ZN3abi14nt_scoped_enumILNS_10ScopedEnumE5EEEiv
+_ZN3abi14ttp_two_paramsINS_3BoxENS_8BoxAliasEEEiv
+_ZN3abi14ttp_two_paramsINS_3BoxES1_EEiv
+_ZN3abi14ttp_with_typesINS_3BoxEixEEiT0_T1_
+_ZN3abi14ttp_with_typesINS_8BoxAliasENS_5SmallENS_6WidgetEEEiT0_T1_
 _ZN3abi15dependent_valueIiTnT_Li9EEEiS1_
 _ZN3abi15nt_volatile_intILi5EEEiv
 _ZN3abi15sig_multi_constIiEEiPKPT_
@@ -388,8 +474,8 @@ _ZN3abi4sinkIKNS_6WidgetEEEiv
 _ZN3abi4sinkIMNS_5OwnerEFisEEEiv
 _ZN3abi4sinkIMNS_5OwnerEiEEiv
 _ZN3abi4sinkINS_3BoxIiEEEEiv
-_ZN3abi4sinkINS_3BoxINS1_INS_6WidgetEEEEEEEiv
 _ZN3abi4sinkINS_3BoxINS_6WidgetEEEEEiv
+_ZN3abi4sinkINS_3BoxINS1_INS_6WidgetEEEEEEEiv
 _ZN3abi4sinkINS_6WidgetEEEiv
 _ZN3abi4sinkINS_9PlainEnumEEEiv
 _ZN3abi4sinkIPFilEEEiv
@@ -410,6 +496,8 @@ _ZN3abi7nt_charILc97EEEiv
 _ZN3abi7nt_enumILNS_9PlainEnumE3EEEiv
 _ZN3abi7nt_enumILNS_9PlainEnumEn3EEEiv
 _ZN3abi7nt_uintILj2EEEiv
+_ZN3abi7ttp_useEv
+_ZN3abi4packIJNS_8TtpOwnerIiE5InnerIcE5AliasES5_EEEiv
 _ZN3abi8by_valueINS_5SmallEEEiT_S2_
 _ZN3abi8mixed_tvIsLi8EEEiT_
 _ZN3abi8mixed_vtILi13ElEEiT0_
@@ -418,6 +506,8 @@ _ZN3abi8nt_wcharILw99EEEiv
 _ZN3abi8sink_twoIMNS_5OwnerEiS2_EEiv
 _ZN3abi8sink_twoINS_3BoxIiEENS1_INS_6WidgetEEEEEiv
 _ZN3abi8sink_twoIPFilES2_EEiv
+_ZN3abi8two_sameINS_8TtpOwnerIiE5InnerIcE5AliasES5_EEiv
+_ZN3abi8ttp_packIJNS_3BoxENS_8BoxAliasENS_8TtpOwnerIiE5InnerIcE5AliasEEEEiv
 _ZN3abi8type_oneIiEEiT_
 _ZN3abi8type_ptrIiEEiPT_S2_
 _ZN3abi8type_refIiEEiRT_RKS1_
@@ -428,12 +518,22 @@ _ZN3abi9pack_autoITpTnDaJEEEiv
 _ZN3abi9pack_autoITpTnDaJLi1ELl2ELDn0ELb1EEEEiv
 _ZN3abi9pack_boolIJLb1ELb0EEEEiv
 _ZN3abi9pack_boolITpTnbJEEEiv
+_ZN3abi9ttp_basicINS_3BoxEEEis
+_ZN3abi9ttp_basicINS_8BoxAliasEEEis
+_ZN3abi9ttp_basicINS_8TtpOwnerIiE11DirectAliasEEEis
+_ZN3abi9ttp_basicINS_8TtpOwnerIiE5InnerIcE5AliasEEEis
+_ZN3abi9ttp_basicINS_8TtpOwnerIsE5InnerIjE5AliasEEEis
+_ZN3abi9ttp_basicINS_8TtpOwnerIxE5InnerIsE5AliasEEEis
+_ZN3abi9ttp_reuseINS_3BoxENS1_IiEEEEiT0_
 _ZN3abi9type_sameINS_6WidgetEEET_S2_S2_
 EOF
 
-# Pinned names outside the `abi` filter: a source namespace whose spelling
-# contains the anonymous-namespace encoding keeps external binding.
+# Pinned names outside the `abi` filter: global-namespace template-template
+# instantiations, plus a source namespace whose spelling contains the
+# anonymous-namespace encoding while keeping external binding.
 cat > "$workdir/expected_extra.txt" <<'EOF'
+_Z10global_ttpI9GlobalBoxEil
+_Z10global_ttpIN3abi3BoxEEil
 _ZN16My12_GLOBAL__N_116lookalike_markerEv
 EOF
 
@@ -510,10 +610,109 @@ if ! grep -q '_ZN16My12_GLOBAL__N_116lookalike_markerEv' "$workdir/flash.all.txt
 	exit 1
 fi
 
+# Reversed declaration/use order: function templates and their call site are
+# published before the primary templates they name (forward-declared here and
+# defined below), including same-named primaries in separate namespaces.
+cat > "$workdir/ttp_reversed.cpp" <<'EOF'
+namespace ttp_alt {
+template<class T>
+struct LaterBox {
+	T value;
+};
+}
+
+template<class T>
+struct RevGlobalBox;
+
+namespace ttp_rev {
+template<class T>
+struct LaterBox;
+template<class T>
+using LaterAlias = LaterBox<T>;
+
+template<template<class> class TT>
+int rev_basic(long long) { return 0; }
+template<template<class> class TT, class T, class U>
+int rev_mixed(U) { return 0; }
+template<template<class> class TT>
+int rev_qualified(short) { return 0; }
+
+int rev_use() {
+	int failures = 0;
+	failures += rev_basic<LaterBox>(1LL);
+	failures += rev_basic<LaterAlias>(1LL);
+	failures += rev_basic<ttp_alt::LaterBox>(1LL);
+	failures += rev_basic<::ttp_rev::LaterBox>(1LL);
+	failures += rev_basic<::RevGlobalBox>(1LL);
+	failures += rev_mixed<LaterAlias, short, long long>(2LL);
+	failures += rev_mixed<ttp_alt::LaterBox, char, unsigned long long>(3LL);
+	failures += rev_qualified<::ttp_alt::LaterBox>(1);
+	return failures;
+}
+
+template<class T>
+struct LaterBox {
+	T value;
+};
+template<class T>
+struct LaterOwner {
+	template<class U>
+	struct Inner {
+		template<class V>
+		using Alias = LaterBox<V>;
+	};
+};
+
+int rev_use_owned() {
+	return rev_basic<LaterOwner<int>::Inner<char>::Alias>(1LL);
+}
+}
+
+template<class T>
+struct RevGlobalBox {
+	T value;
+};
+
+int main() {
+	return ttp_rev::rev_use() + ttp_rev::rev_use_owned();
+}
+EOF
+cat > "$workdir/ttp_reversed_expected.txt" <<'EOF'
+_ZN7ttp_rev13rev_qualifiedIN7ttp_alt8LaterBoxEEEis
+_ZN7ttp_rev13rev_use_ownedEv
+_ZN7ttp_rev7rev_useEv
+_ZN7ttp_rev9rev_basicI12RevGlobalBoxEEix
+_ZN7ttp_rev9rev_basicIN7ttp_alt8LaterBoxEEEix
+_ZN7ttp_rev9rev_basicINS_10LaterAliasEEEix
+_ZN7ttp_rev9rev_basicINS_10LaterOwnerIiE5InnerIcE5AliasEEEix
+_ZN7ttp_rev9rev_basicINS_8LaterBoxEEEix
+_ZN7ttp_rev9rev_mixedIN7ttp_alt8LaterBoxEcyEEiT1_
+_ZN7ttp_rev9rev_mixedINS_10LaterAliasEsxEEiT1_
+EOF
+"$FLASHCPP" --log-level=1 -std=c++20 -c "$workdir/ttp_reversed.cpp" -o "$workdir/ttp_reversed_flash.o"
+"$CXX" -std=c++20 -c "$workdir/ttp_reversed.cpp" -o "$workdir/ttp_reversed_clang.o"
+for variant in flash clang; do
+	nm -g --defined-only "$workdir/ttp_reversed_$variant.o" | awk '$2 ~ /^[TW]$/ && $3 ~ /^_Z/ {print $3}' | sort -u > "$workdir/ttp_reversed_$variant.txt"
+done
+sort -u "$workdir/ttp_reversed_expected.txt" > "$workdir/ttp_reversed_expected.sorted.txt"
+if ! diff -u "$workdir/ttp_reversed_expected.sorted.txt" "$workdir/ttp_reversed_clang.txt"; then
+	echo "clang reversed-order template-template argument names drifted" >&2
+	exit 1
+fi
+if ! diff -u "$workdir/ttp_reversed_expected.sorted.txt" "$workdir/ttp_reversed_flash.txt"; then
+	echo "FlashCpp reversed-order template-template argument names differ from clang" >&2
+	exit 1
+fi
+if grep -q '\$' "$workdir/ttp_reversed_flash.txt"; then
+	echo "FlashCpp emitted a proprietary \$hash reversed-order template symbol" >&2
+	exit 1
+fi
+
 # Shapes with no ABI-publishable spelling must keep the legacy $hash symbol.
 # A canonical `_ZN2fc...` name for any of them means a synthetic local or
-# anonymous type, an ambiguous pointer-to-array type-id, or an unrepresentable
-# dependent bound reached the encoder and published a wrong name.
+# anonymous type, an ambiguous pointer-to-array type-id, an unrepresentable
+# dependent bound, an unencoded dependent signature, or an empty template-
+# template pack reached the encoder and published a wrong name.
 cat > "$workdir/fallback.cpp" <<'EOF'
 namespace fc {
 template<class T>
@@ -529,6 +728,14 @@ template<class... A, class... B>
 int two_packs(A..., B...) { return 0; }
 template<class... Ts>
 int pack_ptr(Ts*...) { return 0; }
+template<class T>
+struct Box { T value; };
+template<template<class> class TT>
+int ttp_sig(TT<int>*) { return 0; }
+template<template<class> class... TTs>
+int ttp_empty_pack() { return 0; }
+template<template<class> class... TTs>
+int ttp_pack_sig(TTs<int>...) { return 0; }
 }
 
 int main() {
@@ -547,6 +754,9 @@ int main() {
 	failures += fc::floating<1.5>();
 	failures += fc::two_packs<int, char, long, short>(1, 'c', 2L, short{3});
 	failures += fc::pack_ptr<int, long>(nullptr, nullptr);
+	failures += fc::ttp_sig<fc::Box>(nullptr);
+	failures += fc::ttp_empty_pack<>();
+	failures += fc::ttp_pack_sig<fc::Box, fc::Box>(fc::Box<int>{1}, fc::Box<int>{2});
 	return failures;
 }
 EOF
@@ -556,7 +766,7 @@ if grep -qE '__anonymous_|\$local\$' "$workdir/fallback.txt"; then
 	echo "FlashCpp published a synthetic or local nominal name in a template id" >&2
 	exit 1
 fi
-for shape in sink dep_array floating two_packs pack_ptr; do
+for shape in sink dep_array floating two_packs pack_ptr ttp_sig ttp_empty_pack ttp_pack_sig; do
 	if ! grep -qE "_ZN2fc[0-9]+$shape" "$workdir/fallback.txt"; then
 		echo "missing the $shape fallback instantiation" >&2
 		exit 1
@@ -585,4 +795,5 @@ if ! diff -u "$workdir/null_expected.sorted.txt" "$workdir/null_flash.txt"; then
 	exit 1
 fi
 
-echo "Itanium function-template ABI corpus: $(wc -l < "$workdir/expected.sorted.txt") symbols and 4 nullptr/typed-identity names match clang; unsupported shapes keep \$hash"
+echo "Itanium function-template ABI corpus: $(wc -l < "$workdir/expected.sorted.txt") symbols, $(wc -l < "$workdir/ttp_reversed_expected.sorted.txt") reversed-order symbols"
+echo "and 4 nullptr/typed-identity names match clang; unsupported shapes keep \$hash"
