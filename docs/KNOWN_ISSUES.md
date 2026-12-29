@@ -1228,41 +1228,35 @@ repeats the same class and terminates as non-viable on the active-class cycle gu
 implicit copy/move constructors in canonical schemas for those specializations is pending, and no
 failing regression pins this case.
 
-Another remaining by-value constructor-template gap affects non-direct initialization contexts:
-copy-initialization and member initializers through `template<class U> Q(U)` silently accept a
-volatile source that deduction strips to a non-volatile by-value parameter:
+A remaining copy-initialization case with a *viable* volatile copy constructor fails late in IR
+conversion (`ConstructorCallOp missing resolved constructor`) even though clang-cl and clang++
+`-std=c++20` accept it, and direct initialization plus `__is_constructible` succeed in FlashCpp:
 
 ```cpp
-struct Base {};
-struct Q {
-	Q() {}
-	template<class U> Q(U) {}
+struct VolatileSource {
+	short tag;
+	long long weight;
+	VolatileSource() : tag(0), weight(0) {}
+	VolatileSource(const volatile VolatileSource& other) : tag(other.tag), weight(other.weight) {}
 };
 
-struct Holder {
-	Q q;
-	Holder(volatile Base&& b) : q(static_cast<volatile Base&&>(b)) {}
+struct CopiesVolatile {
+	long long value;
+	CopiesVolatile() : value(0) {}
+	template<class U> CopiesVolatile(U from) : value(static_cast<long long>(from.tag) + from.weight) {}
 };
 
 int main() {
-	volatile Base vb;
-	Q q = static_cast<volatile Base&&>(vb);
-	Holder h(static_cast<volatile Base&&>(vb));
-	(void)q;
-	(void)h;
-	return 0;
+	volatile VolatileSource vs;
+	CopiesVolatile c = vs; // late IR failure in FlashCpp, accepted by clang
+	return static_cast<int>(c.value);
 }
 ```
 
-clang-cl and clang++ `-std=c++20` reject both initializations because initializing the deduced
-`Base` parameter from a volatile `Base` rvalue requires a copy constructor able to bind volatile,
-while FlashCpp compiles this file cleanly. Analogous `new Q(static_cast<volatile Base&&>(vb))`
-and `return Q(static_cast<volatile Base&&>(b));` paths fail late in IR conversion
-(`Published new-expression constructor template could not be materialized` and
-`Sema-normalized constructor call is missing a resolved constructor`) rather than being diagnosed
-by the canonical viability gate. Direct constructor calls reject the same source with
-`NoMatchingConstructor#1508`. Extending the canonical deduced-parameter check to those
-initialization contexts is pending; no failing regression pins this case.
+The canonical deduced-parameter authority accepts this conversion and sema's copy-initialization
+annotation resolves it, but the lowering-side converting-constructor recovery does not carry that
+selection into the `ConstructorCallOp` for a volatile lvalue source; no failing regression pins
+this case.
 
 ## Production speculative parsing is not yet integrated with frontend scratch transactions
 `decltype` default-template-argument reparses, including one re-entered from semantic analysis's
