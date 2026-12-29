@@ -3864,21 +3864,20 @@ inline bool tryBuildCanonicalItaniumOwnerChain(CanonicalTypeTable& table, TypeId
 	return true;
 }
 
+// Encode an Itanium <template-prefix> from a published template-template
+// argument identity. Namespace primaries use the type-name substitution path
+// (prefix candidates are registered without N...E); template-owned primaries
+// encode their concrete enclosing specialization chain from canonical identity.
+// Unpublishable owner chains fail closed instead of emitting a bare member name.
 template <typename OutputType, bool UseSubstitutions>
-inline void appendCanonicalItaniumTemplateTemplateArgument(OutputType& output, CanonicalTypeTable& table, TypeId arg_link) {
-	const TemplateDeclId primary = table.templateArgumentTemplate(arg_link);
-	const TypeId owner = table.templateArgumentTemplateOwner(arg_link);
-	const std::optional<CanonicalTemplateTemplateArgumentName> resolved =
-		tryGetPublishedTemplateTemplateArgumentName(primary, owner);
-	if (!resolved.has_value()) {
-		throw InternalError("Itanium name mangling: unsupported canonical template template argument");
-	}
-	if (!owner) {
+inline bool tryAppendItaniumPublishedTemplateTemplateArgument(OutputType& output, CanonicalTypeTable& table,
+	const CanonicalTemplateTemplateArgumentName& resolved) {
+	if (!resolved.owner_specialization) {
 		StringBuilder builder;
-		for (const std::string_view component : resolved->components) {
+		for (const std::string_view component : resolved.components) {
 			builder.append(component).append("::");
 		}
-		builder.append(resolved->template_name);
+		builder.append(resolved.template_name);
 		const StringHandle qualified = StringTable::getOrInternStringHandle(builder.commit());
 		const std::string_view qualified_name = StringTable::getStringView(qualified);
 		if constexpr (UseSubstitutions) {
@@ -3886,19 +3885,32 @@ inline void appendCanonicalItaniumTemplateTemplateArgument(OutputType& output, C
 		} else {
 			appendItaniumQualifiedTypeName(output, qualified_name);
 		}
-		return;
+		return true;
 	}
 	std::vector<TypeId> chain;
-	if (!tryBuildCanonicalItaniumOwnerChain(table, owner, chain)) {
-		throw InternalError("Itanium name mangling: template-owned argument has no canonical owner chain");
+	if (!tryBuildCanonicalItaniumOwnerChain(table, resolved.owner_specialization, chain)) {
+		return false;
 	}
 	const NamespaceHandle ns = canonicalItaniumRootNamespace(table, chain.front());
-	const std::string_view terminal_name = resolved->template_name;
+	const std::string_view terminal_name = resolved.template_name;
 	appendCanonicalItaniumNameChainWithSuffix<OutputType, UseSubstitutions>(output, table, ns, chain, {}, true,
 		[terminal_name](OutputType& target, std::string&) {
 			target += static_cast<uint64_t>(terminal_name.size());
 			target += terminal_name;
 		});
+	return true;
+}
+
+template <typename OutputType, bool UseSubstitutions>
+inline void appendCanonicalItaniumTemplateTemplateArgument(OutputType& output, CanonicalTypeTable& table, TypeId arg_link) {
+	const TemplateDeclId primary = table.templateArgumentTemplate(arg_link);
+	const TypeId owner = table.templateArgumentTemplateOwner(arg_link);
+	const std::optional<CanonicalTemplateTemplateArgumentName> resolved =
+		tryGetPublishedTemplateTemplateArgumentName(primary, owner);
+	if (!resolved.has_value() ||
+		!tryAppendItaniumPublishedTemplateTemplateArgument<OutputType, UseSubstitutions>(output, table, *resolved)) {
+		throw InternalError("Itanium name mangling: unsupported canonical template template argument");
+	}
 }
 
 // Compose an Itanium special-member name from the published canonical owner.
@@ -7548,14 +7560,14 @@ inline ItaniumFreeTemplateArgumentGroup itaniumFreeTemplateArgumentGroup(size_t 
 }
 
 inline bool doesItaniumFreeTemplateArgumentMatchParameter(const TemplateParameterNode& parameter, const TemplateTypeArg& argument) {
-	if (argument.is_template_template_arg) {
-		return false;
-	}
 	if (parameter.kind() == TemplateParameterKind::Type) {
-		return argument.isTypeArgument();
+		return !argument.is_template_template_arg && argument.isTypeArgument();
 	}
 	if (parameter.kind() == TemplateParameterKind::NonType) {
-		return argument.is_value;
+		return !argument.is_template_template_arg && argument.is_value;
+	}
+	if (parameter.kind() == TemplateParameterKind::Template) {
+		return argument.is_template_template_arg && !argument.is_dependent && argument.template_decl_id;
 	}
 	return false;
 }
@@ -7969,14 +7981,38 @@ inline bool tryAppendItaniumFreeTemplateTypeArgument(ItaniumManglingCtx& output,
 	return true;
 }
 
+// A concrete template-template argument encodes its published <template-prefix>
+// only: no class/union tag and no specialization args. Both namespace-owned
+// and template-owned primaries resolve from TemplateDeclId plus the concrete
+// enclosing specialization TypeId, never from a registry or $hash spelling.
+inline bool tryAppendItaniumFreeTemplateTemplateArgument(ItaniumManglingCtx& output, CanonicalTypeTable& table,
+	const TemplateTypeArg& argument) {
+	if (!argument.is_template_template_arg || argument.is_dependent || argument.is_pack || !argument.template_decl_id) {
+		return false;
+	}
+	const std::optional<CanonicalTemplateTemplateArgumentName> resolved =
+		tryGetPublishedTemplateTemplateArgumentName(argument.template_decl_id, argument.template_owner_specialization);
+	if (!resolved.has_value()) {
+		return false;
+	}
+	return tryAppendItaniumPublishedTemplateTemplateArgument<ItaniumManglingCtx, true>(output, table, *resolved);
+}
+
 inline bool tryAppendItaniumFreeTemplateArgumentPack(ItaniumManglingCtx& output, CanonicalTypeTable& table,
 	const TemplateParameterNode& parameter, std::span<const TemplateTypeArg> arguments, TemplateDeclId primary_id,
 	const ItaniumFreeTemplateArgumentView& view) {
-	if (parameter.kind() == TemplateParameterKind::Template || parameter.has_type() != (parameter.kind() == TemplateParameterKind::NonType)) {
+	const bool is_type_pack = parameter.kind() == TemplateParameterKind::Type;
+	const bool is_template_pack = parameter.kind() == TemplateParameterKind::Template;
+	if (!is_type_pack && !is_template_pack && !parameter.has_type()) {
 		return false;
 	}
-	const bool is_type_pack = parameter.kind() == TemplateParameterKind::Type;
-	if (!is_type_pack) {
+	if (is_template_pack && arguments.empty()) {
+		// An empty TTP pack needs its nested <template-param-decl> prefix
+		// (`Tp Tt <nested-decl>* E`) before `JE`; fail closed instead of
+		// publishing a name that demangles as a type parameter pack.
+		return false;
+	}
+	if (!is_type_pack && !is_template_pack) {
 		const TypeSpecifierNode& declared_type = parameter.type_specifier_node();
 		// The natural parameter for an argument pack is `typename...`; every other
 		// pack declaration (and every empty deduced pack) is spelled explicitly.
@@ -7993,7 +8029,11 @@ inline bool tryAppendItaniumFreeTemplateArgumentPack(ItaniumManglingCtx& output,
 		if (!doesItaniumFreeTemplateArgumentMatchParameter(parameter, argument)) {
 			return false;
 		}
-		if (is_type_pack) {
+		if (is_template_pack) {
+			if (!tryAppendItaniumFreeTemplateTemplateArgument(output, table, argument)) {
+				return false;
+			}
+		} else if (is_type_pack) {
 			if (!tryAppendItaniumFreeTemplateTypeArgument(output, table, argument)) {
 				return false;
 			}
@@ -8061,9 +8101,8 @@ inline MangledName tryGenerateItaniumFunctionTemplateInstantiationName(const Tem
 		return {};
 	}
 	for (const TemplateParameterNode& parameter : parameters) {
-		// Constrained and template-template parameters need ABI forms this slice
-		// does not publish yet.
-		if (parameter.has_concept_constraint() || parameter.kind() == TemplateParameterKind::Template) {
+		// Constrained parameters need ABI forms this slice does not publish yet.
+		if (parameter.has_concept_constraint()) {
 			return {};
 		}
 	}
@@ -8132,6 +8171,12 @@ inline MangledName tryGenerateItaniumFunctionTemplateInstantiationName(const Tem
 			}
 			if (parameter.kind() == TemplateParameterKind::Type) {
 				if (!tryAppendItaniumFreeTemplateTypeArgument(output, table, group_arguments.front())) {
+					return;
+				}
+				continue;
+			}
+			if (parameter.kind() == TemplateParameterKind::Template) {
+				if (!tryAppendItaniumFreeTemplateTemplateArgument(output, table, group_arguments.front())) {
 					return;
 				}
 				continue;

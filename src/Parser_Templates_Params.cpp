@@ -222,6 +222,13 @@ ParseResult Parser::parse_template_parameter() {
 		}
 		advance(); // consume 'class' or 'typename'
 
+		// [temp.param]/17: a template-template parameter may be a pack
+		// (`template<class> class... TTs`).
+		const bool is_variadic = peek() == "..."_tok;
+		if (is_variadic) {
+			advance();
+		}
+
 		// Parameter name is optional (unnamed template template parameters are valid C++)
 		// e.g., template <class, class, template <class> class, template <class> class>
 		std::string_view param_name;
@@ -245,6 +252,9 @@ ParseResult Parser::parse_template_parameter() {
 			StringTable::getOrInternStringHandle(param_name),
 			std::span<const TemplateParameterNode>(nested_params.data(), nested_params.size()),
 			param_name_token);
+		if (is_variadic) {
+			param_node.as<TemplateParameterNode>().set_variadic(true);
+		}
 
 		// Handle default arguments (e.g., template<typename> class Container = std::vector)
 		if (peek() == "="_tok) {

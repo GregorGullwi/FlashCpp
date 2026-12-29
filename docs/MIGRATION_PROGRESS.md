@@ -584,6 +584,17 @@ Ordinary member templates with type parameters validate the selected primary
 against the concrete layout. Owner prefixes, arguments and symbolic dependent
 signatures share one substitution table and reuse the longest matching prefix.
 
+**Template-template arguments in free functions** encode their published
+`<template-prefix>` from the primary `TemplateDeclId` and, for template-owned
+members, the concrete enclosing specialization `TypeId`. Namespace class and
+alias primaries, qualified and top-level `::` owners, template-owned member
+primaries and multi-segment owner chains, mixed native widths, reversed
+declaration orders, and template-template parameter packs share the namespace
+and type substitution table. The Itanium function-template corpus pins forward
+and reversed orders against clang 18, and the runtime regression exercises
+calls through those instantiations. Empty template-template packs and
+dependent `TT<int>*` signatures stay on the documented compatibility fallback.
+
 **Nested constructors and destructors.** Constructor selection uses the
 instantiated layout's declaration namespace. In-class destructors, including deferred bodies,
 share a concrete declaration and effective bindings across layout, definition

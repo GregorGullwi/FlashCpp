@@ -260,6 +260,16 @@ scope. A partial member pattern instantiated with a user-defined struct argument
 `Missing identifier: Wide`; builtin pointer arguments such as `Inner<int*>` work. Both are member-name
 resolution gaps, not generated-name identity failures, and belong to the adjacent boundary.
 
+## Unqualified alias template through a using-directive in template arguments
+
+An explicit template argument spelled as an unqualified alias template visible
+only through a using-directive (e.g. `f<BoxAlias>` from global scope when
+`BoxAlias` is declared in `abi`) fails substitution with
+`Missing identifier: BoxAlias`. The same call succeeds with a namespace-qualified
+`abi::BoxAlias` or from inside `abi`; class-template arguments resolve through
+the directive, so the gap is in substitution lookup for alias-template
+identifier nodes.
+
 ## Member-template access through a template-template parameter does not terminate
 
 A member class template reached through a template-template parameter qualifier
@@ -1696,7 +1706,7 @@ Gate 1 remains open on these active gaps:
   Migrating the compatibility hash to published declaration identity remains a
   Boundary 3B follow-up.
 - Itanium free-function templates still fall back to `$hash` spellings for
-  constrained and template-template parameters, static and trailing-return
+  constrained parameters, static and trailing-return
   shapes, dependent `Box<T>`-style parameter or return types, non-null object,
   function, and member pointer template arguments, `auto` member-pointer values
   whose deduced type the front end currently discards, floating and
@@ -1707,6 +1717,9 @@ Gate 1 remains open on these active gaps:
   with a dependent bound (`template<int N> f(int (*)[N])`) keeps the legacy
   `$hash` symbol because the pattern's signature cannot encode the bound
   symbolically; the instantiated signature resolves the concrete extent.
+  Template-template arguments still fall back when a function parameter's
+  dependent signature instantiates the parameter (`TT<int>*`) or when an empty
+  template-template parameter pack needs its `<template-param-decl>` prefix.
   A nested specialization of a specialization
   (`Box<int>::Nested`) still keeps the legacy symbol. Nominal arguments with no
   ABI-publishable name stay on the legacy symbol: a function-local class or
