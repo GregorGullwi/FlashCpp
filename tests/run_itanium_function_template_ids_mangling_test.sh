@@ -795,4 +795,5 @@ if ! diff -u "$workdir/null_expected.sorted.txt" "$workdir/null_flash.txt"; then
 	exit 1
 fi
 
-echo "Itanium function-template ABI corpus: $(wc -l < "$workdir/expected.sorted.txt") symbols, $(wc -l < "$workdir/ttp_reversed_expected.sorted.txt") reversed-order symbols and 4 nullptr/typed-identity names match clang; unsupported shapes keep \$hash"
+echo "Itanium function-template ABI corpus: $(wc -l < "$workdir/expected.sorted.txt") symbols, $(wc -l < "$workdir/ttp_reversed_expected.sorted.txt") reversed-order symbols"
+echo "and 4 nullptr/typed-identity names match clang; unsupported shapes keep \$hash"
